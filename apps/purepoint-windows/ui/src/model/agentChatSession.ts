@@ -82,17 +82,116 @@ export function headerText(options: {
   };
 }
 
-export type ChatStatus =
-  | { readonly kind: 'ready'; readonly label: 'Ready' }
-  | { readonly kind: 'working'; readonly label: string };
+/** The pill's colour: green dot, accent, amber (a retry or limit), blue (waiting) or red. */
+export type ChatStatusKind = 'ready' | 'working' | 'compacting' | 'warning' | 'waiting' | 'failed';
 
-/** "Ready", or "Working · 0:48" from the turn's start while it runs (a pending request included). */
-export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
+export interface ChatStatus {
+  readonly kind: ChatStatusKind;
+  /** What the pill reads: "Ready", "Working · 0:48", "Retrying 2/5 · 0:08". */
+  readonly label: string;
+  /** What a screen reader says: "Status: Retrying, attempt 2 of 5". */
+  readonly accessibleLabel: string;
+  /** A spinner instead of the dot: the agent is waiting to try again or compacting. */
+  readonly spinner: boolean;
+}
+
+function countdown(at: number | undefined, now: number): number | null {
+  if (at === undefined || at <= now) return null;
+  return Math.ceil((at - now) / 1000);
+}
+
+/**
+ * "Ready", or "Working · 0:48" from the turn's start while it runs; "Waiting for you" while it
+ * waits on an approval or question; "Failed" after a failed turn. A transient pause the agent
+ * reports (`session.activity`) takes the pill while it lasts (CP02): "Retrying 2/5 · 0:08",
+ * "Overloaded · retry in 8s", "Compacting · 0:21", "Rate limited", "Error" (Swift
+ * `AgentChatStatus.derive`).
+ */
+export function chatStatus(
+  snapshot: Snapshot | null,
+  now: number,
+  /** A review this client started is running (decision 16: "Reviewing"). */
+  reviewing = false,
+): ChatStatus {
+  if (snapshot?.turn?.status === 'running' && snapshot.requests.length > 0) {
+    return {
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    };
+  }
+  const activity = snapshot?.session?.activity;
+  const since = activity === undefined ? 0 : formatClock(elapsedSeconds(activity.since_ms, now));
+  switch (activity?.kind) {
+    case 'retrying': {
+      const { attempt, max_attempts: max } = activity;
+      const count =
+        attempt === undefined
+          ? ''
+          : max === undefined
+            ? ` ${String(attempt)}`
+            : ` ${String(attempt)}/${String(max)}`;
+      return {
+        kind: 'warning',
+        label: `Retrying${count} · ${String(since)}`,
+        accessibleLabel:
+          attempt === undefined
+            ? 'Status: Retrying'
+            : max === undefined
+              ? `Status: Retrying, attempt ${String(attempt)}`
+              : `Status: Retrying, attempt ${String(attempt)} of ${String(max)}`,
+        spinner: true,
+      };
+    }
+    case 'overloaded': {
+      const left = countdown(activity.next_retry_at_ms, now);
+      return {
+        kind: 'warning',
+        label: left === null ? 'Overloaded' : `Overloaded · retry in ${String(left)}s`,
+        accessibleLabel: 'Status: Overloaded, retrying',
+        spinner: true,
+      };
+    }
+    case 'rate_limited': {
+      const left = countdown(activity.next_retry_at_ms, now);
+      return {
+        kind: 'warning',
+        label: left === null ? 'Rate limited' : `Rate limited · retry in ${String(left)}s`,
+        accessibleLabel: 'Status: Rate limited',
+        spinner: left !== null,
+      };
+    }
+    case 'compacting':
+      return {
+        kind: 'compacting',
+        label: `Compacting · ${String(since)}`,
+        accessibleLabel: 'Status: Compacting',
+        spinner: true,
+      };
+    case 'error':
+      return {
+        kind: 'failed',
+        label: 'Error',
+        accessibleLabel: 'Status: Error',
+        spinner: false,
+      };
+    default:
+      break;
+  }
   const turn = snapshot?.turn;
-  if (turn?.status !== 'running') return { kind: 'ready', label: 'Ready' };
+  if (turn?.status === 'failed') {
+    return { kind: 'failed', label: 'Failed', accessibleLabel: 'Status: Failed', spinner: false };
+  }
+  if (turn?.status !== 'running') {
+    return { kind: 'ready', label: 'Ready', accessibleLabel: 'Status: Ready', spinner: false };
+  }
+  const word = reviewing ? 'Reviewing' : 'Working';
   return {
     kind: 'working',
-    label: `Working · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
+    label: `${word} · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
+    accessibleLabel: `Status: ${word}`,
+    spinner: false,
   };
 }
 
@@ -143,6 +242,10 @@ export function usageSummary(snapshot: Snapshot | null): UsageSummary | null {
     rows.push({ label: 'Input', value: formatTokens(total.input_tokens) });
     rows.push({ label: 'Cached', value: formatTokens(total.cache_read_tokens) });
     rows.push({ label: 'Output', value: formatTokens(total.output_tokens) });
+    // Codex and OpenCode count reasoning apart (OC-E).
+    if (total.reasoning_tokens > 0) {
+      rows.push({ label: 'Reasoning', value: formatTokens(total.reasoning_tokens) });
+    }
   }
   const cost = chatCost(snapshot);
   if (cost !== null) rows.push({ label: 'Cost this chat', value: cost });
@@ -203,6 +306,8 @@ export function accountPlan(snapshot: Snapshot | null): string | null {
 export type ChatBanner =
   | { readonly kind: 'usageLimit'; readonly resetsAtMs: number | null }
   | { readonly kind: 'lostConnection' }
+  /** The agent's own reason the turn failed (OpenCode provider errors arrive only this way). */
+  | { readonly kind: 'turnError'; readonly message: string }
   | { readonly kind: 'retryAfterSignIn' }
   | { readonly kind: 'signIn' };
 
@@ -239,7 +344,13 @@ export function chatBanners(
   } else if (authFailure) {
     banners.push({ kind: 'retryAfterSignIn' });
   } else if (failed && turn.failure !== 'usage_limit') {
-    banners.push({ kind: 'lostConnection' });
+    const message = turn.error?.trim() ?? '';
+    const noticed = (snapshot?.items ?? []).some(
+      (item) => item.type === 'notice' && item.level === 'error' && item.turn_id === turn.id,
+    );
+    banners.push(
+      message !== '' && !noticed ? { kind: 'turnError', message } : { kind: 'lostConnection' },
+    );
   }
   return banners;
 }
@@ -258,6 +369,12 @@ export interface ApprovalButton {
 export interface ApprovalCard {
   readonly kind: ApprovalKind;
   readonly title: string;
+  /**
+   * Why the agent asks: a safety check's decision reason, shown under the heading in the warning
+   * colour. From the request's `reason` (the title is plain, never parsed); null when it has none
+   * and on question cards.
+   */
+  readonly reason: string | null;
   readonly buttons: readonly ApprovalButton[];
 }
 
@@ -295,6 +412,12 @@ function buttonLabel(kind: ApprovalKind, option: RequestOption): string {
   }
 }
 
+/** The request's reason for asking, trimmed; null when it has none. */
+function requestReason(request: RuntimeRequest): string | null {
+  const reason = (request.reason ?? '').trim();
+  return reason === '' ? null : reason;
+}
+
 /**
  * A request's card: its title and the agent's own options as buttons — exactly one primary (the
  * allow-once option, else the first allowing one), the rest outlined, Deny plain at the right.
@@ -327,7 +450,9 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
       title = 'Plan';
       break;
     case 'question':
-      title = request.questions?.[0]?.question ?? request.title;
+      // One question names the card; several go by the request's title (as on macOS).
+      title =
+        request.questions?.length === 1 ? (request.questions[0]?.question ?? '') : request.title;
       break;
     case 'tool': {
       const base = request.title.trim().replace(/\?+$/, '');
@@ -335,7 +460,7 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
       break;
     }
   }
-  return { kind, title, buttons };
+  return { kind, title, reason: kind === 'question' ? null : requestReason(request), buttons };
 }
 
 /** The file change an edit approval is about, from the item it names. */

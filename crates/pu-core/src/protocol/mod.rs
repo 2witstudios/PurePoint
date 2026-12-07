@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -328,6 +328,34 @@ pub enum Request {
     ConversationSetMode {
         agent_id: String,
         mode: String,
+    },
+    /// Change the agent's reasoning effort. Needs `set_effort`.
+    ConversationSetEffort {
+        agent_id: String,
+        effort: String,
+    },
+    /// Change one of the session's `settings`: a choice ID, or `"true"` /
+    /// `"false"` for a toggle. `NOT_SUPPORTED` when the agent lists no
+    /// settings, `INVALID_STATE` for an unknown setting or value.
+    ConversationSetSetting {
+        agent_id: String,
+        setting_id: String,
+        value: String,
+    },
+    /// Do or ask something of the agent's session (list sessions, fork,
+    /// rewind, share, ...). Answered with `conversation_action_result`, or
+    /// an error: `NOT_SUPPORTED` when the capability is off, `TIMEOUT` when
+    /// the agent never answered.
+    ConversationAction {
+        agent_id: String,
+        action: crate::conversation::ConversationAction,
+    },
+    /// What a review of this chat agent's folder can target: the
+    /// uncommitted changes, the recorded base branch, other branches and this
+    /// branch's commits. Answered with `conversation_review_sources`; for
+    /// clients without git (a phone, a remote machine).
+    ConversationReviewSources {
+        agent_id: String,
     },
     /// Send a queued message now instead of after the running turn. Needs `steer`.
     ConversationSteer {
@@ -979,6 +1007,14 @@ pub enum Response {
         data_base64: String,
         done: bool,
     },
+    ConversationActionResult {
+        agent_id: String,
+        result: crate::conversation::ActionResult,
+    },
+    ConversationReviewSources {
+        agent_id: String,
+        sources: ReviewSources,
+    },
     ConversationUpdates {
         agent_id: String,
         /// The revision after the last event, or the one asked about when nothing changed.
@@ -988,6 +1024,10 @@ pub enum Response {
     },
     AgentHealthReport {
         agents: Vec<AgentHealth>,
+        /// Processes running beside chat agents (the OpenCode server sidecar).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        companions: Vec<CompanionHealth>,
     },
     StatusSubscribed,
     StatusEvent {

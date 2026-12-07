@@ -81,6 +81,7 @@ Sender attribution comes from the receiving project's channel author lookup for 
 - ! [CONV-014] Point Guard uses the app-owned bridge for pairing, live grants, and bundled Pi RPC. When the owner selects an ACP adapter, the local daemon hosts its normalized conversation. A separate local request and store keep Point Guard outside ordinary agents and the agent inventory. The bridge supplies the selected backend, working folder and session from owner state. The phone cannot supply routing or launch configuration. The same project and pane layout hosts the ACP renderer.
 - ! [CONV-033] The iPhone reaches conversations only through the Point Guard bridge, under the device's grant: View only may read (`conversation_get`, `conversation_poll`, and `conversation_attachment_read`); Terminals only and Full may read and act (send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry, and attachment upload) — the same split the bridge already applies to terminals (PGSET).
 - ! [CONV-034] Saved prompts from `list_templates` join the agent's commands in the composer's `/` menu, sent as message text — they are PurePoint's own and work with every agent.
+- ! [CONV-054] Reasoning effort is the agent's own choice list for the current model, reported in session info and changed only through the agent's own control — never estimated or invented (CONV-005, CONV-030). ACP lists the effort options from the agent's `thought_level` config option and changes them with `session/set_config_option`; Codex stages the effort with the next `turn/start` like a model selection (CONV-029). The list and the current value always come from the agent's last report: when a model change removes the list, the current effort is cleared and the control hides.
 - ! [CONV-023] One event stream (`crates/pu-core/tests/fixtures/conversation/shared-stream.json`, built from the recordings by the daemon's tests) is replayed by the Rust reducer, the Swift model and the TypeScript model, and each must reach the same final snapshot — three folds of one model cannot be allowed to drift.
 
 ## Open Questions
@@ -112,7 +113,7 @@ agents:
 
 A spawn that names no mode uses the agent’s configured mode, then defaults to chat when `AgentHealth.chat` is `supported`. Automatic selection uses a terminal when chat support is unconfirmed. Explicit chat requests are refused if chat is unavailable. For a supported agent, `--terminal` and `--chat` override its configured mode. `--plan` selects native planning mode for a chat driver and retains the terminal agent’s plan launch behavior.
 
-Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex app-server`); `opencode` → acp driver (`opencode acp`). An agent a user names `gemini` or `cursor` also defaults to the acp driver (`<command> --experimental-acp` and `<command> acp`); neither has been run. Claude keeps its configured launch args in chat mode; Codex and ACP servers take different flags and get none of them.
+Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex app-server`); `opencode` → acp driver (`opencode acp`). An agent a user names `gemini` or `cursor` also defaults to the acp driver (`<command> --experimental-acp` and `<command> acp`); neither has been run. Claude keeps its configured launch args in chat mode, except two flags that Claude Code 2.1.335 ignores in `-p` stream-json mode, checked live. `--remote-control [name]` / `--rc` start no bridge there, so they are taken off the command line and passed as `OpenOptions.remote_control` (`RemoteControl {name}`). The driver then sends Claude's `remote_control {enabled, name}` request after `initialize`, and the chat shows "Remote Control is on: {session link}". The connect link is never shown or kept. A refusal or a later `bridge_state` failure shows as a warning, and a lost sign-in reads "sign in to Claude Code again (/login)". `--chrome` adds no browser tools there, so it is taken off with a warning notice ("Claude Code ignores --chrome in chat mode, …"), shown once per chat. `--no-chrome` already holds and stays. Codex and ACP servers take different flags and get none of them. A Claude chat is launched with `CLAUDE_CODE_ARTIFACT=1` (`driver_env` in `Engine::chat_launch`, Claude only). Claude Code 2.1.337's artifact gate answers `sdk_default_off` in `-p` stream-json mode unless the variable is set, so `/design` offered only consent and revoke and no `mcp__claude-artifacts__*` tools loaded. With it set, the first turn's `system/init` lists the `claude-artifacts` server as `pending`, and the next turn's lists its 41 tools (checked live, `claude-capture-scripts/live_artifacts.py`). A value the person set themselves wins, `0` included: in their login environment the daemon leaves it as it is, and in Claude's `settings.json` `env` Claude applies it over the process environment (checked live). The variable is undocumented, and a later Claude Code may rename it or change its default. `CLAUDE_CODE_ENTRYPOINT` is not used, because `-p` forces `sdk-cli` anyway. `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set, because Claude Code 2.1.337 ignores it in `-p` mode. In the binary it waives one safety-check class in bypass mode, `dangerousRemoval`, the only removal check marked `waivableInBypass`. That class covers "Dangerous rm operation on …" (a command-substitution target, the working directory or a parent, `*`), "Claude Code can't be sure it read this command the way the shell will" (`unparsed_line`), and an unchecked `sh -c` script that runs `rm`. Checks marked bypass-immune keep asking even with the waiver: `removalCheckedWhenRun`, `unfinishedCheck` ("The permission check for this command did not finish"), `outsideReadsBlocked`, `restrictedMode`, `connectorFileSend` and `claudeChatsRead`. The waiver also does nothing while any of these hold: deny or ask rules on the Bash or edit tools, `blockReadsOutsideWorkingDirectories`, PermissionRequest hooks, hooks or organisation approvals still loading, managed settings that cannot be read, or a child session. Live, with the variable set, a bypass chat through the daemon still asked for `rm -rf "$(dirname …)"`, and plain `claude -p --dangerously-skip-permissions` denied the same command with or without it. So the daemon opens a Claude chat launched in bypass permissions (`--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, not with `--plan`) with the kit's `OpenOptions::allow_safety_checks`. While Claude's current mode is `bypassPermissions`, the driver allows a `can_use_tool` whose `decision_reason_type` is `safetyCheck` at once, with its input unchanged, and raises no card. A warning notice records it: "Allowed in Bypass Permissions: {reason}", then the command or tool detail on the next line. Every other ask still asks: questions, plans, other reason types (`subcommandResults`, `rule`, …), and a safety check in any other mode, including after the person or an approved plan leaves bypass. Checked live with `live_safety_allow.py`.
 
 ### IPC (protocol 17)
 
@@ -129,6 +130,9 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_send {agent_id, text, attachments?, mentions?}` (17) | `conversation_sent {agent_id, turn_id}`; queued (`snapshot.queued`) when a turn is running. `attachments` are `[{path, mime}]` with `path` from `attach_file` (or a file in the project; missing files and paths outside those roots are refused with `INVALID_STATE`); refused with `NOT_SUPPORTED` when the driver does not report `attachments`. `mentions` are `[{path}]` normally relative to the agent's working directory. The agent decides whether to read the named file. |
 | `conversation_set_model {agent_id, model}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); the snapshot's `current_model` changes on confirmation, or immediately for a staged Codex choice (CONV-029); `NOT_SUPPORTED` without `set_model`; `INVALID_STATE` for a model the agent did not list. |
 | `conversation_set_mode {agent_id, mode}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_mode` changes only when the agent confirms; `NOT_SUPPORTED` without `set_mode`; `INVALID_STATE` for a mode the agent did not list. |
+| `conversation_set_effort {agent_id, effort}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_effort` changes only when the agent confirms, or immediately for a staged Codex choice; `NOT_SUPPORTED` without `set_effort`; `INVALID_STATE` for an effort the agent did not list. |
+| `conversation_set_setting {agent_id, setting_id, value}` | `ok` once the driver hands the change to the agent. `value` is a choice ID, or `"true"`/`"false"` for a toggle. `current` changes when the agent confirms. Returns `NOT_SUPPORTED` when the agent lists no `settings`, and `INVALID_STATE` for an unknown setting or a value it does not take. |
+| `conversation_action {agent_id, action}` | `conversation_action_result {agent_id, result}` (see Actions below). Returns `NOT_SUPPORTED` when the action's capability is off (or the action is unknown to this daemon), `TIMEOUT` when no answer arrives within 30 s, and `ACTION_FAILED` with the agent's own message when the agent or route refuses. The daemon never holds the reply longer than the timeout. When the process stops first, the reply is `ACTION_FAILED` at once. |
 | `conversation_submit {agent_id, request_id, text, attachments?, mentions?, follow_up?, follow_up_turn_id?}` | Creates or looks up one durable `conversation_receipt`. A client can request non-interrupting follow-up and bind the observed turn when available. |
 | `conversation_submit_steered {agent_id, request_id, text, attachments?, mentions?, expected_turn_id?}` | Uses the same receipt and queue rules with explicit steering. |
 | `conversation_delivery {agent_id, request_id?, turn_id?}` | Looks up the receipt by request ID or reserved turn ID. |
@@ -145,9 +149,21 @@ The queue projection is authoritative for queue rows and actions. A tracked inpu
 
 Conversation revisions are ordered integers within JavaScript's exact range. The daemon reserves a new range before startup, so polling a revision from an earlier daemon returns a full snapshot.
 
+Events (CLI parity): `activity {activity?}` sets `session.activity`, or clears it when `activity` is absent. Every `turn_ended` also clears it.
+
+`items_removed {item_ids}` takes items back out after a rewind or undo. It removes:
+
+- the named items;
+- every item nested under them, following the `parent_item_id` chain;
+- requests whose `item_id` was removed.
+
+Unknown IDs are ignored. A redo restores items by sending them again as `item` events. Clients count the removed top-level `user_message` and `assistant_message` items when they need to say how many messages were undone (one exchange reads "Undid 2 messages").
+
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).
 
 `decision` is `{option_id?, answers?, text?}`: an approval names one of the request's option IDs; a question maps each question ID to the chosen labels or typed text. Status reports and manifest entries carry `mode: "chat"`.
+
+Errors (CLI parity): `TIMEOUT` (an action got no answer in time) and `ACTION_FAILED` (the agent or the route serving the action refused it, with its message).
 
 Errors: `NOT_SUPPORTED` (the driver does not report the capability the request needs; protocol 17), `NOT_A_CHAT` (conversation request on a terminal agent), `NOT_A_TERMINAL` (terminal request on a chat agent), `NOT_FOUND` (no such pending request), `INVALID_STATE` (no turn to interrupt), `SPAWN_FAILED` (the agent's program could not start).
 
@@ -161,12 +177,13 @@ SessionInfo {
   commands?: [Command { name, description?, argument_hint?, kind: "command" | "skill" | "agent" }]
   models?: [Choice { id, label, description? }]      current_model?: string
   modes?: [Choice { id, label, description? }]       current_mode?: string
+  efforts?: [Choice { id, label, description? }]     current_effort?: string
   usage?: Usage { input, output, cache_read, cache_write, context_used?, context_window?, cost_usd? }
   rate_limit?: RateLimit { status: "allowed" | "warning" | "rejected", used_percent?, resets_at_ms? }
   mcp_servers?: [McpServer { name, status: "connected" | "pending" | "needs_auth" | "failed" | "disabled" }]
   account?: Account { label, plan? }                  // never an email
 }
-Capabilities += { set_model, set_mode, attachments, steer, native_follow_up, compact, cost }   // bool, default false
+Capabilities += { set_model, set_mode, set_effort, attachments, steer, native_follow_up, compact, cost }   // bool, default false
 Item += { started_at_ms?, ended_at_ms?, parent_item_id? }
 ItemBody += web_search { query, results? }
           | compaction { pre_tokens?, post_tokens? }
@@ -176,32 +193,178 @@ QueuedMessage { id, text, attachments?: [Attachment { path, name, mime }], menti
 UserMessage += attachments?, mentions?
 ```
 
+### Model additions (CLI parity)
+
+All of these are additive and optional, and each action family is gated by a capability. There is no protocol bump: an older client decodes them as absent or `unknown`. The Rust source is byo-agent-kit's `src/conversation/{mod.rs,action.rs}` (the `cli-parity` branch), which pu-core re-exports.
+
+```text
+SessionInfo += {
+  rate_limits?: [RateLimitWindow { id, label, status: ok|warning|limited, utilization? (0..1),
+                                   resets_at_ms?, window_minutes? }]
+      // ids: five_hour, weekly, opus_weekly, primary, secondary, or the agent's own.
+      // A window without the agent's status is warning at utilization >= 0.8, limited at >= 1.
+      // An update with rate_limits and no rate_limit mirrors the most constrained window
+      // (worst status, then highest use, then soonest reset) into rate_limit for old clients.
+  activity?: Activity { kind: retrying|compacting|overloaded|rate_limited|error|other, message,
+                        attempt?, max_attempts?, next_retry_at_ms?, since_ms }
+      // set and cleared by `activity` events; cleared at every turn end. A provider error
+      // is also a notice item (level error), so it stays in the transcript.
+  settings?: [SessionSetting { id, label, description?, kind: choice|toggle,
+                               choices?: [{ id, label, description? }], current?,
+                               applies: next_turn|immediately }]
+      // ids: output_style, fast_mode, sandbox, service_tier, reasoning_summary, ...
+  mode_cycle?: [mode id]          // what Shift+Tab steps through, in order; empty = nothing special
+  rewind_options?: [RewindOption { id, label, description, restores_files, rewinds_conversation }]
+  background_tasks?: [BackgroundTask { id, kind: shell|agent|other, description,
+                                       status: running|completed|failed|stopped,
+                                       started_at_ms?, command? }]
+}
+// EFF-D: when an update replaces efforts and current_effort is not among them, current_effort
+// is cleared (daemon, macOS/iOS and Windows reducers alike).
+Capabilities += { list_sessions, fork, rewind, redo, background_tasks, context_breakdown,
+                  mcp_actions, review_targets, implement_plan, share, rename, stats,
+                  saved_permissions }   // left out of the JSON when false
+ItemBody += hook { event, name, output, exit_code?, outcome?: success|error|cancelled|other }
+          | permission_denied { tool, reason?, input_summary? }
+          | turn_diff { changes: [FileChange] }       // id "turn-diff:{turn_id}", replaced as it updates
+          | generated_image { path?, prompt?, revised_prompt? }   // bytes: conversation_attachment_read index 0
+          | plan_proposal { text }                    // approve with implement_plan {item_id}
+          | question { title, server?, page?: bool, outcome: answered|declined|cancelled, summary? }
+                                                      // id "question:{request id}": how a question ended
+subagent += progress?: { tokens?, tool_uses?, last_tool?, summary? }, duration_ms?
+reasoning += summary?: bool        // the agent's summary, not the raw reasoning
+user_message += rewind?: [rewind option id]   // the options that can rewind to this message
+user_message += review?: ReviewTarget   // the review this message asked for (Codex /review); its turn is that review
+FileChange += diagnostics?: [Diagnostic { severity: error|warning|info|hint, message, line?, column?, source? }]
+WebResult += snippet?
+RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a URL elicitation to open)
+Usage: total (session) and last (call) already existed; TokenCounts.reasoning_tokens already existed (OC-E).
+```
+
+A `generated_image` the agent sent inline (`data_base64`, Codex when it saved no file) is decoded and checked as a PNG or GIF. It is kept as the item's private copy, and the base64 is stripped as the frame arrives, so no snapshot, event or saved conversation carries it. One that cannot be kept is shown without its image. Otherwise a generated image's bytes are read through `conversation_attachment_read` at index 0 and copied privately on first read, so they outlive the agent's file. Only these locations are allowed:
+
+- For Codex, the file must resolve, after links, to a regular `.png` or `.gif` whose bytes match its extension.
+- It must sit under `$CODEX_HOME/generated_images/` (default `~/.codex`, with `CODEX_HOME` read from the agent's environment), or under `<cwd>/generated_images/`, where Codex saves when it has no home.
+- No other agent names a directory, so their images are not read from disk. A driver without a saved path keeps the image inline.
+
+#### Actions
+
+`ConversationAction` is tagged by `type`. `ActionResult` is tagged by `type`, and an unknown result decodes as `unknown`.
+
+| Action | Capability | Result |
+|---|---|---|
+| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, cwd, label, updated_at_ms?, created_at_ms?}]}`: this worktree's sessions, the same list `/resume` offers. The times are Unix milliseconds, present when the agent reports them (ACP `updatedAt`; Codex thread times; Claude Code's transcript modification time and first message) |
+| `open_session {session_id}` | `list_sessions` | `spawned {agent_id}`: a new chat agent of the same type, in the same worktree, that resumes that native session |
+| `fork {at_item_id?}` | `fork` | `spawned {agent_id}`: a new chat agent on a copy of this session |
+| `rewind {item_id, option_id}` | `rewind` | `ok` |
+| `redo` | `redo` | `ok` |
+| `stop_task {task_id}` | `background_tasks` | `ok` |
+| `context_breakdown` | `context_breakdown` | `context_breakdown {categories: [{name, tokens, color_hint?}], total, window?}` |
+| `mcp_reconnect {server}` | `mcp_actions` | `ok` |
+| `mcp_authenticate {server}` | `mcp_actions` | `ok` or `auth_url {url}` |
+| `review {target: uncommitted \| base_branch {branch} \| commit {sha, title?} \| custom {instructions}}` | `review_targets` | `ok` (the review runs as a turn) |
+| `implement_plan {item_id}` | `implement_plan` | `ok` |
+| `share` / `unshare` | `share` | `share_url {url}` / `ok` |
+| `rename {title}` | `rename` | `ok` (the new title arrives as `session_info.title`) |
+| `stats` | `stats` | `stats {stats: {period?, sessions?, messages?, days?, tokens?, cost?, models: [{model, messages?, tokens?, cost?}], tools: [{name, calls, failures?}]}}` |
+| `saved_permissions` | `saved_permissions` | `saved_permissions {rules: [{id, permission, pattern, action: allow\|deny\|ask\|other}]}` |
+| `revoke_permission {id}` | `saved_permissions` | `ok` |
+
+`conversation_review_sources {agent_id}` (protocol 20) answers `conversation_review_sources {agent_id, sources}` with what a review of the agent's folder can target, read from its git by the daemon, for clients that have no git of their own (the phone, Windows on a remote machine). `sources` is `{uncommitted: {files, added, removed}, base_branch?, branches, commits}`:
+
+- `uncommitted`: changed files against `HEAD`, untracked ones included, and the lines added and removed in tracked files.
+- `base_branch`: the branch the worktree was made from, when recorded and still present.
+- `branches`: local branches (the checked-out one left out), then remote ones such as `origin/main`, each newest first; at most 100.
+- `commits`: `[{sha, title, author, at_ms}]`, this branch's commits since `base_branch`, newest first, or the latest ones without a base; at most 50.
+
+Each list feeds one `ReviewTarget`: `uncommitted`, `base_branch {branch}`, `commit {sha, title}`; `custom` needs nothing. The mobile bridge relays it under act access and refuses it on a daemon before protocol 20.
+
+The daemon routes each action in this order:
+
+1. `open_session` is the engine's own job. It needs no driver.
+2. An `ActionRoute` registered for the agent type (`Engine::register_action_route`) serves actions the driver cannot reach, such as the OpenCode server API or Claude's on-disk session list. A route's `capabilities()` are unioned into every chat of that type. `ChatSession::extend_capabilities` adds ones that become known later. A route reaches the agent's own IDs through `context.session.native_item_id(item_id)` (`Driver::native_id`).
+
+   - Its meaning is per agent. For example, OpenCode anchors a live user item on the first assistant message of its turn.
+   - A route that changes the transcript, such as an OpenCode undo, applies `items_removed` and `item` events through the host.
+3. `list_sessions` with no route uses the `/resume` listing. Claude's sessions are read from disk, and the host reports the capability. The others go through `Driver::list_sessions`, which ACP reports when the agent lists sessions and Codex always reports. A listing-only process is started when none runs.
+4. Otherwise the driver gets `Driver::action(token, action)`. It answers with `Effect::ActionResult {token, result}`, either at once or from `handle` when the agent's reply frame arrives.
+
+Every path is bounded by the 30-second timeout. A result of `ActionReply::Spawn(SessionOrigin)` makes the engine spawn a sibling chat agent, and the reply carries its ID. The origin is `open {session_id}` or `fork {session_id, native_at?}`. It is saved beside the conversation (`<agent>.origin.json`), so a restart reopens the session the same way. A fork's driver receives `OpenOptions.fork` with `resume` set to the source session until the fork has history of its own. An open-session chat always resumes its session.
+
 ### What each driver supplies
 
 From the live captures (`docs/research/chat-parity-findings.md`). "—" means the field stays absent and its control is hidden.
 
 | Field / control | Claude | Codex | ACP (OpenCode) |
 |---|---|---|---|
-| `title` | — (no title frame seen) | `thread/name/updated` when sent | `session_info_update.title` when sent |
-| `commands` | `initialize.commands` (name, description, `argumentHint`); kind `skill` for names in `system/init.skills`, `agent` for `initialize.agents` | `skills/list` as kind `skill`, plus `compact` and `review` as commands | `available_commands_update` |
+| `title` | `system/session_title_changed` (also before the `initialize` reply); `generate_session_title {persist: true}` after a first turn with none; rename: `rename_session {title, source: "host"}` | `thread/name/updated` when sent | `session_info_update.title` when sent; OpenCode sends none, so its title is looked up with `session/list` after each turn, as the next message goes out and on reopening, until it is not the `New session - <time>` placeholder (lookups use their own `title-N` ids) |
+| `commands` | `initialize.commands` (name, description, `argumentHint`); kind `skill` for names in `system/init.skills`, `agent` for `initialize.agents` | `skills/list` as kind `skill`, plus `compact` and `review` as commands | `available_commands_update`, all as commands: OpenCode 2.1.3 sends no skills over ACP (`opencode-skills`) |
 | `models`, `current_model` | `initialize.models` (`value`, `displayName`, `description`); `system/init.model` | `model/list` (`id`, `displayName`, `description`, hidden ones left out); `thread/start` result | `configOptions` entry `model` |
-| `modes`, `current_mode` | `default`, `acceptEdits`, `plan`, plus `bypassPermissions` when the launch allows it; `system/init.permissionMode` | PurePoint's Ask / Accept edits / Auto mapped to `approvalPolicy` | `configOptions` entry `mode` |
-| `usage` | per call from `message_start`/`message_delta` usage; `context_window` from `result.modelUsage.<model>.contextWindow`; `cost_usd` from `result.total_cost_usd` | `thread/tokenUsage/updated`: `last` for `context_used`, `total` for the counters, `modelContextWindow`; no cost | `usage_update {used, size, cost}`; `PromptResponse.usage` for the counters |
+| `modes`, `current_mode` | the `mode_cycle` modes, titled as Claude Code 2.1.335's own mode table: Manual (`default`), Accept edits, Plan, Bypass Permissions (`bypassPermissions`, only when launched with it) and Auto (`auto`, Claude's classifier mode, which still asks). Bypass Permissions and Auto are different modes. The current mode comes from `system/init.permissionMode`, `initialize.current_permission_mode`, a confirmed `set_permission_mode`, and `system/status.permissionMode`, which Claude sends for every change: an approved plan, Remote Control, or ours | PurePoint's Ask / Accept edits / Auto mapped to `approvalPolicy` | `configOptions` entry `mode` |
+| `usage` | per call from `message_start`/`message_delta` usage; `context_window` from `result.modelUsage.<model>.contextWindow`; `cost_usd` from `result.total_cost_usd` | `thread/tokenUsage/updated`: `last` for `context_used`, `total` for the counters, `modelContextWindow`; no cost | `usage_update {used, size, cost}`; `PromptResponse.usage` for `last`, summed into `total` since the chat opened the session |
 | `rate_limit` | `rate_limit_event.rate_limit_info {status, utilization, resetsAt}` | `account/rateLimits/read` and `/updated`: `primary {usedPercent, resetsAt}`, `rateLimitReachedType` | — |
 | `mcp_servers` | `system/init.mcp_servers`, refreshed by `mcp_status` | `mcpServerStatus/list` and `mcpServer/startupStatus/updated` | — |
 | `account` | `initialize.account.subscriptionType` | `account/read.account.planType` | — |
 | set model | `control_request set_model` | `model` on the next `turn/start` | `session/set_config_option {configId: model}` |
 | set mode | `control_request set_permission_mode` | `approvalPolicy` + `sandboxPolicy` on the next `turn/start` | `session/set_config_option {configId: mode}` |
+| efforts, current_effort | `initialize.models[].supportedEffortLevels` for the current model, plus `default`; current from `get_settings.applied.effort`, read again after `initialize`, every change and every confirmed `set_model` (Claude lowers the level itself, for example xhigh to high on Opus 4.6) | `model/list.supportedReasoningEfforts`; per-turn `effort` on `turn/start` | `configOptions` entry `thought_level` |
+| set effort | `apply_flag_settings {effortLevel}` (`null` for `default`), shown once read back | staged `effort` on the next `turn/start` | `session/set_config_option {configId: effort}` |
 | attachments | `image` content blocks (base64 of the uploaded file) | `localImage {path}` input items | `image` prompt parts, when `promptCapabilities.image` |
 | mentions | `@path` in the message text | `mention {name, path}` input items | `resource_link {uri, name}` prompt parts |
 | steer | the queued message with `priority: "now"` | `turn/steer {expectedTurnId}` | — |
 | native follow-up | Verified stream-json version: `priority: "next"` and UUID lifecycle | `turn/steer {expectedTurnId}` | OpenCode and known Pi ACP adapters with `_meta.steering.supported`: `_session/steering`; other ACP: next-turn queue |
 | unqueue | Drop held input or cancel a native queued UUID | Drop held input | Drop held input |
 | compact | `/compact` as the message | `thread/compact/start` | the `compact` command as the message |
-| `compaction` item | `system/compact_boundary` | `contextCompaction` item | `session_info_update._meta["opencode/compaction"]` |
-| `subagent` item + `parent_item_id` | `system/task_started` / `task_notification` keyed by `tool_use_id`; child frames by `parent_tool_use_id` | `subAgentActivity` and the child thread's items (`agentThreadId`) | — |
+| `compaction` item | `system/compact_boundary` | `contextCompaction` item | `compaction_update` and `compaction_summary_chunk` (2.1.3, with `session.compaction` declared); `session_info_update._meta["opencode/compaction"]` (1.19.6) |
+| `subagent` item + `parent_item_id` | `system/task_started` / `task_notification` keyed by `tool_use_id`; child frames by `parent_tool_use_id` | `subAgentActivity` and the child thread's items (`agentThreadId`) | OpenCode: the `subagent` tool call; child-session frames (`opencode/session/child_update`, or `_meta["opencode/child-session"]` without the opt-in) nest under it, linked by title |
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
+| `FileChange.diagnostics` (OC-C) | — | — | OpenCode 1.19.6: `rawOutput.metadata.diagnostics[<path>]` (LSP, made 1-based). 2.1.3 has no LSP client and sends none |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
+| `rate_limits` (VIS-A/B) | `rate_limit_event.rate_limit_info`: `unifiedWindows` and `rateLimitType` (`five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`, …), merged by id | `account/rateLimits/updated` (and `/read`): `primary` (5 h) and `secondary` (weekly) windows, merged; each warns from 80% use | — |
+| `activity` (VIS-C/D/E) | `system/api_retry` (overloaded on 529, rate limited on 429, else retrying; attempt, maximum and next retry time); `system/status compacting` until `status: null`. A `<synthetic>` API-error message is an error notice | `error {willRetry: true}` ("Reconnecting... n/m") is retrying until output resumes; a `contextCompaction` item is compacting while it runs | OpenCode: `retrying` from `session_info_update._meta["opencode/retry"]` (cleared by `null`), `compacting` from `compaction_update`. Provider errors end the turn with the provider's message; `provider.auth` → `auth`, `provider.quota`/`free-limit`/`rate-limit` → `usage_limit` |
+| `settings` | `output_style` from `initialize.available_output_styles`; `fast_mode` on models with `supportsFastMode`, described by `fast_mode_disabled_reason`; both via `apply_flag_settings` and read back | `sandbox` (read-only / workspace-write / danger-full-access → `sandboxPolicy`), `service_tier` (`default` plus only the model's `model/list` `serviceTiers` → `serviceTier`), `reasoning_summary` (`auto`/`concise`/`detailed`/`none` → `summary`), all staged for the next `turn/start`; read back from `thread/settings/updated` | pending driver |
+| `mode_cycle` (KEY-A) | `default`, `acceptEdits`, `plan`, then `bypassPermissions` only when launched with it, then `auto` when the model `supportsAutoMode` or Claude reports it (2.1.335's own cycle) | the working mode and `plan` (Codex's Shift+Tab); Plan cannot be entered or left while a turn runs | OpenCode: the `mode` option's values in listed order (the TUI's `agent.cycle`) |
+| approval reason (`RuntimeRequest.reason`, `reason?: string`) | `can_use_tool.decision_reason` (escape codes stripped). The title stays the plain title ("Run a command"). A safety check (`classifier_approvable` set, or `decision_reason_type: safetyCheck`) asks even in bypass permissions, so its reason reads "Claude's safety check asks even in Bypass Permissions: {reason}" (outside bypass: "Claude's safety check: {reason}"). The same text is a warning notice just before the card, kept as the record once the card is gone | the approval's `reason` (command execution, file change, permissions, and the legacy exec and patch approvals, 0.173 schema), no longer used as the card's detail | none: `session/request_permission` carries no reason |
+| remote control | `OpenOptions.remote_control` → `control_request remote_control {enabled: true, name?}` after `initialize`; `session_url` in an info notice; refusals (`error_code`) and `system/bridge_state` `failed` as warnings | — | — |
+| `rewind_options`, `rewind`, `redo` | `files` (`rewind_files`: only what Claude's edit tools changed; shell changes stay), `conversation` (`rewind_conversation`; files unchanged), `files_and_conversation`; offered per message once its turn ends; checkpoints on at launch through `--settings` env; no `redo` | `conversation` (`thread/revert {beforeTurnId}`, then `items_removed`; files unchanged), offered on sent and resumed messages | pending server route: `undo` (`session.revert`) with `redo` (`unrevert`) |
+| `list_sessions` | host: on-disk sessions | `thread/list` | `session/list` when offered |
+| `fork` | relaunch with `--resume <id> --fork-session`, cut with `--resume-session-at <assistant uuid>` | the action answers `spawn(fork)`; the new chat opens `thread/fork` (with `lastTurnId` + `excludeTurns` when cut: from a person's message, the turn before it; a message steered into a running turn forks before that whole turn, as Codex cuts only between turns; the first message is refused) | when `sessionCapabilities.fork` and `loadSession`: the action answers `spawn(fork)`; the new chat's driver sends `session/fork`, then `session/load` of the copy for its history. Whole sessions only (`native_at` is refused) |
+| `background_tasks`, `stop_task` (CL-A) | `system/background_tasks_changed` (the whole set) with `task_started` for the command and start; `stop_task` only for a listed task (Claude answers success for any ID) | — | — |
+| `context_breakdown` (CL-B) | `get_context_usage` categories, `totalTokens`, `maxTokens` | — | — |
+| `subagent.progress` (CL-C, OC-D) | `system/task_progress` usage, last tool and description | — | OpenCode: tool uses and the last tool from the child session |
+| `hook` (CL-D), `permission_denied` (CL-E) | `hook_started`/`hook_response` with `--include-hook-events`, shown when a hook said something or failed; `system/permission_denied` and `result.permission_denials`, each tool call once | — | — |
+| `mcp_actions` (CL-H/I, OC-K) | `mcp_reconnect`, `mcp_authenticate` (its `authUrl`), then `mcp_status` | — | pending server route |
+| MCP elicitation question (CL-J, VIS-G) | `control_request elicitation`: a form question with `server`, or a URL with Done / Decline / Cancel; answered `{action, content}`; a form the card cannot show is declined with a notice | `mcpServer/elicitation/request`: a form question with its server; an MCP tool approval (`_meta.codex_approval_kind: "mcp_tool_call"`) is an approval request | OpenCode's `question` tool arrives as an `elicitation/create` form, asked only when the client declares `elicitation.form`: choices, an answer of one's own (the `<id>_custom` field) and skip (left out of the answer) |
+| `turn_diff` (CX-B), `generated_image` (CX-H), `plan_proposal` + `implement_plan` (CX-C), `review_targets` (CX-D), `web_search.results[].snippet` (CX-G) | — | `turn/diff/updated` → one `turn_diff` item per turn; `imageGeneration` → `generated_image` (`savedPath`, else inline `result`); `plan` item → `plan_proposal`, approved by `implement_plan` ("Implement the plan." in the working mode); `review/start` with uncommitted, base-branch, commit or custom targets; `webSearch.results` | — |
+| `diagnostics` (OC-C), `share`, `rename`, `stats`, `saved_permissions` (OC-H..L) | — | — | pending driver / server route |
+
+### OpenCode server sidecar (OC-F)
+
+Some OpenCode features have no ACP method: undo/redo, rename, stats, MCP sign-in and saved permissions. PurePoint reaches them through `opencode serve`, run beside `opencode acp` on the same sessions (`docs/research/cli-parity-audits/opencode-server-captures.md`). The route is `pu_engine::opencode_route`, registered for agent type `opencode`. The process manager is `pu_engine::opencode_sidecar`, and the pure request and response layer is `pu_core::opencode_server`.
+
+- **One sidecar per worktree.** It starts as `opencode serve --stdio --port 0` with the chat's own program and environment. It binds to loopback, and a fresh per-process password is passed in `OPENCODE_PASSWORD` that is never logged. Both processes share OpenCode's SQLite store. The sidecar is started on first use and restarted if it dies. It stops when the last chat in the worktree closes and on daemon shutdown. ACP remains the turn transport.
+- **Canonical directory.** The sidecar runs in the canonical worktree path. A symlinked path such as `/tmp` records no file snapshots, and undo then restores no files.
+- **Re-read after every change.** Server events do not cross processes. After every ACP turn end, every sidecar action and every sidecar event-stream (re)connection, the daemon reads `session.get` and the MCP list into session info: title, whole-session token totals and USD cost, and MCP server status. The context fields from ACP's `usage_update` are kept.
+- **ACP runs a server too.** `opencode acp` 2.1.3 starts its own child `opencode serve --stdio --port 0`, whose password PurePoint does not hold. A worktree with an OpenCode chat therefore shows two `serve` processes: the ACP's and the sidecar. Both stop with the chat.
+- **Health.** `agent_health`, and so `pu doctor`, adds a `companions` row per OpenCode chat. Each row shows the sidecar's state and pid, its port and whether that port is on loopback, when the chat's session info was last re-read, and the last error. The error comes from the re-read, else from the start.
+- **One action at a time.** Each chat runs one sidecar action at a time. Undo and redo re-check, just before they change OpenCode, that no ACP turn has started meanwhile. The engine waits as long as the route says an action can take (`ActionRoute::timeout`: 2 min 30 s, stats 4 min), not the 30 s default. A sidecar not up within 20 s keeps starting in the background, and the action answers `INVALID_STATE` "still starting" instead of timing out.
+- **Re-reads never resurrect.** The undo offer on prompts is built from the transcript under the chat's lock when it is applied, so a slow re-read cannot bring back a prompt an undo removed. Only events for the chat's own OpenCode session, or for the whole location, trigger a re-read. The saved undo stash records the last turn before the undo, and a later turn voids it, even when the follower missed that turn's start.
+- **Cold start.** A booting location answers 503 `ServiceUnavailableError` for up to about 60 s; calls retry within their timeout.
+
+| Action | Server call | Notes |
+|---|---|---|
+| `rewind {item_id, option_id: "undo"}` | `POST /api/session/{id}/revert/stage {messageID, files: true}` | Every prompt offers one option, **Undo from here**. It removes that message and everything after it, and puts back files OpenCode's own edits changed. Changes made outside OpenCode are left alone. The prompt is matched to OpenCode's message by text and occurrence, because ACP carries no OpenCode message IDs. A notice lists the restored files. The undone items leave the transcript (`items_removed`). |
+| `redo` | `POST …/revert/stage` on the next prompt, or `DELETE …/revert` after the last | Moves the boundary forward one prompt and puts that exchange back in the transcript (`item` events). The next message makes the undo permanent, as in OpenCode's own UI. |
+| `rename {title}` | `PATCH /api/session/{id} {title}` | Fills the session title (VIS-F). |
+| `stats` | `GET /api/experimental/session/stats?tools=detail&project=…` | Scoped to the session's project. An unscoped query takes about 60 s. |
+| `mcp_authenticate {server}` | `POST /api/integration/{id}/connect/oauth {methodID}` | Answers `auth_url`. The sign-in is followed in the background. On completion the server reconnects. Every outcome is reported as a notice. Auto mode completes through the sidecar's loopback callback, so the browser must be on the daemon host. |
+| `mcp_reconnect {server}` | `POST /api/experimental/mcp/{server}/connect` | |
+| `saved_permissions` | `GET /api/permission/saved?projectID=…` | OpenCode saves only "always allow" rules. |
+| `revoke_permission {id}` | `DELETE /api/permission/saved/{id}` | |
+
+The undone items are kept for redo in the chat's saved conversation (host state `opencode.undone`, tied to the OpenCode session), written together with the `items_removed` change. A redo after a daemon restart or a reopened chat therefore still restores them. The next turn drops them. Reopening the chat loads the OpenCode session without importing its replay, so undone messages OpenCode still holds do not return.
+
+Undo and redo are refused with `INVALID_STATE` while an ACP turn runs. The server cannot see that turn, and a revert sent mid-turn blocks until the turn ends. Share is not offered: OpenCode 2.1.3 removed session sharing (OC-H).
 
 ### Managed workspace context
 
@@ -297,12 +460,23 @@ Chat redesign (protocol 17):
 - REQ-CONV-051: Given a chat that has never run a turn, should stop it after 15 idle minutes even when the agent cannot reload sessions. Saved controls remain available and changing a model or mode can reopen the agent. When an ACP agent offers deletion, discard an unused native session on idle stop or chat deletion.
 - REQ-CONV-052: Given multiple eligible follow-ups, should offer them in order behind any pending human response and earlier queue entries. On verified Claude stream-json, a native `queued` receipt permits the next offer. A `started` receipt or request marker associates the input UUID with the receiving turn. A matching cancellation removes only that submission.
 - REQ-CONV-053: Given an advertised steering extension on an eligible OpenCode or Pi ACP adapter, should send `_session/steering` for the active session without creating another prompt. Given `injected`, should settle delivery as `accepted` with `native_inbox_accepted: true` with the same message and reserved turn IDs, including across restart. Given `promptRequired/noRunningTurn`, should release the original FIFO entry on the next turn. An unresolved or ambiguous reply should never cause replay.
+- REQ-CONV-054: Given an agent that reports its reasoning-effort choices (ACP `thought_level` config option, Codex `supportedReasoningEfforts`), should hold the effort list and the agent's confirmed current effort in session info, replacing them on every agent update; given a model change that removes the list, should clear the current effort.
+- REQ-CONV-055: Given a `conversation_set_effort`, should send it through the agent's own control (ACP `session/set_config_option {configId: effort}`; Codex staged for the next `turn/start` and shown immediately, CONV-029), refuse it with `NOT_SUPPORTED` when the driver does not report `set_effort`, and refuse an effort the agent did not list with `INVALID_STATE`.
+- REQ-CONV-056: Given an iPhone with Terminals only or Full, should relay `conversation_set_effort` under the same grant rules as set model (REQ-CONV-042).
+- REQ-CONV-057: Given an OpenCode chat, should run one `opencode serve` per worktree, in its canonical path, on loopback, behind a per-process password, beside `opencode acp` on the same session; and stop it after the worktree's last chat and on daemon shutdown.
+- REQ-CONV-058: Given an OpenCode ACP turn end, a sidecar action or a sidecar event-stream reconnection, should re-read the session's title, token totals, cost and MCP status into session info, and offer `undo` on every prompt.
+- REQ-CONV-059: Given `rewind` with option `undo` on a prompt, should stage OpenCode's revert boundary on the matching OpenCode message with files restored, and report the restored files in a notice. Given `redo`, should move the boundary forward one prompt, or clear it after the last. Given a running ACP turn, should refuse both with `INVALID_STATE` without calling the server.
+- REQ-CONV-059a: Given an undo saved before a daemon restart, should still show the undone transcript after the restart, also once the reopened chat loads the OpenCode session again, and a redo should put the undone exchange back in the transcript.
+- REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
+- REQ-CONV-061: Given an `agent_health` request, should add one `companions` row per followed OpenCode chat in the project: running, pid, port, loopback, last re-read time and last error. A report with no rows should keep the old wire shape.
+- REQ-CONV-062: Given a question, an MCP form or a page to open that stops pending (answered, declined, cancelled by the person, or withdrawn by the agent), should leave a `question` item after the items before it, saved and replayed with the transcript, so a client shows the same line after a reload. Approvals leave none. The page's URL is not kept.
 
 ## Edge Cases
 
 | Case | Behaviour |
 |---|---|
 | A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value for Claude and ACP and the staged selection for Codex. |
+| A model change on OpenCode (ACP) | The agent re-reports its `configOptions`; the effort list and current effort are replaced by what it reports — a model without variants clears them and hides the chip. |
 | The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and the confirmed model is shown. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
 | The configured `model` is not one the agent offers | ACP: the agent refuses the change, the conversation shows a warning notice, and the agent keeps its own model. Codex: the thread fails to open and the conversation reports the error without retrying. Claude: the agent's own program rejects the model and reports it. Changing `model` affects new conversations only. |
 | An agent advertises images but the chosen model cannot read them (OpenCode) | The image is sent; the agent's own reply says so. The attachment control follows the driver capability, and Codex hides it for a model whose `inputModalities` has no `image`. |
@@ -317,7 +491,7 @@ Chat redesign (protocol 17):
 | Compaction during a running turn (automatic) | The `compaction` item is added where it happens; the turn continues. |
 | No title from the agent | Clients show the agent's name. |
 | The agent reports no context window (Codex `modelContextWindow: null`) | `context_window` is absent: clients show the token count with no ring. |
-| `steer`, `compact`, `set_model` or `set_mode` sent to a driver without the capability (an older client, the CLI) | Refused with `NOT_SUPPORTED`; clients never show the control. |
+| `steer`, `compact`, `set_model`, `set_mode` or `set_effort` sent to a driver without the capability (an older client, the CLI) | Refused with `NOT_SUPPORTED`; clients never show the control. |
 | Many commands or skills (hundreds from plugins) | All are held; clients filter as the person types. |
 
 ## Verification Status
@@ -331,6 +505,9 @@ What has been run, and against what, as of 2026-12-01:
 | Codex 0.171.0 (signed in) | Live (CHAT-1.1): model, skill, account, rate limit and MCP status requests; turns with command and file-change approvals accepted and declined, a sub-agent, per-turn model and policy, a steer, compaction, skill, mention and image inputs. Five live captures, both directions. |
 | Codex 0.172.0 | Live handshake, thread start and a turn that fails for lack of a login (reported as `auth`). The fixture is that session, both directions. **A signed-in turn, approvals and resume are written from the published schema and not yet run.** |
 | Chat redesign data (CHAT-1.1) | Claude Code 2.1.333, Codex 0.171.0 and OpenCode 2.1.3 run live through every element of the approved design; sixteen captures in `tests/fixtures/conversation/live/`, checked and folded by `replay.rs`; findings per element in `docs/research/chat-parity-findings.md`. The protocol 17 fields and controls are specified, not yet built (CHAT-2.x). |
+| OpenCode 2.1.3 server sidecar (OC-F) | Live captures of the server API on the same session as ACP: undo, redo, saved permissions and MCP, plus a busy turn (`tests/fixtures/conversation/live/opencode-server/`). The pure layer replays them, and the sidecar manager runs against a stub server and a stand-in `opencode`. Every action and the re-read go through the engine with the stand-in ACP agent (`opencode_route_tests.rs`). Live through a private daemon on 2026-12-07, with OpenCode 2.1.3 in a scratch repo. Two turns wrote `b.txt`. Undo of the second prompt removed its exchange and put the file back from `two` to `one`, and redo restored both. Rename, stats, saved permissions, the title, usage and cost all checked out, and both processes were gone after `pu kill`. MCP sign-in ran live end to end against a local OAuth-protected MCP server (`opencode-server/mcp-oauth-server.py`): discovery, registration, PKCE, then the sidecar's loopback callback took `oauthdemo` from `needs_auth` to `connected` in the re-read, with both notices and a loopback `companions` row (`mcp-oauth-sign-in.ndjson`). A repeatable scripted run, `docs/research/cli-parity-audits/opencode-server-scripts/live_verify.py`, drives every action through a private daemon and the `pu` CLI under a temp HOME and socket. It uses real `opencode acp` and `serve` with a scripted model (MOCK PROVIDER) and passed all 17 steps: undo and redo of the file and transcript, rename, project stats with tool detail, an "always" rule listed, honoured, revoked and asked again, MCP sign-in and reconnect, `agent_health` and `pu doctor`, and the sidecar stopping with the agent (`daemon-live-verify.ndjson`). The route tests in `opencode_route_live_tests.rs` answer from those live bodies. |
+| OpenCode 2.1.3 (ACP, CLI parity) | Live scripted captures, 2026-12-07, each replayed through the kit's ACP driver: questions, subagents with and without child-session updates, retries, provider errors, compaction, effort across model switches, titles, fork and load of the copy, skills, edits with and without an LSP server (`opencode-*.ndjson`; findings in `docs/research/cli-parity-audits/opencode-acp-captures.md`). Not yet run through the daemon and apps. |
+| Claude Code 2.1.335 CLI parity | Live captures in a scratch repo (`claude-{effort,effort-launch,rewind,rewind-off,rewind-settings,sessions,fork,fork-at,errors,background,hooks,mcp}`): effort and Claude's own clamps, output style, fast mode, rewind with and without checkpoints, fork, titles and rename, API retries on 529, background tasks, context breakdown, hooks, denials, MCP reconnect, sign-in and form questions. Findings: `docs/research/cli-parity-audits/claude-captures.md`. The kit driver replays every one (`claude/parity_tests.rs`). **Not yet driven through the daemon and app, and a conversation rewind still leaves the cut items on screen until the kit can remove items.** |
 | Gemini, Cursor | Through the generic ACP driver. Not run. |
 | Usage limits | Claude's and Codex's limit signals are handled from their published shapes and tested with hand-written frames. **No real limit was hit.** |
 | Agent speaking unprompted | Tested with a hand-written frame after a recorded session. **Not seen live.** |

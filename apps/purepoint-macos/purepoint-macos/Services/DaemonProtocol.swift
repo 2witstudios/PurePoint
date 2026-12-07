@@ -355,6 +355,8 @@ nonisolated enum DaemonRequest: Encodable {
         preferChat: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
+    /// What Review… can target in the agent's folder (protocol 20).
+    case conversationReviewSources(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -378,6 +380,12 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSetModel(agentId: String, model: String)
     /// Needs `capabilities.setMode`.
     case conversationSetMode(agentId: String, mode: String)
+    /// Needs `capabilities.setEffort`.
+    case conversationSetEffort(agentId: String, effort: String)
+    /// One of the session's `settings`: a choice ID, or `"true"`/`"false"` for a toggle.
+    case conversationSetSetting(agentId: String, settingId: String, value: String)
+    /// Answered with `conversationActionResult`. Each action needs its capability.
+    case conversationAction(agentId: String, action: ConversationAction)
     /// Send a queued message now. Needs `capabilities.steer`.
     case conversationSteer(agentId: String, queuedId: String)
     case conversationSteerTracked(agentId: String, queuedId: String, expectedTurnId: String?)
@@ -563,6 +571,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encodeIfPresent(limit, forKey: .key("limit"))
             try container.encodeIfPresent(beforeItemId, forKey: .key("before_item_id"))
+        case .conversationReviewSources(let agentId):
+            try container.encode("conversation_review_sources", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -614,6 +625,19 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("conversation_set_mode", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(mode, forKey: .key("mode"))
+        case .conversationSetEffort(let agentId, let effort):
+            try container.encode("conversation_set_effort", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(effort, forKey: .key("effort"))
+        case .conversationSetSetting(let agentId, let settingId, let value):
+            try container.encode("conversation_set_setting", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(settingId, forKey: .key("setting_id"))
+            try container.encode(value, forKey: .key("value"))
+        case .conversationAction(let agentId, let action):
+            try container.encode("conversation_action", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(action, forKey: .key("action"))
         case .conversationSteer(let agentId, let queuedId):
             try container.encode("conversation_steer", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -947,11 +971,13 @@ nonisolated enum DaemonResponse: Decodable {
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(AgentChatAttachmentChunk)
+    case conversationReviewSources(AgentChatReviewSourcesReply)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
     case conversationSent(agentId: String, turnId: String)
     case conversationReceipt(agentId: String, delivery: ConversationDelivery)
+    case conversationActionResult(agentId: String, result: ConversationActionResult)
     case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
@@ -1117,6 +1143,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
             self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
+        case "conversation_review_sources":
+            self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
         case "conversation":
             self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
         case "conversation_subscribed":
@@ -1129,6 +1157,9 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_receipt":
             let p = try ConversationReceiptPayload(from: decoder)
             self = .conversationReceipt(agentId: p.agentId, delivery: p.delivery)
+        case "conversation_action_result":
+            let p = try ConversationActionResultPayload(from: decoder)
+            self = .conversationActionResult(agentId: p.agentId, result: p.result)
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
@@ -1209,6 +1240,16 @@ nonisolated private struct ConversationReceiptPayload: Decodable {
     private enum CodingKeys: String, CodingKey {
         case agentId = "agent_id"
         case delivery
+    }
+}
+
+nonisolated struct ConversationActionResultPayload: Decodable {
+    let agentId: String
+    let result: ConversationActionResult
+
+    private enum CodingKeys: String, CodingKey {
+        case result
+        case agentId = "agent_id"
     }
 }
 
@@ -1584,10 +1625,12 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 19
+    static let version = 20
 
-    // v18 only adds explicit reopen. Remote v17 daemons can still open
-    // projects via Init and serve the rest of the desktop protocol.
+    // v18 only adds explicit reopen and v20 the chat controls (effort,
+    // settings, actions), which a chat offers only when its daemon's
+    // capabilities list them. Remote v17 daemons can still open projects via
+    // Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
     }

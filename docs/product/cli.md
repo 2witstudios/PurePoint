@@ -55,6 +55,13 @@ Key behaviors:
 | `pu approve <agent_id>` | `--request <id>`, `--session`, `--always`, `--option <id>`, `--json` | Chat agents: allow a pending approval |
 | `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |
 | `pu answer <agent_id> <answer>…` | `--request <id>`, `--json` | Chat agents: answer a pending question, one answer per question |
+| `pu effort <agent_id> [level]` | `--json` | Chat agents: list the reasoning efforts the current model offers (current marked), or choose one |
+| `pu setting <agent_id> [<setting_id> <value>]` | `--json` | Chat agents: list the agent's own settings, or change one (a choice ID, or `true`/`false`) |
+| `pu sessions <agent_id>` | `--json` | Chat agents: the agent's own sessions in this worktree (the `/resume` list): ID, last change in local time when the agent reports it, and title |
+| `pu fork <agent_id>` | `--at <item_id>`, `--json` | Chat agents: copy the session into a new chat agent, whole or up to a message |
+| `pu rewind <agent_id> <item_id>` | `--option <id>` (required), `--json` | Chat agents: rewind to before a message, the way a session rewind option says |
+| `pu redo <agent_id>` | `--json` | Chat agents: undo the last rewind, where the agent can |
+| `pu action <agent_id> <json>` | `--json` | Chat agents: any conversation action, e.g. `'{"type":"stats"}'`; refused without sending when the type is unknown |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
 | `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu health` | `--json` | Check daemon health |

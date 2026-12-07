@@ -42,6 +42,19 @@ export const requestInputs: Request[] = [
   },
   { type: 'conversation_set_model', agent_id: 'ag-abc', model: 'opus' },
   { type: 'conversation_set_mode', agent_id: 'ag-abc', mode: 'acceptEdits' },
+  { type: 'conversation_set_effort', agent_id: 'ag-abc', effort: 'high' },
+  { type: 'conversation_set_setting', agent_id: 'ag-abc', setting_id: 'fast_mode', value: 'true' },
+  { type: 'conversation_action', agent_id: 'ag-abc', action: { type: 'list_sessions' } },
+  {
+    type: 'conversation_action',
+    agent_id: 'ag-abc',
+    action: { type: 'rewind', item_id: 'user-1', option_id: 'files' },
+  },
+  {
+    type: 'conversation_action',
+    agent_id: 'ag-abc',
+    action: { type: 'review', target: { type: 'commit', sha: 'abc123' } },
+  },
   { type: 'conversation_steer', agent_id: 'ag-abc', queued_id: 'user-1' },
   { type: 'conversation_unqueue', agent_id: 'ag-abc', queued_id: 'user-1' },
   { type: 'conversation_compact', agent_id: 'ag-abc' },
@@ -276,6 +289,19 @@ export const requestOutputs: Request[] = [
   },
   { type: 'conversation_set_model', agent_id: 'ag-abc', model: 'opus' },
   { type: 'conversation_set_mode', agent_id: 'ag-abc', mode: 'acceptEdits' },
+  { type: 'conversation_set_effort', agent_id: 'ag-abc', effort: 'high' },
+  { type: 'conversation_set_setting', agent_id: 'ag-abc', setting_id: 'fast_mode', value: 'true' },
+  { type: 'conversation_action', agent_id: 'ag-abc', action: { type: 'list_sessions' } },
+  {
+    type: 'conversation_action',
+    agent_id: 'ag-abc',
+    action: { type: 'rewind', item_id: 'user-1', option_id: 'files' },
+  },
+  {
+    type: 'conversation_action',
+    agent_id: 'ag-abc',
+    action: { type: 'review', target: { type: 'commit', sha: 'abc123' } },
+  },
   { type: 'conversation_steer', agent_id: 'ag-abc', queued_id: 'user-1' },
   { type: 'conversation_unqueue', agent_id: 'ag-abc', queued_id: 'user-1' },
   { type: 'conversation_compact', agent_id: 'ag-abc' },
@@ -508,7 +534,7 @@ export const responseOutputs: Response[] = [
     type: 'health_report',
     pid: 1,
     uptime_seconds: 10,
-    protocol_version: 19,
+    protocol_version: 20,
     projects: ['/a'],
     agent_count: 2,
   },
@@ -910,6 +936,174 @@ export const responseOutputs: Response[] = [
   },
   { type: 'browser_frame', tab_id: 'T1', seq: 3, data: '/9j/', width: 1280.0, height: 800.0 },
   { type: 'browser_tab_closed', tab_id: 'T1' },
+  {
+    type: 'conversation_action_result',
+    agent_id: 'ag-1',
+    result: { type: 'spawned', agent_id: 'ag-2' },
+  },
+  {
+    type: 'conversation_review_sources',
+    agent_id: 'ag-1',
+    sources: {
+      uncommitted: { files: 2, added: 10, removed: 3 },
+      base_branch: 'main',
+      branches: ['main', 'origin/main'],
+      commits: [
+        {
+          sha: 'fb71e83d218b0a365c059d9f7c0daa7dba2c685c',
+          title: 'Change add',
+          author: 'Ada',
+          at_ms: 1796615396000,
+        },
+      ],
+    },
+  },
+  {
+    type: 'conversation_action_result',
+    agent_id: 'ag-1',
+    result: {
+      type: 'sessions',
+      sessions: [
+        {
+          id: 's1',
+          cwd: '/work',
+          label: 'Fix the parser',
+          updated_at_ms: 1796618781159,
+          created_at_ms: 1796618000000,
+        },
+        { id: 's2', cwd: '/work', label: 'Older' },
+      ],
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 7,
+    event: { type: 'items_removed', item_ids: ['user-2', 'agent-2'] },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 8,
+    event: {
+      type: 'item',
+      item: {
+        id: 'question:r1',
+        turn_id: 't1',
+        status: 'completed',
+        type: 'question',
+        title: 'Sign in to Linear',
+        server: 'linear',
+        page: true,
+        outcome: 'declined',
+      },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 10,
+    event: {
+      type: 'item',
+      item: {
+        id: 'user-3',
+        turn_id: 'turn-3',
+        status: 'completed',
+        type: 'user_message',
+        text: 'Review the changes against main',
+        review: { type: 'base_branch', branch: 'main' },
+      },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 9,
+    event: {
+      type: 'item',
+      item: {
+        id: 'question:r2',
+        status: 'completed',
+        type: 'question',
+        title: 'Which colour?',
+        outcome: 'answered',
+        summary: 'Blue, Large',
+      },
+    },
+  },
+  {
+    type: 'conversation_action_result',
+    agent_id: 'ag-1',
+    result: {
+      type: 'context_breakdown',
+      categories: [{ name: 'Messages', tokens: 1200 }],
+      total: 1200,
+      window: 200000,
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 4,
+    event: {
+      type: 'activity',
+      activity: { kind: 'retrying', message: 'Overloaded', attempt: 1, since_ms: 5 },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 5,
+    event: {
+      type: 'session_info',
+      session: {
+        rate_limits: [{ id: 'primary', label: '5-hour limit', status: 'ok', utilization: 0.4 }],
+        settings: [
+          {
+            id: 'fast_mode',
+            label: 'Fast mode',
+            kind: 'toggle',
+            current: 'false',
+            applies: 'immediately',
+          },
+        ],
+        mode_cycle: ['default', 'plan'],
+        rewind_options: [
+          {
+            id: 'conversation',
+            label: 'Rewind conversation',
+            description: 'Files are not changed.',
+            restores_files: false,
+            rewinds_conversation: true,
+          },
+        ],
+        background_tasks: [
+          { id: 'b1', kind: 'shell', description: 'dev server', status: 'running' },
+        ],
+      },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 6,
+    event: {
+      type: 'item',
+      item: {
+        id: 'turn-diff:t1',
+        status: 'running',
+        type: 'turn_diff',
+        changes: [
+          {
+            path: 'a.rs',
+            kind: 'modify',
+            diff: '+x\n',
+            diagnostics: [{ severity: 'warning', message: 'unused' }],
+          },
+        ],
+      },
+    },
+  },
   {
     type: 'browser_console',
     tab_id: 'T1',

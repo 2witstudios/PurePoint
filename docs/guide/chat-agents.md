@@ -15,7 +15,7 @@ Settings › Agents also lists each agent with what PurePoint found: whether it 
 ```
 claude       2.1.333        signed in        chat: yes
 codex        not installed  sign-in unknown  chat: untested
-opencode     1.19.6         sign-in unknown  chat: yes
+opencode     2.1.3          sign-in unknown  chat: yes
 ```
 
 PurePoint finds this out with quick commands such as `--version`. It does not start a session to check. An agent whose command is set in the project's `.pu/config.yaml` is not run to check: the list only says whether its program is there, until you start that agent.
@@ -130,6 +130,24 @@ args win over the command), and a conversation you already have keeps the model
 you picked in it; the setting starts new conversations.
 
 What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
+
+### Claude Code Artifacts
+
+A Claude Code chat starts with Claude Code Artifacts on, so `/design` and the
+`mcp__claude-artifacts__*` tools work in it. To turn Artifacts off, set
+`CLAUDE_CODE_ARTIFACT=0` in your shell profile or in the `env` block of Claude
+Code's `settings.json`. Codex and OpenCode chats are not affected.
+
+Links to private artifacts open on claude.ai. To open them signed in from
+PurePoint's browser, sign in there once for each project:
+
+1. Run `pu browser open https://claude.ai --show` from the project.
+2. In the browser pane, pass Cloudflare's "Performing security verification"
+   check and sign in to your Claude account.
+
+The project's browser profile keeps the sign-in, so later
+`claude.ai/…/artifact/…` links open signed in. An agent can't do this step for you: the
+security check stops a browser it drives.
 
 ## Good to know
 

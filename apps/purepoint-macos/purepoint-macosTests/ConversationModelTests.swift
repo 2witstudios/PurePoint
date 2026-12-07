@@ -42,6 +42,76 @@ struct ConversationModelTests {
         #expect(snapshot.requests[0].options[0].isAllow)
     }
 
+    @Test func givenItemsRemovedShouldDropThemTheirChildrenAndTheirRequests() throws {
+        var snapshot = try decodeSnapshot()
+        snapshot.apply(
+            try event(
+                #"{"type":"item","item":{"id":"nested","parent_item_id":"tool-1","status":"completed","type":"assistant_message","text":"x"}}"#
+            ))
+
+        snapshot.apply(try event(#"{"type":"items_removed","item_ids":["tool-1","never-seen"]}"#))
+
+        #expect(snapshot.items.map(\.id) == ["user-1"])
+        #expect(snapshot.requests.isEmpty)
+    }
+
+    @Test func givenNativeSessionsShouldDecodeTheWireShape() throws {
+        let session = try JSONDecoder().decode(
+            ConversationNativeSession.self,
+            from: Data(#"{"id":"s1","cwd":"/work","label":"Fix the parser"}"#.utf8))
+
+        #expect(session.id == "s1")
+        #expect(session.cwd == "/work")
+        #expect(session.label == "Fix the parser")
+        #expect(session.updatedAtMs == nil)
+        #expect(session.createdAtMs == nil)
+    }
+
+    @Test func givenAReviewRequestShouldDecodeItsTarget() throws {
+        let review = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"user-1","turn_id":"turn-1","status":"completed","type":"user_message","text":"/review commit fb71e83 Change add","review":{"type":"commit","sha":"fb71e83","title":"Change add"}}"#
+                    .utf8))
+        let plain = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(#"{"id":"user-2","status":"completed","type":"user_message","text":"hi"}"#.utf8))
+
+        #expect(review.review == .commit(sha: "fb71e83", title: "Change add"))
+        #expect(plain.review == nil)
+    }
+
+    @Test func givenAnEndedQuestionShouldDecodeHowItEnded() throws {
+        let answered = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r2","status":"completed","type":"question","title":"Which colour?","outcome":"answered","summary":"Blue, Large"}"#
+                    .utf8))
+        let declined = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r1","status":"completed","type":"question","title":"Sign in to Linear","server":"linear","page":true,"outcome":"declined"}"#
+                    .utf8))
+
+        #expect(
+            answered.body
+                == .question(title: "Which colour?", server: nil, page: false, outcome: "answered", summary: "Blue, Large"))
+        #expect(
+            declined.body
+                == .question(title: "Sign in to Linear", server: "linear", page: true, outcome: "declined", summary: ""))
+    }
+
+    @Test func givenANativeSessionWithTimesShouldDecodeThemInMilliseconds() throws {
+        let session = try JSONDecoder().decode(
+            ConversationNativeSession.self,
+            from: Data(
+                #"{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000}"#
+                    .utf8))
+
+        #expect(session.updatedAtMs == 1_796_618_781_159)
+        #expect(session.createdAtMs == 1_796_618_000_000)
+    }
+
     @Test func givenAUserMessageShouldKeepItsAttachmentsAndMentions() throws {
         let item = try JSONDecoder().decode(
             ConversationItem.self,
@@ -116,6 +186,34 @@ struct ConversationModelTests {
         #expect(request.questions[0].allowCustom)
     }
 
+    @Test func givenASecretQuestionShouldDecodeThatItsInputIsMasked() throws {
+        let request = try JSONDecoder().decode(
+            ConversationRequest.self,
+            from: Data(
+                #"{"id":"r","kind":"question","title":"Question","questions":[{"id":"key","question":"API key?","options":[],"allow_custom":true,"secret":true},{"id":"name","question":"Name?","options":[]}],"status":"pending"}"#
+                    .utf8))
+
+        #expect(request.questions[0].secret)
+        // A daemon from before the flag sends none: not secret.
+        #expect(!request.questions[1].secret)
+    }
+
+    @Test func givenARequestWithAReasonShouldDecodeItApartFromThePlainTitle() throws {
+        let decode = { (json: String) in
+            try JSONDecoder().decode(ConversationRequest.self, from: Data(json.utf8))
+        }
+        let checked = try decode(
+            #"{"id":"r","kind":"command","title":"Run a command","detail":"rm -rf $(cat stale.txt)","reason":"Claude's safety check asks even in Bypass Permissions: Dangerous rm operation","status":"pending"}"#
+        )
+
+        #expect(checked.title == "Run a command")
+        #expect(checked.reason == "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation")
+        #expect(checked.detail == "rm -rf $(cat stale.txt)")
+        // A request with no reason, or from a daemon before the field, has none.
+        let plain = try decode(#"{"id":"r","kind":"command","title":"Run a command","status":"pending"}"#)
+        #expect(plain.reason == nil)
+    }
+
     @Test func givenADecisionShouldEncodeOnlyWhatWasChosen() throws {
         let allow = try JSONEncoder().encode(ConversationDecision(optionId: "allow"))
         let answer = try JSONEncoder().encode(ConversationDecision(answers: ["q0": ["Stay"]]))
@@ -156,6 +254,10 @@ struct ConversationModelTests {
              ["type": "conversation_set_model", "agent_id": "ag-1", "model": "opus"]),
             (.conversationSetMode(agentId: "ag-1", mode: "acceptEdits"),
              ["type": "conversation_set_mode", "agent_id": "ag-1", "mode": "acceptEdits"]),
+            (.conversationSetEffort(agentId: "ag-1", effort: "high"),
+             ["type": "conversation_set_effort", "agent_id": "ag-1", "effort": "high"]),
+            (.conversationSetSetting(agentId: "ag-1", settingId: "service_tier", value: "fast"),
+             ["type": "conversation_set_setting", "agent_id": "ag-1", "setting_id": "service_tier", "value": "fast"]),
             (.conversationSteer(agentId: "ag-1", queuedId: "user-1"),
              ["type": "conversation_steer", "agent_id": "ag-1", "queued_id": "user-1"]),
             (.conversationSteerTracked(agentId: "ag-1", queuedId: "user-1", expectedTurnId: "turn-known"),
@@ -170,11 +272,32 @@ struct ConversationModelTests {
              ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
             (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
             (.conversationRetry(agentId: "ag-1"), ["type": "conversation_retry", "agent_id": "ag-1"]),
+            (.conversationReviewSources(agentId: "ag-1"), ["type": "conversation_review_sources", "agent_id": "ag-1"]),
+            // CX-H: AgentConversation.fetchAttachment reads a generated image's bytes this way.
+            (.conversationAttachmentRead(agentId: "ag-1", itemId: "img-1", attachmentIndex: 0, offset: 65536),
+             ["type": "conversation_attachment_read", "agent_id": "ag-1", "item_id": "img-1",
+              "attachment_index": 0, "offset": 65536]),
         ]
 
         for (request, expected) in cases {
             #expect(try wire(request) == expected)
         }
+    }
+
+    /// Review… on the Mac and iPad lists what the daemon reports (protocol 20), as the iPhone does.
+    @Test func givenTheDaemonsReviewSourcesShouldDecodeThemForThePicker() throws {
+        let json = #"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+             "base_branch":"main","branches":["main","origin/main"],
+             "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+            """#
+        guard case .conversationReviewSources(let reply) = try JSONDecoder().decode(DaemonResponse.self, from: Data(json.utf8))
+        else { Issue.record("not decoded as review sources"); return }
+        let source = reply.source(nowMs: 1_796_615_396_000)
+        #expect(source.recordedBase == "main")
+        #expect(source.branches == ["main", "origin/main"])
+        #expect(source.commits.map(\.sha) == ["fb71e83d218b0a365c059d9f7c0daa7dba2c685c"])
+        #expect(source.uncommitted == .init(files: 2, added: 10, removed: 3))
     }
 
     @MainActor
@@ -539,4 +662,121 @@ struct ConversationModelTests {
         #expect(limited["limit"] as? Int == 400)
         #expect(whole["limit"] == nil)
     }
+}
+
+// MARK: - The Mac host end to end (CX-D, CX-H)
+
+/// `AgentConversation`'s own glue against a recording daemon: Review… asks the daemon for its
+/// sources and the picker opens on them; a generated image's bytes come back through
+/// `conversation_attachment_read`, chunk by chunk.
+@MainActor
+struct AgentConversationHostTests {
+    @Test func givenADaemonShouldAskItForReviewSourcesAndReadImageBytes() async throws {
+        let daemon = RoutingDaemon(replies: [
+            "conversation_review_sources": [#"""
+                {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+                 "base_branch":"main","branches":["main","origin/main"],
+                 "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+                """#],
+            "conversation_attachment_read": [
+                #"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#,
+                #"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#,
+            ],
+        ])
+        let client = DaemonClient(socketPath: "/tmp/pu-host-test.sock", transport: daemon)
+        let conversation = AgentConversation(agentId: "ag-1")
+        // A host git can't reach: the daemon's answer is the only source.
+        conversation.workspace = AgentChatWorkspace(
+            root: "/work/chat", projectRoot: "/work", host: UnavailableProjectHost(), client: client, baseBranch: "main")
+        conversation.start(client: client)
+        defer { conversation.stop() }
+
+        let found = await conversation.reviewSource()
+        let source = try #require(found)
+        #expect(source.recordedBase == "main")
+        #expect(source.branches == ["main", "origin/main"])
+        #expect(source.commits.map(\.shortSha) == ["fb71e83"])
+        #expect(source.uncommitted == .init(files: 2, added: 10, removed: 3))
+        var picker = AgentChatReviewPicker(source: source)
+        #expect(picker.kind == .baseBranch)
+        #expect(picker.target == .baseBranch("main"))
+        picker.kind = .commit
+        #expect(picker.target == .commit(sha: "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", title: "Change add"))
+
+        let bytes = await conversation.fetchAttachment(itemId: "img-1", index: 0)
+        #expect(bytes == Data([1, 2, 3]))
+
+        let sent = daemon.requests.filter { $0["type"] as? String != "conversation_subscribe" }
+        #expect(sent.map { $0["type"] as? String } == [
+            "conversation_review_sources", "conversation_attachment_read", "conversation_attachment_read",
+        ])
+        #expect(sent.allSatisfy { $0["agent_id"] as? String == "ag-1" })
+        #expect(sent.dropFirst().map { $0["item_id"] as? String } == ["img-1", "img-1"])
+        #expect(sent.dropFirst().map { $0["attachment_index"] as? Int } == [0, 0])
+        #expect(sent.dropFirst().map { $0["offset"] as? Int } == [0, 2])
+    }
+}
+
+/// A daemon that answers each request by its type, in order, and records every request. The
+/// conversation's live subscription stream is held open, as the daemon does.
+private final class RoutingDaemon: DaemonTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [String: [String]]
+    private var recorded: [[String: Any]] = []
+    var requests: [[String: Any]] { lock.withLock { recorded } }
+
+    init(replies: [String: [String]]) { self.replies = replies }
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        RoutingStream(daemon: self)
+    }
+
+    /// The reply line, or nil to hold the stream open (a subscription).
+    fileprivate func answer(_ request: Data) -> Data? {
+        lock.withLock {
+            let object = (try? JSONSerialization.jsonObject(with: request) as? [String: Any]) ?? [:]
+            recorded.append(object)
+            let type = object["type"] as? String ?? ""
+            if type == "conversation_subscribe" { return nil }
+            guard var queue = replies[type], !queue.isEmpty else {
+                return Data(#"{"type":"error","code":"NOT_FOUND","message":"unscripted"}"#.utf8) + [0x0A]
+            }
+            let line = queue.removeFirst()
+            replies[type] = queue
+            return Data(line.utf8) + [0x0A]
+        }
+    }
+}
+
+private final class RoutingStream: DaemonByteStream, @unchecked Sendable {
+    private let daemon: RoutingDaemon
+    private let lock = NSLock()
+    private var pending: [Data] = []
+    private var buffer = Data()
+    private var closed = false
+
+    init(daemon: RoutingDaemon) { self.daemon = daemon }
+
+    func send(_ data: Data) async throws {
+        lock.withLock {
+            buffer.append(data)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                if let reply = daemon.answer(buffer[..<newline]) { pending.append(reply) }
+                buffer = Data(buffer[buffer.index(after: newline)...])
+            }
+        }
+    }
+
+    func receive() async throws -> Data {
+        while true {
+            let next: Data? = try lock.withLock {
+                if closed { throw DaemonClientError.eof }
+                return pending.isEmpty ? nil : pending.removeFirst()
+            }
+            if let next { return next }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    func close() { lock.withLock { closed = true } }
 }

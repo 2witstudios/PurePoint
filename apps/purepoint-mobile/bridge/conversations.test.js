@@ -35,6 +35,9 @@ async function until(fn) {
 const v17 = [
   "conversation_set_model",
   "conversation_set_mode",
+  "conversation_set_effort",
+  "conversation_set_setting",
+  "conversation_action",
   "conversation_steer",
   "conversation_unqueue",
   "conversation_compact",
@@ -280,6 +283,12 @@ function sample(op) {
       return { ...base, model: "opus" };
     case "conversation_set_mode":
       return { ...base, mode: "plan" };
+    case "conversation_set_effort":
+      return { ...base, effort: "high" };
+    case "conversation_set_setting":
+      return { ...base, setting_id: "fast_mode", value: "true" };
+    case "conversation_action":
+      return { ...base, action: { type: "fork", at_item_id: "user-1" } };
     case "conversation_submit":
       return { ...base, text: "Follow up", request_id: "follow-1", follow_up_turn_id: "active", ui: true };
     case "conversation_submit_steered":
@@ -314,6 +323,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
   assert.deepEqual(
     [...conversationOperations].sort(),
     [
+      "conversation_action",
       "conversation_attach",
       "conversation_attachment_read",
       "conversation_compact",
@@ -323,9 +333,12 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
       "conversation_poll",
       "conversation_respond",
       "conversation_retry",
+      "conversation_review_sources",
       "conversation_send",
+      "conversation_set_effort",
       "conversation_set_mode",
       "conversation_set_model",
+      "conversation_set_setting",
       "conversation_sign_in",
       "conversation_steer",
       "conversation_steer_tracked",
@@ -877,6 +890,21 @@ test("continues to read chat from a protocol 17 daemon", async (t) => {
   f.studio.state.version = 17;
   await c.request({ ...sample("conversation_get"), machine: "studio" });
   assert.ok(f.studio.requests.some((request) => request.type === "conversation_get"));
+});
+
+test("refuses chat controls on a daemon from before them but still relays the rest", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.studio.state.version = conversationProtocolVersion - 1;
+  const controls = ["conversation_set_effort", "conversation_set_setting", "conversation_action", "conversation_review_sources"];
+  for (const op of controls) {
+    await assert.rejects(
+      c.request({ ...sample(op), machine: "studio" }),
+      (error) => /protocol incompatible/i.test(error.message) && error.message.includes(`expected ${conversationProtocolVersion}`),
+    );
+  }
+  await c.request({ ...sample("conversation_get"), machine: "studio" });
+  assert.deepEqual(f.studio.requests.map((r) => r.type), [...controls.map(() => "health"), "health", "conversation_get"]);
 });
 
 test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {

@@ -88,10 +88,16 @@ interface Bridge {
   shutdown: () => Promise<void>;
 }
 
+// Each test spawns the bridge fixture as a Node child and talks to it over a socket, so under
+// machine load (CI, parallel suites) a step can take seconds. Waits are on conditions; these
+// ceilings only bound a genuine hang, and sit above every `until` so its message wins.
+const WAIT_MS = 30_000;
+const TEST_MS = 90_000;
+
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
+}, WAIT_MS);
 
 async function startBridge(
   port = 0,
@@ -218,7 +224,7 @@ function until(
   chat: PiChatModel,
   predicate: () => boolean,
   what: string,
-  ms = 8000,
+  ms = WAIT_MS,
 ): Promise<void> {
   if (predicate()) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -253,7 +259,7 @@ const idleWith = (chat: PiChatModel, text: string) => () =>
 
 const dialog = (chat: PiChatModel): PiExtensionDialog | undefined => chat.snapshot?.dialogs[0];
 
-describe('PiChatModel against the bridge fixture', () => {
+describe('PiChatModel against the bridge fixture', { timeout: TEST_MS }, () => {
   it('given the managed connection should sync the authoritative snapshot', async () => {
     const { chat, bridge } = await connected();
     expect(chat.connectionStatus).toBe('Connected to Point Guard');
@@ -274,7 +280,14 @@ describe('PiChatModel against the bridge fixture', () => {
     const chat = makeChat();
     const managed = managedConnection(bridge, 'x'.repeat(32));
     chat.bindManagedConnection(managed.endpoint, managed.clientId);
-    await until(chat, () => chat.error?.includes('(401)') === true, 'the refusal');
+    // Retries keep running, so wait for the refusal and the lost status together.
+    await until(
+      chat,
+      () =>
+        chat.error?.includes('(401)') === true &&
+        chat.connectionStatus === 'Connection lost · Point Guard continues on this PC',
+      'the refusal',
+    );
     expect(chat.connected).toBe(false);
     expect(chat.connectionStatus).toBe('Connection lost · Point Guard continues on this PC');
   });
@@ -506,9 +519,15 @@ describe('PiChatModel against the bridge fixture', () => {
     const epoch = chat.snapshot?.epoch;
     cleanups.splice(cleanups.indexOf(bridge.shutdown), 1);
     await bridge.shutdown();
-    await until(chat, () => !chat.connected, 'the loss');
-    expect(chat.connectionStatus).toBe('Connection lost · Point Guard continues on this PC');
-    expect(chat.error).toContain('Check Point Guard on this PC');
+    // Retries keep running, so wait for the loss and its status and error together.
+    await until(
+      chat,
+      () =>
+        !chat.connected &&
+        chat.connectionStatus === 'Connection lost · Point Guard continues on this PC' &&
+        chat.error?.includes('Check Point Guard on this PC') === true,
+      'the loss',
+    );
     // The same listener returns with a fresh controller: a new epoch is accepted.
     await startBridge(Number(new URL(bridge.endpoint).port), bridge);
     await until(chat, () => chat.connected, 'the reconnection');

@@ -28,6 +28,12 @@ nonisolated enum ChatComposerKeyAction: Equatable, Sendable {
     case acceptCompletion
     /// Close the completion menu, keeping the text.
     case dismissCompletion
+    /// Shift+Tab with no menu open: step to the next mode in the agent's order (KEY-A).
+    case cycleMode
+    /// Control+Shift+Tab: move focus back out of the composer.
+    case focusPrevious
+    /// Swallow the key: Shift+Tab while a menu is open does nothing.
+    case ignore
     /// Not the composer's key: the text view handles it as usual.
     case passThrough
 }
@@ -40,11 +46,18 @@ nonisolated enum ChatComposerKeyHandling {
     ///   through it and Escape closes it.
     /// - While an input method is composing (`hasMarkedText`), every key belongs to the input
     ///   method, so Return confirms the composition instead of sending a half-typed word.
+    /// - Shift+Tab steps the mode, even with text typed, and does nothing while a menu is open.
+    ///   Control+Shift+Tab leaves the composer (Apple's reverse focus escape).
     static func action(
         for key: ChatComposerKey, modifiers: ChatComposerModifiers, hasMarkedText: Bool, completionOpen: Bool
     ) -> ChatComposerKeyAction {
         if hasMarkedText { return .passThrough }
         let newlineModifiers: ChatComposerModifiers = [.shift, .option]
+        if key == .tab, modifiers.contains(.shift) {
+            if modifiers.contains(.control) { return .focusPrevious }
+            guard modifiers.isDisjoint(with: [.command, .option]) else { return .passThrough }
+            return completionOpen ? .ignore : .cycleMode
+        }
         if completionOpen {
             switch key {
             case .returnKey where !modifiers.isDisjoint(with: newlineModifiers): return .insertNewline
@@ -57,6 +70,46 @@ nonisolated enum ChatComposerKeyHandling {
         }
         guard key == .returnKey else { return .passThrough }
         return modifiers.isDisjoint(with: newlineModifiers) ? .send : .insertNewline
+    }
+}
+
+/// The keys the iPhone and iPad composer claims from a hardware keyboard (`UIKeyCommand`; the
+/// on-screen keyboard has no Shift+Tab). The text view registers exactly these, and a claimed key
+/// the composer leaves alone types as usual.
+nonisolated enum ChatComposerHardwareKeys {
+    nonisolated struct Press: Equatable, Sendable {
+        let key: ChatComposerKey
+        let modifiers: ChatComposerModifiers
+        init(_ key: ChatComposerKey, _ modifiers: ChatComposerModifiers = []) {
+            self.key = key
+            self.modifiers = modifiers
+        }
+    }
+
+    /// Return (plain, Shift, Option, Command); the menu's keys while it is open; Escape when the
+    /// chat uses it; Shift+Tab when the agent has a mode order or a menu is open; and
+    /// Control+Shift+Tab to leave the composer. Nothing while an input method is composing.
+    static func claimed(composing: Bool, completionOpen: Bool, handlesEscape: Bool, handlesModeCycle: Bool) -> [Press] {
+        guard !composing else { return [] }
+        var presses = [Press(.returnKey), Press(.returnKey, .shift), Press(.returnKey, .option), Press(.returnKey, .command)]
+        if completionOpen {
+            presses += [Press(.tab), Press(.upArrow), Press(.downArrow), Press(.escape)]
+        } else if handlesEscape {
+            presses.append(Press(.escape))
+        }
+        if handlesModeCycle || completionOpen { presses.append(Press(.tab, .shift)) }
+        presses.append(Press(.tab, [.shift, .control]))
+        return presses
+    }
+
+    /// What a claimed key types when the composer leaves it alone: Return a line break, a
+    /// plain Tab a tab; nil for the rest.
+    static func fallbackText(_ press: Press) -> String? {
+        switch press.key {
+        case .returnKey: return "\n"
+        case .tab where press.modifiers.isEmpty: return "\t"
+        default: return nil
+        }
     }
 }
 

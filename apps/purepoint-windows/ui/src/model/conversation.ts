@@ -1,12 +1,16 @@
 // The chat agent conversation model (crates/pu-core/src/conversation). The wire types are
 // generated; this is the pure logic the views share with the macOS app
-// (Models/Conversation.swift): the event fold, diff counts and the answers a request collects.
+// (Models/Conversation.swift): the event fold, diff counts, and a question card's answers and pages.
 import type {
   AgentHealth,
   Decision,
   Delivery,
   Event,
   Item,
+  Question,
+  RateLimit,
+  RateLimitStatus,
+  RateLimitWindow,
   RuntimeRequest,
   SessionInfo,
   SessionInfoUpdate,
@@ -97,10 +101,15 @@ function appendText(item: Item, text: string): Item {
     case 'assistant_message':
     case 'reasoning':
     case 'notice':
+    case 'plan_proposal':
       return { ...item, text: item.text + text };
     case 'command':
     case 'tool':
+    case 'hook':
       return { ...item, output: item.output + text };
+    case 'permission_denied':
+    case 'turn_diff':
+    case 'generated_image':
     case 'file_change':
     case 'plan':
     case 'web_search':
@@ -126,6 +135,55 @@ function stampItem(item: Item, held: Item | undefined, now: number): Item {
     ...item,
     started_at_ms: started,
     ...(ended === undefined ? {} : { ended_at_ms: ended }),
+  };
+}
+
+/** Utilization at or above which a window warns when the agent gives no status. */
+export const RATE_LIMIT_WARNING_AT = 0.8;
+
+/**
+ * The status to show for a usage-limit window: the agent's own, else derived from utilization
+ * (`RateLimitStatus::derive` in the daemon).
+ */
+export function rateLimitStatus(
+  reported: RateLimitStatus | undefined,
+  utilization: number | undefined,
+): RateLimitStatus {
+  const derived: RateLimitStatus =
+    utilization === undefined
+      ? 'ok'
+      : utilization >= 1
+        ? 'limited'
+        : utilization >= RATE_LIMIT_WARNING_AT
+          ? 'warning'
+          : 'ok';
+  return reported === undefined || reported === 'ok' ? derived : reported;
+}
+
+const SEVERITY: Record<RateLimitStatus, number> = { ok: 0, warning: 1, limited: 2 };
+
+/** The single limit older views show: the most constrained window (`most_constrained`). */
+export function mostConstrained(windows: readonly RateLimitWindow[]): RateLimit | undefined {
+  let worst: RateLimitWindow | undefined;
+  for (const window of windows) {
+    if (worst === undefined) {
+      worst = window;
+      continue;
+    }
+    const bySeverity = SEVERITY[window.status] - SEVERITY[worst.status];
+    const byUse = (window.utilization ?? 0) - (worst.utilization ?? 0);
+    const byReset =
+      (worst.resets_at_ms ?? Number.MAX_SAFE_INTEGER) -
+      (window.resets_at_ms ?? Number.MAX_SAFE_INTEGER);
+    if (bySeverity > 0 || (bySeverity === 0 && (byUse > 0 || (byUse === 0 && byReset > 0)))) {
+      worst = window;
+    }
+  }
+  if (worst === undefined) return undefined;
+  return {
+    status: worst.status,
+    ...(worst.utilization === undefined ? {} : { utilization: worst.utilization }),
+    ...(worst.resets_at_ms === undefined ? {} : { resets_at_ms: worst.resets_at_ms }),
   };
 }
 
@@ -155,11 +213,54 @@ export function mergeSessionInfo(
     if (update.modes.length > 0) merged.modes = update.modes;
     else delete merged.modes;
   }
+  if (update.efforts !== undefined) {
+    if (update.efforts.length > 0) merged.efforts = update.efforts;
+    else delete merged.efforts;
+  }
+  if (update.current_effort !== undefined) merged.current_effort = update.current_effort;
   if (update.mcp_servers !== undefined) {
     if (update.mcp_servers.length > 0) merged.mcp_servers = update.mcp_servers;
     else delete merged.mcp_servers;
   }
+  if (update.rate_limits !== undefined) {
+    if (update.rate_limits.length > 0) merged.rate_limits = update.rate_limits;
+    else delete merged.rate_limits;
+    if (update.rate_limit === undefined) {
+      const mirrored = mostConstrained(update.rate_limits);
+      if (mirrored !== undefined) merged.rate_limit = mirrored;
+    }
+  }
+  if (update.settings !== undefined) {
+    if (update.settings.length > 0) merged.settings = update.settings;
+    else delete merged.settings;
+  }
+  if (update.mode_cycle !== undefined) {
+    if (update.mode_cycle.length > 0) merged.mode_cycle = update.mode_cycle;
+    else delete merged.mode_cycle;
+  }
+  if (update.rewind_options !== undefined) {
+    if (update.rewind_options.length > 0) merged.rewind_options = update.rewind_options;
+    else delete merged.rewind_options;
+  }
+  if (update.background_tasks !== undefined) {
+    if (update.background_tasks.length > 0) merged.background_tasks = update.background_tasks;
+    else delete merged.background_tasks;
+  }
+  // EFF-D: an effort the current model does not offer is no selection.
+  if (
+    update.efforts !== undefined &&
+    merged.current_effort !== undefined &&
+    !(merged.efforts ?? []).some((effort) => effort.id === merged.current_effort)
+  ) {
+    delete merged.current_effort;
+  }
   return merged;
+}
+
+function withoutActivity(session: SessionInfo): SessionInfo {
+  const rest = { ...session };
+  delete rest.activity;
+  return rest;
 }
 
 /**
@@ -224,7 +325,36 @@ export function applyConversationEvent(
             : item,
         ),
         requests: [],
+        // A pause belongs to the turn it paused.
+        ...(snapshot.session?.activity === undefined
+          ? {}
+          : { session: withoutActivity(snapshot.session) }),
       };
+    }
+    case 'items_removed': {
+      // A rewind or undo: the items, everything nested under them and the requests they raised.
+      const known = new Set(snapshot.items.map((item) => item.id));
+      const gone = new Set(event.item_ids.filter((id) => known.has(id)));
+      if (gone.size === 0) return snapshot;
+      for (const item of snapshot.items) {
+        if (item.parent_item_id !== undefined && gone.has(item.parent_item_id)) gone.add(item.id);
+      }
+      return {
+        ...snapshot,
+        items: snapshot.items.filter((item) => !gone.has(item.id)),
+        requests: snapshot.requests.filter(
+          (request) => request.item_id === undefined || !gone.has(request.item_id),
+        ),
+      };
+    }
+    case 'activity': {
+      if (event.activity === undefined) {
+        if (snapshot.session?.activity === undefined) return snapshot;
+        const next: Snapshot = { ...snapshot, session: withoutActivity(snapshot.session) };
+        if (Object.keys(next.session ?? {}).length === 0) delete next.session;
+        return next;
+      }
+      return { ...snapshot, session: { ...snapshot.session, activity: event.activity } };
     }
     case 'item': {
       const index = snapshot.items.findIndex((item) => item.id === event.item.id);
@@ -342,9 +472,23 @@ export function diffCounts(diff: string): { added: number; removed: number } {
 }
 
 /**
- * The answers to send for a question request: per question, the chosen labels in the order the
- * agent listed them, then any typed text. A question with neither is left out.
+ * One question's answer: the chosen labels in the order the agent listed them. Typed text
+ * replaces a single choice and joins multiple ones, and counts only where the agent takes a
+ * custom answer (or offers no options). Empty until the question is answered.
  */
+export function questionAnswer(
+  question: Question,
+  picked: readonly string[],
+  typed: string,
+): string[] {
+  const chosen = new Set(picked);
+  const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
+  const custom = typed.trim();
+  if (custom === '' || !(question.allow_custom || question.options.length === 0)) return values;
+  return question.multi_select ? [...values, custom] : [custom];
+}
+
+/** The answers to send for a question request; a question without an answer is left out. */
 export function collectAnswers(
   request: RuntimeRequest,
   picked: Readonly<Record<string, readonly string[]>>,
@@ -352,13 +496,151 @@ export function collectAnswers(
 ): NonNullable<Decision['answers']> {
   const answers: Record<string, string[]> = {};
   for (const question of request.questions ?? []) {
-    const chosen = new Set(picked[question.id] ?? []);
-    const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
-    const custom = (typed[question.id] ?? '').trim();
-    if (custom !== '') values.push(custom);
+    const values = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
     if (values.length > 0) answers[question.id] = values;
   }
   return answers;
+}
+
+/** Picking a row: a single-choice row replaces the pick, a multi-select row toggles. */
+export function pickChoice(
+  question: Question,
+  current: readonly string[],
+  label: string,
+): string[] {
+  if (!question.multi_select) return [label];
+  return current.includes(label) ? current.filter((value) => value !== label) : [...current, label];
+}
+
+/** A question card's progress bar per question. */
+export type QuestionStep = 'current' | 'answered' | 'open';
+
+export function questionSteps(
+  questions: readonly Question[],
+  page: number,
+  picked: Readonly<Record<string, readonly string[]>>,
+  typed: Readonly<Record<string, string>>,
+): QuestionStep[] {
+  return questions.map((question, index) => {
+    if (index === page) return 'current';
+    const answer = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
+    return answer.length > 0 ? 'answered' : 'open';
+  });
+}
+
+/** "2 of 3" on a card with several questions; a single question shows no counter. */
+export function questionCounter(page: number, count: number): string | null {
+  return count > 1 ? `${String(page + 1)} of ${String(count)}` : null;
+}
+
+/** A single-choice pick moves on to the next page, except on the last page. */
+export function advancesOnPick(question: Question, page: number, count: number): boolean {
+  return !question.multi_select && page < count - 1;
+}
+
+/** The option a number key (1–9) picks, or null for any other key or one past the list. */
+export function questionShortcut(key: string, optionCount: number): number | null {
+  if (!/^[1-9]$/.test(key)) return null;
+  const index = Number(key) - 1;
+  return index < optionCount ? index : null;
+}
+
+/** A row's number key ("1"–"9"); rows past the ninth have none. */
+export function questionKeyLabel(index: number): string | null {
+  return index < 9 ? String(index + 1) : null;
+}
+
+/** What a key does on a question card. */
+export type QuestionKey = { kind: 'pick'; index: number } | { kind: 'go-on' } | { kind: 'back' };
+
+/**
+ * A key on a question card: 1–9 picks, Enter goes on, Escape goes back. Keys with Ctrl, Meta or
+ * Alt belong to the app; while the text field has focus only Enter counts, and not during an
+ * input method's composition; a card that is sending takes none.
+ */
+export function questionKeyAction(input: {
+  key: string;
+  modified: boolean;
+  composing: boolean;
+  inField: boolean;
+  enabled: boolean;
+  canGoOn: boolean;
+  page: number;
+  optionCount: number;
+}): QuestionKey | null {
+  if (!input.enabled || input.modified || input.composing) return null;
+  if (input.key === 'Enter') return input.canGoOn ? { kind: 'go-on' } : null;
+  if (input.inField) return null;
+  if (input.key === 'Escape') return input.page > 0 ? { kind: 'back' } : null;
+  const index = questionShortcut(input.key, input.optionCount);
+  return index === null ? null : { kind: 'pick', index };
+}
+
+/** How long a single-choice pick shows before the next page slides in. */
+export const QUESTION_ADVANCE_DELAY_MS = 200;
+/** Clicks this soon after a page change are the rest of a double-click, not a pick. */
+export const QUESTION_SETTLE_MS = 220;
+
+/** Which page a question card shows, and a pending move on after a single-choice pick. */
+export interface QuestionPager {
+  readonly page: number;
+  readonly forward: boolean;
+  /** Whether the page has changed (the first page shows without sliding in). */
+  readonly moved: boolean;
+  /** The page a single-choice pick will move on to once the delay passes. */
+  readonly pending: number | null;
+  /** When a pick last moved the card on (ms), for ignoring the second click of a double-click. */
+  readonly advancedAt: number;
+}
+
+export function startPager(): QuestionPager {
+  return {
+    page: 0,
+    forward: true,
+    moved: false,
+    pending: null,
+    advancedAt: Number.NEGATIVE_INFINITY,
+  };
+}
+
+/** To another page; any pending move on is dropped. */
+export function pagerGo(pager: QuestionPager, target: number, count: number): QuestionPager {
+  if (target < 0 || target >= count || target === pager.page) return pagerCancelAdvance(pager);
+  return {
+    page: target,
+    forward: target > pager.page,
+    moved: true,
+    pending: null,
+    advancedAt: Number.NEGATIVE_INFINITY,
+  };
+}
+
+/** A pick: a single-choice question before the last page moves on after the delay. */
+export function pagerPicked(
+  pager: QuestionPager,
+  question: Question,
+  count: number,
+): QuestionPager {
+  return {
+    ...pager,
+    pending: advancesOnPick(question, pager.page, count) ? pager.page + 1 : null,
+  };
+}
+
+/** The person carried on (typed, or went elsewhere): stay on this page. */
+export function pagerCancelAdvance(pager: QuestionPager): QuestionPager {
+  return pager.pending === null ? pager : { ...pager, pending: null };
+}
+
+/** The delay passed: move on, if the move is still pending. */
+export function pagerAdvance(pager: QuestionPager, count: number, now: number): QuestionPager {
+  if (pager.pending !== pager.page + 1) return pager;
+  return { ...pagerGo(pager, pager.pending, count), advancedAt: now };
+}
+
+/** False for a click that lands just after a pick moved the card on: a double-click's second. */
+export function pagerAcceptsTap(pager: QuestionPager, now: number): boolean {
+  return now - pager.advancedAt >= QUESTION_SETTLE_MS;
 }
 
 /** The agent's product name, for labels. */

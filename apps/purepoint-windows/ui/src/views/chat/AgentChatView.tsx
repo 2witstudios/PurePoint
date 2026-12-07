@@ -26,12 +26,60 @@ import {
   mcpSummary,
   usageSummary,
 } from '../../model/agentChatSession.ts';
+import {
+  contextBreakdown,
+  effortChip as effortChipModel,
+  limitChip,
+  limitRows,
+  type McpRow,
+  mcpRows,
+  modeLabel,
+  modelChangeAnnouncement,
+  moreMenu,
+  nextCycleMode,
+  optionSettings,
+  rewindAnnouncement,
+  rewindChoices,
+  forksFromMessage,
+  rewindRestoresDraft,
+  runningShells,
+  undoAfter,
+  type UndoState,
+  undoIsCurrent,
+} from '../../model/agentChatControls.ts';
 import { isWelcome, latestPlan, transcriptSections } from '../../model/agentChatTranscript.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
-import { steeringActionLabel, isConversationRunning } from '../../model/conversation.ts';
+import {
+  agentProductName,
+  isConversationRunning,
+  steeringActionLabel,
+} from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
-import type { AgentHealth, Snapshot, TemplateInfo } from '../../protocol';
+import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
+import { plural } from '../../model/agentChatFormat.ts';
+import { planCardState, questionLine } from '../../model/agentChatItems.ts';
+import {
+  COMMIT_FORMAT,
+  parseBranches,
+  parseCommits,
+  parseNumstat,
+  parseReview,
+  reviewingText,
+  runningReview,
+  sourcesFromDaemon,
+} from '../../model/agentChatReview.ts';
+import type {
+  AgentHealth,
+  Decision,
+  Item,
+  ReviewTarget,
+  RewindOption,
+  RuntimeRequest,
+  Snapshot,
+  TemplateInfo,
+} from '../../protocol';
+import { openExternal } from '../../services/opener.ts';
 import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
 import { type ChatReminders, chatReminders } from '../../services/chatReminders.ts';
@@ -50,9 +98,16 @@ import {
   type ComposerChip,
 } from './AgentChatComposer.tsx';
 import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
+import { AgentChatMoreMenu } from './AgentChatMore.tsx';
+import { OptionsChip } from './AgentChatOptions.tsx';
+import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
+import { clearHandedDraft, handDraftTo, handedDraft } from '../../state/chatDraftHandoff.ts';
+import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
+import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
+import type { PlanCardActions } from './AgentChatItems.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
-import { useNow } from './agentChatParts.tsx';
+import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -64,6 +119,8 @@ export interface AgentChatHost {
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** The worktree's branch; absent outside a worktree. */
   readonly branch?: string | null;
+  /** The branch the worktree was made from (its recorded base), preselected in Review…. */
+  readonly baseBranch?: string | null;
   /** The directory the agent works in, for relative paths and opening files. */
   readonly root?: string | null;
   /** The project's root, for saved prompts and the agent's sign-in state. */
@@ -78,6 +135,10 @@ export interface AgentChatHost {
   readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
   readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
+  /** Open an agent's chat as a new tab in this worktree (a forked or reopened session). */
+  readonly openAgent?: (agentId: string) => void;
+  /** Open a URL in the browser (an MCP server's sign-in page). */
+  readonly openUrl?: (url: string) => void;
 }
 
 export interface AgentChatViewProps {
@@ -149,6 +210,7 @@ export function AgentChatPane({
       projectName: project?.projectName ?? null,
       agentNames,
       branch: worktree?.branch ?? null,
+      baseBranch: worktree?.baseBranch ?? null,
       root,
       projectRoot,
       listFiles,
@@ -165,8 +227,26 @@ export function AgentChatPane({
               registry.newTab(workspaceId, leafId, fileContent(joinPath(root, path)));
             },
           }),
+      ...(registry === undefined || workspaceId === undefined || leafId === undefined
+        ? {}
+        : {
+            openAgent: (spawned: string) => {
+              const surfaceId = registry.newTab(workspaceId, leafId);
+              if (surfaceId !== null) registry.setAgent(spawned, workspaceId, surfaceId);
+            },
+          }),
     };
-  }, [project, worktree?.branch, root, projectRoot, registry, workspaceId, leafId, agentNames]);
+  }, [
+    project,
+    worktree?.branch,
+    worktree?.baseBranch,
+    root,
+    projectRoot,
+    registry,
+    workspaceId,
+    leafId,
+    agentNames,
+  ]);
   return (
     <AgentChatView
       agentId={agentId}
@@ -252,12 +332,14 @@ export function AgentChatView({
 }: AgentChatViewProps) {
   const conversation = useAgentConversation(agentId, client, directSend);
   const { snapshot } = conversation;
+  const { announce, region: announcements } = useAnnouncer();
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
   const requests = snapshot?.requests ?? [];
   const capabilities = snapshot?.capabilities;
   const session = snapshot?.session;
   const running = isConversationRunning(snapshot);
-  const now = useNow(running);
+  const shells = runningShells(snapshot);
+  const now = useNow(running || shells.length > 0 || session?.activity !== undefined);
   const agent = agentDisplayName(agentType, agentName);
   // While the first answer is on its way the pane is not a new chat yet.
   const welcome = snapshot !== null && isWelcome(items, requests.length);
@@ -314,7 +396,80 @@ export function AgentChatView({
     };
   }, [healthScope, turnStatus, autoFocus, windowFocus]);
 
-  const status = chatStatus(snapshot, now);
+  // Codex review (CX-D): the picker, the "Reviewing" pill and line, and the finish announcement.
+  const [reviewOpen, setReviewOpen] = useState(false);
+  // Reviewing comes from the transcript: the running turn's message carries its review target.
+  const review = runningReview(snapshot);
+  const reviewing = review !== null;
+  // Announce a review that ends while the chat is open, with its findings.
+  const [reviewTurn, setReviewTurn] = useState<string | null>(null);
+  const turnId = snapshot?.turn?.id ?? null;
+  if (reviewing && reviewTurn !== turnId) setReviewTurn(turnId);
+  if (!reviewing && reviewTurn !== null) {
+    setReviewTurn(null);
+    const reply = items.findLast(
+      (item) =>
+        item.type === 'assistant_message' &&
+        item.turn_id === reviewTurn &&
+        item.parent_item_id === undefined,
+    );
+    const result = reply?.type === 'assistant_message' ? parseReview(reply.text) : null;
+    announce(
+      result === null
+        ? 'Review finished'
+        : `Review finished, ${plural(result.findings.length, 'finding', 'findings')}`,
+    );
+  }
+  const git = useCallback(
+    async (args: string[]): Promise<string | null> => {
+      if (client === null || root === null) return null;
+      const response = await client.send({ type: 'git_exec', cwd: root, program: 'git', args });
+      return response.type === 'git_exec_result' && response.exit_code === 0
+        ? new TextDecoder().decode(base64ToBytes(response.stdout_base64))
+        : null;
+    },
+    [client, root],
+  );
+  const recordedBase = host.baseBranch ?? null;
+  const loadReviewSources = useCallback(async (): Promise<ReviewSources> => {
+    // The daemon reads them where the worktree is (protocol 20), so a remote chat works too.
+    if (client !== null) {
+      const reply = await client
+        .send({ type: 'conversation_review_sources', agent_id: agentId })
+        .catch(() => null);
+      if (reply?.type === 'conversation_review_sources') return sourcesFromDaemon(reply.sources);
+    }
+    // An older daemon: ask git directly.
+    const [numstat, refs, branchLog] = await Promise.all([
+      git(['diff', 'HEAD', '--numstat']),
+      git(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']),
+      recordedBase === null
+        ? Promise.resolve(null)
+        : git(['log', COMMIT_FORMAT, '-n', '50', `${recordedBase}..HEAD`]),
+    ]);
+    // This branch's commits; the recent history when the base can't be read (decision 15).
+    const log = branchLog ?? (await git(['log', COMMIT_FORMAT, '-n', '30']));
+    return {
+      uncommitted: numstat === null ? null : parseNumstat(numstat),
+      branches: refs === null ? [] : parseBranches(refs),
+      commits: log === null ? [] : parseCommits(log),
+    };
+  }, [client, agentId, git, recordedBase]);
+  const startReview = async (target: ReviewTarget) => {
+    const result = await conversation.runAction({ type: 'review', target });
+    if (result === null) return false;
+    announce(reviewingText(target));
+    return true;
+  };
+  const canReview = capabilities?.review_targets === true;
+  const send: AgentConversation['send'] = (text, ...rest) => {
+    if (canReview && text.trim() === '/review') {
+      setReviewOpen(true);
+      return Promise.resolve(true);
+    }
+    return conversation.send(text, ...rest);
+  };
+  const status = chatStatus(snapshot, now, reviewing);
   const header = headerText({
     agent,
     title: session?.title,
@@ -329,8 +484,53 @@ export function AgentChatView({
           void conversation.compact();
         }
       : undefined;
+  const { runAction } = conversation;
+  const openUrl = host.openUrl ?? openExternal;
+  // A question that stops pending leaves a `question` item, whose quiet line is in the
+  // transcript (decision 11); announce the ones that arrive while the chat is open.
+  const answer = async (request: RuntimeRequest, decision: Decision) => {
+    await conversation.respond(request.id, decision);
+  };
+  const seenQuestions = useRef<ReadonlySet<string> | null>(null);
+  const loaded = snapshot !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const questions = items.filter((item) => item.type === 'question');
+    const seen = seenQuestions.current;
+    seenQuestions.current = new Set(questions.map((item) => item.id));
+    if (seen === null) return;
+    for (const item of questions) if (!seen.has(item.id)) announce(questionLine(item));
+  }, [items, loaded, announce]);
+  const limits = limitRows(session?.rate_limits ?? [], now);
+  const limit = limitChip(session);
+  const mcpActions = capabilities?.mcp_actions === true;
+  const onMcpAction = useCallback(
+    async (row: McpRow) => {
+      if (row.action === null) return;
+      if (row.action.kind === 'reconnect') {
+        announce(`Reconnecting ${row.name}`);
+        await runAction({ type: 'mcp_reconnect', server: row.name });
+        return;
+      }
+      announce(`Opening sign-in for ${row.name} in your browser`);
+      const result = await runAction({ type: 'mcp_authenticate', server: row.name });
+      if (result?.type === 'auth_url') openUrl(result.url);
+    },
+    [runAction, openUrl, announce],
+  );
+  const canBreakdown = capabilities?.context_breakdown === true;
+  const loadBreakdown = useMemo(
+    () =>
+      canBreakdown
+        ? async () => {
+            const result = await runAction({ type: 'context_breakdown' }, true);
+            return result?.type === 'context_breakdown' ? contextBreakdown(result) : null;
+          }
+        : undefined,
+    [canBreakdown, runAction],
+  );
   const usageData: UsagePopoverData | null =
-    usage === null && compact === undefined
+    usage === null && compact === undefined && limits.length === 0
       ? null
       : {
           usage,
@@ -338,6 +538,11 @@ export function AgentChatView({
           mcp: mcpSummary(snapshot),
           account: accountPlan(snapshot),
           onCompact: compact,
+          limits,
+          limitChip: limit,
+          mcpRows: mcpRows(session?.mcp_servers ?? [], mcpActions),
+          onMcpAction: mcpActions ? onMcpAction : undefined,
+          loadBreakdown,
         };
   const retry = () => {
     void conversation.retry();
@@ -361,31 +566,111 @@ export function AgentChatView({
   };
 
   const modes = session?.modes ?? [];
-  const modeLabel = currentModeLabel(snapshot);
-  const { setMode, setModel } = conversation;
+  const currentMode = currentModeLabel(snapshot);
+  const { setMode, setModel, setEffort, setSetting } = conversation;
+  // The agent decides whether a mode change is allowed right now (Codex refuses Plan mid-turn):
+  // its refusal shows as the chat's error, and only an accepted change is announced.
+  const changeMode = async (id: string) => {
+    const accepted = await setMode(id);
+    if (accepted) announce(`Mode: ${modeLabel(session, id)}`);
+    return accepted;
+  };
   const modeChip: ComposerChip | null =
-    capabilities?.set_mode === true && modes.length > 0 && modeLabel !== null
+    capabilities?.set_mode === true && modes.length > 0 && currentMode !== null
       ? {
-          label: modeLabel,
+          label: currentMode,
+          accessibleLabel: `Mode: ${currentMode}`,
           items: modes.map((mode) => ({
             id: mode.id,
             label: mode.label,
             ...(mode.description === undefined ? {} : { detail: mode.description }),
             selected: mode.id === session?.current_mode,
             onSelect: () => {
-              void setMode(mode.id);
+              void changeMode(mode.id);
             },
           })),
         }
       : null;
+  const nextMode = capabilities?.set_mode === true ? nextCycleMode(session) : null;
+  const cycleMode =
+    nextMode === null
+      ? undefined
+      : async () => ((await changeMode(nextMode)) ? ('changed' as const) : ('refused' as const));
+  const effort = effortChipModel(snapshot);
+  const effortChip: ComposerChip | null =
+    effort === null
+      ? null
+      : {
+          label: effort.label,
+          accessibleLabel: effort.accessibleLabel,
+          title: effort.title,
+          items: effort.choices.map((choice) => ({
+            ...choice,
+            onSelect: () => {
+              void setEffort(choice.id);
+              announce(`Effort: ${choice.label}`);
+            },
+          })),
+        };
+  const settings = optionSettings(snapshot);
+  const optionsChip =
+    settings.length === 0 ? null : (
+      <OptionsChip settings={settings} onChange={setSetting} announce={announce} />
+    );
   const models = session?.models ?? [];
   const currentModel = session?.current_model;
+  const currentModelName = currentModel
+    ? (models.find((model) => model.id === currentModel)?.label ?? currentModel)
+    : null;
+  // Announce a model change with what it did to the effort (EFF-D).
+  const effortName =
+    effort === null || effort.choices.every((c) => !c.selected) ? null : effort.label;
+  const [announcedModel, setAnnouncedModel] = useState({
+    model: currentModelName,
+    effort: effortName,
+  });
+  if (announcedModel.model !== currentModelName || announcedModel.effort !== effortName) {
+    setAnnouncedModel({ model: currentModelName, effort: effortName });
+    if (
+      announcedModel.model !== null &&
+      currentModelName !== null &&
+      announcedModel.model !== currentModelName
+    ) {
+      announce(modelChangeAnnouncement(currentModelName, announcedModel.effort, effortName));
+    }
+  }
+  // Implement plan (CX-C): Codex leaves Plan; announce the mode it returns to.
+  const [planBusy, setPlanBusy] = useState(false);
+  const [modeWatch, setModeWatch] = useState<{ from: string | undefined } | null>(null);
+  if (modeWatch !== null && session?.current_mode !== modeWatch.from) {
+    setModeWatch(null);
+    if (currentMode !== null) announce(`Mode: ${currentMode}`);
+  }
+  const [composerFocus, setComposerFocus] = useState(0);
+  const planActions: PlanCardActions = {
+    state: (item) =>
+      planCardState(items, item, {
+        canImplement: capabilities?.implement_plan === true,
+        running,
+      }),
+    implement: (item) => {
+      setPlanBusy(true);
+      setModeWatch({ from: session?.current_mode });
+      void runAction({ type: 'implement_plan', item_id: item.id }).then((result) => {
+        setPlanBusy(false);
+        if (result === null) setModeWatch(null);
+      });
+    },
+    keepPlanning: () => {
+      setComposerFocus((serial) => serial + 1);
+    },
+    busy: planBusy,
+  };
   const modelChip: ComposerChip | null =
     capabilities?.set_model === true && models.length > 0
       ? {
-          label: currentModel
-            ? (models.find((model) => model.id === currentModel)?.label ?? currentModel)
-            : 'Model',
+          label: currentModelName ?? 'Model',
+          ...(currentModelName === null ? {} : { accessibleLabel: `Model: ${currentModelName}` }),
           items: models.map((model) => ({
             id: model.id,
             label: model.label,
@@ -441,6 +726,73 @@ export function AgentChatView({
         : readConversationImage(client, agentId, itemId, index, mime, signal),
     [agentId, client],
   );
+  const [undo, setUndo] = useState<UndoState | null>(null);
+  // A chat forked from a message opens with that message in its composer (SES-B).
+  const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
+    () => {
+      const handed = handedDraft(agentId);
+      return handed === null ? undefined : { text: handed, serial: 1 };
+    },
+  );
+  useEffect(() => {
+    clearHandedDraft(agentId);
+  }, [agentId]);
+  const sessionId = snapshot?.thread.native_session_id;
+  const rewind = async (item: Extract<Item, { type: 'user_message' }>, option: RewindOption) => {
+    const undone = undoAfter(snapshot, item.id, option);
+    const result = await runAction({ type: 'rewind', item_id: item.id, option_id: option.id });
+    if (result === null) return;
+    setUndo(undone);
+    const canRedo = snapshot?.capabilities.redo === true;
+    if (rewindRestoresDraft(option, canRedo)) {
+      setDraftRequest((previous) => ({ text: item.text, serial: (previous?.serial ?? 0) + 1 }));
+    }
+    announce(rewindAnnouncement(option, undone, canRedo));
+  };
+  const redo = async () => {
+    const result = await runAction({ type: 'redo' });
+    if (result === null) return;
+    setUndo(null);
+    announce('Redone. Messages and file changes restored');
+  };
+  const shownUndo = undoIsCurrent(undo, snapshot) ? undo : null;
+  // Fork from here: a new chat holding the conversation before the message, with the message
+  // waiting in its composer (decision: never on the first message).
+  const forkHere =
+    host.openAgent !== undefined
+      ? async (item: Extract<Item, { type: 'user_message' }>) => {
+          const result = await conversation.runAction({ type: 'fork', at_item_id: item.id });
+          if (result?.type !== 'spawned') return;
+          handDraftTo(result.agent_id, item.text);
+          host.openAgent?.(result.agent_id);
+          announce('Forked into a new tab. The message is in its message box');
+        }
+      : null;
+  const userActions = (item: Extract<Item, { type: 'user_message' }>) => {
+    const choices = rewindChoices(snapshot, item, agentProductName(agentType));
+    const fork = forkHere !== null && forksFromMessage(snapshot, item.id);
+    if (choices.length === 0 && !fork) return null;
+    return (
+      <>
+        {fork && (
+          <ForkFromHereButton
+            onFork={() => {
+              void forkHere(item);
+            }}
+          />
+        )}
+        {choices.length > 0 && (
+          <RewindButton
+            choices={choices}
+            onRewind={(option) => {
+              void rewind(item, option);
+            }}
+          />
+        )}
+      </>
+    );
+  };
+
   const context: TranscriptContext = {
     agentName: agent,
     agentNames: host.agentNames,
@@ -452,6 +804,10 @@ export function AgentChatView({
     root,
     openFile: host.openFile,
     loadImage,
+    userActions,
+    plan: planActions,
+    reviews: snapshot?.thread.driver === 'codex',
+    retry: host.allowRetry === false ? undefined : retry,
   };
   const steerLabel = running && !directSend ? steeringActionLabel(snapshot) : undefined;
   const runningTurnId = snapshot?.turn?.id;
@@ -469,7 +825,7 @@ export function AgentChatView({
       autoFocus={autoFocus}
       canStop={running && capabilities?.interrupt === true}
       onStop={conversation.interrupt}
-      onSend={conversation.send}
+      onSend={send}
       running={running}
       followUpTurnId={
         running && !directSend && capabilities?.native_follow_up === true
@@ -492,6 +848,15 @@ export function AgentChatView({
       }
       modeChip={modeChip}
       modelChip={modelChip}
+      effortChip={effortChip}
+      optionsChip={optionsChip}
+      onCycleMode={cycleMode}
+      announce={announce}
+      draftRequest={draftRequest}
+      focusRequest={composerFocus}
+      waitingCommands={
+        running && snapshot?.thread.driver === 'codex' ? CODEX_AFTER_TURN : undefined
+      }
       queued={snapshot?.queued ?? []}
       deliveriesByMessage={context.deliveriesByMessage}
       queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
@@ -514,6 +879,11 @@ export function AgentChatView({
       loadFiles={loadFiles}
     />
   );
+
+  const moreItems = moreMenu(capabilities, {
+    openChat: host.openAgent !== undefined,
+    review: true,
+  });
 
   const bannerViews = (
     <AgentChatBanners banners={banners} agent={agent} now={now} actions={bannerActions} />
@@ -539,7 +909,49 @@ export function AgentChatView({
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}
+        shells={
+          shells.length === 0 ? null : (
+            <AgentChatShells
+              shells={shells}
+              now={now}
+              canStop={capabilities?.background_tasks === true}
+              runAction={runAction}
+              announce={announce}
+            />
+          )
+        }
+        more={
+          moreItems.length === 0 ? null : (
+            <AgentChatMoreMenu
+              items={moreItems}
+              runAction={runAction}
+              currentSessionId={sessionId}
+              title={header.title}
+              projectName={host.projectName ?? null}
+              agent={agentProductName(agentType)}
+              openAgent={host.openAgent}
+              onReview={() => {
+                setReviewOpen(true);
+              }}
+              reviewWaits={running}
+              announce={announce}
+            />
+          )
+        }
       />
+      {announcements}
+      {reviewOpen && (
+        <ReviewDialog
+          recordedBase={recordedBase}
+          loadSources={loadReviewSources}
+          waits={running}
+          now={now}
+          onStart={startReview}
+          onClose={() => {
+            setReviewOpen(false);
+          }}
+        />
+      )}
       <div className="agent-chat-stage">
         {welcome ? (
           <div className="agent-chat-welcome">
@@ -563,6 +975,24 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
+                {review !== null && (
+                  <div
+                    className="agent-chat-tool-line agent-chat-reviewing"
+                    data-running="true"
+                    data-testid="agent-chat-reviewing"
+                  >
+                    {reviewingText(review)}
+                  </div>
+                )}
+                {shownUndo !== null && (
+                  <UndoRow
+                    count={shownUndo.count}
+                    canRedo={capabilities?.redo === true ? !running : null}
+                    onRedo={() => {
+                      void redo();
+                    }}
+                  />
+                )}
                 {requests.map((request) => (
                   <AgentChatRequestCard
                     key={request.id}
@@ -571,8 +1001,9 @@ export function AgentChatView({
                     root={root}
                     isAnswering={conversation.answering.has(request.id)}
                     onDecide={(decision) => {
-                      conversation.respond(request.id, decision);
+                      void answer(request, decision);
                     }}
+                    openUrl={openUrl}
                   />
                 ))}
                 {bannerViews}

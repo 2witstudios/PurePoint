@@ -3,21 +3,29 @@
 //! The protocol drivers and shared conversation contract come from BYO Agent Kit.
 //! PurePoint hosts the processes and owns persistence.
 
+#[cfg(test)]
+mod claude_live_tests;
 pub mod driver;
 pub mod input;
 #[cfg(test)]
 mod replay;
 
 pub use byo_agent_kit::conversation::{
-    Account, Attachment, CONVERSATION_SCHEMA_VERSION, Capabilities, CodexSandbox, CommandKind,
-    Conversation, Cost, Decision, Delivery, DeliveryState, Driver, DriverError, DriverKind, Effect,
-    Event, FailureKind, FileChange, FileChangeKind, Goal, GoalState, Hunk, Item, ItemBody,
-    ItemStatus, MAX_TRANSCRIPT_ITEMS, McpServer, McpServerStatus, Mention, ModeOption, ModelOption,
-    NoticeLevel, OpenOptions, OptionKind, PermissionMode, PlanEntry, PlanStatus,
-    PreparedAttachment, Question, QuestionOption, QueueState, QueuedMessage, RateLimit,
-    RateLimitStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds, Sender,
-    SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, Snapshot, SteerOutcome, Thread,
-    TokenCounts, ToolCategory, Turn, TurnStatus, Usage, UserMessage, WebResult, version_parts,
+    Account, ActionReply, ActionResult, ActionToken, Activity, ActivityKind, Attachment,
+    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, CONVERSATION_SCHEMA_VERSION,
+    Capabilities, CodexSandbox, CommandKind, ContextCategory, Conversation, ConversationAction,
+    Cost, Decision, Delivery, DeliveryState, Diagnostic, DiagnosticSeverity, Driver, DriverError,
+    DriverKind, Effect, EffortOption, Event, FailureKind, FileChange, FileChangeKind, Goal,
+    GoalState, HookOutcome, Hunk, Item, ItemBody, ItemStatus, MAX_TRANSCRIPT_ITEMS, McpServer,
+    McpServerStatus, Mention, ModeOption, ModelOption, ModelUsage, NativeSession, NoticeLevel,
+    OpenOptions, OptionKind, PermissionAction, PermissionMode, PlanEntry, PlanStatus,
+    PreparedAttachment, Question, QuestionOption, QuestionOutcome, QueueState, QueuedMessage,
+    RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow, RemoteControl, RequestKind,
+    RequestOption, RequestStatus, ReviewTarget, RewindOption, RuntimeRequest, SavedPermission,
+    SendIds, Sender, SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin,
+    SessionSetting, SessionStats, SettingApplies, SettingChoice, SettingKind, Snapshot,
+    SteerOutcome, SubagentProgress, Thread, TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus,
+    Usage, UserMessage, WebResult, most_constrained, version_parts,
 };
 pub use byo_agent_kit::conversation::{acp, claude, codex};
 
@@ -27,9 +35,37 @@ pub fn tested_version(agent_type: &str) -> Option<&'static str> {
     match agent_type {
         "claude" => Some("2.1.332"),
         "codex" => Some("0.172.0"),
-        "opencode" => Some("1.19.6"),
+        "opencode" => Some("2.1.3"),
         _ => None,
     }
+}
+
+/// How an ended question reads in text: "Answered: Which colour? (Blue)",
+/// "Declined linear's request: Sign in". `None` for other items.
+pub fn question_line(body: &ItemBody) -> Option<String> {
+    let ItemBody::Question {
+        title,
+        server,
+        outcome,
+        summary,
+        ..
+    } = body
+    else {
+        return None;
+    };
+    let ended = match outcome {
+        QuestionOutcome::Answered => "Answered",
+        QuestionOutcome::Declined => "Declined",
+        QuestionOutcome::Cancelled => "Cancelled",
+    };
+    let mut text = match server {
+        Some(server) => format!("{ended} {server}'s request: {title}"),
+        None => format!("{ended}: {title}"),
+    };
+    if !summary.is_empty() {
+        text.push_str(&format!(" ({summary})"));
+    }
+    Some(text)
 }
 
 /// Project a conversation onto the record shape `pu read` already returns.
@@ -115,8 +151,68 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                 RecordKind::Notice,
                 summary.as_deref().unwrap_or("Conversation compacted"),
             )),
-            ItemBody::Subagent { title, agent } => {
-                tool(agent.as_deref().unwrap_or("subagent"), title, "")
+            ItemBody::Subagent {
+                title,
+                agent,
+                progress,
+                ..
+            } => tool(
+                agent.as_deref().unwrap_or("subagent"),
+                title,
+                progress
+                    .as_ref()
+                    .and_then(|p| p.summary.as_deref())
+                    .unwrap_or(""),
+            ),
+            ItemBody::Hook {
+                event,
+                name,
+                output,
+                ..
+            } => tool("hook", &format!("{event}: {name}"), output),
+            ItemBody::PermissionDenied {
+                tool: name,
+                reason,
+                input_summary,
+            } => {
+                let mut text = format!("Permission denied: {name}");
+                if let Some(input) = input_summary {
+                    text.push_str(&format!(" ({input})"));
+                }
+                if let Some(reason) = reason {
+                    text.push_str(&format!(": {reason}"));
+                }
+                out.push(rec(&item.id, RecordKind::Notice, &text));
+            }
+            ItemBody::TurnDiff { changes } => {
+                let diff: Vec<&str> = changes.iter().map(|c| c.diff.as_str()).collect();
+                out.push(rec(&item.id, RecordKind::Notice, &diff.join("\n")));
+            }
+            // The inline image bytes stay out of the text record.
+            ItemBody::GeneratedImage {
+                path,
+                prompt,
+                revised_prompt,
+                ..
+            } => out.push(rec(
+                &item.id,
+                RecordKind::Notice,
+                &format!(
+                    "Generated image{}{}",
+                    revised_prompt
+                        .as_deref()
+                        .or(prompt.as_deref())
+                        .map(|p| format!(": {p}"))
+                        .unwrap_or_default(),
+                    path.as_deref()
+                        .map(|p| format!(" ({p})"))
+                        .unwrap_or_default()
+                ),
+            )),
+            ItemBody::PlanProposal { text } => out.push(rec(&item.id, RecordKind::Assistant, text)),
+            ItemBody::Question { .. } => {
+                let text = question_line(&item.body).unwrap_or_default();
+                out.push(rec(&item.id, RecordKind::Notice, &text));
             }
         }
     }
@@ -126,6 +222,13 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_opencode_should_report_the_version_its_chat_was_last_captured_with() {
+        // The OpenCode ACP captures under tests/fixtures/conversation/live
+        // (opencode-question onwards) are of 2.1.3.
+        assert_eq!(tested_version("opencode"), Some("2.1.3"));
+    }
 
     #[test]
     fn given_the_newer_item_bodies_should_project_onto_read_records() {
@@ -149,6 +252,7 @@ mod tests {
                     results: vec![WebResult {
                         title: "Serde".into(),
                         url: "https://serde.rs".into(),
+                        snippet: None,
                     }],
                 },
             ),
@@ -158,6 +262,8 @@ mod tests {
                 ItemBody::Subagent {
                     title: "Explore the parser".into(),
                     agent: Some("Explore".into()),
+                    progress: None,
+                    duration_ms: None,
                 },
             ),
         ] {
@@ -186,5 +292,102 @@ mod tests {
             ]
         );
         assert_eq!(records[3].tool_name.as_deref(), Some("Explore"));
+    }
+
+    #[test]
+    fn given_the_cli_parity_item_bodies_should_project_onto_read_records() {
+        use crate::read::RecordKind;
+        let mut c = Conversation::new(
+            "ag-1",
+            Thread {
+                agent_version: None,
+                driver: DriverKind::Codex,
+                native_session_id: None,
+                model: None,
+            },
+            Capabilities::default(),
+        );
+        for (id, body) in [
+            (
+                "h",
+                ItemBody::Hook {
+                    event: "PreToolUse".into(),
+                    name: "lint".into(),
+                    output: "ok".into(),
+                    exit_code: Some(0),
+                    outcome: Some(HookOutcome::Success),
+                },
+            ),
+            (
+                "p",
+                ItemBody::PermissionDenied {
+                    tool: "Bash".into(),
+                    reason: Some("denied by rule".into()),
+                    input_summary: Some("rm -rf /".into()),
+                },
+            ),
+            (
+                "g",
+                ItemBody::GeneratedImage {
+                    path: Some("/tmp/a.png".into()),
+                    prompt: Some("a cat".into()),
+                    revised_prompt: None,
+                    data_base64: Some("iVBORw0KGgo=".into()),
+                },
+            ),
+            (
+                "pp",
+                ItemBody::PlanProposal {
+                    text: "1. do it".into(),
+                },
+            ),
+            (
+                "question:r1",
+                ItemBody::Question {
+                    title: "Which colour?".into(),
+                    server: None,
+                    page: false,
+                    outcome: QuestionOutcome::Answered,
+                    summary: "Blue".into(),
+                },
+            ),
+            (
+                "question:r2",
+                ItemBody::Question {
+                    title: "Sign in".into(),
+                    server: Some("linear".into()),
+                    page: true,
+                    outcome: QuestionOutcome::Declined,
+                    summary: String::new(),
+                },
+            ),
+        ] {
+            c.apply(
+                &Event::Item {
+                    item: Item::new(id, None, ItemStatus::Completed, body),
+                },
+                1,
+            );
+        }
+
+        let records = to_read_records(c.snapshot());
+
+        let summary: Vec<(RecordKind, &str)> =
+            records.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert_eq!(
+            summary,
+            [
+                (RecordKind::ToolCall, "PreToolUse: lint"),
+                (RecordKind::ToolResult, "ok"),
+                (
+                    RecordKind::Notice,
+                    "Permission denied: Bash (rm -rf /): denied by rule"
+                ),
+                (RecordKind::Notice, "Generated image: a cat (/tmp/a.png)"),
+                (RecordKind::Assistant, "1. do it"),
+                (RecordKind::Notice, "Answered: Which colour? (Blue)"),
+                (RecordKind::Notice, "Declined linear's request: Sign in"),
+            ]
+        );
     }
 }

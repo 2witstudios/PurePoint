@@ -1,4 +1,4 @@
-{"dir":"out","frame":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"purepoint","title":"PurePoint","version":"0.0.0"}}}}
+{"dir":"out","frame":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"purepoint","title":"PurePoint","version":"0.0.0"},"capabilities":{"experimentalApi":true}}}}
 {"dir":"in","frame":{"id":1,"result":{"platformFamily":"unix","platformOs":"linux"}}}
 {"dir":"out","frame":{"method":"initialized"}}
 {"dir":"out","frame":{"id":2,"method":"thread/start","params":{"cwd":"/work"}}}

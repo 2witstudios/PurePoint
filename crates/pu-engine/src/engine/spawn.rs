@@ -36,31 +36,33 @@ pub(super) fn resolve_spawn_mode(
 
 /// A chat agent ready to be recorded: everything `handle_spawn` resolved
 /// before the point where a terminal agent would get its PTY.
-struct ChatSpawn {
-    project_root: String,
-    agent_cfg: pu_core::types::AgentConfig,
-    agent_id: String,
-    agent_name: String,
-    agent_type: String,
-    prompt: String,
-    cwd: String,
-    worktree_id: Option<String>,
-    created_worktree: bool,
-    base_branch: String,
-    parent_worktree_id: Option<String>,
-    session_id: Option<String>,
-    extra_args: Vec<String>,
-    plan_mode: bool,
-    no_trigger: bool,
-    trigger_name: Option<String>,
-    trigger_total: Option<u32>,
-    bare_launch: bool,
-    placement: Option<pu_core::types::SpawnPlacement>,
+pub(super) struct ChatSpawn {
+    pub project_root: String,
+    pub agent_cfg: pu_core::types::AgentConfig,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub agent_type: String,
+    pub prompt: String,
+    pub cwd: String,
+    pub worktree_id: Option<String>,
+    pub created_worktree: bool,
+    pub base_branch: String,
+    pub parent_worktree_id: Option<String>,
+    pub session_id: Option<String>,
+    pub extra_args: Vec<String>,
+    pub plan_mode: bool,
+    pub no_trigger: bool,
+    pub trigger_name: Option<String>,
+    pub trigger_total: Option<u32>,
+    pub bare_launch: bool,
+    pub placement: Option<pu_core::types::SpawnPlacement>,
+    /// Open an existing native session, or a fork of one, instead of a new one.
+    pub origin: Option<pu_core::conversation::SessionOrigin>,
 }
 
 impl Engine {
     /// Record a chat agent and start its process, submitting a prompt if supplied.
-    async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
+    pub(super) async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
         let ChatSpawn {
             project_root,
             agent_cfg,
@@ -81,6 +83,7 @@ impl Engine {
             trigger_total,
             bare_launch,
             placement,
+            origin,
         } = spawn;
         // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
@@ -143,6 +146,21 @@ impl Engine {
             trigger_name,
             placement,
         };
+        if let Some(origin) = &origin
+            && let Err(e) = Self::save_chat_origin(root_path, &agent_id, origin).await
+        {
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message: format!("failed to save which session to open: {e}"),
+            };
+        }
+        // Until the session is registered, nothing else removes the origin
+        // of an agent that never started.
+        let forget_origin = async || {
+            if origin.is_some() {
+                let _ = tokio::fs::remove_file(Self::chat_origin_path(root_path, &agent_id)).await;
+            }
+        };
         let launch = match self
             .chat_launch(
                 &project_root,
@@ -156,6 +174,7 @@ impl Engine {
         {
             Ok(launch) => launch,
             Err(e) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -178,6 +197,7 @@ impl Engine {
         ) {
             Ok(session) => session,
             Err(error) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -189,6 +209,8 @@ impl Engine {
                 return error;
             }
         };
+        self.attach_routes(&agent_entry.agent_type, &project_root, &cwd, &session)
+            .await;
 
         let undo_unregistered = async |message: String| {
             self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
@@ -859,6 +881,7 @@ impl Engine {
                     trigger_total,
                     bare_launch: no_auto,
                     placement,
+                    origin: None,
                 })
                 .await;
         }
@@ -1607,6 +1630,7 @@ mod chat_spawn_tests {
                 trigger_total: None,
                 bare_launch: false,
                 placement: None,
+                origin: None,
             })
             .await;
 

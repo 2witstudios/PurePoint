@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionCommand, TemplateInfo } from '../protocol';
 import {
+  CODEX_AFTER_TURN,
   applyComposerTrigger,
   chatComposerKeyAction,
   type ChatComposerKeyEvent,
@@ -80,6 +81,50 @@ describe('chatComposerKeyAction', () => {
   it('given Esc with Stop on offer should stop the agent', () => {
     expect(action('Escape', {}, { canStop: true })).toBe('stop');
     expect(action('Escape', {}, { canStop: true, menu: true })).toBe('dismissCompletion');
+  });
+
+  describe('Shift+Tab', () => {
+    const backTab = (
+      options: {
+        menu?: boolean;
+        canCycleMode?: boolean;
+        escapeArmed?: boolean;
+        ctrl?: boolean;
+        alt?: boolean;
+        composing?: boolean;
+      } = {},
+    ) =>
+      chatComposerKeyAction({
+        key: 'Tab',
+        shiftKey: true,
+        altKey: options.alt ?? false,
+        ctrlKey: options.ctrl ?? false,
+        composing: options.composing ?? false,
+        completionOpen: options.menu ?? false,
+        canCycleMode: options.canCycleMode ?? true,
+        escapeArmed: options.escapeArmed ?? false,
+      }).kind;
+
+    it('given no menu open and a mode cycle should step the mode', () => {
+      expect(backTab()).toBe('cycleMode');
+    });
+
+    it('given a / or @ menu open should do nothing', () => {
+      expect(backTab({ menu: true })).toBe('ignore');
+      expect(action('Tab', {}, { menu: true })).toBe('acceptCompletion');
+    });
+
+    it('given Esc just before should leave the composer', () => {
+      expect(backTab({ escapeArmed: true })).toBe('leave');
+      expect(backTab({ escapeArmed: true, canCycleMode: false })).toBe('leave');
+    });
+
+    it('given no cycle, Ctrl, Alt or an input method should move focus as usual', () => {
+      expect(backTab({ canCycleMode: false })).toBe('passThrough');
+      expect(backTab({ ctrl: true })).toBe('passThrough');
+      expect(backTab({ alt: true })).toBe('passThrough');
+      expect(backTab({ composing: true })).toBe('passThrough');
+    });
   });
 });
 
@@ -267,6 +312,37 @@ describe('mentions', () => {
       { text: 'Make ', mention: false },
       { text: '@a.ts', mention: true },
       { text: ' nice', mention: false },
+    ]);
+  });
+});
+
+describe('the Codex / menu while a turn runs', () => {
+  it('should mark the commands Codex refuses during a turn, and only commands', () => {
+    const groups = slashMenu(
+      [
+        { name: 'review', kind: 'command' },
+        { name: 'goal', kind: 'command' },
+        { name: 'review', kind: 'skill' },
+      ],
+      [],
+      '',
+      false,
+      CODEX_AFTER_TURN,
+    );
+    const rows = groups.flatMap((group) => group.rows);
+    expect(rows.map((row) => [row.id, row.kind !== 'prompt' && row.waits === true])).toEqual([
+      ['command:review', true],
+      ['command:goal', false],
+      ['skill:review', false],
+    ]);
+    expect([...CODEX_AFTER_TURN]).toEqual([
+      'review',
+      'compact',
+      'plan',
+      'fork',
+      'init',
+      'resume',
+      'new',
     ]);
   });
 });
