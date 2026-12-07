@@ -274,11 +274,11 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 
 | Field / control | Claude | Codex | ACP (OpenCode) |
 |---|---|---|---|
-| `title` | — (no title frame seen) | `thread/name/updated` when sent | `session_info_update.title` when sent |
-| `commands` | `initialize.commands` (name, description, `argumentHint`); kind `skill` for names in `system/init.skills`, `agent` for `initialize.agents` | `skills/list` as kind `skill`, plus `compact` and `review` as commands | `available_commands_update` |
+| `title` | — (no title frame seen) | `thread/name/updated` when sent | `session_info_update.title` when sent; OpenCode sends none, so its title is looked up with `session/list` after each turn, as the next message goes out and on reopening, until it is not the `New session - <time>` placeholder (lookups use their own `title-N` ids) |
+| `commands` | `initialize.commands` (name, description, `argumentHint`); kind `skill` for names in `system/init.skills`, `agent` for `initialize.agents` | `skills/list` as kind `skill`, plus `compact` and `review` as commands | `available_commands_update`, all as commands: OpenCode 2.1.3 sends no skills over ACP (`opencode-skills`) |
 | `models`, `current_model` | `initialize.models` (`value`, `displayName`, `description`); `system/init.model` | `model/list` (`id`, `displayName`, `description`, hidden ones left out); `thread/start` result | `configOptions` entry `model` |
 | `modes`, `current_mode` | `default`, `acceptEdits`, `plan`, plus `bypassPermissions` when the launch allows it; `system/init.permissionMode` | PurePoint's Ask / Accept edits / Auto mapped to `approvalPolicy` | `configOptions` entry `mode` |
-| `usage` | per call from `message_start`/`message_delta` usage; `context_window` from `result.modelUsage.<model>.contextWindow`; `cost_usd` from `result.total_cost_usd` | `thread/tokenUsage/updated`: `last` for `context_used`, `total` for the counters, `modelContextWindow`; no cost | `usage_update {used, size, cost}`; `PromptResponse.usage` for the counters |
+| `usage` | per call from `message_start`/`message_delta` usage; `context_window` from `result.modelUsage.<model>.contextWindow`; `cost_usd` from `result.total_cost_usd` | `thread/tokenUsage/updated`: `last` for `context_used`, `total` for the counters, `modelContextWindow`; no cost | `usage_update {used, size, cost}`; `PromptResponse.usage` for `last`, summed into `total` since the chat opened the session |
 | `rate_limit` | `rate_limit_event.rate_limit_info {status, utilization, resetsAt}` | `account/rateLimits/read` and `/updated`: `primary {usedPercent, resetsAt}`, `rateLimitReachedType` | — |
 | `mcp_servers` | `system/init.mcp_servers`, refreshed by `mcp_status` | `mcpServerStatus/list` and `mcpServer/startupStatus/updated` | — |
 | `account` | `initialize.account.subscriptionType` | `account/read.account.planType` | — |
@@ -292,23 +292,24 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | native follow-up | Verified stream-json version: `priority: "next"` and UUID lifecycle | `turn/steer {expectedTurnId}` | OpenCode and known Pi ACP adapters with `_meta.steering.supported`: `_session/steering`; other ACP: next-turn queue |
 | unqueue | Drop held input or cancel a native queued UUID | Drop held input | Drop held input |
 | compact | `/compact` as the message | `thread/compact/start` | the `compact` command as the message |
-| `compaction` item | `system/compact_boundary` | `contextCompaction` item | `session_info_update._meta["opencode/compaction"]` |
-| `subagent` item + `parent_item_id` | `system/task_started` / `task_notification` keyed by `tool_use_id`; child frames by `parent_tool_use_id` | `subAgentActivity` and the child thread's items (`agentThreadId`) | — |
+| `compaction` item | `system/compact_boundary` | `contextCompaction` item | `compaction_update` and `compaction_summary_chunk` (2.1.3, with `session.compaction` declared); `session_info_update._meta["opencode/compaction"]` (1.19.6) |
+| `subagent` item + `parent_item_id` | `system/task_started` / `task_notification` keyed by `tool_use_id`; child frames by `parent_tool_use_id` | `subAgentActivity` and the child thread's items (`agentThreadId`) | OpenCode: the `subagent` tool call; child-session frames (`opencode/session/child_update`, or `_meta["opencode/child-session"]` without the opt-in) nest under it, linked by title |
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
+| `FileChange.diagnostics` (OC-C) | — | — | OpenCode 1.19.6: `rawOutput.metadata.diagnostics[<path>]` (LSP, made 1-based). 2.1.3 has no LSP client and sends none |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
 | `rate_limits` (VIS-A/B) | pending driver: `rate_limit_event` per window (`five_hour`, `weekly`, …) | pending driver: `primary` and `secondary` windows | — |
-| `activity` (VIS-C/D/E) | pending driver: API retry / overloaded / compacting | pending driver: retry/error notifications, compaction | pending driver: `_meta["opencode/retry"]`, compaction |
+| `activity` (VIS-C/D/E) | pending driver: API retry / overloaded / compacting | pending driver: retry/error notifications, compaction | OpenCode: `retrying` from `session_info_update._meta["opencode/retry"]` (cleared by `null`), `compacting` from `compaction_update`. Provider errors end the turn with the provider's message; `provider.auth` → `auth`, `provider.quota`/`free-limit`/`rate-limit` → `usage_limit` |
 | `settings` | pending driver: output style (CL-F), fast mode (CL-G) | pending driver: sandbox (CX-E), service tier (CX-F), reasoning summary (CX-A) | pending driver |
-| `mode_cycle` (KEY-A) | pending driver (verified TUI order) | pending driver | pending driver |
+| `mode_cycle` (KEY-A) | pending driver (verified TUI order) | pending driver | OpenCode: the `mode` option's values in listed order (the TUI's `agent.cycle`) |
 | `rewind_options`, `rewind`, `redo` | pending driver: `files` (`rewind_files`; the conversation is kept) | pending driver: `conversation` (`thread/rollback`; files unchanged) | pending server route: `undo` (`session.revert`) with `redo` (`unrevert`) |
 | `list_sessions` | host: on-disk sessions | `thread/list` | `session/list` when offered |
-| `fork` | pending driver: `--resume --fork-session` | pending driver: `thread/fork` | pending server route: `session.fork` |
+| `fork` | pending driver: `--resume --fork-session` | pending driver: `thread/fork` | when `sessionCapabilities.fork` and `loadSession`: the action answers `spawn(fork)`; the new chat's driver sends `session/fork`, then `session/load` of the copy for its history. Whole sessions only (`native_at` is refused) |
 | `background_tasks`, `stop_task` (CL-A) | pending driver | — | — |
 | `context_breakdown` (CL-B) | pending driver: `get_context_usage` | — | — |
-| `subagent.progress` (CL-C, OC-D) | pending driver: `task_progress` | — | pending driver: child-session updates |
+| `subagent.progress` (CL-C, OC-D) | pending driver: `task_progress` | — | OpenCode: tool uses and the last tool from the child session |
 | `hook` (CL-D), `permission_denied` (CL-E) | pending driver | — | — |
 | `mcp_actions` (CL-H/I, OC-K) | pending driver: `mcp_reconnect`, `mcp_authenticate` | — | pending server route |
-| MCP elicitation question (CL-J, VIS-G) | pending driver: form question with `server` | pending driver: `mcpServer/elicitation/request` with `server` | pending driver |
+| MCP elicitation question (CL-J, VIS-G) | pending driver: form question with `server` | pending driver: `mcpServer/elicitation/request` with `server` | OpenCode's `question` tool arrives as an `elicitation/create` form, asked only when the client declares `elicitation.form`: choices, an answer of one's own (the `<id>_custom` field) and skip (left out of the answer) |
 | `turn_diff` (CX-B), `generated_image` (CX-H), `plan_proposal` + `implement_plan` (CX-C), `review_targets` (CX-D), `web_search.results[].snippet` (CX-G) | — | pending driver | — |
 | `diagnostics` (OC-C), `share`, `rename`, `stats`, `saved_permissions` (OC-H..L) | — | — | pending driver / server route |
 
@@ -444,6 +445,7 @@ What has been run, and against what, as of 2026-12-01:
 | Codex 0.171.0 (signed in) | Live (CHAT-1.1): model, skill, account, rate limit and MCP status requests; turns with command and file-change approvals accepted and declined, a sub-agent, per-turn model and policy, a steer, compaction, skill, mention and image inputs. Five live captures, both directions. |
 | Codex 0.172.0 | Live handshake, thread start and a turn that fails for lack of a login (reported as `auth`). The fixture is that session, both directions. **A signed-in turn, approvals and resume are written from the published schema and not yet run.** |
 | Chat redesign data (CHAT-1.1) | Claude Code 2.1.333, Codex 0.171.0 and OpenCode 2.1.3 run live through every element of the approved design; sixteen captures in `tests/fixtures/conversation/live/`, checked and folded by `replay.rs`; findings per element in `docs/research/chat-parity-findings.md`. The protocol 17 fields and controls are specified, not yet built (CHAT-2.x). |
+| OpenCode 2.1.3 (ACP, CLI parity) | Live scripted captures, 2026-12-07, each replayed through the kit's ACP driver: questions, subagents with and without child-session updates, retries, provider errors, compaction, effort across model switches, titles, fork and load of the copy, skills, edits with and without an LSP server (`opencode-*.ndjson`; findings in `docs/research/cli-parity-audits/opencode-acp-captures.md`). Not yet run through the daemon and apps. |
 | Gemini, Cursor | Through the generic ACP driver. Not run. |
 | Usage limits | Claude's and Codex's limit signals are handled from their published shapes and tested with hand-written frames. **No real limit was hit.** |
 | Agent speaking unprompted | Tested with a hand-written frame after a recorded session. **Not seen live.** |

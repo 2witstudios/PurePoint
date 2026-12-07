@@ -74,3 +74,7 @@ failure (`errorName: ServiceUnavailableError`) followed by a retry that works.
 | `opencode-errors` | a context-length 400: automatic compaction `in_progress` → `compaction_summary_chunk` → `failed` with `error` (10–13), then `-32603` with `data.errorName: "provider.invalid-request"` (14) |
 | `opencode-retry-cancel` | `session/cancel` during a retry wait → `stopReason: cancelled` with `_meta["opencode/retry"]` (13–16) |
 | `opencode-sessions` | effort set (11–13); `PromptResponse.usage.thoughtTokens` (19); `/compact` with `compaction_update` and `compaction_summary_chunk` (20–31); model switches that reset or drop the effort option (32–46); an invalid effort (47–49); `session/list` with titles (50–52, 69–71); `session/fork` (53–61); `session/close` (62–64); `session/resume` (65–68) |
+| `opencode-title` | `session/list` before the first turn (6–8), right after it ends, still the `New session - <time>` placeholder (18–19), and 3 s later with the generated title (21–22) |
+| `opencode-title-id` | `session/list` with the string JSON-RPC id `"title-1"`, answered with the same id (4–5) |
+| `opencode-fork` | a turn (9–13); `session/fork` (14–15); `session/load` of the copy replaying its history (16–20); a turn in the copy that remembers the first (22–26) |
+| `opencode-skills` | a repo with a project skill and a custom command: `available_commands_update` lists the command and no skill (5) |

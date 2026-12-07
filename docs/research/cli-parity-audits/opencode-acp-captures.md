@@ -126,7 +126,8 @@ pretty-printed report. Source in the 1.19.6 binary:
 `typescript-language-server` on PATH still returned `{}` within the tool's wait. **Driver work:** parse
 `rawOutput.metadata.diagnostics` (`{path: [{range:{start:{line,character},end}, severity:1-4, message, source?, code?}]}`)
 onto the `FileChange` for the edited path, keeping only that path's entries. When the key is absent (2.x), carry
-nothing.
+nothing. **Done** (kit 8551b22, `lsp_diagnostics`): tested on the 1.19.6 shape with positions made 1-based and
+severity 1–4 mapped to error/warning/info/hint. The 2.1.3 limitation stands: OC-C cannot be seen live on 2.1.3.
 
 ## 4. Retry, provider errors, cancel (OC-A, OC-B, VIS-C, VIS-E)
 
@@ -191,6 +192,18 @@ each `PromptResponse.usage` into `usage.total` and keeps the turn's as `usage.la
   and **does not replay history** (unlike `session/load`). It is the cheap re-attach for a session already on screen.
 - `session/delete` returns `{}`.
 
+**Title timing** (`opencode-title.ndjson`): right after the first turn ends, `session/list` still gives the
+placeholder `"New session - <ISO time>"` (19). About 3 s later it gives the generated title, "Pong response request"
+(22). OpenCode answers a `session/list` with a **string JSON-RPC id** (`opencode-title-id.ndjson`, id `"title-1"`).
+**Done** (kit 4f5205a): the driver looks the title up after each turn, as the next message goes out and on
+reopening, with ids `title-N` outside its numbered calls, one at a time, until it is not the placeholder.
+
+**Fork, then load the copy** (`opencode-fork.ndjson`): `session/fork` after a turn returns the copy's id and
+`configOptions` (14–15). `session/load` of the copy replays its history, the user message and the reply (16–20). A
+turn in the copy remembers the first one ("walnut", 22–26). `session/fork` takes no cut point (the adapter calls
+`session.fork({sessionID})` and leaves the server's `before` unset). **Done** (kit 35059c5): `fork` answers
+`spawn(fork)`, and the new chat's driver forks, then loads the copy. A fork from a message is refused.
+
 ## 8. Shift+Tab (KEY-A)
 
 opencode.ai/docs/keybinds lists `agent.cycle` = `shift+tab` ("Next agent"), `agent.cycle.reverse` = `none`, and
@@ -215,6 +228,17 @@ So for OpenCode, **`mode_cycle` = select the next value of the ACP `mode` option
 
 **Driver work:** treat each `configOptions` set as authoritative. When there is no `thought_level` option, clear the
 effort list and current value, and drop the `set_effort` capability. Otherwise replace both from the option.
+
+## 10. Skills (`opencode-skills.ndjson`)
+
+The scratch repo held a project skill (`.opencode/skills/greet-friend/SKILL.md`) and a custom command
+(`.opencode/command/tz.md`). On 2.1.3, `available_commands_update` lists `init`, `review`, `tz` and `compact` and
+**no skills** (5), not even the global skills installed on the capture machine. The adapter builds the list from
+the server's `command.list` (`bi(e) = e.commands.map(...)`). Skills live in a separate `skill.list` that ACP never
+reads. OpenCode 1.19.6 did list skills, but as plain commands with only `name` and `description`, so they could not
+be told apart (not committed: the list named the machine's personal skills). **So there is nothing to put in the
+Skills group for OpenCode over ACP.** The model still loads skills itself through its `skill` tool. Pinned by
+`given_opencode_2_1_3_with_a_project_skill_should_list_only_its_commands`.
 
 ## Other notes
 
