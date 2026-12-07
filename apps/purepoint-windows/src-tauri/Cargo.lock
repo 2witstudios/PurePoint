@@ -3073,6 +3073,7 @@ dependencies = [
  "sha2 0.11.2",
  "shell-words",
  "thiserror 2.0.21",
+ "tracing",
  "uuid",
  "windows-sys 0.61.2",
 ]
