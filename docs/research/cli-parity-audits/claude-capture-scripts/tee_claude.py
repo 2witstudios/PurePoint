@@ -23,9 +23,11 @@ log = open(os.path.join(os.environ["CLAUDE_TEE_DIR"],
                         f"{time.time():.3f}-{os.getpid()}.ndjson"), "a", buffering=1)
 lock = threading.Lock()
 # How the daemon launched Claude (`--resume <id>`, `--fork-session`, …).
-# `CLAUDE_CODE_ARTIFACT` too: the daemon turns Claude Code Artifacts on for a chat.
+# `CLAUDE_CODE_ARTIFACT` (the daemon sets it) and the bypass removal waiver (it does not).
 log.write(json.dumps({"call": "launch", "argv": ["claude", *args],
                       "artifact_env": os.environ.get("CLAUDE_CODE_ARTIFACT"),
+                      "waiver_env": os.environ.get(
+                          "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"),
                       "t": time.time()}) + "\n")
 
 
