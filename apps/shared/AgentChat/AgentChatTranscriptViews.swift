@@ -709,6 +709,15 @@ struct AgentChatRewindItems: View {
     }
 }
 
+/// An accessibility label only when there is one; nil keeps the view's own.
+private struct AgentChatOptionalLabel: ViewModifier {
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let label { content.accessibilityLabel(label) } else { content }
+    }
+}
+
 private struct AgentChatMessageActions: ViewModifier {
     let text: String
     var isUserMessage = false
@@ -729,11 +738,20 @@ private struct AgentChatMessageActions: ViewModifier {
         }
         .onHover { hovering = $0 }
         .contextMenu {
+            #if os(iOS)
+            Section(AgentChatMessageActionsCopy.title) {
+                Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            }
+            #else
             Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            #endif
             if let rewind {
                 Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
             }
         }
+        #if os(iOS)
+        .modifier(AgentChatOptionalLabel(label: isUserMessage ? AgentChatMessageActionsCopy.userBubbleLabel(text) : nil))
+        #endif
         .accessibilityAction(named: Text("Copy message")) {
             AgentChatPasteboard.copy(text)
         }

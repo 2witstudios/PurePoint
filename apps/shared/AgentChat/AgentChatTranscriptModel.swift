@@ -1253,3 +1253,11 @@ nonisolated enum AgentChatPlanCard {
         return canImplement && !running ? .open : .plain
     }
 }
+
+/// A message's actions (Copy, and a user message's rewind options): the long-press menu on iPhone.
+nonisolated enum AgentChatMessageActionsCopy {
+    static let title = "Message actions"
+
+    /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available".
+    static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
+}

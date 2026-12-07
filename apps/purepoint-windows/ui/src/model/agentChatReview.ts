@@ -1,7 +1,7 @@
 // Codex review (CP04; CX-D, decisions 15–17): the Review… picker's sources (uncommitted changes,
 // branches, this branch's commits) read from git, the "Reviewing …" line, and findings parsed
 // from Codex's result text ("- [P1] title — path:a-b" with an indented body). Pure.
-import type { ReviewTarget } from '../protocol';
+import type { ReviewTarget, Snapshot } from '../protocol';
 import { plural } from './agentChatFormat.ts';
 import { relativeToRoot } from './agentChatTranscript.ts';
 
@@ -78,6 +78,20 @@ export function filterCommits(commits: readonly Commit[], query: string): Commit
 }
 
 // MARK: - Running
+
+/**
+ * What the running turn reviews: its user message's `review` target, which the Codex driver sets
+ * for `/review` and the review action. Null for any other turn or none running. The same rule
+ * as the Apple apps, read from the transcript so it survives a reload.
+ */
+export function runningReview(snapshot: Snapshot | null): ReviewTarget | null {
+  const turn = snapshot?.turn;
+  if (snapshot == null || turn?.status !== 'running') return null;
+  const message = snapshot.items.find(
+    (item) => item.type === 'user_message' && item.turn_id === turn.id,
+  );
+  return message?.type === 'user_message' ? (message.review ?? null) : null;
+}
 
 /** The line and pill text while a review runs: "Reviewing changes against 'main'". */
 export function reviewingText(target: ReviewTarget): string {
