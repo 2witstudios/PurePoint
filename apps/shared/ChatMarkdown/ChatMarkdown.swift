@@ -15,6 +15,15 @@ indirect enum ChatMarkdownBlock: Equatable, Sendable {
 }
 enum ChatTableAlignment: Sendable { case leading, center, trailing }
 
+/// How blocks are drawn. A run of paragraphs and headings becomes one selectable text, so one
+/// drag selects a whole section of a reply (SwiftUI selection stops at the edge of a `Text`).
+/// Lists stay separate: a single `Text` ignores paragraph indents, so their wrapped lines
+/// would lose the hanging indent. Code, tables, images, quotes and rules keep their own chrome.
+enum ChatMarkdownSegment: Equatable, Sendable {
+    case prose([ChatMarkdownBlock])
+    case standalone(ChatMarkdownBlock)
+}
+
 nonisolated struct ChatMarkdownDocument: Sendable {
     let blocks: [ChatMarkdownBlock]
     let inlineContent: [String: AttributedString]
@@ -74,6 +83,22 @@ nonisolated enum ChatAgentNameDisplay {
 }
 
 nonisolated enum ChatMarkdown {
+    static func segments(_ blocks: [ChatMarkdownBlock]) -> [ChatMarkdownSegment] {
+        var segments: [ChatMarkdownSegment] = []
+        for block in blocks {
+            switch block {
+            case .paragraph, .heading:
+                if case .prose(let run) = segments.last {
+                    segments[segments.count - 1] = .prose(run + [block])
+                } else {
+                    segments.append(.prose([block]))
+                }
+            default:
+                segments.append(.standalone(block))
+            }
+        }
+        return segments
+    }
     static func document(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
         let blocks = parse(source)
         var inlineContent: [String: AttributedString] = [:]

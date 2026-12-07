@@ -473,12 +473,13 @@ struct AgentChatUserBubble: View {
                         .lineSpacing(AgentChatTheme.bodyLineSpacing)
                         .foregroundStyle(AgentChatTheme.textPrimary)
                         .textSelection(.enabled)
-                        .modifier(AgentChatMessageActions(text: text, isUserMessage: true))
                 }
             }
                 .padding(.horizontal, AgentChatTheme.space16)
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
+                // Copy sits under the bubble, where it is found at the end of a long message.
+                .modifier(AgentChatMessageActions(text: text, isUserMessage: true, enabled: !text.isEmpty))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(item.sender?.label ?? "You")
@@ -585,20 +586,25 @@ struct AgentChatWorkingIndicator: View {
     }
 }
 
+/// The message's Copy button, below it: leading under an agent's reply, trailing under the
+/// person's bubble. It shows on hover or focus; the context menu offers Copy too.
 private struct AgentChatMessageActions: ViewModifier {
     let text: String
     var isUserMessage = false
+    var enabled = true
     @State private var hovering = false
     @State private var copied = false
     @FocusState private var copyFocused: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
+        if enabled { actions(content) } else { content }
+    }
+
+    private func actions(_ content: Content) -> some View {
+        VStack(alignment: isUserMessage ? .trailing : .leading, spacing: AgentChatTheme.space4) {
             content
-                .overlay(alignment: .leading) {
-                    if isUserMessage { copyButton.offset(x: -AgentChatTheme.space24) }
-                }
-            if !isUserMessage { copyButton }
+            copyButton
         }
         .onHover { hovering = $0 }
         .contextMenu {
