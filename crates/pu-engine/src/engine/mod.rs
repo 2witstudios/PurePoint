@@ -137,6 +137,10 @@ pub struct Engine {
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
     #[cfg(test)]
     early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
+    /// Holds a spawn after its process starts, before it takes the project
+    /// lock to publish the agent.
+    #[cfg(test)]
+    before_spawn_publish: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
@@ -279,6 +283,8 @@ impl Engine {
             chat_epochs: None,
             #[cfg(test)]
             early_chat_start_probe: Default::default(),
+            #[cfg(test)]
+            before_spawn_publish: Default::default(),
             point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),

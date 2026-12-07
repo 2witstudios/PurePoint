@@ -406,8 +406,11 @@ impl Engine {
             mode,
         } = params;
         let _perf = crate::perf::span("spawn");
-        let _activity = self.lock_project(&project_root).await;
-        if let Some(error) = self.project_removed(&project_root) {
+        // The project lock orders spawns against project removal. Removal
+        // already queued wins here; one that comes later is caught when the
+        // agent is published (below). Preparing the agent (its worktree and
+        // process) holds no project lock, so a swarm's spawns overlap.
+        if let Some(error) = self.project_removed_after_activity(&project_root).await {
             return error;
         }
         let root_path = Path::new(&project_root);
@@ -815,6 +818,20 @@ impl Engine {
         };
 
         if mode.is_chat() {
+            // A chat is recorded and sent its prompt under the lock, as removal
+            // stops chats by what the manifest records.
+            let _publish = self.lock_project(&project_root).await;
+            if let Some(error) = self.project_removed(&project_root) {
+                if creating_new_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        Some(&format!("pu/{agent_name}")),
+                    )
+                    .await;
+                }
+                return error;
+            }
             return self
                 .spawn_chat(ChatSpawn {
                     project_root,
@@ -1057,6 +1074,34 @@ impl Engine {
             placement,
         };
 
+        #[cfg(test)]
+        let held = self.before_spawn_publish.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(held) = held {
+            let _ = held.await;
+        }
+        // Publish under the project lock: a removal that took it first has
+        // unregistered the project without seeing this agent, so undo it.
+        let publish = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            if let Some(handle) = self.sessions.lock().await.remove(&agent_id) {
+                self.pty_host
+                    .kill(&handle, Duration::from_secs(2))
+                    .await
+                    .ok();
+            }
+            self.pending_initial_inputs.lock().await.remove(&agent_id);
+            if created_worktree {
+                self.rollback_worktree(
+                    root_path,
+                    worktree_id.as_deref(),
+                    rollback_branch.as_deref(),
+                )
+                .await;
+            }
+            return error;
+        }
+
         let wt_id_for_manifest = worktree_id.clone();
         let agent_id_clone = agent_id.clone();
         // Off the async runtime: update_manifest blocks on the manifest file lock,
@@ -1121,8 +1166,11 @@ impl Engine {
         }
         self.notify_status_change(&project_root).await;
 
-        // Removal can now see and stop this agent even while prompt delivery waits.
+        // Removal (of the project, this worktree or its parent) can now see
+        // and stop this agent even while prompt delivery waits.
+        drop(publish);
         drop(worktree_guard);
+        drop(_parent_activity);
         if confirmed_prompt {
             let delivered = self.deliver_text(&agent_id, prompt).await;
             self.pending_initial_inputs.lock().await.remove(&agent_id);
@@ -1572,5 +1620,151 @@ mod chat_spawn_tests {
             "{}",
             git(&root, &["worktree", "list", "--porcelain"])
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod project_lock_tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use pu_core::protocol::{Request, Response};
+    use tempfile::TempDir;
+
+    use crate::engine::Engine;
+
+    const FAKE_TUI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_tui.py");
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A Git project whose `claude` is the fake TUI, drawing its input box
+    /// `ready_delay_ms` after launch.
+    async fn project(ready_delay_ms: u64) -> (Engine, String, TempDir) {
+        let tmp = TempDir::new().unwrap();
+        let root: PathBuf = pu_core::canon::CanonicalPath::canonical(tmp.path())
+            .unwrap()
+            .join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let pr = root.to_string_lossy().into_owned();
+        let engine = Engine::new();
+        engine
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        let python = which::which("python3").unwrap();
+        std::fs::write(
+            root.join(".pu/config.yaml"),
+            format!(
+                "agents:\n  claude:\n    name: claude\n    command: {} {FAKE_TUI} --ready-delay-ms {ready_delay_ms}\n    mode: terminal\n",
+                python.display()
+            ),
+        )
+        .unwrap();
+        (engine, pr, tmp)
+    }
+
+    fn spawn(root: &str, name: Option<&str>, prompt: &str) -> Request {
+        serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": root, "agent": "claude",
+            "prompt": prompt, "name": name, "root": name.is_none(),
+        }))
+        .unwrap()
+    }
+
+    fn agents(root: &str) -> Vec<pu_core::types::AgentEntry> {
+        pu_core::manifest::read_manifest(Path::new(root))
+            .unwrap()
+            .all_agents()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_claude_spawn_waiting_to_deliver_its_prompt_should_release_the_project_lock() {
+        // given: the input box appears only after 1.5s
+        let (engine, root, _tmp) = project(1500).await;
+        let request = spawn(&root, None, "hello there");
+        let spawning = engine.handle_request(request);
+        tokio::pin!(spawning);
+
+        // when: the agent is published and its prompt delivery is waiting
+        let lock_free = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    reply = &mut spawning => panic!("spawn returned before the box was ready: {reply:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                if !agents(&root).is_empty() {
+                    return engine.project_activity_lock(&root).try_lock().is_ok();
+                }
+            }
+        })
+        .await
+        .expect("the agent was never published");
+
+        // then: the project lock is free, and the prompt still arrives
+        assert!(lock_free, "prompt delivery held the project lock");
+        let reply = tokio::time::timeout(Duration::from_secs(20), spawning)
+            .await
+            .unwrap();
+        assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_project_removed_while_a_spawn_prepares_should_undo_the_spawn() {
+        // given: a worktree spawn whose process has started, held before it
+        // publishes the agent
+        let (engine, root, _tmp) = project(0).await;
+        let (release, held) = tokio::sync::oneshot::channel();
+        *engine.before_spawn_publish.lock().unwrap() = Some(held);
+        let request = spawn(&root, Some("late"), "");
+        let spawning = engine.handle_request(request);
+        tokio::pin!(spawning);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.sessions.lock().await.is_empty() {
+                tokio::select! {
+                    reply = &mut spawning => panic!("spawn finished early: {reply:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the spawn never started its process");
+
+        // when: the project is removed, then the spawn goes on to publish
+        let removed = engine.handle_remove_project(&root, true).await;
+        assert!(
+            matches!(removed, Response::ProjectRemoved { removed: true, .. }),
+            "{removed:?}"
+        );
+        let _ = release.send(());
+        let reply = spawning.await;
+
+        // then: refused, with no agent, process or worktree left behind
+        assert!(
+            matches!(&reply, Response::Error { code, .. } if code == "PROJECT_REMOVED"),
+            "{reply:?}"
+        );
+        assert!(engine.sessions.lock().await.is_empty());
+        assert!(agents(&root).is_empty(), "{:?}", agents(&root));
+        let worktrees = pu_core::paths::worktree_path(Path::new(&root), "wt")
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let left = std::fs::read_dir(&worktrees).map_or(0, |dir| dir.count());
+        assert_eq!(left, 0, "a worktree was left in {}", worktrees.display());
     }
 }
