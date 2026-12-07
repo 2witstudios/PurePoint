@@ -24,7 +24,13 @@ final class FileTreeState {
     /// Where the tree's files live. Remote trees are listed through the machine's daemon.
     private(set) var host: any ProjectHost = LocalProjectHost.shared
     var isLocal: Bool { host.isLocal }
+    /// Listings are numbered as they are requested and published in that order. A finished
+    /// listing publishes unless a newer one already has, so frequent watcher events cannot
+    /// keep superseding each other and starve the tree.
     private var refreshGeneration = 0
+    private var publishedGeneration = 0
+    /// Listings up to here were invalidated (stopped watching, or another root loaded).
+    private var discardedThrough = 0
     /// The tree behind `rootNodes`, to skip publishing an identical listing.
     @ObservationIgnored private var publishedTree: [FileTreeEntry]?
 
@@ -34,6 +40,7 @@ final class FileTreeState {
     func load(worktreePath: String, host: any ProjectHost = LocalProjectHost.shared) -> Task<Void, Never> {
         self.worktreePath = worktreePath
         self.host = host
+        discardedThrough = refreshGeneration
         expandedPaths.removeAll()
         publishedTree = nil
         if !rootNodes.isEmpty { rootNodes = [] }
@@ -62,7 +69,8 @@ final class FileTreeState {
         watcher?.unwatchDirectory(path: node.absolutePath)
     }
 
-    /// List the tree off the main thread and publish it if it changed.
+    /// List the tree off the main thread and publish it if it changed. When the returned task
+    /// completes, the tree reflects a listing made after this call (or a newer one).
     @discardableResult
     func refresh() -> Task<Void, Never> {
         guard let root = worktreePath else { return Task {} }
@@ -74,14 +82,16 @@ final class FileTreeState {
             // Build and filter a replacement before publishing it. Never expose
             // an unfiltered polling scan, even briefly, in the visible tree.
             let tree = await HostIO.value { FileTreeState.listTree(root: root, expanded: expanded, host: host) }
-            guard generation == refreshGeneration, worktreePath == root, tree != publishedTree else { return }
+            guard generation > discardedThrough, generation > publishedGeneration, worktreePath == root else { return }
+            publishedGeneration = generation
+            guard tree != publishedTree else { return }
             publishedTree = tree
             rootNodes = Self.nodes(tree)
         }
     }
 
     func stopWatching() {
-        refreshGeneration += 1
+        discardedThrough = refreshGeneration
         watcher?.stopAll()
         watcher = nil
     }
