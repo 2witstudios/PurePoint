@@ -53,7 +53,7 @@ struct AgentChatRequestCard: View {
         VStack(alignment: .leading, spacing: 12) {
             switch model.body {
             case .command(let command):
-                titleRow(model.title)
+                heading(model)
                 Text(command)
                     .font(AgentChatControlsStyle.monoFont).foregroundStyle(AgentChatControlsStyle.codeText)
                     .textSelection(.enabled)
@@ -62,9 +62,9 @@ struct AgentChatRequestCard: View {
                     .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 if canAct { buttonRow(model.buttons) }
             case .edit(let path, let added, let removed, let lines):
-                editBody(title: model.title, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
+                editBody(title: model.title, reason: model.reason, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
             case .questions(let questions):
-                titleRow(model.title)
+                heading(model)
                 ForEach(questions) { question in
                     questionBlock(question, showsQuestion: questions.count > 1)
                 }
@@ -81,7 +81,7 @@ struct AgentChatRequestCard: View {
                     }
                 }
             case .plan(let steps):
-                titleRow(model.title)
+                heading(model)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -93,7 +93,7 @@ struct AgentChatRequestCard: View {
                 .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
                 if canAct { buttonRow(model.buttons, denyAtEnd: false) }
             case .other(let detail):
-                titleRow(model.title)
+                heading(model)
                 if !detail.isEmpty {
                     Text(detail)
                         .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
@@ -135,6 +135,21 @@ struct AgentChatRequestCard: View {
         return false
     }
 
+    /// The card's heading, and the agent's reason for asking under it when it gives one.
+    @ViewBuilder
+    private func heading(_ model: AgentChatApproval) -> some View {
+        titleRow(model.title)
+        if let reason = model.reason { reasonLine(reason) }
+    }
+
+    private func reasonLine(_ reason: String) -> some View {
+        Text(reason)
+            .font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+
     private func titleRow(_ title: String) -> some View {
         HStack(spacing: 10) {
             AgentChatCardLogo(size: 22)
@@ -169,7 +184,7 @@ struct AgentChatRequestCard: View {
     // MARK: Edit
 
     private func editBody(
-        title: String, path: String, added: Int, removed: Int, lines: [AgentChatApprovalDiffLine],
+        title: String, reason: String?, path: String, added: Int, removed: Int, lines: [AgentChatApprovalDiffLine],
         buttons: [AgentChatApproval.Button]
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -185,6 +200,9 @@ struct AgentChatRequestCard: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
             .accessibilityElement(children: .combine)
+            if let reason {
+                reasonLine(reason).padding(.horizontal, 16).padding(.bottom, 12)
+            }
             if !lines.isEmpty {
                 let shown = showsAllLines ? lines : Array(lines.prefix(Self.previewLines))
                 VStack(alignment: .leading, spacing: 0) {
