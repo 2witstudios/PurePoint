@@ -27,6 +27,26 @@ pub fn initialize_manifest(project_root: &Path, initial: &Manifest) -> Result<bo
 }
 
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
+    let started = std::time::Instant::now();
+    let manifest = parse_manifest(project_root);
+    perf_event("manifest_read", started);
+    manifest
+}
+
+/// Logs a perf harness event (see `pu_engine::perf`); free when nobody listens.
+fn perf_event(op: &'static str, started: std::time::Instant) {
+    tracing::debug!(
+        target: "pu_perf",
+        op,
+        elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        at_us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| u64::try_from(now.as_micros()).unwrap_or(u64::MAX)),
+        "perf"
+    );
+}
+
+fn parse_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let content = read_manifest_text(project_root)?;
     let mut manifest: Manifest = serde_json::from_str(&content)?;
     manifest.validate_worktrees()?;
@@ -62,6 +82,13 @@ fn read_manifest_text(project_root: &Path) -> Result<String, PuError> {
 }
 
 pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
+    let started = std::time::Instant::now();
+    let written = persist_manifest(project_root, manifest);
+    perf_event("manifest_write", started);
+    written
+}
+
+fn persist_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
     manifest.validate_worktrees()?;
     if paths::legacy_manifest_path(project_root).try_exists()? {
         return Err(PuError::ManifestLegacyConflict);

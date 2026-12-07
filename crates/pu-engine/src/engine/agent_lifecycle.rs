@@ -347,6 +347,7 @@ impl Engine {
     }
 
     pub(super) async fn handle_resume(&self, project_root: &str, agent_id: &str) -> Response {
+        let _perf = crate::perf::span("resume");
         // One resume per agent at a time, and never for an agent this daemon is
         // already running: either would put a second `--resume` process on the
         // same transcript and orphan the first.
@@ -751,6 +752,7 @@ impl Engine {
     /// Remove pending inputs and session handles for the given agent IDs, then kill their
     /// PTY processes. Returns the extracted handles (for callers that need exit codes).
     pub(super) async fn kill_agents(&self, agent_ids: &[String]) -> Vec<(String, AgentHandle)> {
+        let _perf = crate::perf::span("kill");
         {
             let mut pending_inputs = self.pending_initial_inputs.lock().await;
             for id in agent_ids {

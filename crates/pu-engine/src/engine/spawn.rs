@@ -405,6 +405,7 @@ impl Engine {
             placement,
             mode,
         } = params;
+        let _perf = crate::perf::span("spawn");
         let _activity = self.lock_project(&project_root).await;
         if let Some(error) = self.project_removed(&project_root) {
             return error;

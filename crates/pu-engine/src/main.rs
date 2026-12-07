@@ -50,11 +50,21 @@ async fn main() {
     #[cfg(windows)]
     daemon_lifecycle::ensure_stderr_log();
 
-    // Setup tracing
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .init();
+    // Setup tracing. `PU_PERF_LOG=1` adds the perf harness's timing events.
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(false)
+                    .with_writer(std::io::stderr),
+            )
+            .with(pu_engine::perf::log_filter(
+                pu_engine::perf::enabled_by_env(),
+            ))
+            .init();
+    }
 
     let global_dir = paths::global_pu_dir().ok();
     if let Err(e) = daemon_lifecycle::prepare_socket_dir(&socket, global_dir.as_deref()) {

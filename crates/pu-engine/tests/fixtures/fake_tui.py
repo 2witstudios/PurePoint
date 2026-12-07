@@ -22,10 +22,36 @@ Knobs (env):
   BOX_LOG           file overwritten with the box contents on every redraw
   HOLD_DRAW_FOR     when the box equals this text, log it before waiting
   BOX_DRAW_RELEASE  file the test creates to release that redraw
+
+Arguments, for when the engine launches it as an agent (it builds the PTY's
+environment itself, so the knobs above cannot reach it). Unknown arguments,
+such as the agent flags the engine appends, are ignored:
+  --ready-delay-ms N  same as READY_DELAY_MS
+  --perf-dir DIR      per-agent files named by $PU_AGENT_ID: DIR/<id>.ready is
+                      written once the box is first drawn, DIR/<id>.submits
+                      receives the SUBMIT_LOG lines. Also switches to perf
+                      drawing: the box spans the terminal's width so a 4KB
+                      prompt fits on screen, only the transcript rows that fit
+                      above the box are drawn, and typed characters are drawn
+                      once per read rather than once per character, so a long
+                      prompt measures the engine rather than this fake.
 """
 import json, os, select, sys, termios, threading, time, tty
 
-READY_DELAY = int(os.environ.get("READY_DELAY_MS", "0")) / 1000
+
+def arg(name):
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv[:-1]):
+        if a == name:
+            return argv[i + 1]
+    return None
+
+
+perf_dir = arg("--perf-dir")
+agent_id = os.environ.get("PU_AGENT_ID", str(os.getpid()))
+ready_log = os.path.join(perf_dir, agent_id + ".ready") if perf_dir else None
+
+READY_DELAY = int(arg("--ready-delay-ms") or os.environ.get("READY_DELAY_MS", "0")) / 1000
 PROCESS_DELAY = int(os.environ.get("PROCESS_DELAY_MS", "0")) / 1000
 swallow = int(os.environ.get("SWALLOW_ENTER", "0"))
 blank = int(os.environ.get("BLANK_ON_ENTER", "0"))
@@ -33,7 +59,9 @@ swallow_clears = os.environ.get("SWALLOW_CLEARS") == "1"
 drop_every = int(os.environ.get("DROP_EVERY", "0"))
 no_echo = os.environ.get("NO_ECHO") == "1"
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
-log_path = os.environ.get("SUBMIT_LOG")
+log_path = (
+    os.path.join(perf_dir, agent_id + ".submits") if perf_dir else os.environ.get("SUBMIT_LOG")
+)
 box_log = os.environ.get("BOX_LOG")
 hold_draw_for = os.environ.get("HOLD_DRAW_FOR")
 box_draw_release = os.environ.get("BOX_DRAW_RELEASE")
@@ -42,6 +70,9 @@ COLS = 60
 
 fd = sys.stdin.fileno()
 tty.setraw(fd)
+perf = perf_dir is not None
+if perf:
+    COLS, ROWS = os.get_terminal_size(fd)
 out = sys.stdout
 
 
@@ -64,10 +95,20 @@ def draw():
         while not os.path.exists(box_draw_release):
             time.sleep(0.01)
     rows = ["\x1b[2J\x1b[H"]
-    for t in transcript[-8:]:
-        rows.append("\x1b[1m> " + t + "\x1b[0m\r\n")
-    rows.append("╭" + "─" * (COLS - 2) + "╮\r\n")
     chunks = [text[i:i + COLS - 6] for i in range(0, len(text), COLS - 6)] or [""]
+    if perf:
+        # Only what fits: the last row stays free so the box never scrolls.
+        room = ROWS - 1 - (len(chunks) + 2)
+        lines = []
+        for t in transcript:
+            echo = "> " + t
+            lines += [echo[i:i + COLS] for i in range(0, len(echo), COLS)]
+        for line in lines[len(lines) - room:] if room > 0 else []:
+            rows.append("\x1b[1m" + line + "\x1b[0m\r\n")
+    else:
+        for t in transcript[-8:]:
+            rows.append("\x1b[1m> " + t + "\x1b[0m\r\n")
+    rows.append("╭" + "─" * (COLS - 2) + "╮\r\n")
     for i, c in enumerate(chunks):
         mark = ">" if i == 0 else " "
         rows.append("│ " + mark + " " + c.ljust(COLS - 6) + " │\r\n")
@@ -93,6 +134,9 @@ while time.time() - start < READY_DELAY:
     if r:
         os.read(fd, 4096)
 draw()
+if ready_log:
+    with open(ready_log, "w") as f:
+        f.write(str(os.getpid()))
 
 pending = []  # (due_time, char)
 
@@ -116,6 +160,7 @@ while True:
     data = os.read(fd, 4096)
     if not data:
         break
+    typed = False
     for ch in data.decode("utf-8", "replace"):
         with lock:
             if ch == "\r":
@@ -148,6 +193,12 @@ while True:
                 if PROCESS_DELAY:
                     last = pending[-1][0] if pending else time.time()
                     pending.append((max(last, time.time()) + PROCESS_DELAY, ch))
+                elif perf:
+                    buf.append(ch)
+                    typed = True
                 else:
                     buf.append(ch)
                     draw()
+    if typed:
+        with lock:
+            draw()
