@@ -122,12 +122,24 @@ and is turned on with `"lsp": true` in `opencode.json`. Its `edit`/`write` tools
 servers have reported. The output text also gets `LSP errors detected in this file, please fix:` with a
 pretty-printed report. Source in the 1.19.6 binary:
 `return{metadata:{diagnostics:w,diff:p,filediff:k},…,output:b}` with `w = yield* lsp.diagnostics()`. The committed
-1.19.6 fixture `acp-opencode-tools.ndjson` shows the key (empty map). An isolated 1.19.6 run with `"lsp": true` and
-`typescript-language-server` on PATH still returned `{}` within the tool's wait. **Driver work:** parse
+1.19.6 fixture `acp-opencode-tools.ndjson` shows the key (empty map). An earlier isolated 1.19.6 run returned `{}`
+because the edit named the file by `/tmp/…`, while the project root was its real path `/private/tmp/…`. The file then
+counts as outside the project (an `external_directory` permission), and no LSP client matches it.
+
+**Live 1.19.6 capture: `opencode-1196-lsp-diagnostics.ndjson`.** Setup: real OpenCode 1.19.6 and
+`typescript-language-server`, a mock model scripting two `edit` calls, and `"lsp": true` in a TypeScript project
+(lockfile and `typescript` installed). Every path is the project's real path.
+- The first edit makes a type error, and its result carries it (line 15):
+  `{"/work/src/math.ts": [{"range": {"start": {"line": 4, "character": 36}, …}, "severity": 1, "code": 2345, "source": "typescript", "message": …}]}`.
+- The second edit changes another file, and its map holds both files: `math.ts`'s error and `other.ts: []` (line 19).
+- So the map is every file the servers have reported, not just the edited one, and the driver must keep only the edited path's entries. **Driver work:** parse
 `rawOutput.metadata.diagnostics` (`{path: [{range:{start:{line,character},end}, severity:1-4, message, source?, code?}]}`)
 onto the `FileChange` for the edited path, keeping only that path's entries. When the key is absent (2.x), carry
 nothing. **Done** (kit 8551b22, `lsp_diagnostics`): tested on the 1.19.6 shape with positions made 1-based and
-severity 1–4 mapped to error/warning/info/hint. The 2.1.3 limitation stands: OC-C cannot be seen live on 2.1.3.
+severity 1–4 mapped to error/warning/info/hint. Proved on the live 1.19.6 frames by kit `cli/ocacp` d2ee26e
+(`given_opencode_1_19_6_with_lsp_on_should_show_the_type_error_its_edit_made`), and on the 2.1.3 captures, which carry
+no key (`given_opencode_2_1_3_edits_should_carry_no_diagnostics`). The 2.1.3 limitation stands: its binary has no
+`publishDiagnostics`, `touchFile` or `waitForDiagnostics`, so OC-C cannot be seen on 2.1.3 at all.
 
 ## 4. Retry, provider errors, cancel (OC-A, OC-B, VIS-C, VIS-E)
 
