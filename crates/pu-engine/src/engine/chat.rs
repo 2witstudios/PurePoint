@@ -1515,14 +1515,15 @@ impl Engine {
         };
         let command = program.to_string_lossy();
         let key = probe_key(agent_type, agent_cfg, &program);
-        if let Some((at, health)) = self
-            .agent_probes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            && at.elapsed() < PROBE_TTL
-        {
-            return health.clone();
+        if let Some(health) = self.cached_probe(&key) {
+            return health;
+        }
+        // One probe per program at a time: callers that arrive while it runs
+        // wait for its answer instead of starting their own.
+        let flight = self.probe_flight(&key);
+        let mut flight = flight.lock().await;
+        if let Some(health) = flight.clone().or_else(|| self.cached_probe(&key)) {
+            return health;
         }
         let capability = async {
             let (args, label) = match (driver, agent_type) {
@@ -1612,7 +1613,74 @@ impl Engine {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, (std::time::Instant::now(), health.clone()));
         }
+        *flight = Some(health.clone());
         health
+    }
+
+    fn cached_probe(&self, key: &str) -> Option<pu_core::protocol::AgentHealth> {
+        self.agent_probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < PROBE_TTL)
+            .map(|(_, health)| health.clone())
+    }
+
+    /// The probe of `key` in progress, shared by every caller until the last
+    /// one is done with it; it then holds the answer they all return.
+    fn probe_flight(
+        &self,
+        key: &str,
+    ) -> Arc<tokio::sync::Mutex<Option<pu_core::protocol::AgentHealth>>> {
+        let mut flights = self
+            .agent_probe_flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        flights.retain(|_, flight| flight.strong_count() > 0);
+        let slot = flights.entry(key.to_owned()).or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let flight = Arc::default();
+            *slot = Arc::downgrade(&flight);
+            flight
+        })
+    }
+
+    /// Runs, in the background, what the first spawn after the daemon starts
+    /// would otherwise wait on: the login shell's environment and the probes
+    /// of each agent the machine knows.
+    pub fn start_probe_warmup(self: &Arc<Self>) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let agents = match pu_core::config::machine_config() {
+                Ok(config) => config.agents,
+                Err(error) => {
+                    tracing::warn!("probe warm-up skipped: {error}");
+                    return;
+                }
+            };
+            engine.warm_probes(agents).await;
+        });
+    }
+
+    /// Fills the login environment, then probes every agent in `agents`
+    /// that can run as a chat, as a spawn of it would.
+    pub(crate) async fn warm_probes(&self, agents: indexmap::IndexMap<String, AgentConfig>) {
+        let _perf = crate::perf::span("probe_warmup");
+        self.agent_env().await;
+        let cwd = self
+            .home
+            .as_deref()
+            .unwrap_or(Path::new("/"))
+            .to_string_lossy()
+            .into_owned();
+        let cwd = &cwd;
+        futures_util::future::join_all(
+            agents
+                .iter()
+                .filter(|(name, cfg)| Self::chat_driver(cfg, name).is_ok())
+                .map(|(name, cfg)| self.agent_health(name, cfg, cwd)),
+        )
+        .await;
     }
 
     pub(super) async fn handle_agent_health(&self, project_root: &str) -> Response {
@@ -4030,6 +4098,88 @@ done
             !marked.exists(),
             "a project's program ran from a health check"
         );
+    }
+
+    /// A `claude` on PATH that logs each run to `runs` and answers its
+    /// probes after `delay`.
+    fn counted_claude(dir: &Path, delay: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let runs = dir.join("runs");
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{}'\nsleep {delay}\ncase \"$1\" in\n--version) echo '2.1.337 (Claude Code)';;\n--help) echo '--output-format stream-json';;\nesac\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, runs)
+    }
+
+    fn runs(path: &Path) -> usize {
+        std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_concurrent_health_checks_of_one_agent_should_probe_it_once() {
+        // given
+        let tmp = TempDir::new().unwrap();
+        let (bin, log) = counted_claude(tmp.path(), "0.3");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let cfg = pu_core::types::default_agents()["claude"].clone();
+        let cwd = tmp.path().display().to_string();
+
+        // when
+        let (a, b, c) = tokio::join!(
+            engine.agent_health("claude", &cfg, &cwd),
+            engine.agent_health("claude", &cfg, &cwd),
+            engine.agent_health("claude", &cfg, &cwd),
+        );
+
+        // then: one --version and one --help, shared by all three
+        assert_eq!(runs(&log), 2, "{}", std::fs::read_to_string(&log).unwrap());
+        for health in [a, b, c] {
+            assert_eq!(health.version.as_deref(), Some("2.1.337"));
+            assert_eq!(health.chat, pu_core::protocol::ChatSupport::Supported);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_warmed_probes_should_answer_the_first_spawn_without_probing() {
+        // given: the daemon warmed its probes at start
+        let tmp = TempDir::new().unwrap();
+        let (bin, log) = counted_claude(tmp.path(), "0");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let mut agents = pu_core::types::default_agents();
+        agents.retain(|name, _| name == "claude" || name == "terminal");
+        engine.warm_probes(agents).await;
+        let warmed = runs(&log);
+        assert_eq!(warmed, 2);
+
+        // when: a spawn checks the agent
+        let health = engine
+            .agent_health(
+                "claude",
+                &pu_core::types::default_agents()["claude"],
+                &tmp.path().display().to_string(),
+            )
+            .await;
+
+        // then: answered from the warm probe
+        assert_eq!(health.chat, pu_core::protocol::ChatSupport::Supported);
+        assert_eq!(runs(&log), warmed);
     }
 
     #[tokio::test]

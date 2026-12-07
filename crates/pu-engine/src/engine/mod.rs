@@ -82,6 +82,8 @@ pub(super) struct SaveTriggerParams {
 
 // Project root, agent type, and the configured command at the time of the spawn.
 type ChatFallbackKey = (String, String, String);
+type ProbeFlights =
+    std::sync::Mutex<HashMap<String, Weak<Mutex<Option<pu_core::protocol::AgentHealth>>>>>;
 type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
 #[cfg(test)]
@@ -147,6 +149,8 @@ pub struct Engine {
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// Probes in progress by probe key, so concurrent callers share one.
+    agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
@@ -290,6 +294,7 @@ impl Engine {
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
+            agent_probe_flights: Default::default(),
             chat_fallbacks: Arc::default(),
             browsers: Arc::default(),
         }
