@@ -894,7 +894,7 @@ impl Engine {
         };
         let read_cwd = cwd.clone();
         let read_type = launch_type.to_owned();
-        let spawn_config = SpawnConfig::agent(command, args, cwd.clone(), env);
+        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
 
         // Track whether we created a new worktree (for rollback on failure)
         let created_worktree = !root && worktree.is_none() && worktree_id.is_some();

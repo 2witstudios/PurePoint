@@ -587,7 +587,7 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        let spawn_config = SpawnConfig::agent(command, args, cwd, env);
+        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,

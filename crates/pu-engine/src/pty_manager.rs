@@ -327,20 +327,27 @@ pub struct SpawnConfig {
 pub(crate) const AGENT_STRIPPED_ENV: [&str; 2] = ["NO_COLOR", "CLAUDECODE"];
 
 impl SpawnConfig {
-    /// An agent PTY: the child forks from the daemon, so inherited markers
-    /// must be unset, not just left out of `env`.
-    pub(crate) fn agent(
+    /// A spawned session's PTY. The child forks from the daemon, so an
+    /// agent's inherited markers must be unset, not just left out of `env`;
+    /// a user terminal only drops the nesting marker.
+    pub(crate) fn for_launch(
+        launch_type: &str,
         command: String,
         args: Vec<String>,
         cwd: String,
         env: Vec<(String, String)>,
     ) -> Self {
+        let env_remove = if launch_type == "terminal" {
+            vec!["CLAUDECODE".into()]
+        } else {
+            AGENT_STRIPPED_ENV.map(String::from).to_vec()
+        };
         Self {
             command,
             args,
             cwd,
             env,
-            env_remove: AGENT_STRIPPED_ENV.map(String::from).to_vec(),
+            env_remove,
             cols: 120,
             rows: 40,
         }
@@ -832,10 +839,14 @@ mod tests {
     #[test]
     fn given_an_agent_spawn_should_unset_the_markers_a_launching_claude_shell_leaks() {
         // given / when
-        let config = SpawnConfig::agent("claude".into(), vec![], "/tmp".into(), vec![]);
+        let spawn = |launch_type| {
+            SpawnConfig::for_launch(launch_type, "claude".into(), vec![], "/tmp".into(), vec![])
+                .env_remove
+        };
 
-        // then
-        assert_eq!(config.env_remove, vec!["NO_COLOR", "CLAUDECODE"]);
+        // then: agents lose both markers; a terminal keeps NO_COLOR
+        assert_eq!(spawn("claude"), vec!["NO_COLOR", "CLAUDECODE"]);
+        assert_eq!(spawn("terminal"), vec!["CLAUDECODE"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
