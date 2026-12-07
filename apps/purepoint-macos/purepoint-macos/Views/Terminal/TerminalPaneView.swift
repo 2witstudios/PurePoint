@@ -53,6 +53,8 @@ class TerminalPaneNSView: NSView {
     private(set) var isAgentGone = false
     private var heartbeatTimer: Timer?
     private var spinner: NSProgressIndicator?
+    /// `nav.terminal.firstPaint`: from creating the terminal to its first output on screen.
+    private var firstPaint: PerfRecorder.Token?
     /// Shows the spinner if no output has arrived by then (PERF-NAV-2).
     private var spinnerTimer: Task<Void, Never>?
     private var hasOutput = false
@@ -70,6 +72,7 @@ class TerminalPaneNSView: NSView {
 
     private func ensureTerminal() {
         guard terminal == nil else { return }
+        firstPaint = AppPerf.begin(.navTerminalFirstPaint)
 
         let tv = ScrollableTerminal(frame: bounds)
         tv.wantsLayer = true
@@ -263,6 +266,8 @@ class TerminalPaneNSView: NSView {
     func focusTerminal() {
         guard !InlineRenameFocus.isActive, let tv = terminal?.terminalView else { return }
         guard let window, window.makeFirstResponder(tv) else { return }
+        // A sidebar click on this agent's workspace lands once this frame is drawn.
+        AppPerf.endAfterCommit(AppPerf.claim(.navSwitch, key: agent.id))
         let session = terminal?.attachSession
         Task { await session?.claimSize() }
     }
@@ -288,6 +293,10 @@ class TerminalPaneNSView: NSView {
     private func handleFirstOutput() {
         hasOutput = true
         removeSpinner()
+        // The bytes are fed right after this; the frame that commits them is the first paint.
+        AppPerf.endAfterCommit(firstPaint)
+        firstPaint = nil
+        AppPerf.reachLaunchMilestoneAfterCommit(.launchFirstTerminal)
     }
 
     /// No minimum time on screen: the spinner only appears after a noticeable wait, so taking

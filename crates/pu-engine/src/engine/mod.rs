@@ -150,6 +150,8 @@ pub struct Engine {
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
+    /// Held while deleting trashed worktrees, so one deletion runs at a time.
+    trash_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl Default for Engine {
@@ -290,6 +292,7 @@ impl Engine {
             agent_probes: Arc::default(),
             chat_fallbacks: Arc::default(),
             browsers: Arc::default(),
+            trash_lock: Arc::default(),
         }
     }
 
@@ -450,17 +453,15 @@ impl Engine {
                     .map(|h| h.pid),
             );
         }
-        // Every agent runs the same stop sequence as `kill`, concurrently, so
+        // Every agent runs the same stop sequence as `kill`, as one batch, so
         // the whole drain takes one grace period.
-        let mut stops = tokio::task::JoinSet::new();
-        for handle in handles {
-            stops.spawn(async move {
-                if let Err(e) = NativePtyHost::new().kill(&handle, grace).await {
-                    tracing::debug!(pid = handle.pid, "kill failed: {e}");
-                }
-            });
+        let batch: Vec<&AgentHandle> = handles.iter().collect();
+        let results = NativePtyHost::new().kill_many(&batch, grace).await;
+        for (handle, result) in handles.iter().zip(results) {
+            if let Err(e) = result {
+                tracing::debug!(pid = handle.pid, "kill failed: {e}");
+            }
         }
-        while stops.join_next().await.is_some() {}
     }
 
     /// Drain every active session and kill its process group (SIGTERM, brief wait, SIGKILL).
@@ -481,7 +482,7 @@ impl Engine {
         if handles.is_empty() {
             return;
         }
-        // One `ps` snapshot for all handles — cheaper than one per agent.
+        // One process-tree snapshot for all handles — cheaper than one per agent.
         let tree = snapshot_process_tree().await;
         let all_descendants: Vec<i32> = handles
             .iter()
@@ -519,14 +520,14 @@ impl Engine {
             }
         }
 
+        // Wait for every exit report together, up to one shared deadline.
         let deadline = tokio::time::Instant::now() + grace;
-        loop {
-            let all_done = handles.iter().all(|h| h.exit_rx.borrow().is_some());
-            if all_done || tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        futures_util::future::join_all(
+            handles
+                .iter()
+                .map(|h| crate::pty_manager::wait_for_exit(h, deadline)),
+        )
+        .await;
 
         for handle in &handles {
             if handle.exit_rx.borrow().is_some() {

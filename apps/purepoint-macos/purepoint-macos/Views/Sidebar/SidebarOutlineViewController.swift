@@ -18,6 +18,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Callback when user clicks a row — maps to SidebarSelection.
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
 
+    /// The root whose files a workspace's sidebar shows, for `nav.files.content`.
+    var filesRoot: ((String) -> String?)?
     /// Callback when the pointer has rested on a workspace row: its agents' ids, to create
     /// and attach their terminals off screen before the click.
     var onPrewarmAgents: (([String]) -> Void)?
@@ -170,9 +172,15 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
         isRestoringExpansion = true
-        outlineView.reloadData()
-        restoreExpansionState()
+        AppPerf.measureEvent(.sidebarReload) {
+            outlineView.reloadData()
+            restoreExpansionState()
+        }
         isRestoringExpansion = false
+        AppPerf.updateLoad(PerfLoad.sidebar(projects: projects, machines: machines, rows: outlineView.numberOfRows))
+        if !projects.isEmpty || machines.contains(where: { !$0.projects.isEmpty }) {
+            AppPerf.reachLaunchMilestoneAfterCommit(.launchSidebar)
+        }
 
         if let oldSelectedKey {
             selectNode { $0.rowKey == oldSelectedKey }
@@ -432,7 +440,22 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         }
 
         guard let selection = SidebarTree.selection(for: node) else { return }
+        beginNavigationIntervals(to: node)
         onSelectionChanged?(selection)
+    }
+
+    /// A click on a workspace starts `nav.switch`, ended when its focused terminal becomes first
+    /// responder, and `nav.files.content`, ended when a new root's files first load. Any click
+    /// ends the launch: time to a launch milestone after it measures the user, not the launch.
+    private func beginNavigationIntervals(to node: SidebarNode) {
+        AppPerf.abandonLaunchMilestones([.launchSidebar, .launchFirstTerminal])
+        guard case .workspace(let workspace) = node.kind else { return }
+        if let agentId = workspace.focusedAgentId {
+            AppPerf.beginPending(.navSwitch, key: agentId)
+        }
+        if let root = filesRoot?(workspace.id) {
+            AppPerf.beginPending(.navFilesContent, key: root)
+        }
     }
 
     func setCompact(_ compact: Bool) {
@@ -491,6 +514,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
             row.includePath(path)
         }
+        // UI tests (the perf suite) find a row by its stable key.
+        cell.setAccessibilityIdentifier("sidebar-row:" + node.rowKey)
         cell.configure(
             row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
@@ -776,5 +801,18 @@ final class SidebarKeyOutlineView: NSOutlineView {
     }
 
     @objc private func windowKeyStatusChanged() { onPointerOrViewportChange?() }
+}
+
+extension PerfLoad {
+    /// The load the sidebar shows: every project, local and on machines, and its agents.
+    @MainActor
+    static func sidebar(projects: [ProjectState], machines: [MachineState], rows: Int) -> PerfLoad {
+        let all = projects + machines.flatMap(\.projects)
+        let agents = all.flatMap(\.allAgents)
+        return PerfLoad(
+            projects: all.count, sidebarRows: rows,
+            liveAgents: agents.count(where: { $0.status.isAlive }),
+            streamingAgents: agents.count(where: { $0.status.isAlive && $0.signal?.activity == "working" }))
+    }
 }
 #endif

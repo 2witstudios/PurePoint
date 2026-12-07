@@ -26,6 +26,17 @@ struct ProjectKeyTests {
         #expect(Workspace.pointGuardId(projectRoot: key.id) == "ws-point-guard:/Users/me/code/app")
     }
 
+    /// The sidebar reads project names on every rebuild, so they come from the string alone:
+    /// no `URL(fileURLWithPath:)`, whose directory check `lstat`s the path on the main thread.
+    @Test func givenARootShouldNameItsLastComponentWithoutTheFilesystem() {
+        #expect(ProjectKey.name(ofRoot: "/Users/me/code/app") == "app")
+        #expect(ProjectKey.name(ofRoot: "/Users/me/code/app/") == "app")
+        #expect(ProjectKey.name(ofRoot: "/") == "/")
+        // A remote root names the same though nothing exists at that path on this Mac.
+        #expect(ProjectKey(machineId: machineId, root: "/srv/no-such-\(UUID())/svc").projectName == "svc")
+        #expect(ProjectKey(root: "/Users/me/code/app").projectName == "app")
+    }
+
     @Test func givenRemoteKeyShouldUseTheMachinePrefixWithALowercaseId() {
         let key = ProjectKey(machineId: machineId, root: "/home/me/app")
         #expect(key.id == "machine:6f1c2b3a-1111-4222-8333-944455556666:/home/me/app")

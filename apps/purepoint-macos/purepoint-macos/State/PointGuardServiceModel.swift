@@ -35,6 +35,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private var ownerLifetime: FileHandle?
     private var descriptor: PointGuardDescriptor?
     private var instanceId = ""
+    /// Set by the first `start`; later starts are restarts.
+    private var hasStarted = false
     private var adminToken = ""
     private var pollTask: Task<Void, Never>?
     private var runtimeGeneration = 0
@@ -68,6 +70,9 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     func start(chat: PiChatModel) {
         self.chat = chat
         guard process == nil, startTask == nil, !stopping else { return }
+        // Only the launch's own start measures `launch.pointGuard`; a restart is not launch time.
+        if hasStarted { AppPerf.abandonLaunchMilestones([.launchPointGuard]) }
+        hasStarted = true
         error = nil; phase = "Starting Point Guard…"; expectedStop = false
         startTask = Task { [weak self] in
             guard let self else { return }
@@ -144,6 +149,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 self.remoteEndpoint = descriptor.chatURL
                 chat.bindManagedConnection(endpoint: descriptor.nativeChatURL, secret: chatToken, clientId: descriptor.desktopClientId)
                 self.ready = true; self.phase = "Point Guard ready"; self.launchCwd = nil
+                AppPerf.reachLaunchMilestone(.launchPointGuard)
                 await self.refresh()
             } catch {
                 self.error = error.localizedDescription

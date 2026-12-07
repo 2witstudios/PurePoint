@@ -936,18 +936,6 @@ final class AppState {
         return nil
     }
 
-    func worktreeId(forPath path: String) -> String? {
-        let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        for project in managedProjects {
-            if let worktree = project.worktrees.first(where: {
-                URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath
-            }) {
-                return worktree.id
-            }
-        }
-        return nil
-    }
-
     // MARK: - Lifecycle
 
     #if os(macOS)

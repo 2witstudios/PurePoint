@@ -189,7 +189,55 @@ pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     crate::win_proc::process_tree()
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// Parent→children map of every process this user may inspect, from libproc
+/// (`proc_listallpids` and `PROC_PIDTBSDINFO`), without forking `ps`.
+#[cfg(target_os = "macos")]
+pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
+    use std::mem::size_of;
+    // A NULL buffer asks for the current count. Leave room for processes
+    // started since, and grow until the list fits: a full buffer may have
+    // been cut short, which would hide descendants.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return None;
+    }
+    let mut capacity = count as usize + 64;
+    let pids = loop {
+        let mut pids: Vec<libc::pid_t> = vec![0; capacity];
+        let bytes = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).ok()?;
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if listed <= 0 {
+            return None;
+        }
+        if (listed as usize) < capacity {
+            pids.truncate(listed as usize);
+            break pids;
+        }
+        capacity *= 2;
+    };
+    let info_size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
+    for pid in pids.into_iter().filter(|&pid| pid > 0) {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                info_size,
+            )
+        };
+        // Processes exit between listing and reading, and other users'
+        // processes may be unreadable: skip both, as `ps` would not help.
+        if read == info_size {
+            children.entry(info.pbi_ppid as i32).or_default().push(pid);
+        }
+    }
+    Some(children)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     None
 }
@@ -264,6 +312,23 @@ pub fn proc_open_files(_pids: &[i32], _limit: usize) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PERF-AG-6: the process tree comes from the kernel, without forking `ps`.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn given_this_process_should_list_it_under_its_parent() {
+        let tree = proc_process_tree().expect("a process table");
+        let pid = std::process::id() as i32;
+        #[cfg(unix)]
+        let parent = unsafe { libc::getppid() };
+        #[cfg(windows)]
+        let parent = *tree
+            .iter()
+            .find(|(_, kids)| kids.contains(&pid))
+            .expect("this process has a parent")
+            .0;
+        assert!(tree.get(&parent).is_some_and(|kids| kids.contains(&pid)));
+    }
 
     #[test]
     fn given_comm_with_spaces_and_parens_should_parse_ppid() {
