@@ -51,6 +51,7 @@ struct WorkspaceFilesStateTests {
         #expect(!state.isLoading)
         state.mode = .files
         state.loadTreeIfNeeded()
+        await state.fileTree.refresh().value
         #expect(state.fileTree.rootNodes.map(\.name) == ["readme.txt"])
         state.fileTree.stopWatching()
     }

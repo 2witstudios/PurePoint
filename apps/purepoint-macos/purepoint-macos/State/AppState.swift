@@ -97,6 +97,10 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
+    /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
+    @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
+    /// Each worktree's review, so a revisit shows the last result at once (PERF-NAV-4).
+    @ObservationIgnored let worktreeReviews = WorktreeReviewCache()
     #if os(macOS)
     @ObservationIgnored lazy var pointGuardService = PointGuardServiceModel()
     #endif
@@ -170,8 +174,20 @@ final class AppState {
 
     var isLoaded: Bool { !projects.isEmpty }
 
-    // Freshness advances even when no new status packet arrives.
+    /// Advances when a signal becomes current or stale with no new status packet — the only
+    /// time the sidebar has to redraw for the clock. Every other second it stays put, so the
+    /// 1 s signal tick does not rebuild the sidebar.
     var signalClock = Date()
+    /// When `updateAgentSignals` last looked at the clock.
+    @ObservationIgnored private var lastSignalTick = Date()
+    /// Each agent's notification identity, kept so a tick does not hash every agent again.
+    @ObservationIgnored private var signalIdentities: [SignalIdentityKey: String] = [:]
+
+    private struct SignalIdentityKey: Hashable {
+        let projectID: String
+        let worktreeID: String?
+        let agentID: String
+    }
     @ObservationIgnored private lazy var signalNotifications = AgentSignalNotifications.shared
 
     var signalRoutingTargets: [AgentSignalRouting.Target] {
@@ -202,20 +218,30 @@ final class AppState {
     }
 
     func updateAgentSignals() {
-        signalClock = Date()
+        let now = Date()
+        let projects = managedProjects
+        let signals = projects.flatMap { $0.allAgents.compactMap(\.signal) }
+        if AgentSignalClock.crossesDeadline(signals, after: lastSignalTick, upTo: now) {
+            signalClock = now
+        }
+        lastSignalTick = now
         var foreground: String?
         let targets = signalRoutingTargets
-        let agents = managedProjects.flatMap { project in
+        var identities: [SignalIdentityKey: String] = [:]
+        let agents = projects.flatMap { project in
             project.allAgents.map { agent -> AgentSignalAlertPolicy.Agent in
                 let worktreeID = project.worktreeId(forAgentId: agent.id)
-                let identity = self.signalIdentity(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
-                let presentation = agent.signalPresentation(available: !project.isUnavailable, now: signalClock)
+                let key = SignalIdentityKey(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
+                let identity = signalIdentities[key]
+                    ?? self.signalIdentity(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
+                identities[key] = identity
+                let presentation = agent.signalPresentation(available: !project.isUnavailable, now: now)
                 let destination = agent.signal.flatMap { signal -> AgentSignalDestination? in
                     guard let event = presentation.eventID else { return nil }
                     let destination = AgentSignalDestination(projectID: project.projectId, worktreeID: worktreeID,
                         agentID: agent.id, launchID: signal.identity.launch_id, generation: signal.identity.generation,
                         nativeSessionID: signal.identity.native_session_id, eventID: event)
-                    return destination.matches(signal, now: signalClock)
+                    return destination.matches(signal, now: now)
                         && AgentSignalRouting.target(for: destination, among: targets) != nil ? destination : nil
                 }
                 if let destination, let target = AgentSignalRouting.target(for: destination, among: targets),
@@ -233,6 +259,7 @@ final class AppState {
                     } ?? false, destination: destination)
             }
         }
+        signalIdentities = identities
         signalNotifications.open = { [weak self] notification in
             guard let self, let destination = notification.destination,
                 let project = self.managedProjects.first(where: { $0.projectId == destination.projectID }),
@@ -655,28 +682,51 @@ final class AppState {
     /// Update `activeProjectRoot` and `activeSidebarSelection` based on what the user selected
     /// in the sidebar. Terminal, agent, worktree, and project selections resolve to their owning
     /// project; nav and nil selections preserve the last-known project.
+    /// Writes only what changes: an unchanged write still invalidates every observer, and a
+    /// sidebar click applies its selection twice (see `applySidebarSelection`).
     func updateActiveProject(for selection: SidebarSelection?) {
-        pendingWorktreeRestore = nil
-        activeSidebarSelection = selection
+        if pendingWorktreeRestore != nil { pendingWorktreeRestore = nil }
+        if activeSidebarSelection != selection { activeSidebarSelection = selection }
 
+        let root: String?
         switch selection {
         case .workspace(let id):
-            if registry?.workspace(id: id)?.isPointGuard != true,
-                let root = registry?.projectRoot(forWorkspace: id) {
-                activeProjectRoot = root
-            }
+            root = registry?.workspace(id: id)?.isPointGuard != true ? registry?.projectRoot(forWorkspace: id) : nil
         case .worktree(let id, let projectId):
-            if let root = projectId ?? projectState(forWorktreeId: id)?.projectId {
-                activeProjectRoot = root
-            }
+            root = projectId ?? projectState(forWorktreeId: id)?.projectId
         case .project(let root), .channel(let root):
-            activeProjectRoot = root
+            if activeProjectRoot != root { activeProjectRoot = root }
+            return
         case .environment(let machineId):
-            activeProjectRoot = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
+            let home = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
                 ?? (machineId == nil ? localMachineHome?.projectId : nil)
+            if activeProjectRoot != home { activeProjectRoot = home }
+            return
         case nil, .nav:
-            break  // keep last known project
+            root = nil  // keep last known project
         }
+        if let root, activeProjectRoot != root { activeProjectRoot = root }
+    }
+
+    /// What a sidebar selection does to the rest of the app: the active project, and the
+    /// workspace whose grid is shown. The sidebar calls this in the same transaction as it sets
+    /// the selection, so a click costs one ContentView body pass, not two (PERF-NAV-1, N7);
+    /// ContentView's `onChange(of: selection)` calls it again for programmatic selections, and
+    /// for a click that is already applied it writes nothing.
+    func applySidebarSelection(_ selection: SidebarSelection?) {
+        updateActiveProject(for: selection)
+        guard let registry else { return }
+        // Selecting a workspace shows its grid and focuses a pane. A single-pane workspace is
+        // a grid of one, so one click lands the user in the terminal.
+        if selection == .nav(.dashboard) {
+            if registry.activeWorkspace?.isPointGuard != true { activatePointGuardWorkspace() }
+            return
+        }
+        guard case .workspace(let workspaceId) = selection else {
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
+            return
+        }
+        registry.activate(workspaceId: workspaceId)
     }
 
     /// Set `activeProjectRoot` to the given root if no project is active yet.
@@ -747,6 +797,16 @@ final class AppState {
     }
 
     // MARK: - Cross-Project Queries
+
+    /// The agent with this id, observed on its own: a view that shows it is re-evaluated when
+    /// it changes, not when another agent does (PERF-NAV-1, M14). An agent no project holds
+    /// yet falls back to the scan, which observes every project until the agent arrives.
+    func observedAgent(byId id: String) -> AgentModel? {
+        for project in managedProjects {
+            if let slot = project.agentIndex.slot(for: id) { return slot.agent }
+        }
+        return agent(byId: id)
+    }
 
     func agent(byId id: String) -> AgentModel? {
         for project in managedProjects {
