@@ -378,6 +378,28 @@ private func confirmThenClose(_ reply: String, opens: OpenCounter) -> InMemoryTr
     }
 }
 
+/// Answers the n-th connection's first request with the n-th reply (the last one repeats).
+private func answerInTurn(_ replies: [String], opens: OpenCounter) -> InMemoryTransport {
+    InMemoryTransport { server in
+        let n = opens.increment()
+        _ = try await DaemonLineReader(stream: server).readLine()
+        try await server.send(Data(replies[min(n, replies.count) - 1].utf8) + [0x0A])
+        server.close()
+    }
+}
+
+/// The app's view of an agent as a pane sees it, scripted call by call (the last one repeats).
+@MainActor
+private final class ScriptedPresence {
+    private let script: [AgentAttachPresence]
+    private(set) var calls = 0
+    init(_ script: [AgentAttachPresence]) { self.script = script }
+    func next() -> AgentAttachPresence {
+        calls += 1
+        return script[min(calls, script.count) - 1]
+    }
+}
+
 private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline, !(await condition()) {
@@ -438,6 +460,51 @@ struct DaemonStreamTransportTests {
             transport: confirmThenClose(#"{"type":"error","code":"AGENT_NOT_FOUND","message":"gone"}"#, opens: opens))
         let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
         let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client)
+        await session.start()
+        #expect(await session.isAgentGone)
+        #expect(opens.value == 1)
+    }
+
+    @MainActor @Test func attachSessionRetriesNotFoundWhileTheAgentIsStillStarting() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: answerInTurn([
+            #"{"type":"error","code":"AGENT_NOT_FOUND","message":"not yet"}"#,
+            #"{"type":"attach_ready","buffered_bytes":0}"#,
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { .starting })
+        await session.start()
+        #expect(await session.isAgentGone == false)
+        #expect(await session.didStreamEnd)
+        #expect(opens.value == 2)
+    }
+
+    @MainActor @Test func attachSessionWaitsOutASuspensionWithoutAskingTheDaemon() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: answerInTurn([
+            #"{"type":"error","code":"AGENT_NOT_FOUND","message":"suspended"}"#,
+            #"{"type":"attach_ready","buffered_bytes":0}"#,
+        ], opens: opens))
+        let presence = ScriptedPresence([.suspended, .suspended, .starting])
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { presence.next() })
+        await session.start()
+        #expect(await session.isAgentGone == false)
+        #expect(await session.didStreamEnd)
+        // The suspension is waited out locally; the daemon is only asked again once resumed.
+        #expect(opens.value == 2)
+        #expect(presence.calls >= 3)
+    }
+
+    @MainActor @Test func attachSessionStopsAtOnceWhenTheAppSaysTheAgentEnded() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(
+            transport: confirmThenClose(#"{"type":"error","code":"AGENT_NOT_FOUND","message":"gone"}"#, opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { .ended })
         await session.start()
         #expect(await session.isAgentGone)
         #expect(opens.value == 1)

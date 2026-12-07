@@ -30,6 +30,11 @@ actor DaemonAttachSession {
     private var termRows = 24
     /// The agent's daemon — a machine's forwarded socket for remote agents.
     private let client: DaemonClient
+    /// The app's view of the agent, asked when the daemon has no terminal for it. Nil trusts
+    /// the daemon: "not found" means gone.
+    private let presence: (@MainActor @Sendable () -> AgentAttachPresence)?
+    /// How long a "not found" answer is retried; reset by every confirmed attach.
+    private var notFound = AttachNotFoundPolicy()
 
     init(
         agentId: String,
@@ -38,10 +43,12 @@ actor DaemonAttachSession {
         localCols: Int = 120, localRows: Int = 40,
         onFirstOutput: (() -> Void)? = nil,
         onOutput: (@MainActor @Sendable () -> Void)? = nil,
-        client: DaemonClient = DaemonEndpoint.local.makeClient()
+        client: DaemonClient = DaemonEndpoint.local.makeClient(),
+        presence: (@MainActor @Sendable () -> AgentAttachPresence)? = nil
     ) {
         self.desiredSize = (localCols, localRows)
         self.client = client
+        self.presence = presence
         self.agentId = agentId
         self.terminalView = terminalView
         self.resetBeforeReplay = resetBeforeReplay
@@ -70,9 +77,19 @@ actor DaemonAttachSession {
                 didStreamEnd = true
                 break
             } catch DaemonAttachError.agentGone {
-                print("[DaemonAttach \(agentId.prefix(8))] agent gone — stopping retries")
-                isAgentGone = true
-                break
+                // The daemon has no terminal for the agent. At launch that is usually because
+                // it is suspended, being resumed or still spawning, not because it is gone.
+                let current = await currentPresence()
+                switch notFound.record(current) {
+                case .gone:
+                    print("[DaemonAttach \(agentId.prefix(8))] agent gone (\(current)) — stopping retries")
+                    isAgentGone = true
+                    break attaching
+                case .retry(let delay):
+                    do { try await Task.sleep(for: delay) } catch { break attaching }
+                case .waitWhileSuspended:
+                    guard await waitWhileSuspended() else { break attaching }
+                }
             } catch {
                 #if os(iOS)
                 // A suspended app loses its SSH streams: reconnect when it returns to the foreground,
@@ -106,6 +123,22 @@ actor DaemonAttachSession {
                 }
             }
         }
+    }
+
+    /// What the app knows about the agent; `.ended` when nothing was supplied to ask.
+    private func currentPresence() async -> AgentAttachPresence {
+        guard let presence else { return .ended }
+        return await MainActor.run { presence() }
+    }
+
+    /// Wait, without contacting the daemon, until the app no longer reports the agent
+    /// suspended. False when stopped or cancelled meanwhile.
+    private func waitWhileSuspended() async -> Bool {
+        while !stopped {
+            do { try await Task.sleep(for: AttachNotFoundPolicy.suspendedPoll) } catch { return false }
+            if await currentPresence() != .suspended { break }
+        }
+        return !stopped
     }
 
     /// Wait until the machine reports connected, then a random 0–1 s so its panes do not all
@@ -207,6 +240,7 @@ actor DaemonAttachSession {
         }
         print("[DaemonAttach \(agentId.prefix(8))] attached successfully")
         successfulAttaches += 1
+        notFound.reset()
 
         let focused = await MainActor.run {
             guard let tv else { return false }
@@ -392,6 +426,94 @@ nonisolated struct AttachRetryPolicy: Sendable {
     /// Start counting again (the iPad app came back from the background).
     mutating func reset() {
         retries = 0
+    }
+}
+
+/// What the app knows about an agent whose daemon answered an attach with AGENT_NOT_FOUND.
+nonisolated enum AgentAttachPresence: Equatable, Sendable {
+    /// Running and not suspended: being spawned or resumed, so its terminal is moments away.
+    case starting
+    /// Suspended: its terminal comes back when it is resumed.
+    case suspended
+    /// The agent's process ended.
+    case ended
+    /// The app does not know the agent: its project has not loaded yet, or it was removed.
+    case unknown
+
+    init(_ agent: AgentModel?) {
+        guard let agent else {
+            self = .unknown
+            return
+        }
+        if !agent.status.isAlive {
+            self = .ended
+        } else {
+            self = agent.suspended ? .suspended : .starting
+        }
+    }
+
+    /// The agent is running or will run again once resumed.
+    var isAlive: Bool { self == .starting || self == .suspended }
+}
+
+/// What an attach does when the daemon has no terminal for the agent (PERF-NAV-ATTACH).
+///
+/// At launch a pane's layout is published before its agent's PTY exists, so AGENT_NOT_FOUND
+/// alone does not mean the agent is gone. The app's view of the agent decides: a starting
+/// agent is retried quickly, a suspended one is waited for, an ended one stops at once, and
+/// one the app does not know gets a short grace (its project may not have loaded) before the
+/// pane shows it as ended.
+nonisolated struct AttachNotFoundPolicy: Sendable {
+    static let fastAttempts = 20
+    static let fastDelay: Duration = .milliseconds(100)
+    static let slowDelay: Duration = .milliseconds(500)
+    /// About 2 s of fast retries, then 50 s of slow ones, for an agent that never gets a PTY.
+    static let maxStartingAttempts = 120
+    static let unknownGraceAttempts = 10
+    static let suspendedPoll: Duration = .milliseconds(250)
+
+    enum Decision: Equatable, Sendable {
+        case retry(after: Duration)
+        /// Wait, without asking the daemon, until the agent is no longer suspended.
+        case waitWhileSuspended
+        case gone
+    }
+
+    private(set) var attempts = 0
+
+    mutating func record(_ presence: AgentAttachPresence) -> Decision {
+        switch presence {
+        case .ended:
+            return .gone
+        case .suspended:
+            // A suspension lasts as long as the user wants; the resume restarts the count.
+            attempts = 0
+            return .waitWhileSuspended
+        case .starting:
+            attempts += 1
+            guard attempts <= Self.maxStartingAttempts else { return .gone }
+            return .retry(after: attempts <= Self.fastAttempts ? Self.fastDelay : Self.slowDelay)
+        case .unknown:
+            attempts += 1
+            guard attempts <= Self.unknownGraceAttempts else { return .gone }
+            return .retry(after: Self.slowDelay)
+        }
+    }
+
+    /// The daemon attached the agent.
+    mutating func reset() {
+        attempts = 0
+    }
+
+    /// Whether a pane whose attach has finished should start a new one. A pane marked gone
+    /// comes back once its agent is alive again (a resume); a finished stream only for a live
+    /// agent, since reattaching replays the whole buffer; a dropped connection always.
+    static func shouldReattach(
+        isAttachDone: Bool, isAgentGone: Bool, didStreamEnd: Bool, presence: AgentAttachPresence
+    ) -> Bool {
+        guard isAttachDone else { return false }
+        if isAgentGone || didStreamEnd { return presence.isAlive }
+        return true
     }
 }
 
