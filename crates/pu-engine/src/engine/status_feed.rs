@@ -35,8 +35,30 @@ pub struct StatusFrame {
 
 pub type StatusReceiver = watch::Receiver<Option<Arc<StatusFrame>>>;
 type FrameSender = Arc<watch::Sender<Option<Arc<StatusFrame>>>>;
+
+/// One project's live feed.
+#[derive(Clone)]
+pub(super) struct Feed {
+    tx: FrameSender,
+    /// Ends the current coalescing window early (see [`hurry`]).
+    urgent: Arc<tokio::sync::Notify>,
+}
+
 /// The live feed of each project that has subscribers.
-pub(super) type StatusFeeds = Arc<std::sync::Mutex<HashMap<String, FrameSender>>>;
+pub(super) type StatusFeeds = Arc<std::sync::Mutex<HashMap<String, Feed>>>;
+
+/// Builds the project's next status without waiting out the coalescing
+/// window, for a change clients must not see late: an agent's exit. Signal
+/// the change channel first; this only cuts the wait short.
+pub(super) fn hurry(feeds: &StatusFeeds, project_root: &str) {
+    if let Some(feed) = feeds
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(project_root)
+    {
+        feed.urgent.notify_one();
+    }
+}
 
 impl Engine {
     /// Subscribes to a project's status events. The receiver's next value is
@@ -45,12 +67,15 @@ impl Engine {
         let existing = {
             let mut feeds = self.status_feeds.lock().unwrap_or_else(|e| e.into_inner());
             match feeds.get(project_root) {
-                Some(tx) => Err(tx.subscribe()),
+                Some(feed) => Err(feed.tx.subscribe()),
                 None => {
-                    let tx: FrameSender = Arc::new(watch::Sender::new(None));
-                    let rx = tx.subscribe();
-                    feeds.insert(project_root.to_owned(), tx.clone());
-                    Ok((tx, rx))
+                    let feed = Feed {
+                        tx: Arc::new(watch::Sender::new(None)),
+                        urgent: Arc::default(),
+                    };
+                    let rx = feed.tx.subscribe();
+                    feeds.insert(project_root.to_owned(), feed.clone());
+                    Ok((feed, rx))
                 }
             }
         };
@@ -61,13 +86,13 @@ impl Engine {
                 self.notify_status_change(project_root).await;
                 rx
             }
-            Ok((tx, rx)) => {
+            Ok((feed, rx)) => {
                 // Subscribed before the first build, so no change is missed.
                 let changes = self.status_change_receiver(project_root).await;
                 tokio::spawn(run_feed(
                     Arc::downgrade(self),
                     project_root.to_owned(),
-                    tx,
+                    feed,
                     changes,
                     self.status_feeds.clone(),
                 ));
@@ -96,19 +121,22 @@ impl Engine {
 async fn run_feed(
     engine: Weak<Engine>,
     project_root: String,
-    tx: FrameSender,
+    feed: Feed,
     mut changes: broadcast::Receiver<()>,
     feeds: StatusFeeds,
 ) {
+    let Feed { tx, urgent } = feed;
     let mut build = 0;
     let mut pending = true;
     loop {
         if !pending {
             tokio::select! {
                 change = changes.recv() => {
+                    // Nothing can signal this project again: end the feed,
+                    // which ends its subscribers' streams.
                     if let Err(broadcast::error::RecvError::Closed) = change {
-                        let Some(engine) = engine.upgrade() else { return };
-                        changes = engine.status_change_receiver(&project_root).await;
+                        remove(&feeds, &project_root, &tx);
+                        return;
                     }
                 }
                 _ = tx.closed() => {
@@ -131,7 +159,10 @@ async fn run_feed(
             }
         }
         drop(engine);
-        tokio::time::sleep(STATUS_COALESCE).await;
+        tokio::select! {
+            _ = tokio::time::sleep(STATUS_COALESCE) => {}
+            _ = urgent.notified() => {}
+        }
         pending = drain(&mut changes);
     }
 }
@@ -154,10 +185,26 @@ fn retire(feeds: &StatusFeeds, project_root: &str, tx: &FrameSender) -> bool {
     if tx.receiver_count() > 0 {
         return false;
     }
-    if feeds.get(project_root).is_some_and(|t| Arc::ptr_eq(t, tx)) {
+    remove_locked(&mut feeds, project_root, tx);
+    true
+}
+
+fn remove(feeds: &StatusFeeds, project_root: &str, tx: &FrameSender) {
+    remove_locked(
+        &mut feeds.lock().unwrap_or_else(|e| e.into_inner()),
+        project_root,
+        tx,
+    );
+}
+
+/// Removes this feed's entry, never a newer feed's for the same project.
+fn remove_locked(feeds: &mut HashMap<String, Feed>, project_root: &str, tx: &FrameSender) {
+    if feeds
+        .get(project_root)
+        .is_some_and(|f| Arc::ptr_eq(&f.tx, tx))
+    {
         feeds.remove(project_root);
     }
-    true
 }
 
 #[cfg(test)]
@@ -280,6 +327,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_an_agent_exit_inside_the_coalescing_window_should_build_at_once() {
+        let (_tmp, root) = project();
+        let engine = Arc::new(Engine::new());
+        let mut subs = subscribed(&engine, &root, 1).await;
+        let (exit_tx, exit_rx) = watch::channel(None);
+        engine.watch_natural_exit(&root, "ag-root", 4242, exit_rx);
+        // A change opens a coalescing window...
+        engine.notify_status_change(&root).await;
+        next_frame(&mut subs[0]).await;
+        let built = tokio::time::Instant::now();
+
+        // ...and the exit inside it does not wait for the window to close.
+        exit_tx.send(Some(0)).unwrap();
+        next_frame(&mut subs[0]).await;
+
+        let waited = built.elapsed();
+        assert!(waited < STATUS_COALESCE * 3 / 4, "waited {waited:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn given_a_status_event_should_leave_out_every_prompt() {
         let (_tmp, root) = project();
         let engine = Arc::new(Engine::new());
@@ -320,6 +387,37 @@ mod tests {
             .map(|a| a["id"].as_str().unwrap().to_owned())
             .collect();
         assert!(ids.contains(&"ag-new".to_owned()), "{ids:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_init_of_a_known_project_should_push_status() {
+        // Init reconciles agents a previous daemon left behind, in the manifest.
+        let (_tmp, root) = project();
+        let engine = Arc::new(Engine::new());
+        let mut changes = engine.status_change_receiver(&root).await;
+
+        engine.handle_init(&root).await;
+
+        tokio::time::timeout(Duration::from_secs(2), changes.recv())
+            .await
+            .expect("init pushes status")
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_the_change_channel_closed_should_end_the_feed_not_recreate_it() {
+        let (_tmp, root) = project();
+        let engine = Arc::new(Engine::new());
+        let mut subs = subscribed(&engine, &root, 1).await;
+
+        engine.status_channels.lock().await.remove(&root);
+
+        tokio::time::timeout(Duration::from_secs(5), subs[0].changed())
+            .await
+            .expect("the subscriber's stream ends")
+            .expect_err("the feed is gone");
+        assert!(!engine.status_feeds.lock().unwrap().contains_key(&root));
+        assert!(!engine.status_channels.lock().await.contains_key(&root));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -133,6 +133,7 @@ impl Engine {
         mut exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
     ) {
         let status_channels = self.status_channels.clone();
+        let status_feeds = self.status_feeds.clone();
         let shutdown_killed = self.shutdown_killed.clone();
         let project_root = project_root.to_string();
         let agent_id = agent_id.to_string();
@@ -159,6 +160,8 @@ impl Engine {
                 }
             };
             notify().await;
+            // Clients must not see a dead agent as running for a coalescing window.
+            super::status_feed::hurry(&status_feeds, &project_root);
 
             let pr = project_root.clone();
             tokio::task::spawn_blocking(move || {

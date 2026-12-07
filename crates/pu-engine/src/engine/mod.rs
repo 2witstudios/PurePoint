@@ -1345,7 +1345,8 @@ impl Engine {
         // Nothing holds the sessions lock while waiting on the manifest lock,
         // so taking it inside the manifest update cannot deadlock.
         let sessions = self.sessions.clone();
-        tokio::task::spawn_blocking(move || {
+        let root_name = project_root.clone();
+        let response = tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
             let initial = Manifest::new(project_root.clone());
             match pu_core::manifest::initialize_manifest(root, &initial) {
@@ -1372,7 +1373,12 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
-        })
+        });
+        // Reconcile may have retired agents a previous daemon left running.
+        if matches!(response, Response::InitResult { .. }) {
+            self.notify_status_change(&root_name).await;
+        }
+        response
     }
 
     /// Load the machine settings, or save `update` first when given.
