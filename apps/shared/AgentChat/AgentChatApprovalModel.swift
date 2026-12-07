@@ -71,22 +71,21 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
     }
 
     private init(approval request: ConversationRequest, items: [ConversationItem]) {
-        let (subject, reason) = Self.reason(in: request.title)
         // A question card is the agent's own question: no permission reason to give.
-        self.reason = request.kind == "question" ? nil : reason
+        self.reason = request.kind == "question" ? nil : Self.reason(request.reason)
         switch request.kind {
         case "question":
             let questions = request.questions
-            title = questions.count == 1 ? questions[0].question : subject
+            title = questions.count == 1 ? questions[0].question : request.title
             body = .questions(questions)
             buttons = []
             return
         case "command":
             title = "Run this command?"
-            body = .command(request.detail.isEmpty ? subject : request.detail)
+            body = .command(request.detail.isEmpty ? request.title : request.detail)
         case "file_change":
             let change = Self.fileChange(for: request, in: items)
-            let path = change?.path ?? subject
+            let path = change?.path ?? request.title
             let lines = change.map(AgentChatApprovalDiffLine.lines(for:)) ?? AgentChatApprovalDiffLine.lines(diff: request.detail)
             title = "Edit"
             body = .edit(
@@ -96,18 +95,17 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             title = "Plan"
             body = .plan(Self.planSteps(request.detail))
         default:
-            title = subject.hasSuffix("?") ? subject : subject + "?"
+            title = request.title.hasSuffix("?") ? request.title : request.title + "?"
             body = .other(detail: request.detail)
         }
         buttons = Self.buttons(for: request.options, kind: request.kind)
     }
 
-    /// The request's title and the agent's reason for asking. The contract has no field for the
-    /// reason: a driver that gives one appends it to the title as "{tool} — {reason}".
-    static func reason(in title: String) -> (subject: String, reason: String?) {
-        guard let dash = title.range(of: " — ") else { return (title, nil) }
-        let reason = title[dash.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        return (String(title[..<dash.lowerBound]), reason.isEmpty ? nil : reason)
+    /// The agent's reason for asking, from the request's own field; blank means none. The title
+    /// is never parsed for one.
+    static func reason(_ reason: String?) -> String? {
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     // MARK: - Buttons

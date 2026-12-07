@@ -95,13 +95,14 @@ private func snapshot(
         """)
 }
 
-private func request(kind: String, title: String = "Bash", detail: String = "", options: String, itemId: String? = nil)
-    -> ConversationRequest
-{
+private func request(
+    kind: String, title: String = "Bash", detail: String = "", reason: String? = nil, options: String, itemId: String? = nil
+) -> ConversationRequest {
     decode(
         ConversationRequest.self,
         """
         {"id":"r1","kind":"\(kind)","title":"\(title)","detail":\(String(reflecting: detail)),"status":"pending",
+         "reason":\(reason.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"),
          "item_id":\(itemId.map { "\"\($0)\"" } ?? "null"),"options":\(options)}
         """)
 }
@@ -216,40 +217,46 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Start building", "Keep planning"])
     }
 
-    func testACommandCardShowsTheAgentsReasonUnderItsHeading() {
+    func testACardShowsTheRequestsReasonUnderItsHeading() {
         let reason = "Claude's safety check asks even in Bypass permissions: Dangerous rm operation on statically-unresolvable target: command substitution output"
         let card = AgentChatApproval(
             request: request(
-                kind: "command", title: "Bash — \(reason)", detail: "rm -rf $(cat dirs)",
+                kind: "command", detail: "rm -rf $(cat dirs)", reason: "  \(reason)\n",
                 options: #"[{"id":"y","label":"Allow","kind":"allow_once"},{"id":"n","label":"Deny","kind":"deny"}]"#))
         XCTAssertEqual(card.title, "Run this command?")
-        XCTAssertEqual(card.reason, reason, "everything after the first ' — ' is the reason, colons and all")
+        XCTAssertEqual(card.reason, reason, "the field, trimmed")
         XCTAssertEqual(card.body, .command("rm -rf $(cat dirs)"))
 
-        let bare = AgentChatApproval(
-            request: request(kind: "command", title: "Bash — Delete the build", detail: "", options: "[]"))
-        XCTAssertEqual(bare.body, .command("Bash"), "without a command the tool stands in, not its reason")
-
-        let tool = AgentChatApproval(
-            request: request(kind: "tool", title: "WebFetch — Fetch from an unlisted domain", options: "[]"))
-        XCTAssertEqual(tool.title, "WebFetch?")
-        XCTAssertEqual(tool.reason, "Fetch from an unlisted domain")
+        for kind in ["file_change", "tool", "plan"] {
+            XCTAssertEqual(
+                AgentChatApproval(request: request(kind: kind, reason: "Outside the workspace", options: "[]")).reason,
+                "Outside the workspace", kind)
+        }
     }
 
-    func testACardWithoutAReasonIsUnchanged() {
-        let card = AgentChatApproval(
-            request: request(kind: "command", detail: "cargo test", options: "[]"))
+    func testACardWithoutAReasonIsUnchangedAndTheTitleIsNeverParsed() {
+        let card = AgentChatApproval(request: request(kind: "command", detail: "cargo test", options: "[]"))
         XCTAssertEqual(card.title, "Run this command?")
         XCTAssertNil(card.reason)
-        let empty = AgentChatApproval(request: request(kind: "tool", title: "Write — ", options: "[]"))
-        XCTAssertNil(empty.reason, "an empty reason is none")
-        XCTAssertEqual(empty.title, "Write?", "the subject still drops the dangling dash, as on Windows")
-        XCTAssertEqual(AgentChatApproval.reason(in: "Bash-like").subject, "Bash-like", "a plain hyphen is not the separator")
+        XCTAssertNil(
+            AgentChatApproval(request: request(kind: "tool", reason: " \n ", options: "[]")).reason,
+            "a blank reason is none")
+
+        let dashed = AgentChatApproval(request: request(kind: "tool", title: "Fetch — docs.rs", options: "[]"))
+        XCTAssertEqual(dashed.title, "Fetch — docs.rs?", "a plain title is shown whole, dash and all")
+        XCTAssertNil(dashed.reason)
+        let bare = AgentChatApproval(request: request(kind: "command", title: "Bash — Delete the build", options: "[]"))
+        XCTAssertEqual(bare.body, .command("Bash — Delete the build"))
+        XCTAssertNil(bare.reason)
+
         let question = decode(
             ConversationRequest.self,
-            #"{"id":"r","kind":"question","title":"Questions — Pick one","status":"pending","questions":[{"id":"a","question":"A?"},{"id":"b","question":"B?"}]}"#)
-        XCTAssertNil(AgentChatApproval(request: question).reason, "question cards carry no reason, as on Windows")
-        XCTAssertEqual(AgentChatApproval(request: question).title, "Questions")
+            #"{"id":"r","kind":"question","title":"Questions","reason":"Why","status":"pending","questions":[{"id":"a","question":"A?"},{"id":"b","question":"B?"}]}"#)
+        XCTAssertNil(AgentChatApproval(request: question).reason, "question cards carry no reason")
+        let mcp = decode(
+            ConversationRequest.self,
+            #"{"id":"e","kind":"question","title":"Sign in","reason":"Why","status":"pending","server":"docs","url":"https://docs.example.com/login","options":[{"id":"accept","label":"Done","kind":"allow_once"}]}"#)
+        XCTAssertNil(AgentChatApproval(request: mcp).reason, "MCP cards carry no reason")
     }
 
     func testOtherToolAsksWithAQuestionMarkAndKeepsTheAgentsOptions() {
