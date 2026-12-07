@@ -789,6 +789,22 @@ enum AgentChatCommands {
         return row.announcement(value: value)
     }
 
+    /// Opening Usage asks for the context breakdown (`context_breakdown`) when the agent offers
+    /// one; nil, sending nothing, when it doesn't or the answer has none.
+    static func contextBreakdown(_ usage: AgentChatUsageSummary, perform: Perform) async -> AgentChatContextBreakdown? {
+        guard usage.canBreakDownContext, let result = await perform(.contextBreakdown) else { return nil }
+        return AgentChatContextBreakdown(result)
+    }
+
+    /// Review…'s targets: the daemon's list (`conversation_review_sources`) when it answers, else
+    /// the host's own (git on the Mac; none on the iPhone).
+    static func reviewSource(
+        nowMs: Int64, daemon: () async -> AgentChatReviewSourcesReply?, fallback: () async -> AgentChatReviewSource?
+    ) async -> AgentChatReviewSource? {
+        if let reply = await daemon() { return reply.source(nowMs: nowMs) }
+        return await fallback()
+    }
+
     /// Implement plan on the plan card.
     static func implementPlan(itemId: String, perform: Perform) async -> Bool {
         await perform(.implementPlan(itemId: itemId)) != nil

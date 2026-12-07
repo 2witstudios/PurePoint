@@ -40,13 +40,22 @@ extension AgentConversation {
     /// uncommitted counts, read with git where the agent works.
     func reviewSource() async -> AgentChatReviewSource? {
         guard let workspace else { return nil }
-        // The daemon's list (protocol 20), the same one the iPhone gets.
-        if case .conversationReviewSources(let reply)? = try? await workspace.client.send(
-            .conversationReviewSources(agentId: agentId))
-        {
-            return reply.source(nowMs: ConversationSnapshot.nowMs())
-        }
-        // A daemon that cannot say: read the worktree with git.
+        let client = workspace.client
+        let agentId = self.agentId
+        // The daemon's list (protocol 20), the same one the iPhone gets; git when it cannot say.
+        return await AgentChatCommands.reviewSource(
+            nowMs: ConversationSnapshot.nowMs(),
+            daemon: {
+                guard case .conversationReviewSources(let reply)? = try? await client.send(
+                    .conversationReviewSources(agentId: agentId))
+                else { return nil }
+                return reply
+            },
+            fallback: { await Self.gitReviewSource(workspace) })
+    }
+
+    /// Review…'s targets read from the worktree with git, for a daemon before protocol 20.
+    private static func gitReviewSource(_ workspace: AgentChatWorkspace) async -> AgentChatReviewSource? {
         let git = GitService(host: workspace.host)
         let branch = await git.fetchBranchReview(at: workspace.root, baseBranch: workspace.baseBranch, summariesOnly: true)
         let local = await git.fetchLocalReview(at: workspace.root, summariesOnly: true)

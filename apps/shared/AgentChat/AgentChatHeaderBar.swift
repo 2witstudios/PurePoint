@@ -273,8 +273,8 @@ struct AgentChatUsagePopover: View {
         .frame(minWidth: 260, idealWidth: 300, maxWidth: 340, alignment: .leading)
         .background(AgentChatTheme.raised)
         .task {
-            guard usage.canBreakDownContext, let perform, let result = await perform(.contextBreakdown) else { return }
-            breakdown = AgentChatContextBreakdown(result)
+            guard let perform else { return }
+            breakdown = await AgentChatCommands.contextBreakdown(usage, perform: perform)
         }
         .onAppear { if focusLimits { limitsFocused = true } }
     }

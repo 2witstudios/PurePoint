@@ -337,6 +337,16 @@ enum AgentChatAnnouncer {
     }
 }
 
+/// The red lines above the message box: the chat's error in the agent's or daemon's own words
+/// (a Codex terminal command's refusal names its equivalent), then files that could not be added.
+nonisolated enum AgentChatComposerErrors {
+    static func lines(error: String?, dropErrors: [String]) -> [String] {
+        let error = error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let drops = dropErrors.joined(separator: "\n")
+        return [error, drops].filter { !$0.isEmpty }
+    }
+}
+
 nonisolated enum AgentChatTrailingButton: Equatable, Sendable { case send, stop }
 
 nonisolated enum AgentChatSendRule {
