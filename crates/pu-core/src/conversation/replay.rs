@@ -78,6 +78,12 @@ impl Replay {
                 | Effect::NativeGoalRead { .. }
                 | Effect::NativeHistory { .. } => {}
                 Effect::ActionResult { token, result } => self.actions.push((token, result)),
+                // The ACP driver looks up the session title by itself; these
+                // captures predate it (as the kit's replay).
+                Effect::Write(frame)
+                    if frame["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("title-")) => {}
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
@@ -179,8 +185,11 @@ impl Replay {
                 && capabilities.get("terminal").is_some()
             {
                 // ACP client capabilities declared since these captures: form
-                // questions (OpenCode asks none without it).
+                // questions (OpenCode asks none without it), OpenCode's
+                // child-session updates and compaction (as the kit's replay).
                 capabilities["elicitation"] = serde_json::json!({"form": {}});
+                capabilities["_meta"] = serde_json::json!({"opencode/child-session-updates": true});
+                capabilities["session"] = serde_json::json!({"compaction": {}});
             }
             assert_eq!(
                 written, expected,

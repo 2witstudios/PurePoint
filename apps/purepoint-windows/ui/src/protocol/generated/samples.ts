@@ -942,6 +942,12 @@ export const responseOutputs: Response[] = [
     result: { type: 'spawned', agent_id: 'ag-2' },
   },
   {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 7,
+    event: { type: 'items_removed', item_ids: ['user-2', 'agent-2'] },
+  },
+  {
     type: 'conversation_action_result',
     agent_id: 'ag-1',
     result: {
