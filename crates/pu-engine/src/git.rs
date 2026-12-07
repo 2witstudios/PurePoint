@@ -172,15 +172,19 @@ pub async fn create_worktree(
     branch: &str,
     base: &str,
 ) -> Result<(), std::io::Error> {
-    // Prune stale worktree references so deleted directories don't block reuse
-    let _ = run_git(&["worktree", "prune"], repo_root).await;
-
-    // Delete stale branch if it exists (left over from a previous worktree).
-    // Ignore errors — the branch may not exist.
-    let _ = run_git(&["branch", "-D", branch], repo_root).await;
-
     let wt_str = worktree_path.to_string_lossy();
-    run_git(&["worktree", "add", "-b", branch, &wt_str, base], repo_root).await?;
+    let add = ["worktree", "add", "-b", branch, &wt_str, base];
+    if run_git(&add, repo_root).await.is_ok() {
+        return Ok(());
+    }
+    // Usually a branch left over from a previous worktree, perhaps one whose
+    // directory was deleted: prune stale worktree references so the branch is
+    // no longer checked out, delete it (ignoring errors, as it may not exist),
+    // and try once more. Only this recovery pays for the prune, which keeps
+    // the add short while spawns queue for the project's worktree lock.
+    let _ = run_git(&["worktree", "prune"], repo_root).await;
+    let _ = run_git(&["branch", "-D", branch], repo_root).await;
+    run_git(&add, repo_root).await?;
     Ok(())
 }
 
@@ -1298,6 +1302,26 @@ mod tests {
             hook_script("pu", &repo, "pre-commit")
         );
         assert_eq!(std::fs::read(hooks.join("pre-push")).unwrap(), user);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_branch_left_by_a_deleted_worktree_should_create_a_worktree_on_it() {
+        // given: a worktree whose directory was deleted without git knowing
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let gone = tmp.path().join("wt-gone");
+        create_worktree(tmp.path(), &gone, "pu/reused", "HEAD")
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // when: a new worktree reuses the branch name
+        let again = tmp.path().join("wt-again");
+        let result = create_worktree(tmp.path(), &again, "pu/reused", "HEAD").await;
+
+        // then
+        assert!(result.is_ok(), "{result:?}");
+        assert!(again.join(".git").exists());
     }
 
     #[tokio::test(flavor = "current_thread")]
