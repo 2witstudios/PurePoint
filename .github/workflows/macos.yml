@@ -182,6 +182,10 @@ jobs:
             ${{ runner.temp }}/mobile-source-packages/checkouts
           key: ${{ steps.mobile-swiftpm.outputs.cache-primary-key }}
       - name: iOS simulator tests
+        env:
+          # XCTest sees `TEST_RUNNER_` variables without the prefix: CI=true
+          # quarantines ManagedChatHeaderTests (see that class).
+          TEST_RUNNER_CI: "true"
         run: |
           xcrun simctl list devices available --json > "$RUNNER_TEMP/mobile-simulators.json"
           simulator_id=$(python3 -c 'import json, os; data = json.load(open(os.environ["RUNNER_TEMP"] + "/mobile-simulators.json")); print(next(device["udid"] for runtime, devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for device in devices if device["name"].startswith("iPhone") and device["isAvailable"]))')
