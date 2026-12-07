@@ -160,6 +160,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/FileTabStore.swift` | 62 | `ui/src/state/workspaceRegistry.ts` | WIN-6.2 | ported | — |
 | `State/FileTreeState.swift` | 208 | `ui/src/state/fileTreeState.ts`, `ui/src/services/fileHost.ts` (local: `src-tauri/src/files/tree.rs` `fs_list_dir` with `git check-ignore`; remote: daemon `fs_list`; remote watching is a 5 s poll while active) | WIN-8.4 | ported | — |
 | `State/KeyBindingState.swift` | 138 | `ui/src/state/keyBindingStore.ts` | WIN-6.7 | ported | — |
+| `State/LRUCache.swift` | 42 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
 | `State/MachineConnectionLog.swift` | 76 | `ui/src/model/machineConnectionPolicy.ts`, `ui/src/state/machineState.ts` | WIN-8.14 | ported | — |
 | `State/MachineHomeState.swift` | 20 | `ui/src/state/machineHome.ts` | WIN-8.14 | ported | Home discovery and Git project registration |
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
@@ -178,7 +179,9 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/StreamAccumulator.swift` | 193 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
 | `State/TriggersState.swift` | 93 | `ui/src/state/triggersState.ts` (plus `assign_trigger`) | WIN-8.9 | ported | — |
 | `State/WorkspaceFilesState.swift` | 139 | `ui/src/state/workspaceFilesState.ts` (Files half: `fileTree`, `expandedFolders`, `expandedPreviews`; inline tree and previews in `ui/src/views/detail/WorkspaceFilesSidebar.tsx`) | WIN-8.4 | ported | — |
+| `State/WorkspaceFilesCache.swift` | 21 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
 | `State/WorkspaceRegistry.swift` | 749 | `ui/src/state/workspaceRegistry.ts` | WIN-6.2 | ported | — |
+| `State/WorktreeReviewCache.swift` | 22 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
 | `Theme/EditorTheme.swift` | 49 | `ui/src/theme/tokens.css` (`--pp-editor-*`) | WIN-5.8 | ported | — |
 | `Theme/PurePointTheme.swift` | 63 | `ui/src/theme/tokens.css` (metrics, fonts) | WIN-5.8 | ported | — |
 | `Theme/TerminalTheme.swift` | 118 | `ui/src/theme/tokens.css` (`--pp-terminal-*`) | WIN-5.8 | ported | — |
@@ -369,6 +372,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MachineConnectionHardeningTests.swift` | all | `ui/src/model/machineConnectionPolicy.test.ts`, `ui/src/services/networkMonitor.test.ts`, `src-tauri/src/attach/session_tests.rs`, `src-tauri/src/subscriptions/tests.rs` | WIN-8.14 | ported | Tests reachability, equal jitter, cause, log history and attach recovery. |
 | `MachinesTests.swift` | all | `ui/src/model/machine.test.ts`, `ui/src/state/machineState.test.ts`, `src-tauri/src/daemon/machine.rs` and `src-tauri/src/daemon/relay.rs` (#[cfg(test)]); `ProjectKeyTests` are `ui/src/model/projectKey.test.ts`, the remote layout cases `ui/src/model/workspacePersistence.test.ts`; the forward, pid-file and `forward.lock` cases have no Windows counterpart (WINAPP-013) | WIN-8.14 | ported | — |
 | `MarkdownHTMLRendererTests.swift` | all | `ui/src/services/markdownHtml.test.ts`, `ui/src/views/filePane/MarkdownPreviewView.test.tsx` | WIN-8.6 | ported | — |
+| `NavigationCacheTests.swift` | all | — | — | excluded | Tests the macOS-only caches (PERF-NAV-3/4); see `State/LRUCache.swift`. |
 | `PaneTabDragIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PaneTabStackTests.swift` | all | `ui/src/state/workspaceRegistry.tabs.test.ts` | WIN-6.2 | ported | — |
 | `PointGuardAttachmentIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
