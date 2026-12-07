@@ -1009,6 +1009,7 @@ dependencies = [
  "shell-words",
  "tempfile",
  "thiserror",
+ "tracing",
  "ts-rs",
  "uuid",
  "windows-sys",

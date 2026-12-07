@@ -317,6 +317,7 @@ impl Engine {
         let wt_path = paths::worktree_path(root_path, worktree_id);
         let mut directory_error: Option<String> = None;
 
+        let removing = crate::perf::span("worktree_remove");
         if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
             tracing::warn!(worktree_id, "git worktree remove failed: {e}");
             if wt_path.exists() {
@@ -342,6 +343,7 @@ impl Engine {
             }
             // else: directory is actually gone — transient git warning, not a real problem.
         }
+        drop(removing);
 
         // If the directory is still on disk, don't delete the branch or the manifest
         // entry — keep it visible and retryable via `pu status`/`pu clean` instead of
