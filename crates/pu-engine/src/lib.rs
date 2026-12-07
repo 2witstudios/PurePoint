@@ -12,6 +12,7 @@ pub mod delivery;
 pub mod engine;
 pub mod gate;
 pub mod git;
+pub mod opencode_sidecar;
 pub mod ipc_server;
 pub mod os;
 pub mod output_buffer;

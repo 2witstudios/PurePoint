@@ -1,0 +1,610 @@
+//! The OpenCode server-API sidecar's pure layer against the live captures in
+//! `tests/fixtures/conversation/live/opencode-server/` (opencode 2.1.3).
+
+use serde_json::{Value, json};
+
+use super::*;
+
+const SAME_SESSION: &str = include_str!(
+    "../tests/fixtures/conversation/live/opencode-server/same-session-symlinked-cwd.ndjson"
+);
+const REVERT: &str =
+    include_str!("../tests/fixtures/conversation/live/opencode-server/revert-undo-redo.ndjson");
+const PERMS_MCP: &str = include_str!(
+    "../tests/fixtures/conversation/live/opencode-server/saved-permissions-and-mcp.ndjson"
+);
+const BUSY: &str =
+    include_str!("../tests/fixtures/conversation/live/opencode-server/busy-turn.ndjson");
+
+/// Every `(request, response)` pair a capture recorded, in order.
+fn exchanges(capture: &str) -> Vec<(Value, Value)> {
+    let lines: Vec<Value> = capture
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("capture line is JSON"))
+        .collect();
+    let mut out = Vec::new();
+    for pair in lines.windows(2) {
+        if let (Some(req), Some(resp)) = (pair[0].get("http"), pair[1].get("http"))
+            && pair[0]["dir"] == "out"
+            && pair[1]["dir"] == "in"
+        {
+            out.push((req.clone(), resp.clone()));
+        }
+    }
+    out
+}
+
+/// The response body of the `nth` captured request whose method and path
+/// match.
+fn response(capture: &str, method: &str, path_has: &str, nth: usize) -> Value {
+    exchanges(capture)
+        .into_iter()
+        .filter(|(req, _)| {
+            let path = req["path"].as_str().unwrap();
+            req["method"] == method
+                && path.contains(path_has)
+                // `/api/session/ses_` means the session itself, not its sub-routes
+                && !(path_has.ends_with("ses_") && path.matches('/').count() > 3)
+        })
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {method} {path_has} #{nth} in capture"))
+        .1["body"]
+        .clone()
+}
+
+/// Every SSE `data` object a capture recorded.
+fn sse_events(capture: &str) -> Vec<Value> {
+    capture
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter_map(|l| l.get("sse").and_then(|s| s.get("data")).cloned())
+        .filter(Value::is_object)
+        .collect()
+}
+
+// ---- launch and auth
+
+#[test]
+fn given_the_stdio_readiness_line_should_return_the_loopback_url() {
+    // given
+    let line = r#"{"url":"http://127.0.0.1:63128"}"#;
+
+    // then
+    assert_eq!(
+        parse_announcement(line).as_deref(),
+        Some("http://127.0.0.1:63128")
+    );
+}
+
+#[test]
+fn given_a_non_loopback_or_garbage_announcement_should_refuse_it() {
+    assert_eq!(parse_announcement(r#"{"url":"http://0.0.0.0:4096"}"#), None);
+    assert_eq!(
+        parse_announcement(r#"{"url":"http://192.168.1.4:4096"}"#),
+        None
+    );
+    assert_eq!(
+        parse_announcement("server listening on http://127.0.0.1:1"),
+        None
+    );
+}
+
+#[test]
+fn given_a_password_should_build_basic_auth_for_the_opencode_user() {
+    // base64("opencode:pw") = b3BlbmNvZGU6cHc=
+    assert_eq!(basic_auth("pw"), "Basic b3BlbmNvZGU6cHc=");
+}
+
+#[test]
+fn given_two_new_passwords_should_be_long_url_safe_and_distinct() {
+    let (a, b) = (new_password(), new_password());
+    assert_eq!(a.len(), 43);
+    assert!(
+        a.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    );
+    assert_ne!(a, b);
+}
+
+#[test]
+fn given_launch_args_should_bind_loopback_on_a_random_port_over_stdio() {
+    assert_eq!(launch_args(), ["serve", "--stdio", "--port", "0"]);
+}
+
+// ---- requests
+
+#[test]
+fn given_each_operation_should_build_the_captured_method_path_and_body() {
+    let loc = "/work";
+    let cases: Vec<(Request, &str, &str, Option<Value>)> = vec![
+        (Request::info(), "GET", "/api/info", None),
+        (Request::session("ses_1"), "GET", "/api/session/ses_1", None),
+        (
+            Request::messages("ses_1"),
+            "GET",
+            "/api/session/ses_1/message",
+            None,
+        ),
+        (
+            Request::revert_stage("ses_1", "msg_2", true),
+            "POST",
+            "/api/session/ses_1/revert/stage",
+            Some(json!({"messageID": "msg_2", "files": true})),
+        ),
+        (
+            Request::revert_clear("ses_1"),
+            "DELETE",
+            "/api/session/ses_1/revert",
+            None,
+        ),
+        (
+            Request::revert_commit("ses_1"),
+            "POST",
+            "/api/session/ses_1/revert/commit",
+            None,
+        ),
+        (
+            Request::rename("ses_1", "New title"),
+            "PATCH",
+            "/api/session/ses_1",
+            Some(json!({"title": "New title"})),
+        ),
+        (
+            Request::stats(Some("proj")),
+            "GET",
+            "/api/experimental/session/stats?tools=summary&project=proj",
+            None,
+        ),
+        (
+            Request::stats(None),
+            "GET",
+            "/api/experimental/session/stats?tools=summary",
+            None,
+        ),
+        (
+            Request::mcp_list(loc),
+            "GET",
+            "/api/mcp?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::integrations(loc),
+            "GET",
+            "/api/integration?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::oauth_connect(loc, "mcp_1", "mcp_1"),
+            "POST",
+            "/api/integration/mcp_1/connect/oauth?location%5Bdirectory%5D=%2Fwork",
+            Some(json!({"methodID": "mcp_1"})),
+        ),
+        (
+            Request::oauth_status(loc, "mcp_1", "con_1"),
+            "GET",
+            "/api/integration/mcp_1/connect/oauth/con_1?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::oauth_complete(loc, "mcp_1", "con_1", "the-code"),
+            "POST",
+            "/api/integration/mcp_1/connect/oauth/con_1/complete?location%5Bdirectory%5D=%2Fwork",
+            Some(json!({"code": "the-code"})),
+        ),
+        (
+            Request::oauth_cancel(loc, "mcp_1", "con_1"),
+            "DELETE",
+            "/api/integration/mcp_1/connect/oauth/con_1?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::mcp_connect(loc, "linear test"),
+            "POST",
+            "/api/experimental/mcp/linear%20test/connect?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::mcp_disconnect(loc, "linear"),
+            "POST",
+            "/api/experimental/mcp/linear/disconnect?location%5Bdirectory%5D=%2Fwork",
+            None,
+        ),
+        (
+            Request::saved_permissions(Some("proj")),
+            "GET",
+            "/api/permission/saved?projectID=proj",
+            None,
+        ),
+        (
+            Request::saved_permissions(None),
+            "GET",
+            "/api/permission/saved",
+            None,
+        ),
+        (
+            Request::revoke_permission("psv_1"),
+            "DELETE",
+            "/api/permission/saved/psv_1",
+            None,
+        ),
+        (Request::events(), "GET", "/api/event", None),
+    ];
+    for (request, method, path, body) in cases {
+        assert_eq!(request.method.as_str(), method, "{path}");
+        assert_eq!(request.path, path);
+        assert_eq!(request.body, body, "{path}");
+    }
+}
+
+#[test]
+fn given_ids_with_reserved_characters_should_percent_encode_path_segments() {
+    assert_eq!(Request::session("a/b?c").path, "/api/session/a%2Fb%3Fc");
+}
+
+#[test]
+fn given_the_captured_requests_should_match_what_the_builders_produce() {
+    // given: the live run's own revert, rename and permission requests
+    let captured: Vec<(String, String, Option<Value>)> = [REVERT, PERMS_MCP, SAME_SESSION]
+        .iter()
+        .flat_map(|c| exchanges(c))
+        .map(|(req, _)| {
+            (
+                req["method"].as_str().unwrap().to_owned(),
+                req["path"].as_str().unwrap().to_owned(),
+                req.get("body").cloned(),
+            )
+        })
+        .collect();
+    let staged = captured
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p.ends_with("/revert/stage"))
+        .unwrap();
+    let session = staged.1.split('/').nth(3).unwrap();
+    let message = staged.2.as_ref().unwrap()["messageID"].as_str().unwrap();
+
+    // then
+    let built = Request::revert_stage(session, message, true);
+    assert_eq!(
+        (
+            built.method.as_str(),
+            built.path.as_str(),
+            built.body.as_ref()
+        ),
+        (staged.0.as_str(), staged.1.as_str(), staged.2.as_ref())
+    );
+    let renamed = captured.iter().find(|(m, _, _)| m == "PATCH").unwrap();
+    let built = Request::rename(renamed.1.rsplit('/').next().unwrap(), "Renamed by server");
+    assert_eq!(
+        (built.path.as_str(), built.body.as_ref()),
+        (renamed.1.as_str(), renamed.2.as_ref())
+    );
+}
+
+// ---- responses
+
+#[test]
+fn given_a_session_with_a_staged_revert_should_read_title_boundary_files_and_usage() {
+    // given: GET session right after "undo last turn" in the capture
+    let body = response(REVERT, "GET", "/api/session/ses_", 0);
+
+    // when
+    let state = SessionState::parse(&body).unwrap();
+
+    // then
+    assert_eq!(state.title.as_deref(), Some("Create c.txt and b.txt"));
+    let revert = state.revert.expect("a staged boundary");
+    assert!(revert.message_id.starts_with("msg_"));
+    assert_eq!(revert.files.len(), 1);
+    assert_eq!(revert.files[0].file, "b.txt");
+    assert_eq!(revert.files[0].status, FileRevertStatus::Modified);
+    assert!(state.tokens.input > 0);
+    assert!(state.cost > 0.0);
+    assert!(state.project_id.is_some());
+}
+
+#[test]
+fn given_a_session_without_a_boundary_should_have_no_revert() {
+    let body = response(REVERT, "GET", "/api/session/ses_", 1);
+    assert_eq!(SessionState::parse(&body).unwrap().revert, None);
+}
+
+#[test]
+fn given_a_fresh_untitled_session_should_have_no_title() {
+    let body = response(SAME_SESSION, "GET", "/api/session/ses_", 0);
+    assert_eq!(SessionState::parse(&body).unwrap().title, None);
+}
+
+#[test]
+fn given_the_message_list_newest_first_should_return_user_messages_oldest_first() {
+    // given
+    let body = response(REVERT, "GET", "/message", 0);
+
+    // when
+    let users = user_messages(&body);
+
+    // then
+    assert_eq!(users.len(), 2);
+    assert!(users[0] < users[1], "ids are time-ordered: {users:?}");
+}
+
+#[test]
+fn given_a_stage_response_should_read_what_was_restored() {
+    // given: "undo one more" deleted both files
+    let body = response(REVERT, "POST", "/revert/stage", 1);
+
+    // when
+    let revert = RevertState::parse_response(&body).unwrap();
+
+    // then
+    let files: Vec<_> = revert
+        .files
+        .iter()
+        .map(|f| (f.file.as_str(), f.status))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("b.txt", FileRevertStatus::Deleted),
+            ("c.txt", FileRevertStatus::Deleted)
+        ]
+    );
+}
+
+#[test]
+fn given_the_mcp_list_should_read_needs_auth_and_its_integration() {
+    // given
+    let body = response(PERMS_MCP, "GET", "/api/mcp", 0);
+
+    // when
+    let servers = McpServer::parse_list(&body);
+
+    // then
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "linear-test");
+    assert_eq!(
+        servers[0].integration_id.as_deref(),
+        Some("mcp_233313f27f316cca")
+    );
+    assert!(
+        matches!(&servers[0].status, McpStatus::NeedsAuth(m) if m.contains("requires a login"))
+    );
+}
+
+#[test]
+fn given_each_mcp_status_should_map_it() {
+    let parse = |v: Value| McpStatus::parse(&v);
+    assert_eq!(parse(json!({"status": "connected"})), McpStatus::Connected);
+    assert_eq!(parse(json!({"status": "pending"})), McpStatus::Pending);
+    assert_eq!(parse(json!({"status": "disabled"})), McpStatus::Disabled);
+    assert_eq!(
+        parse(json!({"status": "failed", "error": "boom"})),
+        McpStatus::Failed("boom".into())
+    );
+    assert_eq!(
+        parse(json!({"status": "brand-new"})),
+        McpStatus::Unknown("brand-new".into())
+    );
+}
+
+#[test]
+fn given_the_integration_list_should_find_the_mcp_oauth_method() {
+    let body = response(REVERT, "GET", "/api/integration", 0);
+    assert_eq!(
+        oauth_method(&body, "mcp_233313f27f316cca").as_deref(),
+        Some("mcp_233313f27f316cca")
+    );
+    assert_eq!(oauth_method(&body, "302ai"), None, "key-only integration");
+}
+
+#[test]
+fn given_an_oauth_start_should_read_the_url_mode_and_attempt() {
+    // given
+    let body = response(PERMS_MCP, "POST", "/connect/oauth", 0);
+
+    // when
+    let attempt = OAuthAttempt::parse(&body).unwrap();
+
+    // then
+    assert!(attempt.attempt_id.starts_with("con_"));
+    assert!(attempt.url.starts_with("https://mcp.linear.app/authorize?"));
+    assert_eq!(attempt.mode, OAuthMode::Auto);
+    assert!(attempt.instructions.contains("browser"));
+    assert!(attempt.expires_at_ms > 0);
+}
+
+#[test]
+fn given_oauth_statuses_should_map_each() {
+    let body = response(PERMS_MCP, "GET", "/connect/oauth/con_", 0);
+    assert_eq!(OAuthStatus::parse(&body), Some(OAuthStatus::Pending));
+    let t = json!({"created": 1, "expires": 2});
+    assert_eq!(
+        OAuthStatus::parse(&json!({"data": {"status": "complete", "time": t}})),
+        Some(OAuthStatus::Complete)
+    );
+    assert_eq!(
+        OAuthStatus::parse(&json!({"data": {"status": "failed", "message": "denied", "time": t}})),
+        Some(OAuthStatus::Failed("denied".into()))
+    );
+    assert_eq!(
+        OAuthStatus::parse(&json!({"data": {"status": "expired", "time": t}})),
+        Some(OAuthStatus::Expired)
+    );
+}
+
+#[test]
+fn given_saved_permissions_should_read_action_and_pattern() {
+    // given: after an ACP "always" for `echo hi > c.txt`
+    let body = response(PERMS_MCP, "GET", "/api/permission/saved", 0);
+
+    // when
+    let saved = SavedPermission::parse_list(&body);
+
+    // then
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].action, "shell");
+    assert_eq!(saved[0].resource, "echo *");
+    assert!(saved[0].id.starts_with("psv_"));
+    assert!(saved[0].created_ms > 0);
+    // and the list after the revoke is empty
+    let after = response(PERMS_MCP, "GET", "/api/permission/saved", 1);
+    assert!(SavedPermission::parse_list(&after).is_empty());
+}
+
+#[test]
+fn given_stats_should_read_totals_and_tool_reliability() {
+    // given
+    let body = response(REVERT, "GET", "/session/stats", 0);
+
+    // when
+    let stats = Stats::parse(&body).unwrap();
+
+    // then
+    assert!(stats.sessions > 0);
+    assert!(stats.prompts > 0);
+    assert!(stats.tokens.output > 0);
+    assert!(stats.cost > 0.0);
+    let tools = stats.tools.expect("summary mode");
+    assert!(tools.calls >= tools.succeeded + tools.failed);
+    assert_eq!(stats.models.len(), 2);
+    assert!(stats.models[0].model.contains('/'));
+}
+
+#[test]
+fn given_an_error_body_should_read_its_tag_and_message() {
+    let body =
+        json!({"_tag": "SessionBusyError", "sessionID": "ses_1", "message": "Session is busy"});
+    assert_eq!(
+        ApiError::parse(409, &body),
+        ApiError {
+            status: 409,
+            tag: Some("SessionBusyError".into()),
+            message: "Session is busy".into()
+        }
+    );
+    let plain = ApiError::parse(500, &Value::String("oops".into()));
+    assert_eq!(plain.tag, None);
+    assert_eq!(plain.message, "HTTP 500: oops");
+    assert!(ApiError::parse(503, &json!({"_tag": "ServiceUnavailableError", "message": "Location plugins did not finish activating"})).retryable());
+    assert!(
+        !ApiError::parse(
+            404,
+            &json!({"_tag": "MessageNotFoundError", "message": "x"})
+        )
+        .retryable()
+    );
+}
+
+// ---- events
+
+#[test]
+fn given_sse_bytes_split_anywhere_should_decode_whole_events() {
+    // given
+    let stream = "data: heartbeat\n\ndata: {\"id\":\"evt_1\",\"type\":\"session.renamed\",\"data\":{\"sessionID\":\"ses_1\",\"title\":\"T\"}}\n\n: comment\n\nevent: x\ndata: {\"type\":\"mcp.status.changed\",\r\ndata: \"data\":{\"server\":\"s\"}}\r\n\r\n";
+    let mut decoder = SseDecoder::default();
+    let mut events = Vec::new();
+
+    // when: fed one byte at a time
+    for b in stream.as_bytes() {
+        events.extend(decoder.push(std::slice::from_ref(b)));
+    }
+
+    // then
+    assert_eq!(
+        events,
+        [
+            ServerEvent::Renamed {
+                session_id: "ses_1".into(),
+                title: "T".into()
+            },
+            ServerEvent::McpStatusChanged { server: "s".into() },
+        ]
+    );
+}
+
+#[test]
+fn given_the_captured_event_stream_should_classify_every_session_event() {
+    // given
+    let events: Vec<ServerEvent> = [SAME_SESSION, REVERT, PERMS_MCP, BUSY]
+        .iter()
+        .flat_map(|c| sse_events(c))
+        .map(|d| ServerEvent::classify(&d))
+        .collect();
+
+    // then
+    assert!(events.contains(&ServerEvent::Connected));
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ServerEvent::Renamed { title, .. } if title == "Renamed by server")
+        )
+    );
+    assert!(events.iter().any(|e| matches!(e, ServerEvent::RevertStaged { message_id, .. } if message_id.starts_with("msg_"))));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::RevertCleared { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::RevertCommitted { .. }))
+    );
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ServerEvent::McpStatusChanged { server } if server == "linear-test")
+        )
+    );
+    assert!(events.contains(&ServerEvent::IntegrationUpdated));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::ExecutionStarted { .. }))
+    );
+    // location-level refreshes stay visible, not dropped
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::Other(t) if t == "vcs.branch.updated"))
+    );
+}
+
+// ---- undo/redo boundary
+
+#[test]
+fn given_no_boundary_should_undo_to_the_last_prompt_and_have_nothing_to_redo() {
+    let users = ids(&["m1", "m2", "m3"]);
+    assert_eq!(undo_target(&users, None), Some("m3".into()));
+    assert_eq!(redo_step(&users, None), None);
+}
+
+#[test]
+fn given_a_boundary_should_undo_further_back_and_redo_forward() {
+    let users = ids(&["m1", "m2", "m3"]);
+    assert_eq!(undo_target(&users, Some("m2")), Some("m1".into()));
+    assert_eq!(
+        undo_target(&users, Some("m1")),
+        None,
+        "nothing before the first prompt"
+    );
+    assert_eq!(
+        redo_step(&users, Some("m1")),
+        Some(RedoStep::Stage("m2".into()))
+    );
+    assert_eq!(redo_step(&users, Some("m3")), Some(RedoStep::Clear));
+}
+
+#[test]
+fn given_an_empty_session_should_have_nothing_to_undo() {
+    assert_eq!(undo_target(&[], None), None);
+}
+
+#[test]
+fn given_a_boundary_not_among_the_prompts_should_redo_by_clearing() {
+    // a boundary the list no longer has (e.g. a fork) is still a staged revert
+    let users = ids(&["m1"]);
+    assert_eq!(redo_step(&users, Some("gone")), Some(RedoStep::Clear));
+    assert_eq!(undo_target(&users, Some("gone")), Some("m1".into()));
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
