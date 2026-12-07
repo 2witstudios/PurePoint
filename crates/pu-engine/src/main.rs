@@ -118,6 +118,9 @@ async fn main() {
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();
 
+    // Finish deleting worktrees a previous daemon moved to the trash
+    server.engine().start_trash_sweeper();
+
     // In managed mode, exit when the parent process (macOS app) dies.
     // Without this, the daemon outlives app restarts and stale binaries persist.
     // process::exit(0) skips Drop, so explicitly kill agent process groups first

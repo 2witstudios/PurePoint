@@ -147,6 +147,8 @@ pub struct Engine {
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
+    /// Held while deleting trashed worktrees, so one deletion runs at a time.
+    trash_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl Default for Engine {
@@ -286,6 +288,7 @@ impl Engine {
             agent_probes: Arc::default(),
             chat_fallbacks: Arc::default(),
             browsers: Arc::default(),
+            trash_lock: Arc::default(),
         }
     }
 
