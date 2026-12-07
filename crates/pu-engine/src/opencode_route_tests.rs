@@ -1,6 +1,7 @@
 //! The OpenCode route through the engine: a stand-in ACP agent for the turns
 //! and the stub `opencode serve` for the session's server side.
 
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::conversation::{
@@ -24,43 +25,74 @@ const MCP: &str =
     r#"[{"name":"docs","status":{"status":"needs_auth"},"integrationID":"int_docs"}]"#;
 const SAVED: &str = r#"[{"id":"per_1","projectID":"prj_1","action":"shell","resource":"echo *","time":{"created":1,"updated":2}}]"#;
 
+const INTEGRATIONS: &str = r#"[{"id":"int_docs","methods":[{"type":"oauth","id":"m_oauth"}]}]"#;
+const ATTEMPT: &str = r#"{"attemptID":"att_1","url":"http://127.0.0.1:1/authorize","instructions":"Sign in.","mode":"auto","time":{"expires":0}}"#;
+
+/// Pauses for chosen requests, keyed `"METHOD /path"`, in milliseconds.
+type Delays = Arc<StdMutex<HashMap<String, u64>>>;
+
 /// The server side of `ses_turns`, tracking the revert boundary and title.
-fn server() -> (Arc<AtomicBool>, crate::opencode_sidecar::tests::Responder) {
+fn server() -> (
+    Arc<AtomicBool>,
+    Delays,
+    crate::opencode_sidecar::tests::Responder,
+) {
     let staged = Arc::new(AtomicBool::new(false));
     let renamed = Arc::new(AtomicBool::new(false));
+    let delays: Delays = Arc::default();
     let state = Arc::clone(&staged);
+    let pauses = Arc::clone(&delays);
     let responder = Arc::new(move |seen: &Seen, _| {
         let path = seen.path.split('?').next().unwrap_or_default();
-        match (seen.method.as_str(), path) {
-            ("GET", "/api/event") => Reply::Sse(vec![]),
-            ("GET", "/api/info") => Reply::Json(200, r#"{"version":"2.1.3"}"#),
-            ("GET", "/api/session/ses_turns") if renamed.load(Ordering::SeqCst) => {
-                Reply::Json(200, SESSION_RENAMED)
-            }
-            ("GET", "/api/session/ses_turns") if state.load(Ordering::SeqCst) => {
-                Reply::Json(200, SESSION_STAGED)
-            }
-            ("GET", "/api/session/ses_turns") => Reply::Json(200, SESSION),
-            ("PATCH", "/api/session/ses_turns") => {
-                renamed.store(true, Ordering::SeqCst);
-                Reply::Json(200, SESSION_RENAMED)
-            }
-            ("GET", "/api/session/ses_turns/message") => Reply::Json(200, MESSAGES),
-            ("POST", "/api/session/ses_turns/revert/stage") => {
-                state.store(true, Ordering::SeqCst);
-                Reply::Json(200, STAGED)
-            }
-            ("DELETE", "/api/session/ses_turns/revert") => {
-                state.store(false, Ordering::SeqCst);
-                Reply::Json(200, "true")
-            }
-            ("GET", "/api/mcp") => Reply::Json(200, MCP),
-            ("GET", "/api/permission/saved") => Reply::Json(200, SAVED),
-            ("DELETE", "/api/permission/saved/per_1") => Reply::Json(200, "true"),
-            _ => Reply::Json(404, r#"{"name":"NotFoundError","data":{"message":"no"}}"#),
+        let reply = route_reply(seen, path, &state, &renamed);
+        match (
+            reply,
+            pauses
+                .lock()
+                .unwrap()
+                .get(&format!("{} {path}", seen.method)),
+        ) {
+            (Reply::Json(status, body), Some(ms)) => Reply::Slow(*ms, status, body),
+            (reply, _) => reply,
         }
     });
-    (staged, responder)
+    (staged, delays, responder)
+}
+
+fn route_reply(seen: &Seen, path: &str, state: &AtomicBool, renamed: &AtomicBool) -> Reply {
+    match (seen.method.as_str(), path) {
+        ("GET", "/api/event") => Reply::Sse(vec![]),
+        ("GET", "/api/info") => Reply::Json(200, r#"{"version":"2.1.3"}"#),
+        ("GET", "/api/session/ses_turns") if renamed.load(Ordering::SeqCst) => {
+            Reply::Json(200, SESSION_RENAMED)
+        }
+        ("GET", "/api/session/ses_turns") if state.load(Ordering::SeqCst) => {
+            Reply::Json(200, SESSION_STAGED)
+        }
+        ("GET", "/api/session/ses_turns") => Reply::Json(200, SESSION),
+        ("PATCH", "/api/session/ses_turns") => {
+            renamed.store(true, Ordering::SeqCst);
+            Reply::Json(200, SESSION_RENAMED)
+        }
+        ("GET", "/api/session/ses_turns/message") => Reply::Json(200, MESSAGES),
+        ("POST", "/api/session/ses_turns/revert/stage") => {
+            state.store(true, Ordering::SeqCst);
+            Reply::Json(200, STAGED)
+        }
+        ("DELETE", "/api/session/ses_turns/revert") => {
+            state.store(false, Ordering::SeqCst);
+            Reply::Json(200, "true")
+        }
+        ("GET", "/api/mcp") => Reply::Json(200, MCP),
+        ("GET", "/api/permission/saved") => Reply::Json(200, SAVED),
+        ("DELETE", "/api/permission/saved/per_1") => Reply::Json(200, "true"),
+        ("GET", "/api/integration") => Reply::Json(200, INTEGRATIONS),
+        ("POST", "/api/integration/int_docs/connect/oauth") => Reply::Json(200, ATTEMPT),
+        ("GET", "/api/integration/int_docs/connect/oauth/att_1") => {
+            Reply::Json(200, r#"{"status":"pending"}"#)
+        }
+        _ => Reply::Json(404, r#"{"name":"NotFoundError","data":{"message":"no"}}"#),
+    }
 }
 
 struct World {
@@ -68,6 +100,7 @@ struct World {
     agent_id: String,
     stub: Stub,
     staged: Arc<AtomicBool>,
+    delays: Delays,
     project: String,
     _tmp: tempfile::TempDir,
 }
@@ -98,6 +131,11 @@ fn replaying_agent(log: &std::path::Path) -> String {
 }
 
 async fn world_with(agent: &str) -> World {
+    world_routed(agent, OpencodeRoute::with_launch).await
+}
+
+/// A world whose route is made from the stub's sidecar launch by `route`.
+async fn world_routed(agent: &str, route: impl FnOnce(SidecarLaunch) -> OpencodeRoute) -> World {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -118,15 +156,11 @@ async fn world_with(agent: &str) -> World {
         ),
     )
     .unwrap();
-    let (staged, responder) = server();
+    let (staged, delays, responder) = server();
     let stub = stub(responder).await;
     let state = tmp.path().join("sidecar");
     std::fs::create_dir_all(&state).unwrap();
-    let route = Arc::new(OpencodeRoute::with_launch(fake_launch(
-        &state,
-        stub.port,
-        "127.0.0.1",
-    )));
+    let route = Arc::new(route(fake_launch(&state, stub.port, "127.0.0.1")));
     engine.register_action_route("opencode", route);
     let agent_id = match engine
         .handle_request(Ipc::Spawn {
@@ -157,6 +191,7 @@ async fn world_with(agent: &str) -> World {
         agent_id,
         stub,
         staged,
+        delays,
         project: pr,
         _tmp: tmp,
     }
@@ -201,6 +236,10 @@ impl World {
                 action,
             })
             .await
+    }
+
+    fn pause(&self, request: &str, ms: u64) {
+        self.delays.lock().unwrap().insert(request.to_owned(), ms);
     }
 
     fn seen(&self, method: &str, path: &str) -> Vec<Seen> {
@@ -910,4 +949,304 @@ fn given_sidecar_states_should_report_address_loopback_and_the_newest_error() {
     // given no sidecar yet
     let none = companion_row("ag-1".into(), followed(None), &[]);
     assert!(!none.running && none.port.is_none());
+}
+
+fn ok(response: &Response) -> bool {
+    matches!(response, Response::ConversationActionResult { .. })
+}
+
+#[tokio::test]
+async fn given_a_turn_that_starts_while_an_undo_waits_on_the_server_should_refuse_before_staging() {
+    // given: an idle chat, and a server slow to list its messages
+    let world = world().await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let item_id = prompt_id(&snapshot);
+    world.pause("GET /api/session/ses_turns/message", 600);
+
+    // when: a turn starts while the undo waits for the list
+    let undo = async {
+        world
+            .act(ConversationAction::Rewind {
+                item_id,
+                option_id: "undo".into(),
+            })
+            .await
+    };
+    let prompt = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        world.send("slow").await;
+    };
+    let (undo, ()) = tokio::join!(undo, prompt);
+
+    // then: the check under the lock caught it, and OpenCode was not touched
+    assert_eq!(code(&undo), "INVALID_STATE", "{undo:?}");
+    assert!(message(&undo).contains("wait for the turn"), "{undo:?}");
+    assert!(
+        world
+            .seen("POST", "/api/session/ses_turns/revert")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn given_two_actions_on_one_chat_should_run_them_one_at_a_time() {
+    // given: a server that takes 400 ms per rename
+    let world = world().await;
+    world.send("hello").await;
+    world.until(|s| s.session.title.is_some()).await;
+    world.pause("PATCH /api/session/ses_turns", 400);
+
+    // when: two renames arrive together
+    let started = tokio::time::Instant::now();
+    let rename = |title: &str| {
+        world.act(ConversationAction::Rename {
+            title: title.into(),
+        })
+    };
+    let (first, second) = tokio::join!(rename("One"), rename("Two"));
+
+    // then: both ran, the second after the first
+    assert!(ok(&first) && ok(&second), "{first:?} {second:?}");
+    assert_eq!(world.seen("PATCH", "/api/session/ses_turns").len(), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(800),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn given_a_sidecar_still_starting_should_say_so_then_serve_once_it_is_up() {
+    // given: a sidecar that takes 2 s to come up, and actions that wait 300 ms
+    let world = world_routed(crate::chat::FAKE_ACP_TURNS, |mut launch| {
+        launch.args[1] = format!("sleep 2; {}", launch.args[1]);
+        OpencodeRoute::with_launch(launch).with_start_budget(Duration::from_millis(300))
+    })
+    .await;
+    world.send("hello").await;
+    world.until(|s| s.thread.native_session_id.is_some()).await;
+
+    // when
+    let early = world
+        .act(ConversationAction::Rename {
+            title: "Early".into(),
+        })
+        .await;
+
+    // then: a starting state, not a timeout; the start went on and serves
+    assert_eq!(code(&early), "INVALID_STATE", "{early:?}");
+    assert!(message(&early).contains("still starting"), "{early:?}");
+    let mut later = early;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        later = world
+            .act(ConversationAction::Rename {
+                title: "Later".into(),
+            })
+            .await;
+        if ok(&later) {
+            break;
+        }
+    }
+    assert!(ok(&later), "{later:?}");
+}
+
+#[test]
+fn given_the_route_should_give_its_actions_more_time_than_the_default() {
+    let route = OpencodeRoute::default();
+    let rename = route
+        .timeout(&ConversationAction::Rename { title: "t".into() })
+        .unwrap();
+    let stats = route.timeout(&ConversationAction::Stats).unwrap();
+    assert!(rename > crate::chat::ACTION_TIMEOUT);
+    // the reply waits longer than the work it covers
+    assert!(rename > START_BUDGET + 4 * CALL_TIMEOUT);
+    assert!(stats > START_BUDGET + CALL_TIMEOUT + STATS_TIMEOUT);
+}
+
+#[tokio::test]
+async fn given_an_undo_during_a_slow_re_read_should_not_bring_the_removed_prompts_back() {
+    // given: two exchanges, and MCP status slow to read
+    let world = world().await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let first = prompt_id(&snapshot);
+    world.pause("GET /api/mcp", 700);
+    world.send("again").await;
+    world
+        .until(|s| {
+            s.items
+                .iter()
+                .filter(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+                .count()
+                == 2
+                && !turn_running(s)
+        })
+        .await;
+
+    // when: the undo lands while the turn end's re-read waits on the server
+    let undo = world
+        .act(ConversationAction::Rewind {
+            item_id: first.clone(),
+            option_id: "undo".into(),
+        })
+        .await;
+    assert!(ok(&undo), "{undo:?}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    // then: no re-read put a prompt back
+    let after = world.snapshot().await;
+    assert!(
+        !after
+            .items
+            .iter()
+            .any(|i| matches!(i.body, ItemBody::UserMessage { .. })),
+        "{:#?}",
+        after.items
+    );
+}
+
+#[test]
+fn given_a_turn_since_the_undo_should_void_the_stash() {
+    let saved = SavedStash {
+        session: "ses_turns".into(),
+        turn: Some("turn-1".into()),
+        items: vec![(Some("msg_1".into()), prompt("p1", "hello"))],
+    };
+    assert!(stash_holds(&saved, "ses_turns", Some("turn-1")));
+    // a later turn, another session, or nothing kept
+    assert!(!stash_holds(&saved, "ses_turns", Some("turn-2")));
+    assert!(!stash_holds(&saved, "ses_other", Some("turn-1")));
+    let empty = SavedStash {
+        items: vec![],
+        ..saved
+    };
+    assert!(!stash_holds(&empty, "ses_turns", Some("turn-1")));
+}
+
+#[tokio::test]
+async fn given_missed_updates_should_drop_a_stash_a_later_turn_made_permanent() {
+    // given: a stash saved before the chat's latest turn (its start missed)
+    let world = world().await;
+    world.send("hello").await;
+    world.until(|s| s.session.title.is_some()).await;
+    let chat = world.engine.chat(&world.agent_id).await.unwrap();
+    let stale = serde_json::to_value(SavedStash {
+        session: "ses_turns".into(),
+        turn: Some("turn-before".into()),
+        items: vec![(Some("msg_1".into()), prompt("p0", "earlier"))],
+    })
+    .unwrap();
+    chat.apply_host_change(Vec::new(), STASH_KEY, Some(stale))
+        .await;
+
+    // when: the follower resyncs after lagging
+    drop_void_stash(&chat).await;
+
+    // then
+    assert_eq!(chat.host_state(STASH_KEY).await, None);
+    let redo = world.act(ConversationAction::Redo).await;
+    assert_eq!(code(&redo), "INVALID_STATE", "{redo:?}");
+}
+
+#[tokio::test]
+async fn given_a_sign_in_left_open_should_not_keep_a_closed_chat_alive() {
+    // given: a sign-in the server never finishes
+    let world = world().await;
+    world.send("hello").await;
+    world.until(|s| s.session.title.is_some()).await;
+    let started = world
+        .act(ConversationAction::McpAuthenticate {
+            server: "docs".into(),
+        })
+        .await;
+    assert!(
+        matches!(
+            started,
+            Response::ConversationActionResult {
+                result: ActionResult::AuthUrl { .. },
+                ..
+            }
+        ),
+        "{started:?}"
+    );
+    let chat = Arc::downgrade(&world.engine.chat(&world.agent_id).await.unwrap());
+
+    // when: the chat is closed
+    world
+        .engine
+        .handle_request(Ipc::Kill {
+            project_root: world.project.clone(),
+            target: pu_core::protocol::KillTarget::Agent(world.agent_id.clone()),
+            exclude: vec![],
+        })
+        .await;
+
+    // then: nothing holds it, the sign-in's follower included
+    for _ in 0..100 {
+        if chat.upgrade().is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "the closed chat is still held ({} strong)",
+        chat.strong_count()
+    );
+}
+
+#[tokio::test]
+async fn given_a_chat_reopened_within_the_release_grace_should_be_followed_and_hold_the_sidecar() {
+    // given: a running sidecar that takes 2 s to exit once released
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (_, _, responder) = server();
+    let stub = stub(responder).await;
+    let mut launch = fake_launch(tmp.path(), stub.port, "127.0.0.1");
+    launch.args[1] = launch.args[1].replace("exec cat > /dev/null", "cat > /dev/null; sleep 2");
+    let route = OpencodeRoute::with_launch(launch.clone());
+    route.sidecars().get(tmp.path(), &launch).await.unwrap();
+    let dir = tmp.path().to_string_lossy().into_owned();
+    let open = || {
+        let session = ChatSession::new(
+            "ag-reopen",
+            "/project",
+            crate::chat::tests::fake_launch(tmp.path(), "sleep 30"),
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let context = ActionContext {
+            agent_id: "ag-reopen".into(),
+            agent_type: "opencode".into(),
+            project_root: "/project".into(),
+            cwd: dir.clone(),
+            native_session_id: None,
+            session: Arc::clone(&session),
+        };
+        (session, context)
+    };
+
+    // when: the chat closes, and opens again while its release runs
+    let (first, context) = open();
+    route.attach(context);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (second, context) = open();
+    route.attach(context);
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+
+    // then: the reopened chat is followed and holds the worktree's slot
+    let rows = route.health("/project").await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].agent_id, "ag-reopen");
+    let slots = route.sidecars().health().await;
+    let canonical = canonical_dir(tmp.path()).to_string_lossy().into_owned();
+    let slot = slots
+        .iter()
+        .find(|s| s.directory == canonical)
+        .expect("a slot");
+    assert_eq!(slot.users, 1, "{slots:?}");
+    drop(second);
 }

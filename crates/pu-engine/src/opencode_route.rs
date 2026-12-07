@@ -36,14 +36,35 @@ use crate::opencode_sidecar::{
 const OAUTH_POLL: Duration = Duration::from_secs(2);
 /// When to stop following a sign-in the server never ends.
 const OAUTH_GIVE_UP: Duration = Duration::from_secs(15 * 60);
+/// How long an action waits for the worktree's sidecar to come up. Past it
+/// the start carries on and the action answers that OpenCode is starting;
+/// a cold location can take a minute.
+const START_BUDGET: Duration = Duration::from_secs(20);
+/// How long the engine waits for an action's reply: the start budget, then
+/// up to four server calls (undo: messages, stage, and the re-read's two),
+/// with room to spare so the reply never gives up before the work does.
+const ACTION_BUDGET: Duration = Duration::from_secs(20 + 4 * 30 + 10);
+/// Stats: the start budget, the project lookup, then the stats walk.
+const STATS_BUDGET: Duration = Duration::from_secs(20 + 30 + 180 + 10);
 
 /// The route for the `opencode` agent type.
-#[derive(Default)]
 pub struct OpencodeRoute {
     sidecars: Arc<Sidecars>,
     state: Arc<RouteState>,
     /// Start the sidecar with this rather than the chat's own program.
     launch: Option<SidecarLaunch>,
+    start_budget: Duration,
+}
+
+impl Default for OpencodeRoute {
+    fn default() -> Self {
+        Self {
+            sidecars: Arc::default(),
+            state: Arc::default(),
+            launch: None,
+            start_budget: START_BUDGET,
+        }
+    }
 }
 
 impl OpencodeRoute {
@@ -53,6 +74,12 @@ impl OpencodeRoute {
             launch: Some(launch),
             ..Default::default()
         }
+    }
+
+    /// How long an action waits for a sidecar to start.
+    pub fn with_start_budget(mut self, budget: Duration) -> Self {
+        self.start_budget = budget;
+        self
     }
 
     pub fn sidecars(&self) -> &Arc<Sidecars> {
@@ -84,6 +111,9 @@ fn launch_of(fixed: Option<&SidecarLaunch>, session: &ChatSession) -> SidecarLau
 struct RouteState {
     /// Attached chats.
     agents: StdMutex<HashMap<String, Followed>>,
+    /// One action at a time per chat: an undo, a redo and a rename on the
+    /// same session must not interleave their server calls.
+    actions: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// One attached chat, for `agent_health`.
@@ -96,6 +126,16 @@ struct Followed {
 }
 
 impl RouteState {
+    fn action_lock(&self, agent_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.actions
+                .lock()
+                .unwrap()
+                .entry(agent_id.to_owned())
+                .or_default(),
+        )
+    }
+
     fn note_refresh(&self, agent_id: &str, error: Option<String>) {
         if let Some(followed) = self.agents.lock().unwrap().get_mut(agent_id) {
             match error {
@@ -127,35 +167,59 @@ pub(crate) type Stash = Vec<(Option<String>, Item)>;
 /// closed and reopened chat) still puts the items back.
 const STASH_KEY: &str = "opencode.undone";
 
-/// The stash as saved, tied to the OpenCode session it was cut from.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedStash {
+/// The stash as saved, tied to the OpenCode session it was cut from and the
+/// last turn before the undo.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedStash {
     session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
     items: Stash,
 }
 
-/// The chat's stash for `native`; empty when it holds none, or one from
-/// another session.
-async fn load_stash(session: &ChatSession, native: &str) -> Stash {
+fn last_turn(snapshot: &Snapshot) -> Option<String> {
+    snapshot.turn.as_ref().map(|turn| turn.id.clone())
+}
+
+/// Whether a saved stash still stands for session `native` whose latest
+/// turn is `turn`. A turn since the undo made it permanent in OpenCode, so
+/// the stash is void even if the follower missed that turn's start.
+pub(crate) fn stash_holds(saved: &SavedStash, native: &str, turn: Option<&str>) -> bool {
+    saved.session == native && saved.turn.as_deref() == turn && !saved.items.is_empty()
+}
+
+/// The chat's stash for `native`, when it still stands.
+async fn load_stash(session: &ChatSession, native: &str) -> Option<SavedStash> {
+    let turn = last_turn(&session.snapshot().await);
     session
         .host_state(STASH_KEY)
         .await
         .and_then(|value| serde_json::from_value::<SavedStash>(value).ok())
-        .filter(|saved| saved.session == native)
-        .map(|saved| saved.items)
-        .unwrap_or_default()
+        .filter(|saved| stash_holds(saved, native, turn.as_deref()))
 }
 
-/// The saved form of `items` for `native`; `None` (dropped) when empty.
-fn saved_stash(native: &str, items: Stash) -> Option<serde_json::Value> {
+/// The saved form of `items`; `None` (dropped) when empty.
+fn saved_stash(native: &str, turn: Option<String>, items: Stash) -> Option<serde_json::Value> {
     if items.is_empty() {
         return None;
     }
     serde_json::to_value(SavedStash {
         session: native.to_owned(),
+        turn,
         items,
     })
     .ok()
+}
+
+/// Drop a saved stash that no longer stands (a turn ran since its undo).
+async fn drop_void_stash(session: &ChatSession) {
+    if session.host_state(STASH_KEY).await.is_none() {
+        return;
+    }
+    let native = session.native_session_id().await.unwrap_or_default();
+    if load_stash(session, &native).await.is_none() {
+        session.apply_host_change(Vec::new(), STASH_KEY, None).await;
+    }
 }
 
 /// What an undo at `item_id` takes out: that prompt and everything after it,
@@ -207,8 +271,9 @@ pub(crate) fn redo_take(stash: &mut Stash, step: &RedoStep) -> Vec<Item> {
 }
 
 async fn bind(
-    sidecars: &Sidecars,
+    sidecars: &Arc<Sidecars>,
     fixed: Option<&SidecarLaunch>,
+    start_budget: Duration,
     state: Arc<RouteState>,
     context: &ActionContext,
 ) -> Result<Bound, ChatError> {
@@ -218,10 +283,27 @@ async fn bind(
             ChatError::InvalidState("the OpenCode session has not started yet".into())
         })?,
     };
-    let sidecar = sidecars
-        .get(Path::new(&context.cwd), &launch_of(fixed, &context.session))
-        .await
-        .map_err(failed)?;
+    // The start runs on its own: an action that stops waiting leaves it to
+    // finish, and the next action finds the sidecar up.
+    let start = {
+        let sidecars = Arc::clone(sidecars);
+        let directory = context.cwd.clone();
+        let launch = launch_of(fixed, &context.session);
+        tokio::spawn(async move { sidecars.get(Path::new(&directory), &launch).await })
+    };
+    let sidecar = match tokio::time::timeout(start_budget, start).await {
+        Ok(Ok(started)) => started.map_err(failed)?,
+        Ok(Err(_)) => {
+            return Err(ChatError::ActionFailed(
+                "starting OpenCode's server stopped".into(),
+            ));
+        }
+        Err(_) => {
+            return Err(ChatError::InvalidState(
+                "OpenCode's server is still starting (the first start in a worktree can take a minute); try again shortly".into(),
+            ));
+        }
+    };
     Ok(Bound {
         session: context.session.clone(),
         sidecar,
@@ -266,8 +348,7 @@ fn notice(text: String, level: NoticeLevel) -> Event {
 /// Re-read what the server knows about the session into `SessionInfo`, and
 /// offer undo on every prompt.
 async fn refresh(bound: &Bound) {
-    let snapshot = bound.session.snapshot().await;
-    let mut events = Vec::new();
+    let mut session_state = None;
     let mut update = SessionInfoUpdate {
         rewind_options: Some(vec![api::undo_option()]),
         ..Default::default()
@@ -281,7 +362,8 @@ async fn refresh(bound: &Bound) {
         Ok(body) => {
             if let Some(state) = SessionState::parse(&body) {
                 update.title = state.title.clone();
-                update.usage = Some(merge_usage(snapshot.session.usage.clone(), &state));
+                update.usage = Some(Usage::default());
+                session_state = Some(state);
             }
         }
         Err(e) => error = Some(format!("reading the session: {e}")),
@@ -299,28 +381,48 @@ async fn refresh(bound: &Bound) {
         }
     }
     bound.state.note_refresh(&bound.agent_id, error);
-    events.push(Event::SessionInfo {
-        session: Box::new(update),
-    });
-    for item in &snapshot.items {
-        if let ItemBody::UserMessage {
-            text,
-            attachments,
-            mentions,
-            rewind: None,
-        } = &item.body
-        {
-            let mut marked = item.clone();
-            marked.body = ItemBody::UserMessage {
-                text: text.clone(),
-                attachments: attachments.clone(),
-                mentions: mentions.clone(),
-                rewind: Some(vec![api::UNDO_OPTION.to_owned()]),
-            };
-            events.push(Event::Item { item: marked });
-        }
-    }
-    bound.session.apply_host_events(events).await;
+    // Built from the transcript as it is when applied, under the chat's
+    // lock: the server calls above are slow, and an undo meanwhile may have
+    // taken prompts out that must not come back.
+    bound
+        .session
+        .apply_host_events_from(move |now| {
+            if let (Some(usage), Some(state)) = (update.usage.as_mut(), session_state.as_ref()) {
+                *usage = merge_usage(now.session.usage.clone(), state);
+            }
+            let mut events = vec![Event::SessionInfo {
+                session: Box::new(update),
+            }];
+            events.extend(mark_prompts(now));
+            events
+        })
+        .await;
+}
+
+/// Offer undo on every prompt that does not offer it yet.
+pub(crate) fn mark_prompts(snapshot: &Snapshot) -> Vec<Event> {
+    snapshot
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage {
+                text,
+                attachments,
+                mentions,
+                rewind: None,
+            } => {
+                let mut marked = item.clone();
+                marked.body = ItemBody::UserMessage {
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                    mentions: mentions.clone(),
+                    rewind: Some(vec![api::UNDO_OPTION.to_owned()]),
+                };
+                Some(Event::Item { item: marked })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The server's whole-session totals and cost, keeping the context fields
@@ -372,18 +474,26 @@ async fn stage(bound: &Bound, message_id: &str) -> Result<RevertState, ChatError
         .ok_or_else(|| ChatError::ActionFailed("OpenCode did not say what it reverted".into()))
 }
 
+/// Refuse while an ACP turn runs. Checked when an undo or redo starts and
+/// again just before it changes OpenCode: a prompt sent while the action
+/// waited on the server would otherwise race the revert.
+async fn ensure_idle(bound: &Bound, verb: &str) -> Result<Snapshot, ChatError> {
+    let snapshot = bound.session.snapshot().await;
+    if turn_running(&snapshot) {
+        return Err(ChatError::InvalidState(format!(
+            "wait for the turn to finish before {verb}"
+        )));
+    }
+    Ok(snapshot)
+}
+
 async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionReply, ChatError> {
     if option_id != api::UNDO_OPTION {
         return Err(ChatError::InvalidState(format!(
             "OpenCode has no rewind option {option_id:?}"
         )));
     }
-    let snapshot = bound.session.snapshot().await;
-    if turn_running(&snapshot) {
-        return Err(ChatError::InvalidState(
-            "wait for the turn to finish before undoing".into(),
-        ));
-    }
+    let snapshot = ensure_idle(bound, "undoing").await?;
     let native = user_messages(bound).await?;
     // Exact where the driver knows the OpenCode message behind a prompt (its
     // own ID on replay, else the first reply's); prompt text otherwise.
@@ -405,13 +515,21 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
         .ok_or_else(|| {
             ChatError::InvalidState("OpenCode has no record of that message any more".into())
         })?;
+    // The transcript as it is now, idle, is what the undo cuts.
+    let snapshot = ensure_idle(bound, "undoing").await?;
+    if !snapshot.items.iter().any(|i| i.id == item_id) {
+        return Err(ChatError::InvalidState(
+            "that message is no longer in the conversation".into(),
+        ));
+    }
+    let earlier = load_stash(&bound.session, &bound.native).await;
     let revert = stage(bound, &message).await?;
     // Take the undone exchanges out of the transcript, kept for redo. An
     // earlier undo's items come after these.
     let cut = undo_cut(&snapshot.items, item_id, &native, &known);
     let item_ids = cut.iter().map(|(_, item)| item.id.clone()).collect();
     let mut stash = cut;
-    stash.extend(load_stash(&bound.session, &bound.native).await);
+    stash.extend(earlier.map(|saved| saved.items).unwrap_or_default());
     bound
         .session
         .apply_host_change(
@@ -420,7 +538,7 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
                 notice(api::revert_notice(&revert, true), NoticeLevel::Info),
             ],
             STASH_KEY,
-            saved_stash(&bound.native, stash),
+            saved_stash(&bound.native, last_turn(&snapshot), stash),
         )
         .await;
     refresh(bound).await;
@@ -428,11 +546,7 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
 }
 
 async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
-    if turn_running(&bound.session.snapshot().await) {
-        return Err(ChatError::InvalidState(
-            "wait for the turn to finish before redoing".into(),
-        ));
-    }
+    ensure_idle(bound, "redoing").await?;
     let current = boundary(bound).await?;
     let users: Vec<String> = user_messages(bound)
         .await?
@@ -446,11 +560,12 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
     };
     // Redoing in OpenCode without the undone items kept with this chat
     // would bring the messages back there and not in the transcript.
-    if load_stash(&bound.session, &bound.native).await.is_empty() {
+    let Some(saved) = load_stash(&bound.session, &bound.native).await else {
         return Err(ChatError::InvalidState(
             "cannot redo: this chat has no record of the undone messages".into(),
         ));
-    }
+    };
+    ensure_idle(bound, "redoing").await?;
     let text = match &step {
         RedoStep::Stage(next) => {
             let revert = stage(bound, next).await?;
@@ -466,8 +581,10 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
         }
     };
     // Put the redone exchanges back in the transcript.
-    let mut stash = load_stash(&bound.session, &bound.native).await;
-    let restored = redo_take(&mut stash, &step);
+    let SavedStash {
+        turn, mut items, ..
+    } = saved;
+    let restored = redo_take(&mut items, &step);
     let mut events: Vec<Event> = restored
         .into_iter()
         .map(|item| Event::Item { item })
@@ -475,7 +592,7 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
     events.push(notice(text, NoticeLevel::Info));
     bound
         .session
-        .apply_host_change(events, STASH_KEY, saved_stash(&bound.native, stash))
+        .apply_host_change(events, STASH_KEY, saved_stash(&bound.native, turn, items))
         .await;
     refresh(bound).await;
     Ok(ActionResult::Ok.into())
@@ -534,24 +651,28 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
         .apply_host_events(vec![notice(note, NoticeLevel::Info)])
         .await;
     // Follow the attempt: on success reconnect the server so the session can
-    // use it, and say how it ended either way.
-    let follow = Bound {
-        session: bound.session.clone(),
-        sidecar: bound.sidecar.clone(),
-        native: bound.native.clone(),
-        agent_id: bound.agent_id.clone(),
-        state: bound.state.clone(),
-    };
+    // use it, and say how it ended either way. The chat is held weakly: a
+    // sign-in left open must not keep a closed chat alive for 15 minutes.
+    let session = Arc::downgrade(&bound.session);
+    let sidecar = Arc::clone(&bound.sidecar);
+    let (native, agent_id, state) = (
+        bound.native.clone(),
+        bound.agent_id.clone(),
+        Arc::clone(&bound.state),
+    );
     let (server, attempt_id) = (server.to_owned(), attempt.attempt_id.clone());
     tokio::spawn(async move {
         let request = Request::oauth_status(&directory, &integration, &attempt_id);
         let give_up = tokio::time::Instant::now() + OAUTH_GIVE_UP;
         let outcome = loop {
             tokio::time::sleep(OAUTH_POLL).await;
+            if session.strong_count() == 0 {
+                return;
+            }
             if tokio::time::Instant::now() >= give_up {
                 break OAuthStatus::Expired;
             }
-            match follow.sidecar.call_once(&request, CALL_TIMEOUT).await {
+            match sidecar.call_once(&request, CALL_TIMEOUT).await {
                 Ok(body) => match OAuthStatus::parse(&body) {
                     Some(OAuthStatus::Pending) | None => continue,
                     Some(status) => break status,
@@ -564,10 +685,9 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
         };
         let (text, level) = match outcome {
             OAuthStatus::Complete => {
-                let _ = follow
-                    .sidecar
+                let _ = sidecar
                     .call(
-                        &Request::mcp_connect(follow.sidecar.directory(), &server),
+                        &Request::mcp_connect(sidecar.directory(), &server),
                         CALL_TIMEOUT,
                     )
                     .await;
@@ -582,11 +702,18 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
                 NoticeLevel::Warning,
             ),
         };
-        follow
-            .session
-            .apply_host_events(vec![notice(text, level)])
-            .await;
-        refresh(&follow).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        session.apply_host_events(vec![notice(text, level)]).await;
+        refresh(&Bound {
+            session,
+            sidecar,
+            native,
+            agent_id,
+            state,
+        })
+        .await;
     });
     Ok(ActionResult::AuthUrl { url: attempt.url }.into())
 }
@@ -692,12 +819,23 @@ impl ActionRoute for OpencodeRoute {
         }
     }
 
+    fn timeout(&self, action: &ConversationAction) -> Option<Duration> {
+        Some(match action {
+            ConversationAction::Stats => STATS_BUDGET,
+            _ => ACTION_BUDGET,
+        })
+    }
+
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture {
         let sidecars = Arc::clone(&self.sidecars);
         let fixed = self.launch.clone();
         let state = Arc::clone(&self.state);
+        let start_budget = self.start_budget;
         Box::pin(async move {
-            let bound = bind(&sidecars, fixed.as_ref(), state, &context).await?;
+            // One action at a time per chat; each re-checks the turn under it.
+            let lock = state.action_lock(&context.agent_id);
+            let _held = lock.lock().await;
+            let bound = bind(&sidecars, fixed.as_ref(), start_budget, state, &context).await?;
             serve(bound, action).await
         })
     }
@@ -766,6 +904,7 @@ impl ActionRoute for OpencodeRoute {
             // Forget the chat before the sidecar's (up to 5 s) release, so a
             // chat reopened meanwhile is followed and holds the sidecar again.
             state.agents.lock().unwrap().remove(&agent_id);
+            state.actions.lock().unwrap().remove(&agent_id);
             sidecars.release(Path::new(&cwd)).await;
         });
     }
@@ -854,7 +993,14 @@ async fn follow(
                     }
                     matches!(update.event, Event::TurnEnded { .. } | Event::Thread { .. })
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                // Missed updates may hide a turn's start: drop a stash that
+                // no longer stands, and re-read.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(strong) = session.upgrade() {
+                        drop_void_stash(&strong).await;
+                    }
+                    true
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
             event = async {
@@ -863,7 +1009,14 @@ async fn follow(
                     None => std::future::pending().await,
                 }
             } => match event {
-                Some(event) => !matches!(event, ServerEvent::Other(_) | ServerEvent::ExecutionStarted { .. }),
+                // Only this chat's session, or the whole location.
+                Some(event) => match session.upgrade() {
+                    Some(strong) => strong
+                        .native_session_id()
+                        .await
+                        .is_some_and(|native| event.concerns(&native)),
+                    None => return,
+                },
                 None => { events = None; sidecar = None; false }
             },
             _ = tokio::time::sleep(Duration::from_secs(30)), if sidecar.is_none() => false,

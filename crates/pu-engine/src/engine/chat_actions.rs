@@ -53,6 +53,12 @@ pub trait ActionRoute: Send + Sync {
         Capabilities::default()
     }
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture;
+    /// How long the engine waits for this route's reply to `action`, when
+    /// not [`ACTION_TIMEOUT`]: a route whose work legitimately takes longer
+    /// says so, rather than answering `TIMEOUT` while the work finishes.
+    fn timeout(&self, _action: &ConversationAction) -> Option<Duration> {
+        None
+    }
     /// Called once when a chat of this agent type opens (spawned or
     /// restored), for a route that follows the session itself.
     fn attach(&self, _context: ActionContext) {}
@@ -183,7 +189,14 @@ impl Engine {
         agent_id: &str,
         action: ConversationAction,
     ) -> Response {
-        self.conversation_action_within(agent_id, action, ACTION_TIMEOUT)
+        let within = match self.find_chat_entry(agent_id).await {
+            Some((_, entry, _, _)) => self
+                .action_route(&entry.agent_type, &action)
+                .and_then(|route| route.timeout(&action))
+                .unwrap_or(ACTION_TIMEOUT),
+            None => ACTION_TIMEOUT,
+        };
+        self.conversation_action_within(agent_id, action, within)
             .await
     }
 
@@ -540,6 +553,47 @@ mod tests {
         assert_eq!(sessions[0].id, "ses_route");
         assert_eq!(code(&stats), "ACTION_FAILED", "{stats:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A route that never answers, and says how long to wait for it.
+    struct Patient(Duration);
+
+    impl ActionRoute for Patient {
+        fn handles(&self, action: &ConversationAction) -> bool {
+            *action == ConversationAction::Stats
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                stats: true,
+                ..Default::default()
+            }
+        }
+        fn timeout(&self, _action: &ConversationAction) -> Option<Duration> {
+            Some(self.0)
+        }
+        fn run(&self, _context: ActionContext, _action: ConversationAction) -> ActionFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_route_with_its_own_timeout_should_wait_that_long_not_the_default() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route("fake", Arc::new(Patient(Duration::from_millis(200))));
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when: the ordinary request path, with no explicit budget
+        let started = std::time::Instant::now();
+        let response = act(&engine, &agent_id, ConversationAction::Stats).await;
+
+        // then: the route's 200 ms, not the 30 s default
+        assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
