@@ -312,8 +312,7 @@ struct AgentChatQuestionCard: View {
     var canAct = true
     let onDecide: (ConversationDecision) -> Void
 
-    @State private var page = 0
-    @State private var forward = true
+    @State private var pager: AgentChatQuestionPager
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
     @State private var hovered: String?
@@ -322,8 +321,19 @@ struct AgentChatQuestionCard: View {
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// How long a single-choice pick shows before the next page slides in.
-    static let advanceDelay: Duration = .milliseconds(200)
+    init(
+        questions: [ConversationQuestion], mcp: AgentChatMcpQuestion? = nil, isAnswering: Bool = false,
+        canAct: Bool = true, onDecide: @escaping (ConversationDecision) -> Void
+    ) {
+        self.questions = questions
+        self.mcp = mcp
+        self.isAnswering = isAnswering
+        self.canAct = canAct
+        self.onDecide = onDecide
+        _pager = State(initialValue: AgentChatQuestionPager(count: questions.count))
+    }
+
+    private var page: Int { pager.page }
 
     private var enabled: Bool { canAct && !isAnswering }
     private var question: ConversationQuestion? { questions.indices.contains(page) ? questions[page] : nil }
@@ -359,23 +369,32 @@ struct AgentChatQuestionCard: View {
         .focusable(canAct)
         .focused($focused)
         .focusEffectDisabled()
-        .onKeyPress(characters: .decimalDigits) { press in
-            guard enabled, !typing, let question, let key = press.characters.first,
-                let index = AgentChatApproval.shortcut(key, optionCount: question.options.count)
+        .onKeyPress(phases: .down) { press in
+            // "Something else…" keeps its own keys; Return there goes on through onSubmit.
+            guard !typing else { return .ignored }
+            let key: AgentChatQuestionKey
+            switch press.key {
+            case .return: key = .enter
+            case .escape: key = .escape
+            default:
+                guard let character = press.characters.first else { return .ignored }
+                key = .character(character)
+            }
+            guard
+                let action = AgentChatApproval.keyAction(
+                    key, modified: !press.modifiers.subtracting([.shift, .capsLock, .numericPad]).isEmpty,
+                    typing: typing, enabled: enabled, canGoOn: canGoOn, page: page,
+                    optionCount: question?.options.count ?? 0)
             else { return .ignored }
-            pick(question.options[index], in: question)
+            switch action {
+            case .pick(let index):
+                if let question { pick(question.options[index], in: question) }
+            case .goOn: goOn()
+            case .back: go(to: page - 1)
+            }
             return .handled
         }
-        .onKeyPress(.return) {
-            guard !typing, canGoOn else { return .ignored }
-            goOn()
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            guard !typing, page > 0 else { return .ignored }
-            go(to: page - 1)
-            return .handled
-        }
+        .onChange(of: typing) { _, isTyping in if isTyping { stopAdvance() } }
         .onDisappear { advance?.cancel() }
     }
 
@@ -452,7 +471,7 @@ struct AgentChatQuestionCard: View {
     private var pageTransition: AnyTransition {
         guard !reduceMotion else { return .identity }
         return .asymmetric(
-            insertion: .offset(x: forward ? 14 : -14).combined(with: .opacity), removal: .identity)
+            insertion: .offset(x: pager.forward ? 14 : -14).combined(with: .opacity), removal: .identity)
     }
 
     private func pageBody(_ question: ConversationQuestion) -> some View {
@@ -502,7 +521,10 @@ struct AgentChatQuestionCard: View {
         .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         return Group {
             if canAct {
-                Button { pick(option, in: question) } label: { content }
+                Button {
+                    // The second click of a double-click lands on the next page: not a pick.
+                    if pager.acceptsTap(at: Self.now) { pick(option, in: question) }
+                } label: { content }
                     .buttonStyle(.plain)
                     .disabled(!enabled)
                     .onHover { hovered = $0 ? rowId : (hovered == rowId ? nil : hovered) }
@@ -530,8 +552,8 @@ struct AgentChatQuestionCard: View {
             }
             if isPicked, multiSelect {
                 Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-            } else if index < 9 {
-                Text("\(index + 1)").font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+            } else if let label = AgentChatApproval.keyLabel(index) {
+                Text(label).font(.system(size: 11.5, weight: .medium)).monospacedDigit()
             }
         }
         .foregroundStyle(isPicked ? AgentChatControlsStyle.onAccent : AgentChatTheme.textTertiary)
@@ -547,6 +569,7 @@ struct AgentChatQuestionCard: View {
         let field = AgentChatApproval.TypedAnswer(
             question, label: mcp != nil || question.secret ? label(question) : nil)
         let text = Binding(get: { typed[question.id, default: ""] }, set: {
+            stopAdvance()
             typed[question.id] = $0
             if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 picked[question.id] = []
@@ -610,19 +633,28 @@ struct AgentChatQuestionCard: View {
 
     // MARK: Actions
 
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
     private func pick(_ option: ConversationQuestionOption, in question: ConversationQuestion) {
         picked[question.id] = AgentChatApproval.toggle(option.label, in: question, current: picked[question.id, default: []])
         if !question.multiSelect { typed[question.id] = "" }
         typing = false
         focused = true
-        guard AgentChatApproval.advancesOnPick(question, page: page, count: questions.count) else { return }
-        let from = page
         advance?.cancel()
+        pager.picked(question)
+        guard pager.pending != nil else { return }
         advance = Task { @MainActor in
-            try? await Task.sleep(for: Self.advanceDelay)
-            guard !Task.isCancelled, page == from else { return }
-            go(to: from + 1)
+            try? await Task.sleep(for: AgentChatQuestionPager.advanceDelay)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { _ = pager.advance(at: Self.now) }
         }
+    }
+
+    /// The person carried on (Back, or "Something else…"): stay where they are.
+    private func stopAdvance() {
+        advance?.cancel()
+        advance = nil
+        if pager.pending != nil { pager.cancelAdvance() }
     }
 
     /// Next, or Answer on the last page.
@@ -636,11 +668,11 @@ struct AgentChatQuestionCard: View {
     }
 
     private func go(to target: Int) {
-        advance?.cancel()
+        stopAdvance()
         guard questions.indices.contains(target), target != page else { return }
-        forward = target > page
         typing = false
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { page = target }
+        focused = canAct
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { pager.go(to: target) }
     }
 }
 

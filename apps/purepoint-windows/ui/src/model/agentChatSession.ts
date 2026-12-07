@@ -476,7 +476,9 @@ export function approvalCard(request: ReasonedRequest): ApprovalCard {
       title = 'Plan';
       break;
     case 'question':
-      title = request.questions?.[0]?.question ?? request.title;
+      // One question names the card; several go by the request's title (as on macOS).
+      title =
+        request.questions?.length === 1 ? (request.questions[0]?.question ?? '') : request.title;
       break;
     case 'tool': {
       const base = parts.subject.trim().replace(/\?+$/, '');

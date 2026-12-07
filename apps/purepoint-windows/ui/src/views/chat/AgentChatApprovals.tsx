@@ -4,12 +4,20 @@
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  QUESTION_ADVANCE_DELAY_MS,
   advancesOnPick,
   collectAnswers,
+  pagerAcceptsTap,
+  pagerAdvance,
+  pagerCancelAdvance,
+  pagerGo,
+  pagerPicked,
   pickChoice,
   questionCounter,
-  questionShortcut,
+  questionKeyAction,
+  questionKeyLabel,
   questionSteps,
+  startPager,
 } from '../../model/conversation.ts';
 import { type McpQuestion, mcpQuestion, webResultDomain } from '../../model/agentChatItems.ts';
 import {
@@ -73,9 +81,6 @@ function McpHeader({ id, mcp }: { id: string; mcp: McpQuestion }) {
   );
 }
 
-/** How long a single-choice pick shows before the next page slides in. */
-const ADVANCE_DELAY_MS = 200;
-
 /**
  * The agent's questions, one per page (question-card-paginated, direction A): the question's
  * short header with "n of m" and a bar per question, the question and its options as plain
@@ -86,11 +91,14 @@ const ADVANCE_DELAY_MS = 200;
  */
 function QuestionCard({
   request,
+  title,
   mcp,
   disabled,
   onDecide,
 }: {
   request: RuntimeRequest;
+  /** The card's accessible name: the question, or the request's title for several. */
+  title: string;
   /** An MCP server's form: its header, and Decline / Cancel / Send. */
   mcp: McpQuestion | null;
   disabled: boolean;
@@ -98,8 +106,7 @@ function QuestionCard({
 }) {
   const titleId = useId();
   const questions = request.questions ?? [];
-  const [page, setPage] = useState(0);
-  const [direction, setDirection] = useState<'forward' | 'back' | null>(null);
+  const [pager, setPager] = useState(startPager);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [typed, setTyped] = useState<Record<string, string>>({});
   const card = useRef<HTMLDivElement>(null);
@@ -111,6 +118,8 @@ function QuestionCard({
     [],
   );
 
+  const page = pager.page;
+  const direction = pager.moved ? (pager.forward ? 'forward' : 'back') : null;
   const question = questions[page];
   const isLast = page >= questions.length - 1;
   const answers = collectAnswers(request, picked, typed);
@@ -130,12 +139,19 @@ function QuestionCard({
   const ownField =
     question !== undefined && question.options.length === 0 && (mcp !== null || secret);
 
-  const go = (target: number) => {
+  // Keys stay with the card after a page change or a pick.
+  const refocus = () => {
+    card.current?.focus({ preventScroll: true });
+  };
+  const stopAdvance = () => {
     if (advance.current !== null) window.clearTimeout(advance.current);
     advance.current = null;
-    if (target < 0 || target >= questions.length || target === page) return;
-    setDirection(target > page ? 'forward' : 'back');
-    setPage(target);
+    setPager(pagerCancelAdvance);
+  };
+  const go = (target: number) => {
+    stopAdvance();
+    setPager((current) => pagerGo(current, target, questions.length));
+    refocus();
   };
   const goOn = () => {
     if (!canGoOn) return;
@@ -149,15 +165,15 @@ function QuestionCard({
       [question.id]: pickChoice(question, current[question.id] ?? [], label),
     }));
     if (!question.multi_select) setTyped((current) => ({ ...current, [question.id]: '' }));
-    card.current?.focus();
-    if (!advancesOnPick(question, page, questions.length)) return;
+    refocus();
     if (advance.current !== null) window.clearTimeout(advance.current);
-    const next = page + 1;
+    advance.current = null;
+    setPager((current) => pagerPicked(current, question, questions.length));
+    if (!advancesOnPick(question, page, questions.length)) return;
     advance.current = window.setTimeout(() => {
       advance.current = null;
-      setDirection('forward');
-      setPage(next);
-    }, ADVANCE_DELAY_MS);
+      setPager((current) => pagerAdvance(current, questions.length, performance.now()));
+    }, QUESTION_ADVANCE_DELAY_MS);
   };
 
   return (
@@ -165,26 +181,31 @@ function QuestionCard({
       ref={card}
       className="agent-chat-approval agent-chat-question-card"
       data-testid="agent-chat-request"
-      role={mcp === null ? undefined : 'group'}
+      role="group"
+      aria-label={mcp === null ? title : undefined}
       aria-labelledby={mcp === null ? undefined : titleId}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.target instanceof HTMLInputElement) {
-          if (event.key === 'Enter') goOn();
-          return;
-        }
-        const index =
-          question === undefined ? null : questionShortcut(event.key, question.options.length);
-        if (index !== null && question !== undefined) {
-          const option = question.options[index];
+        const inField = event.target instanceof HTMLInputElement;
+        // Enter on a focused button presses that button.
+        if (event.key === 'Enter' && !inField && event.target !== event.currentTarget) return;
+        const action = questionKeyAction({
+          key: event.key,
+          modified: event.ctrlKey || event.metaKey || event.altKey,
+          composing: event.nativeEvent.isComposing,
+          inField,
+          enabled: !disabled,
+          canGoOn,
+          page,
+          optionCount: question?.options.length ?? 0,
+        });
+        if (action === null) return;
+        event.preventDefault();
+        if (action.kind === 'go-on') goOn();
+        else if (action.kind === 'back') go(page - 1);
+        else {
+          const option = question?.options[action.index];
           if (option !== undefined) pick(option.label);
-        } else if (event.key === 'Enter') {
-          if (event.target !== event.currentTarget) return;
-          event.preventDefault();
-          goOn();
-        } else if (event.key === 'Escape' && page > 0) {
-          event.preventDefault();
-          go(page - 1);
         }
       }}
     >
@@ -250,11 +271,12 @@ function QuestionCard({
                   data-multi={question.multi_select}
                   disabled={disabled}
                   onClick={() => {
-                    pick(option.label);
+                    // The second click of a double-click lands on the next page: not a pick.
+                    if (pagerAcceptsTap(pager, performance.now())) pick(option.label);
                   }}
                 >
                   <span className="agent-chat-choice-key" aria-hidden="true">
-                    {isPicked && question.multi_select ? '✓' : index < 9 ? index + 1 : ''}
+                    {isPicked && question.multi_select ? '✓' : (questionKeyLabel(index) ?? '')}
                   </span>
                   <span className="agent-chat-choice-text">
                     <span className="agent-chat-choice-label">{option.label}</span>
@@ -283,7 +305,9 @@ function QuestionCard({
                   placeholder={ownField ? undefined : 'Something else…'}
                   value={typed[question.id] ?? ''}
                   disabled={disabled}
+                  onFocus={stopAdvance}
                   onChange={(event) => {
+                    stopAdvance();
                     const value = event.target.value;
                     setTyped((current) => ({ ...current, [question.id]: value }));
                     if (!question.multi_select && value.trim() !== '') {
@@ -503,7 +527,15 @@ export function AgentChatRequestCard({
   }
   const card = approvalCard(request);
   if (card.kind === 'question') {
-    return <QuestionCard request={request} mcp={mcp} disabled={isAnswering} onDecide={onDecide} />;
+    return (
+      <QuestionCard
+        request={request}
+        title={card.title}
+        mcp={mcp}
+        disabled={isAnswering}
+        onDecide={onDecide}
+      />
+    );
   }
   const detail = (request.detail ?? '').trim();
   if (card.kind === 'edit') {

@@ -38,6 +38,8 @@
   --ac-remove-line: #7a2a24;
   --ac-on-accent: #ffffff;
   --ac-accent-text: var(--pp-agent-chat-accent);
+  /* AgentChatControlsStyle.lightAccent: answered question bars. */
+  --ac-light-accent: #9e4500;
   --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 12%, transparent);
   --ac-mention-text: #1f5fae;
   --ac-mention-bg: rgba(31, 95, 174, 0.12);
@@ -84,6 +86,7 @@
   --ac-remove-line: #e4c6c3;
   --ac-on-accent: #1a0e05;
   --ac-accent-text: #ffb07a;
+  --ac-light-accent: #ffb07a;
   --ac-mention-text: #a9ceff;
   --ac-mention-bg: rgba(124, 183, 255, 0.14);
   --ac-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
@@ -106,6 +109,7 @@
     --ac-remove-line: #e4c6c3;
     --ac-on-accent: #1a0e05;
     --ac-accent-text: #ffb07a;
+    --ac-light-accent: #ffb07a;
     --ac-mention-text: #a9ceff;
     --ac-mention-bg: rgba(124, 183, 255, 0.14);
     --ac-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
@@ -1142,7 +1146,7 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-question-progress i[data-step='answered'] {
-  background: var(--ac-accent-text);
+  background: var(--ac-light-accent);
   opacity: 0.55;
 }
 

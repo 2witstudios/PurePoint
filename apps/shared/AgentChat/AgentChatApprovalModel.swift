@@ -234,6 +234,27 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         return digit - 1
     }
 
+    /// A row's number key ("1"–"9"); rows past the ninth have none.
+    static func keyLabel(_ index: Int) -> String? {
+        index < 9 ? "\(index + 1)" : nil
+    }
+
+    /// A key on a question card: 1–9 picks, Return goes on, Escape goes back. Keys with Command,
+    /// Control or Option belong to the app; while "Something else…" has focus only Return counts;
+    /// a card that is sending takes none.
+    static func keyAction(
+        _ key: AgentChatQuestionKey, modified: Bool, typing: Bool, enabled: Bool, canGoOn: Bool, page: Int,
+        optionCount: Int
+    ) -> AgentChatQuestionKeyAction? {
+        guard enabled, !modified else { return nil }
+        switch key {
+        case .enter: return canGoOn ? .goOn : nil
+        case _ where typing: return nil
+        case .escape: return page > 0 ? .back : nil
+        case .character(let character): return shortcut(character, optionCount: optionCount).map { .pick($0) }
+        }
+    }
+
     /// Picking a row: radio rows replace the choice, checkbox rows toggle.
     static func toggle(_ label: String, in question: ConversationQuestion, current: Set<String>) -> Set<String> {
         if question.multiSelect {
@@ -265,6 +286,65 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             masked = question.secret
         }
     }
+}
+
+/// A key pressed on a question card.
+nonisolated enum AgentChatQuestionKey: Equatable, Sendable {
+    case character(Character)
+    case enter
+    case escape
+}
+
+/// What a key does on a question card.
+nonisolated enum AgentChatQuestionKeyAction: Equatable, Sendable {
+    case pick(Int)
+    case goOn
+    case back
+}
+
+/// Which page a question card shows, and a pending move on after a single-choice pick. Times are
+/// seconds on any steady clock (the view uses the system uptime).
+nonisolated struct AgentChatQuestionPager: Equatable, Sendable {
+    /// How long a single-choice pick shows before the next page slides in.
+    static let advanceDelay: Duration = .milliseconds(200)
+    /// Taps this soon after a pick moved the card on are a double-click's second, not a pick.
+    static let settle: TimeInterval = 0.22
+
+    let count: Int
+    private(set) var page = 0
+    private(set) var forward = true
+    /// The page a single-choice pick will move on to once the delay passes.
+    private(set) var pending: Int?
+    private(set) var advancedAt: TimeInterval = -.infinity
+
+    init(count: Int) { self.count = count }
+
+    /// To another page; any pending move on is dropped.
+    mutating func go(to target: Int) {
+        pending = nil
+        guard (0..<count).contains(target), target != page else { return }
+        forward = target > page
+        page = target
+        advancedAt = -.infinity
+    }
+
+    /// A pick: a single-choice question before the last page moves on after the delay.
+    mutating func picked(_ question: ConversationQuestion) {
+        pending = AgentChatApproval.advancesOnPick(question, page: page, count: count) ? page + 1 : nil
+    }
+
+    /// The person carried on (typed, or went elsewhere): stay on this page.
+    mutating func cancelAdvance() { pending = nil }
+
+    /// The delay passed: move on, if the move is still pending.
+    mutating func advance(at now: TimeInterval) -> Bool {
+        guard let target = pending, target == page + 1 else { return false }
+        go(to: target)
+        advancedAt = now
+        return true
+    }
+
+    func acceptsTap(at now: TimeInterval) -> Bool { now - advancedAt >= Self.settle }
 }
 
 /// One line of an edit approval's preview.

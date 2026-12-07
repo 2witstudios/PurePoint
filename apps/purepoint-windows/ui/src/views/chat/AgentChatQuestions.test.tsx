@@ -264,7 +264,7 @@ describe('secret questions', () => {
   it('given a secret Codex question should mask the answer and send what was typed', async () => {
     const fake = waiting(secret);
     renderChat(fake.client, undefined, 'codex');
-    const input = await screen.findByLabelText('Paste your Linear API key');
+    const input = await screen.findByLabelText('Paste your Linear API key', { selector: 'input' });
     expect(input).toHaveAttribute('type', 'password');
     expect(input).toHaveAttribute('autocomplete', 'off');
     fireEvent.change(input, { target: { value: 'lin_api_123' } });
