@@ -145,14 +145,20 @@ function QuestionCard({
           {(question.allow_custom || question.options.length === 0) && (
             <input
               className="agent-chat-something-else"
-              type="text"
+              // A secret answer (a password or key, Codex's isSecret) is masked and never offered
+              // to autofill; the transcript only records that it was answered.
+              type={question.secret === true ? 'password' : 'text'}
+              autoComplete={question.secret === true ? 'off' : undefined}
+              spellCheck={question.secret === true ? false : undefined}
               aria-label={
-                mcp !== null && question.options.length === 0
+                (mcp !== null || question.secret === true) && question.options.length === 0
                   ? (question.header ?? question.question)
                   : 'Something else'
               }
               placeholder={
-                mcp !== null && question.options.length === 0 ? undefined : 'Something else…'
+                (mcp !== null || question.secret === true) && question.options.length === 0
+                  ? undefined
+                  : 'Something else…'
               }
               value={typed[question.id] ?? ''}
               disabled={disabled}

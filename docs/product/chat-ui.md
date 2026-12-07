@@ -81,7 +81,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-023: Given a command approval, should show a card with the logo, "Run this command?", the command in a monospace block, and the agent's options: "Allow" (accent, filled), the allow-always option labelled from the agent ("Always allow cargo test"), and "Deny" at the right.
 - REQ-CHATUI-024: Given a file-change approval, should show a card with "Edit", the path and +/− counts, the diff preview with line numbers, and "Apply", "Apply all edits this session" (when the agent offers it) and "Deny".
 - REQ-CHATUI-025: Given any other approval, should show "{Tool}?" with the agent's description and its options, "Deny" always present (CONV-019).
-- REQ-CHATUI-026: Given a question, should show the question as the card title, each choice as a radio row (or a checkbox row for multi-select) with its label and detail, "Something else…" as a text field, and "Answer", enabled once a choice is made or text is typed.
+- REQ-CHATUI-026: Given a question, should show the question as the card title, each choice as a radio row (or a checkbox row for multi-select) with its label and detail, "Something else…" as a text field, and "Answer", enabled once a choice is made or text is typed. A secret question (`Question.secret`, Codex's `isSecret`) masks its typed answer (a password field labelled by the question, no autofill); the transcript keeps only "(hidden)".
 - REQ-CHATUI-027: Given a plan to sign off, should show "Plan" and the numbered steps, with "Start building" (approve) and "Keep planning" (decline).
 - REQ-CHATUI-028: Given a request that is answered, cancelled or expires, should remove its card.
 
