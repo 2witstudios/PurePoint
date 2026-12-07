@@ -41,8 +41,12 @@ pub enum SourceError {
     Database(#[from] rusqlite::Error),
 }
 
+/// A native session ID: letters, digits, `-` and `_`, at most 128 bytes,
+/// and not starting with `-`, as it becomes a command-line argument
+/// (`claude --resume <id>`) where it must not read as an option.
 pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('-')
         && id.len() <= 128
         && id
             .bytes()
@@ -1053,6 +1057,20 @@ fn read_opencode_files(binding: &Binding) -> Result<Transcript, SourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_an_id_that_would_read_as_an_option_should_not_take_it_for_a_session_id() {
+        for id in ["--dangerously-skip-permissions", "-p", "-"] {
+            assert!(!valid_session_id(id), "{id}");
+        }
+        for id in [
+            "11111111-1111-4111-8111-111111111111",
+            "ses_0abc",
+            "019a-thread",
+        ] {
+            assert!(valid_session_id(id), "{id}");
+        }
+    }
 
     #[test]
     fn given_claude_sessions_on_disk_should_list_them_newest_first_with_claudes_titles() {
