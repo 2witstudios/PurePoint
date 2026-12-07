@@ -505,6 +505,20 @@ describe('approvalCard', () => {
     expect(card.reason).toBe('Path is outside the working directory');
   });
 
+  it('given a structured reason should use it and keep the title whole', () => {
+    const card = approvalCard({
+      ...request({ kind: 'tool', title: 'Write — draft' }),
+      reason: '  Path is outside the working directory ',
+    });
+    expect(card.title).toBe('Write — draft?');
+    expect(card.reason).toBe('Path is outside the working directory');
+  });
+
+  it('given an empty structured reason should have no reason and not split the title', () => {
+    const card = approvalCard({ ...request({ title: 'Bash — x' }), reason: ' ' });
+    expect(card.reason).toBeNull();
+  });
+
   it('given a title without a reason should have no reason', () => {
     expect(approvalCard(request({ title: 'Bash' })).reason).toBeNull();
     expect(approvalCard(request({ title: 'Bash — ' })).reason).toBeNull();
