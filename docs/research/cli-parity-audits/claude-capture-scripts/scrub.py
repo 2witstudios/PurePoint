@@ -21,6 +21,9 @@ def scrub_text(s):
     root = os.environ.get("SCRUB_ROOT", "/nonexistent")
     for prefix in ("/private" + root, root):
         s = re.sub(re.escape(prefix) + r"/[ep]/work", "/work", s)
+        # Claude's per-project folder names the path with dashes.
+        dashed = prefix.replace("/", "-")
+        s = re.sub(re.escape(dashed) + r"-[ep]-work", "-work", s)
         s = s.replace(prefix + "/home", "/home/user")
         s = s.replace(prefix, "/tmp/scrubbed")
     s = re.sub(r"(/private)?/var/folders/[^\"\\ ]*", "/tmp/scrubbed", s)
