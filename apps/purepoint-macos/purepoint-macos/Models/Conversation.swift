@@ -24,12 +24,12 @@ nonisolated struct Conversation: Identifiable, Hashable, Sendable {
 
     var projectName: String {
         let referencePath = purePointProjectRoot ?? projectPath ?? NSHomeDirectory()
-        return URL(fileURLWithPath: referencePath).lastPathComponent
+        return (referencePath as NSString).lastPathComponent
     }
 
     var workspaceName: String {
         guard let projectPath else { return "~" }
-        return URL(fileURLWithPath: projectPath).lastPathComponent
+        return (projectPath as NSString).lastPathComponent
     }
 
     func withSnippets(_ snippets: [String]) -> Conversation {

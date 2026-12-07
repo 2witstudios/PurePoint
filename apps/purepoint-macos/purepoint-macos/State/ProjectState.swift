@@ -17,7 +17,7 @@ final class ProjectState: Identifiable {
     var isRemote: Bool { key.isRemote }
     var homeInfo: MachineHomeInfo?
     var isMachineHome: Bool { homeInfo != nil }
-    var projectName: String { isMachineHome ? "Home" : URL(fileURLWithPath: projectRoot).lastPathComponent }
+    var projectName: String { isMachineHome ? "Home" : ProjectKey.name(ofRoot: projectRoot) }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
     @ObservationIgnored let endpoint: DaemonEndpoint
