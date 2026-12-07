@@ -119,6 +119,12 @@ export type Item = {
        * The prompt as the image model rewrote it.
        */
       revised_prompt?: string;
+      /**
+       * The image itself, base64, only when the agent saved no file
+       * (`path` absent). A host keeps it as its own private copy and
+       * strips it before the snapshot leaves the host.
+       */
+      data_base64?: string;
     }
   | { type: 'plan_proposal'; text: string }
 );

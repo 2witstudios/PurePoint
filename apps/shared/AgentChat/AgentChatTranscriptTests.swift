@@ -779,3 +779,95 @@ final class PiChatPresentationTests: XCTestCase {
         ])
     }
 }
+
+// MARK: - Rewind and undo (CLI parity, round 1)
+
+final class AgentChatRewindTests: XCTestCase {
+    private let options = """
+        [{"id":"files","label":"Restore files","description":"Puts files back.","restores_files":true,"rewinds_conversation":false},
+         {"id":"conversation","label":"Rewind conversation","description":"Forgets this message.","restores_files":false,"rewinds_conversation":true},
+         {"id":"undo","label":"Undo to here","description":"Undoes messages and files.","restores_files":true,"rewinds_conversation":true}]
+        """
+
+    private func snapshot(capabilities: String, running: Bool = false, items: String) -> ConversationSnapshot {
+        try! JSONDecoder().decode(
+            ConversationSnapshot.self,
+            from: Data("""
+                {"agent_id":"a1","revision":1,"thread":{"driver":"claude"},"capabilities":\(capabilities),
+                 "turn":\(running ? #"{"id":"t2","status":"running"}"# : #"{"id":"t1","status":"completed"}"#),
+                 "items":\(items),"requests":[],"session":{"rewind_options":\(options)}}
+                """.utf8))
+    }
+
+    private let conversation = """
+        [{"id":"u1","status":"completed","type":"user_message","text":"First","rewind":["files","conversation","undo"]},
+         {"id":"a1","status":"completed","type":"assistant_message","text":"Done"},
+         {"id":"c1","status":"completed","type":"command","command":"cargo test","output":""},
+         {"id":"u2","status":"completed","type":"user_message","text":"Second","rewind":["conversation"]},
+         {"id":"a2","status":"completed","type":"assistant_message","text":"Also done"},
+         {"id":"s1","status":"completed","type":"assistant_message","text":"child","parent_item_id":"a2"},
+         {"id":"u3","status":"completed","type":"user_message","text":"No rewind here"}]
+        """
+
+    func testGivenARewindableMessageShouldListOnlyItsOptionsInTheAgentsOrder() throws {
+        let s = snapshot(capabilities: #"{"rewind":true}"#, items: conversation)
+        let first = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "Claude"))
+        XCTAssertEqual(first.options.map(\.label), ["Restore files", "Rewind conversation", "Undo to here"])
+        XCTAssertEqual(first.options.map(\.description), ["Puts files back.", "Forgets this message.", "Undoes messages and files."])
+        XCTAssertEqual(first.options.map(\.isDisabled), [false, false, false])
+        let second = try XCTUnwrap(AgentChatRewindMenu(item: s.items[3], snapshot: s, agentName: "Claude"))
+        XCTAssertEqual(second.options.map(\.id), ["conversation"])
+        XCTAssertNil(AgentChatRewindMenu(item: s.items[6], snapshot: s, agentName: "Claude"), "no rewind ids")
+        XCTAssertNil(AgentChatRewindMenu(item: s.items[1], snapshot: s, agentName: "Claude"), "not a user message")
+        let noCapability = snapshot(capabilities: "{}", items: conversation)
+        XCTAssertNil(AgentChatRewindMenu(item: noCapability.items[0], snapshot: noCapability, agentName: "Claude"))
+        XCTAssertEqual(AgentChatRewindMenu.title, "Rewind to before this message")
+        XCTAssertEqual(AgentChatRewindMenu.buttonLabel, "Rewind options for this message")
+    }
+
+    func testGivenAnAgentThatCanRedoShouldDisableUndoWhileATurnRuns() throws {
+        let running = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, running: true, items: conversation)
+        let menu = try XCTUnwrap(AgentChatRewindMenu(item: running.items[0], snapshot: running, agentName: "OpenCode"))
+        XCTAssertTrue(menu.options.allSatisfy(\.isDisabled))
+        XCTAssertEqual(menu.options[0].description, "Available when OpenCode finishes the turn.")
+        let claudeRunning = snapshot(capabilities: #"{"rewind":true}"#, running: true, items: conversation)
+        let claude = try XCTUnwrap(AgentChatRewindMenu(item: claudeRunning.items[0], snapshot: claudeRunning, agentName: "Claude"))
+        XCTAssertFalse(claude.options.contains(where: \.isDisabled), "round 1 disables only an undo that can be redone")
+    }
+
+    func testRewindingTheConversationOnlyPutsTheMessageBackInTheComposer() throws {
+        let s = snapshot(capabilities: #"{"rewind":true}"#, items: conversation)
+        let options = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "Claude")).options
+        XCTAssertEqual(options.map(AgentChatRewindMenu.restoresDraft), [false, true, false])
+        XCTAssertEqual(AgentChatRewindMenu.announcement(options[0], undo: nil), "Restored files to before this message")
+        XCTAssertEqual(
+            AgentChatRewindMenu.announcement(options[1], undo: nil), "Conversation rewound. Message is back in the composer")
+    }
+
+    func testGivenAnUndoTheAgentCanRedoShouldCountTheTopLevelMessagesItRemoves() throws {
+        let s = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, items: conversation)
+        let undo = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "OpenCode")).options[2]
+        let undone = try XCTUnwrap(AgentChatUndo.after(undoing: "u1", with: undo, snapshot: s))
+        XCTAssertEqual(undone.count, 5, "u1, a1, u2, a2, u3; the command and the nested message are not messages")
+        XCTAssertEqual(undone.label, "Undid 5 messages")
+        XCTAssertEqual(AgentChatUndo(count: 1, turnId: nil).label, "Undid 1 message")
+        XCTAssertEqual(AgentChatRewindMenu.announcement(undo, undo: undone), "Undid 5 messages")
+        XCTAssertEqual(AgentChatUndo.redoneAnnouncement, "Redone. Messages and file changes restored")
+
+        let filesOnly = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "OpenCode")).options[0]
+        XCTAssertNil(AgentChatUndo.after(undoing: "u1", with: filesOnly, snapshot: s), "the conversation stays")
+        let noRedo = snapshot(capabilities: #"{"rewind":true}"#, items: conversation)
+        XCTAssertNil(AgentChatUndo.after(undoing: "u1", with: undo, snapshot: noRedo))
+    }
+
+    func testRedoLastsUntilTheNextTurnStarts() {
+        let s = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, items: conversation)
+        let undo = AgentChatUndo(count: 2, turnId: "t1")
+        XCTAssertTrue(undo.isCurrent(in: s))
+        var next = s
+        next.apply(.turnStarted(turnId: "t3"))
+        XCTAssertFalse(undo.isCurrent(in: next))
+        XCTAssertFalse(undo.isCurrent(in: snapshot(capabilities: #"{"rewind":true}"#, items: conversation)))
+        XCTAssertFalse(undo.isCurrent(in: nil))
+    }
+}

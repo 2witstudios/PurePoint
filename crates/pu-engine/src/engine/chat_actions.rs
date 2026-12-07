@@ -56,6 +56,14 @@ pub trait ActionRoute: Send + Sync {
     /// Called once when a chat of this agent type opens (spawned or
     /// restored), for a route that follows the session itself.
     fn attach(&self, _context: ActionContext) {}
+    /// What the route runs beside the chats of `project_root`, for
+    /// `agent_health`.
+    fn health<'a>(
+        &'a self,
+        _project_root: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Vec<pu_core::protocol::CompanionHealth>> + Send + 'a>> {
+        Box::pin(async { Vec::new() })
+    }
     /// Stop whatever the route runs (daemon shutdown).
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
@@ -105,6 +113,26 @@ impl Engine {
         for route in routes {
             route.attach(context.clone());
         }
+    }
+
+    /// What every registered route runs beside the project's chats.
+    pub(super) async fn route_health(
+        &self,
+        project_root: &str,
+    ) -> Vec<pu_core::protocol::CompanionHealth> {
+        let routes: Vec<Arc<dyn ActionRoute>> = self
+            .action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let mut all = Vec::new();
+        for route in routes {
+            all.extend(route.health(project_root).await);
+        }
+        all
     }
 
     /// Stop what every registered route runs.
@@ -173,7 +201,9 @@ impl Engine {
             return Self::agent_not_found(agent_id);
         };
         let capabilities = session.snapshot().await.capabilities;
-        if !capabilities.allows(&action) {
+        // Whether an agent lists sessions is known only once it has started;
+        // the listing itself starts it and refuses if it cannot.
+        if !capabilities.allows(&action) && action != ConversationAction::ListSessions {
             return chat_error(ChatError::Unsupported(action.name()));
         }
         let reply = match &action {
@@ -193,8 +223,14 @@ impl Engine {
                         native_session_id: session.native_session_id().await,
                         session: session.clone(),
                     };
-                    match tokio::time::timeout(within, route.run(context, action)).await {
-                        Ok(reply) => reply,
+                    // The route runs to the end in its own task: undo and redo
+                    // change the agent's session and then the transcript, and
+                    // cutting them off between the two would leave them apart.
+                    // Only the reply gives up.
+                    let run = tokio::spawn(route.run(context, action));
+                    match tokio::time::timeout(within, run).await {
+                        Ok(Ok(reply)) => reply,
+                        Ok(Err(_)) => Err(ChatError::ActionFailed(format!("{name} stopped"))),
                         Err(_) => Err(ChatError::Timeout(name, within.as_secs())),
                     }
                 }
@@ -364,6 +400,8 @@ mod tests {
                             id: "ses_route".into(),
                             cwd: context.cwd,
                             label: "From the route".into(),
+                            updated_at_ms: None,
+                            created_at_ms: None,
                         }],
                     }
                     .into()),
@@ -518,6 +556,60 @@ mod tests {
 
         // then
         assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+    }
+
+    /// A route that finishes its work after a delay, counting completions.
+    struct Slow {
+        finished: Arc<AtomicUsize>,
+    }
+
+    impl ActionRoute for Slow {
+        fn handles(&self, action: &ConversationAction) -> bool {
+            matches!(action, ConversationAction::ListSessions)
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list_sessions: true,
+                ..Default::default()
+            }
+        }
+        fn run(&self, _context: ActionContext, _action: ConversationAction) -> ActionFuture {
+            let finished = self.finished.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok(ActionResult::Ok.into())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_route_slower_than_the_timeout_should_still_finish_its_work() {
+        // given: a route whose change on the agent's side and transcript
+        // update must happen together, or not at all.
+        let (engine, pr, _tmp) = project().await;
+        let finished = Arc::new(AtomicUsize::new(0));
+        engine.register_action_route(
+            "fake",
+            Arc::new(Slow {
+                finished: finished.clone(),
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when: the reply times out first.
+        let response = engine
+            .conversation_action_within(
+                &agent_id,
+                ConversationAction::ListSessions,
+                Duration::from_millis(20),
+            )
+            .await;
+
+        // then: the route is not cut off part way.
+        assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

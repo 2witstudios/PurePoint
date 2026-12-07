@@ -10,7 +10,16 @@ import {
   isConversationRunning,
   steeringLabel,
 } from '../model/conversation.ts';
-import type { Attachment, Decision, Delivery, Mention, Request, Snapshot } from '../protocol';
+import type {
+  ActionResult,
+  Attachment,
+  ConversationAction,
+  Decision,
+  Delivery,
+  Mention,
+  Request,
+  Snapshot,
+} from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection.ts';
 
 export const CONVERSATION_POLL_RUNNING_MS = 400;
@@ -46,6 +55,15 @@ export interface AgentConversation {
   setModel: (model: string) => Promise<boolean>;
   /** Change the mode (`capabilities.set_mode`). */
   setMode: (mode: string) => Promise<boolean>;
+  /** Change the reasoning effort (`capabilities.set_effort`). */
+  setEffort: (effort: string) => Promise<boolean>;
+  /** Change a setting under ⚙ Options: a choice ID, or `"true"`/`"false"` for a toggle. */
+  setSetting: (settingId: string, value: string) => Promise<boolean>;
+  /**
+   * Do or ask something of the agent's session (`conversation_action`). Resolves the agent's
+   * answer, or null when it refused (the reason is in `error` unless `quiet`).
+   */
+  runAction: (action: ConversationAction, quiet?: boolean) => Promise<ActionResult | null>;
   /** Hand a queued message to the agent now (`capabilities.steer`). */
   sendNow: (queuedId: string) => Promise<boolean>;
   /** Remove a queued message so it is never sent. */
@@ -433,6 +451,58 @@ export function useAgentConversation(
     (mode: string) => perform({ type: 'conversation_set_mode', agent_id: agentId, mode }),
     [agentId, perform],
   );
+  const setEffort = useCallback(
+    (effort: string) => perform({ type: 'conversation_set_effort', agent_id: agentId, effort }),
+    [agentId, perform],
+  );
+  const setSetting = useCallback(
+    (settingId: string, value: string) =>
+      perform({
+        type: 'conversation_set_setting',
+        agent_id: agentId,
+        setting_id: settingId,
+        value,
+      }),
+    [agentId, perform],
+  );
+  const runAction = useCallback(
+    async (action: ConversationAction, quiet = false): Promise<ActionResult | null> => {
+      if (client === null) {
+        if (!quiet) setError('Not connected to PurePoint.');
+        return null;
+      }
+      const refresh = refreshRef.current;
+      try {
+        const response = await client.send({
+          type: 'conversation_action',
+          agent_id: agentId,
+          action,
+        });
+        if (refresh !== refreshRef.current) return null;
+        if (response.type === 'error') {
+          if (!quiet) setError(response.message);
+          return null;
+        }
+        const result: ActionResult | null =
+          response.type === 'conversation_action_result' && response.agent_id === agentId
+            ? response.result
+            : response.type === 'ok'
+              ? { type: 'ok' }
+              : null;
+        if (result === null) {
+          if (!quiet) setError('PurePoint sent an unexpected answer.');
+          return null;
+        }
+        if (!quiet) setError(null);
+        void refresh();
+        return result;
+      } catch (failure) {
+        if (!quiet && refresh === refreshRef.current) setError(message(failure));
+        return null;
+      }
+    },
+    [agentId, client],
+  );
   const sendNow = useCallback(
     (queuedId: string) => {
       const target = { agent_id: agentId, queued_id: queuedId };
@@ -503,6 +573,9 @@ export function useAgentConversation(
     respond,
     setModel,
     setMode,
+    setEffort,
+    setSetting,
+    runAction,
     sendNow,
     unqueue,
     compact,

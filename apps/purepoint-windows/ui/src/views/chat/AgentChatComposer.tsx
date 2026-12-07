@@ -6,6 +6,7 @@
 import { senderLabel, steeringLabel } from '../../model/conversation.ts';
 import {
   type ClipboardEvent,
+  type ReactNode,
   type RefObject,
   type KeyboardEvent,
   useEffect,
@@ -53,6 +54,12 @@ import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 export interface ComposerChip {
   readonly label: string;
   readonly items: readonly ChatMenuItem[];
+  /** The accessibility label: "Mode: Plan", "Effort: High". */
+  readonly accessibleLabel?: string;
+  /** The menu's heading: "Effort · Opus 5.5". */
+  readonly title?: string;
+  /** Mode changes are refused right now (Codex while a turn runs): the chip is dimmed. */
+  readonly refused?: boolean;
 }
 
 export interface ComposerAttachments {
@@ -79,6 +86,18 @@ export interface AgentChatComposerProps {
   readonly uploadDroppedFile: ((bytes: Uint8Array, name: string) => Promise<string>) | undefined;
   readonly modeChip: ComposerChip | null;
   readonly modelChip: ComposerChip | null;
+  readonly effortChip?: ComposerChip | null;
+  /** The ⚙ Options chip, when the agent reports settings. */
+  readonly optionsChip?: ReactNode;
+  /**
+   * Shift+Tab with no menu open: step to the next mode. Resolves 'changed', or 'refused' when the
+   * agent cannot change mode now. Absent when there is no mode cycle.
+   */
+  readonly onCycleMode?: (() => 'changed' | 'refused') | undefined;
+  /** Say something to screen readers ("Left the message box"). */
+  readonly announce?: ((text: string) => void) | undefined;
+  /** Put this text in an empty draft (a rewound message). A new serial asks again. */
+  readonly draftRequest?: { readonly text: string; readonly serial: number } | undefined;
   readonly queued: readonly QueuedMessage[];
   readonly queueCount: number;
   readonly deliveriesByMessage?: Readonly<Record<string, Delivery>> | undefined;
@@ -252,10 +271,35 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const loadingTemplates = useRef(false);
   const loadingFiles = useRef(false);
   const listId = useId();
+  /** Esc was the last key: Shift+Tab now leaves the composer (Windows). */
+  const escapeArmed = useRef(false);
+  const [modeCue, setModeCue] = useState<{ kind: 'flash' | 'shake'; serial: number } | null>(null);
+  useEffect(() => {
+    if (modeCue === null) return;
+    const timer = setTimeout(
+      () => {
+        setModeCue(null);
+      },
+      modeCue.kind === 'flash' ? 700 : 320,
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [modeCue]);
 
   useEffect(() => {
     if (props.autoFocus) field.current?.focus();
   }, [props.autoFocus]);
+
+  const draftRequest = props.draftRequest;
+  const [appliedDraftRequest, setAppliedDraftRequest] = useState<number | undefined>(undefined);
+  if (draftRequest !== undefined && draftRequest.serial !== appliedDraftRequest) {
+    setAppliedDraftRequest(draftRequest.serial);
+    if (draft.trim() === '' && !sending) {
+      setDraft(draftRequest.text);
+      setCaret(draftRequest.text.length);
+    }
+  }
 
   // Grow with the text, up to a third of the window.
   useLayoutEffect(() => {
@@ -413,15 +457,38 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (submissionInFlight.current) return;
+    const armed = escapeArmed.current;
+    if (event.key !== 'Shift') escapeArmed.current = event.key === 'Escape';
     const action = chatComposerKeyAction({
       key: event.key,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
       composing: event.nativeEvent.isComposing,
       completionOpen: menu !== null,
       canStop: showStop,
+      canCycleMode: props.onCycleMode !== undefined,
+      escapeArmed: armed,
     });
     switch (action.kind) {
+      case 'cycleMode': {
+        event.preventDefault();
+        const outcome = props.onCycleMode?.();
+        if (outcome !== undefined) {
+          setModeCue((previous) => ({
+            kind: outcome === 'changed' ? 'flash' : 'shake',
+            serial: (previous?.serial ?? 0) + 1,
+          }));
+        }
+        break;
+      }
+      case 'leave':
+        // The browser moves focus back; say where the person is.
+        props.announce?.('Left the message box');
+        break;
+      case 'ignore':
+        event.preventDefault();
+        break;
       case 'send':
         event.preventDefault();
         void submit();
@@ -761,8 +828,17 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           {props.modeChip !== null && (
             <ChatMenuButton
               className="agent-chat-mode-chip"
+              label={props.modeChip.accessibleLabel}
+              title={props.modeChip.title}
               items={props.modeChip.items}
               placement="above"
+              buttonData={{
+                'data-cue': modeCue?.kind,
+                // A second shake right after the first restarts the animation.
+                'data-cue-parity': modeCue === null ? undefined : String(modeCue.serial % 2),
+                'data-refused': props.modeChip.refused === true ? true : undefined,
+                'aria-disabled': props.modeChip.refused === true ? true : undefined,
+              }}
             >
               <ChatIcon name="shield" size={14} />
               {props.modeChip.label}
@@ -773,6 +849,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           {props.modelChip !== null && (
             <ChatMenuButton
               className="agent-chat-model-chip"
+              label={props.modelChip.accessibleLabel}
               items={props.modelChip.items}
               placement="above"
               align="end"
@@ -781,6 +858,21 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}
+          {props.effortChip != null && (
+            <ChatMenuButton
+              className="agent-chat-model-chip agent-chat-effort-chip"
+              label={props.effortChip.accessibleLabel}
+              title={props.effortChip.title}
+              items={props.effortChip.items}
+              placement="above"
+              align="end"
+            >
+              <ChatIcon name="gauge" size={14} />
+              {props.effortChip.label}
+              <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
+            </ChatMenuButton>
+          )}
+          {props.optionsChip}
           {canSend && (steering !== undefined || props.followUpTurnId !== undefined) && (
             <ChatMenuButton
               label="Send options"

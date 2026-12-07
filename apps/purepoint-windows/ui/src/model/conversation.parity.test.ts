@@ -182,3 +182,46 @@ describe('streamed text into the new item types', () => {
     expect(diff).toMatchObject({ changes: [] });
   });
 });
+
+describe('items_removed', () => {
+  it('drops the items, their nested children and the requests they raised', () => {
+    let snapshot = base;
+    for (const item of [
+      { id: 'u1', status: 'completed', type: 'user_message', text: 'a' },
+      { id: 'u2', status: 'completed', type: 'user_message', text: 'b' },
+      {
+        id: 'tool',
+        status: 'completed',
+        type: 'notice',
+        level: 'info',
+        text: 't',
+        parent_item_id: 'u2',
+      },
+      {
+        id: 'nested',
+        status: 'completed',
+        type: 'notice',
+        level: 'info',
+        text: 'n',
+        parent_item_id: 'tool',
+      },
+    ] as const) {
+      snapshot = applyConversationEvent(snapshot, { type: 'item', item: { ...item } as never });
+    }
+    snapshot = applyConversationEvent(snapshot, {
+      type: 'request',
+      request: { id: 'r1', item_id: 'tool', kind: 'command', title: 'Run', status: 'pending' },
+    });
+
+    const removed = applyConversationEvent(snapshot, {
+      type: 'items_removed',
+      item_ids: ['u2', 'never-seen'],
+    });
+
+    expect(removed.items.map((item) => item.id)).toEqual(['u1']);
+    expect(removed.requests).toEqual([]);
+    expect(applyConversationEvent(removed, { type: 'items_removed', item_ids: ['u2'] })).toBe(
+      removed,
+    );
+  });
+});

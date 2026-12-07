@@ -42,6 +42,42 @@ struct ConversationModelTests {
         #expect(snapshot.requests[0].options[0].isAllow)
     }
 
+    @Test func givenItemsRemovedShouldDropThemTheirChildrenAndTheirRequests() throws {
+        var snapshot = try decodeSnapshot()
+        snapshot.apply(
+            try event(
+                #"{"type":"item","item":{"id":"nested","parent_item_id":"tool-1","status":"completed","type":"assistant_message","text":"x"}}"#
+            ))
+
+        snapshot.apply(try event(#"{"type":"items_removed","item_ids":["tool-1","never-seen"]}"#))
+
+        #expect(snapshot.items.map(\.id) == ["user-1"])
+        #expect(snapshot.requests.isEmpty)
+    }
+
+    @Test func givenNativeSessionsShouldDecodeTheWireShape() throws {
+        let session = try JSONDecoder().decode(
+            ConversationNativeSession.self,
+            from: Data(#"{"id":"s1","cwd":"/work","label":"Fix the parser"}"#.utf8))
+
+        #expect(session.id == "s1")
+        #expect(session.cwd == "/work")
+        #expect(session.label == "Fix the parser")
+        #expect(session.updatedAtMs == nil)
+        #expect(session.createdAtMs == nil)
+    }
+
+    @Test func givenANativeSessionWithTimesShouldDecodeThemInMilliseconds() throws {
+        let session = try JSONDecoder().decode(
+            ConversationNativeSession.self,
+            from: Data(
+                #"{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000}"#
+                    .utf8))
+
+        #expect(session.updatedAtMs == 1_796_618_781_159)
+        #expect(session.createdAtMs == 1_796_618_000_000)
+    }
+
     @Test func givenAUserMessageShouldKeepItsAttachmentsAndMentions() throws {
         let item = try JSONDecoder().decode(
             ConversationItem.self,

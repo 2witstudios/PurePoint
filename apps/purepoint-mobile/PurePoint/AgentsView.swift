@@ -1367,7 +1367,7 @@ struct AgentScreen: View {
                 if let snapshot {
                     let status = AgentChatStatus.derive(
                         turn: snapshot.turn, pendingRequests: snapshot.requests.count,
-                        nowMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+                        activity: snapshot.session.activity, nowMs: Int64(Date.now.timeIntervalSince1970 * 1000))
                     Text(status.label)
                     if let usage = AgentChatContextUsage(usage: snapshot.session.usage),
                        snapshot.session.usage?.reportedContextUsed != nil {

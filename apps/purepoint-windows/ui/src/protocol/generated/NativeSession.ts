@@ -4,4 +4,21 @@
  * One of the agent's own sessions: what [`Driver::list_sessions`] reports
  * and what a `list_sessions` action returns.
  */
-export type NativeSession = { id: string; cwd: string; label: string };
+export type NativeSession = {
+  id: string;
+  cwd: string;
+  /**
+   * Its title, or its first message when it has none.
+   */
+  label: string;
+  /**
+   * When the session last changed, in Unix milliseconds, when the agent
+   * reports it.
+   */
+  updated_at_ms?: number;
+  /**
+   * When the session started, in Unix milliseconds, when the agent
+   * reports it.
+   */
+  created_at_ms?: number;
+};

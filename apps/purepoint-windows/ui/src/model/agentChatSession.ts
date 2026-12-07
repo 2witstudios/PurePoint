@@ -82,17 +82,110 @@ export function headerText(options: {
   };
 }
 
-export type ChatStatus =
-  | { readonly kind: 'ready'; readonly label: 'Ready' }
-  | { readonly kind: 'working'; readonly label: string };
+/** The pill's colour: green dot, accent, amber (a retry or limit), blue (waiting) or red. */
+export type ChatStatusKind = 'ready' | 'working' | 'compacting' | 'warning' | 'waiting' | 'failed';
 
-/** "Ready", or "Working · 0:48" from the turn's start while it runs (a pending request included). */
+export interface ChatStatus {
+  readonly kind: ChatStatusKind;
+  /** What the pill reads: "Ready", "Working · 0:48", "Retrying 2/5 · 0:08". */
+  readonly label: string;
+  /** What a screen reader says: "Status: Retrying, attempt 2 of 5". */
+  readonly accessibleLabel: string;
+  /** A spinner instead of the dot: the agent is waiting to try again or compacting. */
+  readonly spinner: boolean;
+}
+
+function countdown(at: number | undefined, now: number): number | null {
+  if (at === undefined || at <= now) return null;
+  return Math.ceil((at - now) / 1000);
+}
+
+/**
+ * "Ready", or "Working · 0:48" from the turn's start while it runs; "Waiting for you" while it
+ * waits on an approval or question; "Failed" after a failed turn. A transient pause the agent
+ * reports (`session.activity`) takes the pill while it lasts (CP02): "Retrying 2/5 · 0:08",
+ * "Overloaded · retry in 8s", "Compacting · 0:21", "Rate limited", "Error" (Swift
+ * `AgentChatStatus.derive`).
+ */
 export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
+  if (snapshot?.turn?.status === 'running' && snapshot.requests.length > 0) {
+    return {
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    };
+  }
+  const activity = snapshot?.session?.activity;
+  const since = activity === undefined ? 0 : formatClock(elapsedSeconds(activity.since_ms, now));
+  switch (activity?.kind) {
+    case 'retrying': {
+      const { attempt, max_attempts: max } = activity;
+      const count =
+        attempt === undefined
+          ? ''
+          : max === undefined
+            ? ` ${String(attempt)}`
+            : ` ${String(attempt)}/${String(max)}`;
+      return {
+        kind: 'warning',
+        label: `Retrying${count} · ${String(since)}`,
+        accessibleLabel:
+          attempt === undefined
+            ? 'Status: Retrying'
+            : max === undefined
+              ? `Status: Retrying, attempt ${String(attempt)}`
+              : `Status: Retrying, attempt ${String(attempt)} of ${String(max)}`,
+        spinner: true,
+      };
+    }
+    case 'overloaded': {
+      const left = countdown(activity.next_retry_at_ms, now);
+      return {
+        kind: 'warning',
+        label: left === null ? 'Overloaded' : `Overloaded · retry in ${String(left)}s`,
+        accessibleLabel: 'Status: Overloaded, retrying',
+        spinner: true,
+      };
+    }
+    case 'rate_limited': {
+      const left = countdown(activity.next_retry_at_ms, now);
+      return {
+        kind: 'warning',
+        label: left === null ? 'Rate limited' : `Rate limited · retry in ${String(left)}s`,
+        accessibleLabel: 'Status: Rate limited',
+        spinner: left !== null,
+      };
+    }
+    case 'compacting':
+      return {
+        kind: 'compacting',
+        label: `Compacting · ${String(since)}`,
+        accessibleLabel: 'Status: Compacting',
+        spinner: true,
+      };
+    case 'error':
+      return {
+        kind: 'failed',
+        label: 'Error',
+        accessibleLabel: 'Status: Error',
+        spinner: false,
+      };
+    default:
+      break;
+  }
   const turn = snapshot?.turn;
-  if (turn?.status !== 'running') return { kind: 'ready', label: 'Ready' };
+  if (turn?.status === 'failed') {
+    return { kind: 'failed', label: 'Failed', accessibleLabel: 'Status: Failed', spinner: false };
+  }
+  if (turn?.status !== 'running') {
+    return { kind: 'ready', label: 'Ready', accessibleLabel: 'Status: Ready', spinner: false };
+  }
   return {
     kind: 'working',
     label: `Working · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
+    accessibleLabel: 'Status: Working',
+    spinner: false,
   };
 }
 
@@ -143,6 +236,10 @@ export function usageSummary(snapshot: Snapshot | null): UsageSummary | null {
     rows.push({ label: 'Input', value: formatTokens(total.input_tokens) });
     rows.push({ label: 'Cached', value: formatTokens(total.cache_read_tokens) });
     rows.push({ label: 'Output', value: formatTokens(total.output_tokens) });
+    // Codex and OpenCode count reasoning apart (OC-E).
+    if (total.reasoning_tokens > 0) {
+      rows.push({ label: 'Reasoning', value: formatTokens(total.reasoning_tokens) });
+    }
   }
   const cost = chatCost(snapshot);
   if (cost !== null) rows.push({ label: 'Cost this chat', value: cost });

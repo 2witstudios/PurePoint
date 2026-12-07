@@ -23,6 +23,13 @@ struct AgentChatActions {
     var upload: ((String, String, Data) async throws -> ConversationAttachment)?
     var listFiles: (() async -> [ConversationFileEntry])?
     var listSavedPrompts: (() async -> [ConversationSavedPrompt])?
+    var setEffort: ((String) -> Void)?
+    /// A setting's ID and its new value (a choice ID, or `"true"`/`"false"`).
+    var setSetting: ((String, String) -> Void)?
+    /// Runs a `conversation_action`; nil when it failed (the host's error says why).
+    var perform: ((ConversationAction) async -> ConversationActionResult?)?
+    /// Opens a chat agent the daemon just started (Open, Fork) as a new tab beside this one.
+    var openAgent: ((String) -> Void)?
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
@@ -34,7 +41,10 @@ struct AgentChatActions {
         unqueue: ((String) -> Void)? = nil, compact: (() -> Void)? = nil, retry: (() -> Void)? = nil,
         upload: ((String, String, Data) async throws -> ConversationAttachment)? = nil,
         listFiles: (() async -> [ConversationFileEntry])? = nil,
-        listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil
+        listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil,
+        setEffort: ((String) -> Void)? = nil, setSetting: ((String, String) -> Void)? = nil,
+        perform: ((ConversationAction) async -> ConversationActionResult?)? = nil,
+        openAgent: ((String) -> Void)? = nil
     ) {
         self.send = send
         self.queueNextTurn = queueNextTurn
@@ -50,10 +60,16 @@ struct AgentChatActions {
         self.upload = upload
         self.listFiles = listFiles
         self.listSavedPrompts = listSavedPrompts
+        self.setEffort = setEffort
+        self.setSetting = setSetting
+        self.perform = perform
+        self.openAgent = openAgent
     }
 
     /// Every action, from the conversation.
-    init(controls: some AgentConversationControls, allowRetry: Bool = true) {
+    init(
+        controls: some AgentConversationControls, allowRetry: Bool = true, openAgent: ((String) -> Void)? = nil
+    ) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
             queueNextTurn: { [weak controls] in
@@ -75,7 +91,39 @@ struct AgentChatActions {
                 return try await controls.upload(name: name, mime: mime, data: data)
             },
             listFiles: { [weak controls] in await controls?.listFiles() ?? [] },
-            listSavedPrompts: { [weak controls] in await controls?.listSavedPrompts() ?? [] })
+            listSavedPrompts: { [weak controls] in await controls?.listSavedPrompts() ?? [] },
+            setEffort: { [weak controls] in controls?.setEffort($0) },
+            setSetting: { [weak controls] in controls?.setSetting($0, value: $1) },
+            perform: { [weak controls] in await controls?.perform($0) },
+            openAgent: openAgent)
+    }
+}
+
+/// What the transcript needs to rewind a user message and redo an undo.
+@MainActor
+struct AgentChatRewindActions {
+    var snapshot: ConversationSnapshot?
+    var perform: (ConversationAction) async -> ConversationActionResult?
+    /// Puts a rewound message back in an empty composer.
+    var restoreDraft: (String) -> Void
+
+    init(
+        snapshot: ConversationSnapshot?, perform: @escaping (ConversationAction) async -> ConversationActionResult?,
+        restoreDraft: @escaping (String) -> Void
+    ) {
+        self.snapshot = snapshot
+        self.perform = perform
+        self.restoreDraft = restoreDraft
+    }
+
+    init(controls: some AgentConversationControls) {
+        self.init(
+            snapshot: controls.snapshot,
+            perform: { [weak controls] in await controls?.perform($0) },
+            restoreDraft: { [weak controls] text in
+                guard let controls, controls.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                controls.draft = text
+            })
     }
 }
 
@@ -94,6 +142,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var allowRetry = true
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
+    /// Opens a chat the daemon started for Sessions… Open or Fork; nil hides those actions.
+    var openAgent: ((String) -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -104,7 +154,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
             canAct: controls.canAct,
-            actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
+            actions: AgentChatActions(controls: controls, allowRetry: allowRetry, openAgent: openAgent),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
@@ -168,7 +218,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     plan: beside ? nil : plan,
                     canAct: canAct,
                     onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                    phoneLayout: phoneLayout)
+                    phoneLayout: phoneLayout,
+                    actions: actions,
+                    agentName: agentName,
+                    project: project)
             }
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
