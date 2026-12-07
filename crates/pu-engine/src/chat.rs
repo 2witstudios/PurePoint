@@ -81,6 +81,11 @@ pub struct Launch {
     pub permission: PermissionMode,
     pub codex_sandbox: Option<CodexSandbox>,
     pub model: Option<String>,
+    /// Remote Control asked for in the launch flags (Claude).
+    pub remote_control: Option<pu_core::conversation::RemoteControl>,
+    /// Shown once in the conversation: launch flags chat mode cannot
+    /// honour, and why.
+    pub launch_notes: Vec<String>,
     /// A session ID chosen at spawn, for agents that accept one.
     pub session_id: Option<String>,
     /// Set when this chat was made to open an existing native session or a
@@ -3084,7 +3089,7 @@ impl ChatSession {
                 let was_background = std::mem::take(&mut process.background);
                 let mut effects = process.driver.activate();
                 if was_background {
-                    effects.extend(self.version_note());
+                    effects.extend(self.start_notes());
                 }
                 if !effects.is_empty() {
                     self.run(inner, effects);
@@ -3290,6 +3295,7 @@ impl ChatSession {
                 import_history: start == Start::Switch && resuming,
                 persist_fresh: start == Start::Switch && !resuming,
                 fork,
+                remote_control: self.launch.remote_control.clone(),
             },
         );
         let mut args = self.launch.args.clone();
@@ -3386,7 +3392,7 @@ impl ChatSession {
             effects.extend(more);
         }
         if start == Start::Explicit {
-            effects.extend(self.version_note());
+            effects.extend(self.start_notes());
         }
         inner.process = Some(Process {
             driver,
@@ -3472,6 +3478,34 @@ impl ChatSession {
             stderr,
         ));
         Ok(())
+    }
+
+    /// What a start shows once: the version note and the launch flags chat
+    /// mode cannot honour. Fixed IDs, so restarts do not repeat them.
+    fn start_notes(&self) -> Vec<Effect> {
+        let flags = self
+            .launch
+            .launch_notes
+            .iter()
+            .enumerate()
+            .map(|(at, note)| {
+                Effect::event(Event::Item {
+                    item: pu_core::conversation::Item {
+                        id: format!("launch-note-{at}"),
+                        turn_id: None,
+                        status: ItemStatus::Completed,
+                        body: ItemBody::Notice {
+                            level: NoticeLevel::Warning,
+                            text: note.clone(),
+                        },
+                        sender: None,
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
+                    },
+                })
+            });
+        self.version_note().into_iter().chain(flags).collect()
     }
 
     fn version_note(&self) -> Option<Effect> {
@@ -5120,6 +5154,8 @@ done
         Launch {
             version: Default::default(),
             version_note: Default::default(),
+            remote_control: None,
+            launch_notes: Vec::new(),
             kind: DriverKind::Acp,
             command: "sh".into(),
             project_program: false,
@@ -5782,6 +5818,82 @@ done
         assert_eq!(turn["params"]["effort"], "high");
         assert_eq!(turn["params"]["summary"], "concise");
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_claude_launch_flags_print_mode_ignores_should_turn_on_remote_control_and_warn_once()
+     {
+        // given: launchArgs `--chrome --rc`, read into the launch
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"current_permission_mode":"bypassPermissions"}}}\n' "$id" ;;
+    *'"remote_control"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"session_url":"https://claude.ai/code/session_01Demo","connect_url":"https://claude.ai/code?environment=env_secret","environment_id":"env_secret"}}}\n' "$id"
+      echo '{"type":"system","subtype":"bridge_state","state":"connected","bridge_epoch":1,"uuid":"b-1","session_id":"s-1"}' ;;
+    *'"type":"user"'*) echo '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Claude;
+        launch.permission = PermissionMode::Auto;
+        launch.remote_control = Some(pu_core::conversation::RemoteControl { name: None });
+        launch.launch_notes = vec!["Claude Code ignores --chrome in chat mode.".into()];
+        let chat = ChatSession::new(
+            "ag-claude-flags",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when: it starts, twice
+        for _ in 0..2 {
+            chat.send("hi").await.unwrap();
+            until(&mut updates, |event| {
+                matches!(event, Event::TurnEnded { .. })
+            })
+            .await;
+            chat.stop().await;
+        }
+
+        // then: Claude was asked for Remote Control each time, and the
+        // chat shows its link each time but the --chrome warning once
+        let asked = outgoing_frames(dir.path())
+            .into_iter()
+            .filter(|f| f["request"]["subtype"] == "remote_control")
+            .collect::<Vec<_>>();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0]["request"]["enabled"], true);
+        let snapshot = chat.snapshot().await;
+        let notices: Vec<(NoticeLevel, String)> = snapshot
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Notice { level, text } => Some((*level, text.clone())),
+                _ => None,
+            })
+            .collect();
+        let on = (
+            NoticeLevel::Info,
+            "Remote Control is on: https://claude.ai/code/session_01Demo".to_owned(),
+        );
+        let chrome = (
+            NoticeLevel::Warning,
+            "Claude Code ignores --chrome in chat mode.".to_owned(),
+        );
+        assert_eq!(notices, [chrome, on.clone(), on]);
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("env_secret")
+        );
     }
 
     #[tokio::test]
@@ -8647,6 +8759,8 @@ rl.on('line', (line) => {
             host_capabilities: Capabilities::default(),
             version: None,
             version_note: None,
+            remote_control: None,
+            launch_notes: Vec::new(),
             workspace_context: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));

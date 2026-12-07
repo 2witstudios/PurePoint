@@ -181,6 +181,8 @@ impl Engine {
             host_capabilities: Default::default(),
             version: None,
             version_note: None,
+            remote_control: None,
+            launch_notes: Vec::new(),
             workspace_context: None,
         };
         let session = match self

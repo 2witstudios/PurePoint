@@ -20,12 +20,12 @@ pub use byo_agent_kit::conversation::{
     McpServerStatus, Mention, ModeOption, ModelOption, ModelUsage, NativeSession, NoticeLevel,
     OpenOptions, OptionKind, PermissionAction, PermissionMode, PlanEntry, PlanStatus,
     PreparedAttachment, Question, QuestionOption, QuestionOutcome, QueueState, QueuedMessage,
-    RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow, RequestKind, RequestOption,
-    RequestStatus, ReviewTarget, RewindOption, RuntimeRequest, SavedPermission, SendIds, Sender,
-    SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin, SessionSetting,
-    SessionStats, SettingApplies, SettingChoice, SettingKind, Snapshot, SteerOutcome,
-    SubagentProgress, Thread, TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus, Usage,
-    UserMessage, WebResult, most_constrained, version_parts,
+    RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow, RemoteControl, RequestKind,
+    RequestOption, RequestStatus, ReviewTarget, RewindOption, RuntimeRequest, SavedPermission,
+    SendIds, Sender, SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin,
+    SessionSetting, SessionStats, SettingApplies, SettingChoice, SettingKind, Snapshot,
+    SteerOutcome, SubagentProgress, Thread, TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus,
+    Usage, UserMessage, WebResult, most_constrained, version_parts,
 };
 pub use byo_agent_kit::conversation::{acp, claude, codex};
 

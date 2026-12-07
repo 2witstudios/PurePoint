@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus,
-    UserMessage,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, RemoteControl, Snapshot,
+    TurnStatus, UserMessage,
 };
 use pu_core::protocol::Response;
 use pu_core::signals::{
@@ -251,6 +251,7 @@ impl Engine {
                 return Err(cannot_translate("--permission-prompt-tool"));
             }
             args.append(&mut session.rest);
+            claude_print_mode_flags(&mut args, &mut session);
         } else if let Some(arg) = session.rest.first() {
             return Err(cannot_translate(arg));
         }
@@ -356,6 +357,8 @@ impl Engine {
             permission: if entry.plan_mode { PermissionMode::Plan } else { session.permission },
             codex_sandbox: session.sandbox,
             model: session.model,
+            remote_control: session.remote_control,
+            launch_notes: session.notes,
             session_id: entry.session_id.clone(),
             origin: Self::read_chat_origin(Path::new(project_root), &entry.id).await,
             // Claude's sessions are listed from disk, so the host serves
@@ -1328,6 +1331,10 @@ struct ConfiguredSession {
     sandbox: Option<CodexSandbox>,
     /// The args left once the model and policy flags are taken out.
     rest: Vec<String>,
+    /// Claude: Remote Control asked for with `--remote-control`/`--rc`.
+    remote_control: Option<RemoteControl>,
+    /// Warnings for the chat about launch flags it cannot honour.
+    notes: Vec<String>,
 }
 
 /// Read the model and permission mode from launch args, in each agent's own
@@ -1423,7 +1430,42 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
         permission,
         sandbox,
         rest,
+        remote_control: None,
+        notes: Vec::new(),
     }
+}
+
+/// Claude Code's launch flags that `-p` stream-json mode ignores (2.1.335):
+/// `--remote-control [name]` (`--rc`) starts no bridge there, so it is
+/// taken out and turned on through Claude's `remote_control` request.
+/// `--chrome` adds no browser tools there, so it is taken out with a
+/// warning for the chat. `--no-chrome` already holds and stays.
+fn claude_print_mode_flags(args: &mut Vec<String>, session: &mut ConfiguredSession) {
+    const CHROME_NOTE: &str = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
+                               off for this agent. Spawn it with --terminal to use it.";
+    let mut kept = Vec::with_capacity(args.len());
+    let mut taken = std::mem::take(args).into_iter().peekable();
+    while let Some(arg) = taken.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--remote-control" | "--rc" => {
+                let name = inline
+                    .or_else(|| taken.next_if(|next| !next.starts_with('-')))
+                    .filter(|name| !name.trim().is_empty());
+                session.remote_control = Some(RemoteControl { name });
+            }
+            "--chrome" if inline.is_none() => {
+                if !session.notes.iter().any(|note| note == CHROME_NOTE) {
+                    session.notes.push(CHROME_NOTE.to_owned());
+                }
+            }
+            _ => kept.push(arg),
+        }
+    }
+    *args = kept;
 }
 
 fn custom_claude_permission_tool(args: &[String]) -> bool {
@@ -1826,6 +1868,76 @@ mod chat_config_tests {
             "custom",
             &AgentConfig::named("custom")
         ));
+    }
+
+    #[test]
+    fn given_claude_launch_flags_print_mode_ignores_should_translate_or_warn_and_never_drop_them() {
+        // given: the launchArgs a user has in ~/.pu/agent-settings.yaml
+        let cfg = pu_core::types::default_agents()
+            .shift_remove("claude")
+            .unwrap();
+        let flags = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            Engine::prepare_chat_command(&cfg, "claude", false, &args).unwrap()
+        };
+        let chrome_note = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
+                           off for this agent. Spawn it with --terminal to use it.";
+
+        // when
+        let user = flags(&["--dangerously-skip-permissions", "--chrome", "--rc"]);
+
+        // then: bypass as before; Remote Control through Claude's request;
+        // a warning for --chrome; neither left on Claude's command line,
+        // where stream-json mode ignores them
+        assert_eq!(user.session.permission, PermissionMode::Auto);
+        assert_eq!(
+            user.session.remote_control,
+            Some(pu_core::conversation::RemoteControl { name: None })
+        );
+        assert_eq!(user.session.notes, [chrome_note]);
+        for gone in ["--chrome", "--rc", "--dangerously-skip-permissions"] {
+            assert!(!user.args.iter().any(|a| a == gone), "{:?}", user.args);
+        }
+
+        // and: the long flag, a name, the inline form, and flags around it
+        for (args, name) in [
+            (&["--remote-control"][..], None),
+            (
+                &["--remote-control", "pu demo", "--verbose"][..],
+                Some("pu demo"),
+            ),
+            (&["--rc=nightly"][..], Some("nightly")),
+            (&["--rc", "--verbose"][..], None),
+        ] {
+            let launch = flags(args);
+            assert_eq!(
+                launch.session.remote_control,
+                Some(pu_core::conversation::RemoteControl {
+                    name: name.map(str::to_owned)
+                }),
+                "{args:?}"
+            );
+            assert!(launch.session.notes.is_empty());
+            assert_eq!(
+                launch.args.iter().any(|a| a == "--verbose"),
+                args.contains(&"--verbose"),
+                "{args:?}"
+            );
+            assert!(
+                !launch
+                    .args
+                    .iter()
+                    .any(|a| a.starts_with("--r") || a == "pu demo"),
+                "{:?}",
+                launch.args
+            );
+        }
+
+        // and: --no-chrome already holds in chat mode, so it stays
+        let off = flags(&["--no-chrome"]);
+        assert!(off.args.iter().any(|a| a == "--no-chrome"));
+        assert!(off.session.notes.is_empty());
+        assert_eq!(off.session.remote_control, None);
     }
 
     #[test]

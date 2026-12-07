@@ -456,7 +456,7 @@
           "modes": [
             {
               "id": "default",
-              "label": "Ask first"
+              "label": "Manual"
             },
             {
               "id": "acceptEdits",
