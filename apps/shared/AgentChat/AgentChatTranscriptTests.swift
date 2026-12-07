@@ -942,3 +942,81 @@ final class AgentChatDeliveryIndexTests: XCTestCase {
         XCTAssertEqual(index["m1"]?.state, "failed")
     }
 }
+
+final class AgentChatTranscriptRowTests: XCTestCase {
+    private let items = [
+        item("u1", .userMessage(text: "fix it")), read("r1"), text("a1", "Looking"),
+        item("u2", .userMessage(text: "thanks")), text("a2", "Done"),
+    ]
+
+    func testGivenRowsWithTheSameIdAndRevisionShouldBeEqualWithoutComparingContent() {
+        let settled = AgentChatEntry.user(item("u", .userMessage(text: "a long message")))
+        let edited = AgentChatEntry.user(item("u", .userMessage(text: "another long message")))
+
+        XCTAssertEqual(AgentChatTranscriptRow(entry: settled, revision: 3), AgentChatTranscriptRow(entry: edited, revision: 3))
+        XCTAssertNotEqual(AgentChatTranscriptRow(entry: settled, revision: 3), AgentChatTranscriptRow(entry: settled, revision: 4))
+    }
+
+    func testGivenStreamedTextShouldKeepSettledRevisionsAndAdvanceTheStreamingRow() {
+        let cache = AgentChatTranscriptCache()
+        let before = cache.rows(for: items)
+        var streamed = items
+        streamed[4].body = .assistantMessage(text: "Done, and more")
+
+        let after = cache.rows(for: streamed)
+
+        XCTAssertEqual(after.map(\.entry), AgentChatTranscriptBuilder.entries(streamed))
+        XCTAssertEqual(Array(after.prefix(3)), Array(before.prefix(3)))
+        XCTAssertNotEqual(after[3], before[3])
+    }
+
+    func testGivenGeneratedTranscriptsShouldChangeARowsRevisionExactlyWhenItsContentChanges() {
+        for seed in [3, 11, 99] as [UInt64] {
+            let cache = AgentChatTranscriptCache()
+            var script = TranscriptScript(seed: seed)
+            var previous: [String: AgentChatTranscriptRow] = [:]
+            for _ in 0..<300 {
+                script.step()
+                let rows = cache.rows(for: script.items)
+                XCTAssertEqual(rows.map(\.entry), AgentChatTranscriptBuilder.entries(script.items))
+                for row in rows {
+                    guard let old = previous[row.id] else { continue }
+                    XCTAssertEqual(old.entry == row.entry, old.revision == row.revision, "row \(row.id), seed \(seed)")
+                }
+                previous = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+            }
+        }
+    }
+}
+
+@MainActor
+final class AgentChatTranscriptRowViewTests: XCTestCase {
+    private let row = AgentChatTranscriptRow(entry: .user(item("u", .userMessage(text: "hi"))), revision: 1)
+
+    private func view(
+        row: AgentChatTranscriptRow? = nil, delivery: ConversationDelivery? = nil, turn: ConversationTurn? = nil,
+        agentNames: [String: String] = [:], openFile: Bool = true
+    ) -> AgentChatTranscriptRowView {
+        AgentChatTranscriptRowView(
+            row: row ?? self.row, delivery: delivery,
+            context: AgentChatTranscriptContext(
+                agentName: "Claude", projectRoot: "/repo", turn: turn, onOpenFile: openFile ? { _ in } : nil,
+                agentNames: agentNames))
+    }
+
+    func testGivenAFreshContextWithNewClosuresShouldSkipTheSettledRow() {
+        XCTAssertEqual(view(), view())
+    }
+
+    func testGivenAChangeTheRowDrawsShouldRedrawIt() throws {
+        let delivery = try JSONDecoder().decode(ConversationDelivery.self, from: Data(
+            #"{"request_id":"r","message_id":"u","state":"failed"}"#.utf8))
+        let turn = try JSONDecoder().decode(ConversationTurn.self, from: Data(#"{"id":"t","status":"running"}"#.utf8))
+
+        XCTAssertNotEqual(view(), view(row: AgentChatTranscriptRow(entry: row.entry, revision: 2)))
+        XCTAssertNotEqual(view(), view(delivery: delivery))
+        XCTAssertNotEqual(view(), view(turn: turn))
+        XCTAssertNotEqual(view(), view(agentNames: ["ag-1": "builder"]))
+        XCTAssertNotEqual(view(), view(openFile: false))
+    }
+}

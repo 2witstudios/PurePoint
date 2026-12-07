@@ -574,27 +574,54 @@ nonisolated enum AgentChatTranscriptBuilder {
     }
 }
 
-/// The transcript's grouping, kept between body evaluations: `entries(for:)` regroups only when
-/// the items changed. Typing, focus and other evaluations that hand back the same items array
-/// cost one comparison, O(1) while the array is the same buffer (Array `==` checks identity first).
+/// One transcript entry and the revision its content last changed at. Rows compare by id and
+/// revision only, so SwiftUI's diff of a settled row is O(1) whatever its length; the content
+/// comparison happens once per items change, in `AgentChatTranscriptCache`.
+nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
+    let entry: AgentChatEntry
+    let revision: Int
+
+    var id: String { entry.id }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision && lhs.id == rhs.id
+    }
+}
+
+/// The transcript's grouping, kept between body evaluations: it regroups only when the items
+/// changed. Typing, focus and other evaluations that hand back the same items array cost one
+/// comparison, O(1) while the array is the same buffer (Array `==` checks identity first).
 ///
 /// The key is the items themselves, not a structural key such as count and last id: the entries
 /// carry item values, so streamed text must reach them, and status changes (a running tool
 /// finishing joins its activity group) regroup without changing the count.
+///
+/// Each regroup keeps the revision of every entry whose content is unchanged and gives changed or
+/// new entries a fresh one.
 nonisolated final class AgentChatTranscriptCache {
     /// How many times the items were grouped; read by tests and the signposts.
     private(set) var builds = 0
     private var items: [ConversationItem]?
-    private var entries: [AgentChatEntry] = []
+    private var rows: [AgentChatTranscriptRow] = []
+    private var lastRevision = 0
 
     init() {}
 
     func entries(for items: [ConversationItem]) -> [AgentChatEntry] {
-        if let cached = self.items, cached == items { return entries }
+        rows(for: items).map(\.entry)
+    }
+
+    func rows(for items: [ConversationItem]) -> [AgentChatTranscriptRow] {
+        if let cached = self.items, cached == items { return rows }
         builds += 1
         self.items = items
-        entries = AgentChatTranscriptBuilder.entries(items)
-        return entries
+        let previous = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rows = AgentChatTranscriptBuilder.entries(items).map { entry in
+            if let old = previous[entry.id], old.entry == entry { return old }
+            lastRevision += 1
+            return AgentChatTranscriptRow(entry: entry, revision: lastRevision)
+        }
+        return rows
     }
 }
 

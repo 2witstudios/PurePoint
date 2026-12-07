@@ -14,7 +14,7 @@ import UIKit
 // `AgentChatTheme`.
 
 /// What the transcript needs from its host besides the items.
-struct AgentChatTranscriptContext {
+nonisolated struct AgentChatTranscriptContext {
     /// The agent's display name: "Claude", "Codex".
     var agentName: String
     /// Paths inside it are shown relative to it.
@@ -44,19 +44,51 @@ struct AgentChatTranscriptItems: View {
     }
 
     private var rows: some View {
-        ForEach(cache.entries(for: items)) { entry in
-            switch entry {
-            case .user(let item):
-                AgentChatUserBubble(
-                    item: item, delivery: context.deliveriesByMessage[item.id],
-                    fetchAttachment: context.fetchAttachment)
-            case .agent(_, let blocks):
-                AgentChatAgentSection(blocks: blocks, context: context)
-            case .compaction:
-                AgentChatCompactionDivider()
-            }
+        ForEach(cache.rows(for: items)) { row in
+            AgentChatTranscriptRowView(row: row, delivery: delivery(for: row.entry), context: context)
+                .equatable()
         }
         .environment(\.chatMarkdownStyle, .agentChat)
+    }
+
+    private func delivery(for entry: AgentChatEntry) -> ConversationDelivery? {
+        guard case .user(let item) = entry else { return nil }
+        return context.deliveriesByMessage[item.id]
+    }
+}
+
+/// One transcript row. Equal, and so skipped by SwiftUI, while its row revision and what it draws
+/// from the context are unchanged: O(1) in the length of the transcript and of the row's text.
+/// Closures compare by presence only; hosts pass stable actions (the conversation's methods) and
+/// the values the pane's closures capture (the project root) are compared themselves.
+struct AgentChatTranscriptRowView: View, Equatable {
+    let row: AgentChatTranscriptRow
+    /// The user message's delivery; nil for other rows.
+    let delivery: ConversationDelivery?
+    let context: AgentChatTranscriptContext
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        ChatPerf.measure("TranscriptRow.==") {
+            lhs.row == rhs.row && lhs.delivery == rhs.delivery
+                && lhs.context.agentName == rhs.context.agentName
+                && lhs.context.projectRoot == rhs.context.projectRoot
+                && lhs.context.turn == rhs.context.turn
+                && lhs.context.agentNames == rhs.context.agentNames
+                && (lhs.context.fetchAttachment == nil) == (rhs.context.fetchAttachment == nil)
+                && (lhs.context.onOpenFile == nil) == (rhs.context.onOpenFile == nil)
+                && (lhs.context.onToolDisclosureChange == nil) == (rhs.context.onToolDisclosureChange == nil)
+        }
+    }
+
+    var body: some View {
+        switch row.entry {
+        case .user(let item):
+            AgentChatUserBubble(item: item, delivery: delivery, fetchAttachment: context.fetchAttachment)
+        case .agent(_, let blocks):
+            AgentChatAgentSection(blocks: blocks, context: context)
+        case .compaction:
+            AgentChatCompactionDivider()
+        }
     }
 }
 
