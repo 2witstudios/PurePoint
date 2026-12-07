@@ -958,6 +958,7 @@ impl Engine {
         id: &str,
         project_root: Option<String>,
     ) -> Result<(Option<String>, Option<String>), Response> {
+        let _perf = crate::perf::span("resolve_agent");
         if let Some(scope) = &project_root {
             let live = self
                 .sessions
