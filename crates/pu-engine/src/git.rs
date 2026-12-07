@@ -172,15 +172,18 @@ pub async fn create_worktree(
     branch: &str,
     base: &str,
 ) -> Result<(), std::io::Error> {
-    // Prune stale worktree references so deleted directories don't block reuse
-    let _ = run_git(&["worktree", "prune"], repo_root).await;
-
-    // Delete stale branch if it exists (left over from a previous worktree).
-    // Ignore errors — the branch may not exist.
-    let _ = run_git(&["branch", "-D", branch], repo_root).await;
-
     let wt_str = worktree_path.to_string_lossy();
-    run_git(&["worktree", "add", "-b", branch, &wt_str, base], repo_root).await?;
+    let add = ["worktree", "add", "-b", branch, &wt_str, base];
+    if run_git(&add, repo_root).await.is_ok() {
+        return Ok(());
+    }
+    // Usually a branch left over from a previous worktree, perhaps one whose
+    // directory was deleted: prune stale worktree references so the branch is
+    // no longer checked out, delete it (ignoring errors, as it may not exist),
+    // and try once more. Only this recovery pays for the prune.
+    let _ = run_git(&["worktree", "prune"], repo_root).await;
+    let _ = run_git(&["branch", "-D", branch], repo_root).await;
+    run_git(&add, repo_root).await?;
     Ok(())
 }
 
@@ -332,11 +335,28 @@ async fn path_present(path: &Path) -> std::io::Result<bool> {
 /// Install into Git's effective default hooks directory. Linked worktrees
 /// share it, so the daemon checks managed ownership before running a gate.
 pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<()> {
-    let admin = PathBuf::from(run_git(&["rev-parse", "--absolute-git-dir"], worktree).await?);
-    let legacy = admin.join("hooks");
-    let override_path = run_git(&["config", "--path", "core.hooksPath"], worktree)
-        .await
-        .ok();
+    let (dirs, override_path) = tokio::join!(
+        run_git(
+            &[
+                "rev-parse",
+                "--absolute-git-dir",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks",
+            ],
+            worktree,
+        ),
+        run_git(&["config", "--path", "core.hooksPath"], worktree),
+    );
+    let dirs = dirs?;
+    let mut dirs = dirs.lines();
+    let (Some(admin), Some(hooks_dir)) = (dirs.next(), dirs.next()) else {
+        return Err(std::io::Error::other(
+            "git rev-parse did not report the hooks directory",
+        ));
+    };
+    let legacy = PathBuf::from(admin).join("hooks");
+    let override_path = override_path.ok();
     let pu_bin = hook_cli();
     // Existing installations wrote hooks under the per-worktree admin dir.
     // Preserve custom hooks there and migrate byte-exact copies of our script.
@@ -349,12 +369,7 @@ pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Res
         }
         return Ok(());
     }
-    let hooks_dir = run_git(
-        &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
-        worktree,
-    )
-    .await?;
-    write_hooks(Path::new(&hooks_dir), &pu_bin, project_root).await
+    write_hooks(Path::new(hooks_dir), &pu_bin, project_root).await
 }
 
 fn hook_cli() -> String {
@@ -454,6 +469,10 @@ async fn write_hooks(hooks: &Path, pu_bin: &str, root: &Path) -> std::io::Result
     migrate_owned_hooks(hooks, pu_bin, root).await?;
     for event in MANAGED_HOOKS {
         let path = hooks.join(event);
+        // Never replaced (ours, or the user's), so leave it without a write.
+        if tokio::fs::symlink_metadata(&path).await.is_ok() {
+            continue;
+        }
         let replacement = tempfile::NamedTempFile::new_in(hooks)?;
         std::fs::write(replacement.path(), hook_script(pu_bin, root, event))?;
         #[cfg(unix)]
@@ -1298,6 +1317,52 @@ mod tests {
             hook_script("pu", &repo, "pre-commit")
         );
         assert_eq!(std::fs::read(hooks.join("pre-push")).unwrap(), user);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_hooks_already_installed_should_not_write_them_again() {
+        // given: a second worktree, after the first installed the shared hooks
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let first = tmp.path().join("wt-first");
+        create_worktree(tmp.path(), &first, "pu/first", "HEAD")
+            .await
+            .unwrap();
+        install_hooks(&first, tmp.path()).await.unwrap();
+        let hooks_dir = tmp.path().join(".git/hooks");
+        let before = std::fs::metadata(&hooks_dir).unwrap().modified().unwrap();
+        let second = tmp.path().join("wt-second");
+        create_worktree(tmp.path(), &second, "pu/second", "HEAD")
+            .await
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        // when
+        install_hooks(&second, tmp.path()).await.unwrap();
+
+        // then: nothing in the hooks directory was created, replaced or removed
+        let after = std::fs::metadata(&hooks_dir).unwrap().modified().unwrap();
+        assert_eq!(before, after, "the hooks directory was written to");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_branch_left_by_a_deleted_worktree_should_create_a_worktree_on_it() {
+        // given: a worktree whose directory was deleted without git knowing
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let gone = tmp.path().join("wt-gone");
+        create_worktree(tmp.path(), &gone, "pu/reused", "HEAD")
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // when: a new worktree reuses the branch name
+        let again = tmp.path().join("wt-again");
+        let result = create_worktree(tmp.path(), &again, "pu/reused", "HEAD").await;
+
+        // then
+        assert!(result.is_ok(), "{result:?}");
+        assert!(again.join(".git").exists());
     }
 
     #[tokio::test(flavor = "current_thread")]
