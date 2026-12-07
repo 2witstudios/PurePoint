@@ -97,6 +97,8 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
+    /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
+    @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
     #if os(macOS)
     @ObservationIgnored lazy var pointGuardService = PointGuardServiceModel()
     #endif

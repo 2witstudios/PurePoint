@@ -178,3 +178,22 @@ extension FileDiff {
         return result
     }
 }
+
+extension FileDiff {
+    /// Whether two rows show the same thing. Pollers publish only when this is false, so an
+    /// unchanged refresh does not re-render the list. A patch slice is compared by snapshot
+    /// identity: a new snapshot may hold new content.
+    nonisolated func hasSameContent(as other: FileDiff) -> Bool {
+        filename == other.filename && statusCode == other.statusCode && added == other.added
+            && removed == other.removed && oldFilename == other.oldFilename && isBinary == other.isBinary
+            && previewError == other.previewError && previewDeferred == other.previewDeferred
+            && conflictBaseline == other.conflictBaseline && patchArguments == other.patchArguments
+            && previewVersion == other.previewVersion && patchSlice?.snapshot === other.patchSlice?.snapshot
+            && patchSlice?.start == other.patchSlice?.start && patchSlice?.end == other.patchSlice?.end
+            && hunks == other.hunks
+    }
+
+    nonisolated static func sameRows(_ lhs: [FileDiff], _ rhs: [FileDiff]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.hasSameContent(as: $1) }
+    }
+}

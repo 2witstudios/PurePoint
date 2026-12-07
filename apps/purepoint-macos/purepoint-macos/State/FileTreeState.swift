@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+/// A listed directory entry. Trees are built from these off the main thread, then compared
+/// with the published tree so an unchanged poll publishes nothing.
+nonisolated struct FileTreeEntry: Sendable, Equatable {
+    let name: String
+    let absolutePath: String
+    let relativePath: String
+    let isDirectory: Bool
+    var children: [FileTreeEntry] = []
+}
+
 @Observable
 @MainActor
 final class FileTreeState {
@@ -15,38 +25,33 @@ final class FileTreeState {
     private(set) var host: any ProjectHost = LocalProjectHost.shared
     var isLocal: Bool { host.isLocal }
     private var refreshGeneration = 0
+    /// The tree behind `rootNodes`, to skip publishing an identical listing.
+    @ObservationIgnored private var publishedTree: [FileTreeEntry]?
 
-    private static let hiddenNames: Set<String> = [
-        ".git", ".DS_Store", ".build", ".swiftpm", "xcuserdata",
-        "DerivedData", "__pycache__", ".tsbuildinfo", "node_modules",
-    ]
-
-    func load(worktreePath: String, host: any ProjectHost = LocalProjectHost.shared) {
+    /// Show `worktreePath`. Its rows arrive from a listing made off the main thread; await the
+    /// returned task to wait for them.
+    @discardableResult
+    func load(worktreePath: String, host: any ProjectHost = LocalProjectHost.shared) -> Task<Void, Never> {
         self.worktreePath = worktreePath
         self.host = host
         expandedPaths.removeAll()
-        // A remote listing is a daemon round trip; it arrives with the first refresh.
-        rootNodes = host.isLocal ? scanDirectory(atPath: worktreePath, relativeTo: worktreePath) : []
+        publishedTree = nil
+        if !rootNodes.isEmpty { rootNodes = [] }
+        startWatching()
+        return refresh()
+    }
 
+    /// Watch and refresh again after `stopWatching()`, keeping the rows and expanded folders.
+    func resume() {
+        guard worktreePath != nil else { return }
+        startWatching()
         refresh()
-
-        watcher?.stopAll()
-        watcher = host.makeWatcher { [weak self] in
-            let captured = self
-            Task { @MainActor in
-                captured?.refresh()
-            }
-        }
-        watcher?.watchDirectory(path: worktreePath)
     }
 
     func expandNode(_ node: FileTreeNode) {
-        guard node.isDirectory, let root = worktreePath else { return }
+        guard node.isDirectory, worktreePath != nil else { return }
         expandedPaths.insert(node.absolutePath)
-        if host.isLocal { node.children = scanDirectory(atPath: node.absolutePath, relativeTo: root) }
-
         refresh()
-
         watcher?.watchDirectory(path: node.absolutePath)
     }
 
@@ -57,20 +62,21 @@ final class FileTreeState {
         watcher?.unwatchDirectory(path: node.absolutePath)
     }
 
-    func refresh() {
-        guard let root = worktreePath else { return }
+    /// List the tree off the main thread and publish it if it changed.
+    @discardableResult
+    func refresh() -> Task<Void, Never> {
+        guard let root = worktreePath else { return Task {} }
         refreshGeneration += 1
         let generation = refreshGeneration
         let expanded = expandedPaths
-        Task {
+        let host = self.host
+        return Task {
             // Build and filter a replacement before publishing it. Never expose
             // an unfiltered polling scan, even briefly, in the visible tree.
-            let nodes =
-                host.isLocal
-                ? await filteredTree(directory: root, root: root, expanded: expanded)
-                : await remoteTree(directory: root, root: root, expanded: expanded)
-            guard generation == refreshGeneration, worktreePath == root else { return }
-            rootNodes = nodes
+            let tree = await HostIO.value { FileTreeState.listTree(root: root, expanded: expanded, host: host) }
+            guard generation == refreshGeneration, worktreePath == root, tree != publishedTree else { return }
+            publishedTree = tree
+            rootNodes = Self.nodes(tree)
         }
     }
 
@@ -82,128 +88,106 @@ final class FileTreeState {
 
     // MARK: - Private
 
-    private func filteredTree(directory: String, root: String, expanded: Set<String>) async -> [FileTreeNode] {
-        let nodes = scanDirectory(atPath: directory, relativeTo: root)
-        let ignored = await Self.computeGitIgnored(directory: directory, worktreeRoot: root)
-        let visible = filterIgnored(nodes, ignored: ignored)
-        for node in visible where node.isDirectory && expanded.contains(node.absolutePath) {
-            node.children = await filteredTree(directory: node.absolutePath, root: root, expanded: expanded)
+    private func startWatching() {
+        guard let root = worktreePath else { return }
+        watcher?.stopAll()
+        watcher = host.makeWatcher { [weak self] in
+            let captured = self
+            Task { @MainActor in
+                captured?.refresh()
+            }
         }
-        return visible
+        watcher?.watchDirectory(path: root)
+        for path in expandedPaths { watcher?.watchDirectory(path: path) }
     }
 
-    /// The daemon reports each entry's `git check-ignore` verdict, so one listing per
-    /// directory replaces the local scan plus check-ignore process.
-    private func remoteTree(directory: String, root: String, expanded: Set<String>) async -> [FileTreeNode] {
-        let host = self.host
-        let entries = await HostIO.value { (try? host.list(directory: directory)) ?? [] }
-        let nodes = FileTreeNode.sorted(
-            entries.compactMap { entry -> FileTreeNode? in
-                guard !Self.hiddenNames.contains(entry.name) else { return nil }
-                if entry.ignored == true && !entry.name.hasPrefix(".") { return nil }
-                let relative =
-                    entry.path.hasPrefix(root + "/") ? String(entry.path.dropFirst(root.count + 1)) : entry.name
-                return FileTreeNode(
-                    name: entry.name, absolutePath: entry.path, relativePath: relative, isDirectory: entry.isDirectory)
-            })
-        for node in nodes where node.isDirectory && expanded.contains(node.absolutePath) {
-            node.children = await remoteTree(directory: node.absolutePath, root: root, expanded: expanded)
+    private static func nodes(_ entries: [FileTreeEntry]) -> [FileTreeNode] {
+        entries.map {
+            FileTreeNode(
+                name: $0.name, absolutePath: $0.absolutePath, relativePath: $0.relativePath,
+                isDirectory: $0.isDirectory, children: nodes($0.children))
         }
-        return nodes
     }
 
-    private func scanDirectory(
-        atPath path: String,
-        relativeTo root: String
-    ) -> [FileTreeNode] {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(atPath: path) else { return [] }
+    private nonisolated static let hiddenNames: Set<String> = [
+        ".git", ".DS_Store", ".build", ".swiftpm", "xcuserdata",
+        "DerivedData", "__pycache__", ".tsbuildinfo", "node_modules",
+    ]
 
-        var nodes: [FileTreeNode] = []
-        for name in contents {
-            if Self.hiddenNames.contains(name) { continue }
+    /// Blocking: run on `HostIO`, never the main thread. A local directory is filtered with
+    /// `git check-ignore`; a remote listing carries the daemon's own verdict per entry.
+    private nonisolated static func listTree(root: String, expanded: Set<String>, host: any ProjectHost)
+        -> [FileTreeEntry]
+    {
+        listDirectory(root, root: root, expanded: expanded, host: host)
+    }
 
-            let absPath = (path as NSString).appendingPathComponent(name)
-            let relPath = String(absPath.dropFirst(root.count + 1))
-
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: absPath, isDirectory: &isDir) else { continue }
-
-            nodes.append(
-                FileTreeNode(
-                    name: name,
-                    absolutePath: absPath,
-                    relativePath: relPath,
-                    isDirectory: isDir.boolValue
-                )
-            )
+    private nonisolated static func listDirectory(
+        _ directory: String, root: String, expanded: Set<String>, host: any ProjectHost
+    ) -> [FileTreeEntry] {
+        guard let listed = try? host.list(directory: directory) else { return [] }
+        let candidates = listed.filter { !hiddenNames.contains($0.name) }
+        func relative(_ entry: HostFileEntry) -> String {
+            entry.path.hasPrefix(root + "/") ? String(entry.path.dropFirst(root.count + 1)) : entry.name
         }
-
-        return FileTreeNode.sorted(nodes)
+        let ignored =
+            host.isLocal
+            ? gitIgnored(candidates.filter { !$0.name.hasPrefix(".") }.map(relative), worktreeRoot: root) : []
+        var entries = candidates.compactMap { entry -> FileTreeEntry? in
+            let relativePath = relative(entry)
+            if host.isLocal ? ignored.contains(relativePath) : (entry.ignored == true && !entry.name.hasPrefix(".")) {
+                return nil
+            }
+            return FileTreeEntry(
+                name: entry.name, absolutePath: entry.path, relativePath: relativePath, isDirectory: entry.isDirectory)
+        }
+        // Directories first, then by name (as `FileTreeNode.sorted`).
+        entries.sort { a, b in
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+        for index in entries.indices where entries[index].isDirectory && expanded.contains(entries[index].absolutePath) {
+            entries[index].children = listDirectory(
+                entries[index].absolutePath, root: root, expanded: expanded, host: host)
+        }
+        return entries
     }
 
-    private func filterIgnored(
-        _ nodes: [FileTreeNode],
-        ignored: Set<String>
-    ) -> [FileTreeNode] {
-        nodes.filter { !ignored.contains($0.relativePath) }
-    }
+    // MARK: - Git Ignore
 
-    // MARK: - Git Ignore (off main actor)
-
-    private nonisolated static func computeGitIgnored(
-        directory: String,
-        worktreeRoot: String
-    ) async -> Set<String> {
+    /// Which of `relativePaths` git ignores. Blocking; called off the main thread.
+    private nonisolated static func gitIgnored(_ relativePaths: [String], worktreeRoot: String) -> Set<String> {
         #if os(macOS)
-        await Task.detached(priority: .utility) {
-            let fm = FileManager.default
-            guard let contents = try? fm.contentsOfDirectory(atPath: directory) else {
-                return Set<String>()
-            }
+        guard !relativePaths.isEmpty else { return [] }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", worktreeRoot, "check-ignore", "--stdin"]
+        process.currentDirectoryURL = URL(fileURLWithPath: worktreeRoot)
+        process.environment = ProcessInfo.processInfo.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { _, value in value }
 
-            let relativePaths = contents.compactMap { name -> String? in
-                guard !name.hasPrefix(".") else { return nil }
-                let absPath = (directory as NSString).appendingPathComponent(name)
-                return String(absPath.dropFirst(worktreeRoot.count + 1))
-            }
+        let inputPipe = Pipe()
+        let outputPipe = Pipe()
+        process.standardInput = inputPipe
+        process.standardOutput = outputPipe
+        process.standardError = FileHandle.nullDevice
 
-            guard !relativePaths.isEmpty else { return Set<String>() }
-
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = ["-C", worktreeRoot, "check-ignore", "--stdin"]
-            process.currentDirectoryURL = URL(fileURLWithPath: worktreeRoot)
-            process.environment = ProcessInfo.processInfo.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { _, value in value }
-
-            let inputPipe = Pipe()
-            let outputPipe = Pipe()
-            process.standardInput = inputPipe
-            process.standardOutput = outputPipe
-            process.standardError = FileHandle.nullDevice
-
-            do {
-                try process.run()
-                let inputData =
-                    relativePaths.joined(separator: "\n")
-                    .data(using: .utf8) ?? Data()
-                inputPipe.fileHandleForWriting.write(inputData)
-                inputPipe.fileHandleForWriting.closeFile()
-                process.waitUntilExit()
-
-                let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(data: outputData, encoding: .utf8) ?? ""
-                return Set(output.split(separator: "\n").map { String($0) })
-            } catch {
-                return Set<String>()
-            }
-        }.value
+        do {
+            try process.run()
+            inputPipe.fileHandleForWriting.write(Data(relativePaths.joined(separator: "\n").utf8))
+            inputPipe.fileHandleForWriting.closeFile()
+            let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let output = String(data: outputData, encoding: .utf8) ?? ""
+            return Set(output.split(separator: "\n").map { String($0) })
+        } catch {
+            return []
+        }
         #else
-        // No `/usr/bin/git` on iOS, and every iPad tree is remote: `remoteTree` takes each
+        // No `/usr/bin/git` on iOS, and every iPad tree is remote: `listDirectory` takes each
         // entry's verdict from the daemon's own `git check-ignore` (`fs_list`), the same
         // hardened git `git_exec` runs, in the one round trip that lists the directory.
         // (`git_exec`'s allowlist has no `check-ignore`.) A local tree shows every file.
-        Set<String>()
+        []
         #endif
     }
 }
