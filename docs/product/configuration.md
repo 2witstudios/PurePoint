@@ -80,6 +80,8 @@ PurePoint writes the per-agent note to `.pu/agent-context/<agent-id>.md` in the 
 
 The note carries the workspace guidance every agent shares (`crates/pu-core/assets/guidance/workspace.md`, also in the `pu` skill) and points at `.pu/agent-context/design.md`, the design skill for agents without Claude Code's `/design`. A terminal launch the note cannot reach through launch flags (a wrapper command, or an agent with no instruction flag) gets a first line in its prompt asking it to read the file in `PU_AGENT_CONTEXT`. Nothing requires a change to project instructions or provider configuration files.
 
+On macOS and Linux, agent processes never inherit `NO_COLOR` or `CLAUDECODE` from the daemon's environment (the PTY child unsets them, and chat agents start from a cleared environment): a daemon started inside a Claude Code shell would otherwise pass on Claude's `NO_COLOR=1`, which strips the dim placeholder the screen heuristics read, and its nesting marker. Terminal sessions keep both, and `CLAUDE_CODE_*` provider settings reach agents unchanged. Windows removes all of these from agents and terminals alike (WINAPP-007).
+
 ## Research Notes
 
 ### [CFG-001] Storage and cross-project agent permissions

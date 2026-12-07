@@ -898,15 +898,7 @@ impl Engine {
         };
         let read_cwd = cwd.clone();
         let read_type = launch_type.to_owned();
-        let spawn_config = SpawnConfig {
-            command,
-            args,
-            cwd: cwd.clone(),
-            env,
-            env_remove: vec!["CLAUDECODE".into()],
-            cols: 120,
-            rows: 40,
-        };
+        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
 
         // Track whether we created a new worktree (for rollback on failure)
         let created_worktree = !root && worktree.is_none() && worktree_id.is_some();
