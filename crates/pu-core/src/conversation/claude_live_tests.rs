@@ -23,6 +23,8 @@ const EFFORT: &str =
     include_str!("../../tests/fixtures/conversation/live/claude-daemon-effort.ndjson");
 const PARITY: &str =
     include_str!("../../tests/fixtures/conversation/live/claude-daemon-parity.ndjson");
+const MODES: &str =
+    include_str!("../../tests/fixtures/conversation/live/claude-daemon-modes.ndjson");
 
 fn lines(text: &str) -> Vec<Value> {
     text.lines()
@@ -476,4 +478,85 @@ fn given_live_mcp_questions_should_offer_a_form_and_a_page_and_answer_each_as_re
         &&json!({"action": "accept", "content": {"target": "staging", "notes": "live check"}})
     ));
     assert!(contents.contains(&&json!({"action": "accept"})));
+}
+
+#[test]
+fn given_launch_args_with_chrome_and_rc_should_launch_claude_in_bypass_and_ask_it_for_remote_control()
+ {
+    // given: the daemon launched Claude from the launchArgs
+    // `--dangerously-skip-permissions --chrome --rc` (`claude-daemon-modes`)
+    let lines = lines(MODES);
+    let argv: Vec<&str> = lines.iter().find(|line| line["call"] == "launch").unwrap()["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    // then: bypass as `--permission-mode`, and neither flag stream-json mode
+    // ignores is on the command line
+    let mode = argv.iter().position(|a| *a == "--permission-mode").unwrap();
+    assert_eq!(argv[mode + 1], "bypassPermissions");
+    for gone in [
+        "--chrome",
+        "--rc",
+        "--remote-control",
+        "--dangerously-skip-permissions",
+    ] {
+        assert!(!argv.contains(&gone), "{argv:?}");
+    }
+
+    // and: Remote Control went on through Claude's own request, and its
+    // bridge connected
+    let asked = lines
+        .iter()
+        .find(|line| is_out_control(line, "remote_control"))
+        .expect("remote_control sent");
+    assert_eq!(
+        control(&asked["frame"]),
+        json!({"subtype": "remote_control", "enabled": true})
+    );
+    let id = &asked["frame"]["request_id"];
+    let reply = lines
+        .iter()
+        .find(|line| line["dir"] == "in" && line["frame"]["response"]["request_id"] == *id)
+        .unwrap();
+    assert_eq!(reply["frame"]["response"]["subtype"], "success");
+    assert_eq!(
+        reply["frame"]["response"]["response"]["session_url"],
+        "https://claude.ai/code/session_01Scrubbed"
+    );
+    assert_eq!(
+        reply["frame"]["response"]["response"]["connect_url"],
+        "REDACTED"
+    );
+    let states: Vec<&str> = lines
+        .iter()
+        .filter(|line| line["frame"]["subtype"] == "bridge_state")
+        .filter_map(|line| line["frame"]["state"].as_str())
+        .collect();
+    assert_eq!(states, ["ready", "connected"]);
+
+    // and: Claude stayed in bypass at every turn, and asked once, for the
+    // command its safety check stops
+    let inits: Vec<&str> = lines
+        .iter()
+        .filter(|line| line["frame"]["subtype"] == "init")
+        .filter_map(|line| line["frame"]["permissionMode"].as_str())
+        .collect();
+    assert!(inits.contains(&"bypassPermissions"));
+    assert!(
+        inits
+            .iter()
+            .all(|m| *m == "bypassPermissions" || *m == "plan"),
+        "{inits:?}"
+    );
+    let asks: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["frame"]["request"]["subtype"] == "can_use_tool")
+        .map(|line| &line["frame"]["request"])
+        .collect();
+    assert_eq!(asks.len(), 2, "the safety check and the plan");
+    assert_eq!(asks[0]["decision_reason_type"], "safetyCheck");
+    assert_eq!(asks[1]["tool_name"], "ExitPlanMode");
 }

@@ -1570,7 +1570,12 @@ const LIVE_CODEX_RECORDS: [(&str, DriverKind, &str); 6] = [
     ),
 ];
 
-const LIVE_DAEMON: [(&str, DriverKind, &str); 5] = [
+const LIVE_DAEMON: [(&str, DriverKind, &str); 6] = [
+    (
+        "claude-daemon-modes",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-modes.ndjson"),
+    ),
     (
         "claude-daemon-open",
         DriverKind::Claude,
@@ -1617,7 +1622,7 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
                 || (matches!(value["dir"].as_str(), Some("in" | "out"))
                     && value["frame"].is_object());
             assert!(shaped, "{name}:{} is neither a frame nor a call", n + 1);
-            for leak in ["/Users/", "/private/", "claude-501", "@gmail"] {
+            for leak in ["/Users/", "/private/", "claude-501", "@gmail", "2b74cc74"] {
                 assert!(!line.contains(leak), "{name}:{} holds {leak}", n + 1);
             }
             for word in line.split(|c: char| c == '"' || c.is_whitespace()) {

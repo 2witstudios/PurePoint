@@ -35,7 +35,14 @@ def record(direction, line):
         log.write(json.dumps({"dir": direction, "frame": frame, "t": time.time()}) + "\n")
 
 
-child = subprocess.Popen([real, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+# `live_modes.py --real-login`: Claude with the signed-in account's own HOME and
+# Keychain login (Remote Control refuses a token-only login), while the daemon
+# keeps its temp HOME.
+env = dict(os.environ)
+if env.get("CLAUDE_TEE_REAL_HOME"):
+    env["HOME"] = env.pop("CLAUDE_TEE_REAL_HOME")
+    env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+child = subprocess.Popen([real, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(sig, lambda n, _f: child.send_signal(n))
 
