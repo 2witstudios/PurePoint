@@ -149,6 +149,13 @@ impl Engine {
                 message: format!("failed to save which session to open: {e}"),
             };
         }
+        // Until the session is registered, nothing else removes the origin
+        // of an agent that never started.
+        let forget_origin = async || {
+            if origin.is_some() {
+                let _ = tokio::fs::remove_file(Self::chat_origin_path(root_path, &agent_id)).await;
+            }
+        };
         let launch = match self
             .chat_launch(
                 &project_root,
@@ -162,6 +169,7 @@ impl Engine {
         {
             Ok(launch) => launch,
             Err(e) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -184,6 +192,7 @@ impl Engine {
         ) {
             Ok(session) => session,
             Err(error) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,

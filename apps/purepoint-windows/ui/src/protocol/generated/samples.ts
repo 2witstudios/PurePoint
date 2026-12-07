@@ -985,6 +985,22 @@ export const responseOutputs: Response[] = [
   {
     type: 'conversation_update',
     agent_id: 'ag-1',
+    revision: 10,
+    event: {
+      type: 'item',
+      item: {
+        id: 'user-3',
+        turn_id: 'turn-3',
+        status: 'completed',
+        type: 'user_message',
+        text: 'Review the changes against main',
+        review: { type: 'base_branch', branch: 'main' },
+      },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
     revision: 9,
     event: {
       type: 'item',

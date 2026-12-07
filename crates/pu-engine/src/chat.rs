@@ -733,6 +733,7 @@ impl ChatSession {
                                 mentions: (!message.mentions.is_empty())
                                     .then(|| message.mentions.clone()),
                                 rewind: None,
+                                review: None,
                             },
                         );
                         item.sender.clone_from(&message.sender);
@@ -1627,6 +1628,18 @@ impl ChatSession {
             return;
         }
         let mut inner = self.inner.lock().await;
+        self.run(&mut inner, events.into_iter().map(Effect::event).collect());
+    }
+
+    /// Apply the events `make` derives from the conversation as it is at
+    /// that moment, under the chat's lock, so they cannot undo a change made
+    /// after the caller last looked (a prompt an undo just removed).
+    pub async fn apply_host_events_from(&self, make: impl FnOnce(&Snapshot) -> Vec<Event>) {
+        let mut inner = self.inner.lock().await;
+        let events = make(inner.conversation.snapshot());
+        if events.is_empty() {
+            return;
+        }
         self.run(&mut inner, events.into_iter().map(Effect::event).collect());
     }
 
@@ -4746,7 +4759,7 @@ done
 "#;
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pu_core::conversation::{RequestStatus, TurnStatus};
 
@@ -4853,7 +4866,7 @@ mod tests {
         }
     }
 
-    pub(super) fn fake_launch(dir: &Path, script: &str) -> Launch {
+    pub(crate) fn fake_launch(dir: &Path, script: &str) -> Launch {
         Launch {
             version: Default::default(),
             version_note: Default::default(),
