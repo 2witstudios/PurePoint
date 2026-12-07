@@ -26,9 +26,9 @@ struct TerminalPaneView: NSViewRepresentable {
 class TerminalPaneNSView: NSView {
     let agent: AgentModel
     var onMouseDown: (() -> Void)?
-    /// Live status lookup. `agent` is a snapshot from creation, so its status
+    /// Live view of the agent. `agent` is a snapshot from creation, so its status
     /// is stale; set by `TerminalViewCache`.
-    var isAgentAlive: () -> Bool = { true }
+    var agentPresence: () -> AgentAttachPresence = { .starting }
     /// Called when output arrives while this terminal is not on screen — a background tab.
     /// Set by `TerminalViewCache`.
     var onBackgroundOutput: (() -> Void)?
@@ -125,7 +125,7 @@ class TerminalPaneNSView: NSView {
                 DispatchQueue.main.async { [weak self] in
                     self?.focusTerminal()
                 }
-            } else if let task = attachTask, task.isCancelled || isAttachDone, canReattach {
+            } else if let task = attachTask, task.isCancelled || isAttachDone, canReattach(cancelled: task.isCancelled) {
                 // Session died — restart
                 startDaemonAttach()
             }
@@ -156,6 +156,7 @@ class TerminalPaneNSView: NSView {
 
         isAttachDone = false
         didStreamEnd = false
+        isAgentGone = false
         let session = DaemonAttachSession(
             agentId: agent.id,
             terminalView: tv.terminalView,
@@ -165,7 +166,8 @@ class TerminalPaneNSView: NSView {
             localCols: tv.localGridSize.cols, localRows: tv.localGridSize.rows,
             onFirstOutput: { [weak self] in self?.removeSpinner() },
             onOutput: { [weak self] in self?.noteOutput() },
-            client: client
+            client: client,
+            presence: { [weak self] in self?.agentPresence() ?? .unknown }
         )
         tv.attachSession = session
 
@@ -176,26 +178,24 @@ class TerminalPaneNSView: NSView {
             await MainActor.run {
                 self?.isAttachDone = true
                 self?.didStreamEnd = streamEnded
-                if agentGone {
-                    self?.isAgentGone = true
-                    self?.heartbeatTimer?.invalidate()
-                    self?.heartbeatTimer = nil
-                }
+                // The heartbeat keeps running: a gone agent that is resumed comes back.
+                self?.isAgentGone = agentGone
             }
         }
     }
 
     /// Restart the attach session if it has died and the view has a valid frame.
     func reconnectIfNeeded() {
-        guard !isAgentGone else { return }
-        guard isAttachDone, canReattach, let tv = terminal, tv.bounds.width > 1 else { return }
+        guard canReattach(cancelled: false), let tv = terminal, tv.bounds.width > 1 else { return }
         startDaemonAttach()
     }
 
-    /// After the agent exits, the terminal already holds all of its output.
-    /// Reattach only if it is running again (e.g. resumed).
-    private var canReattach: Bool {
-        !didStreamEnd || isAgentAlive()
+    /// After the agent exits, or once the daemon and the app agree it is gone, the terminal
+    /// already holds all of its output. Reattach only if it is running again (e.g. resumed).
+    private func canReattach(cancelled: Bool) -> Bool {
+        AttachNotFoundPolicy.shouldReattach(
+            isAttachDone: isAttachDone || cancelled, isAgentGone: isAgentGone, didStreamEnd: didStreamEnd,
+            presence: agentPresence())
     }
 
     override var acceptsFirstResponder: Bool { true }

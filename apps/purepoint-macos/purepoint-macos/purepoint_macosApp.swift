@@ -45,8 +45,8 @@ struct purepoint_macosApp: App {
                         return
                     }
                     #endif
-                    viewCache.agentStatus = { [weak appState] agentId in
-                        appState?.agent(byId: agentId)?.status
+                    viewCache.agentLookup = { [weak appState] agentId in
+                        appState?.agent(byId: agentId)
                     }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)

@@ -88,8 +88,9 @@ impl Engine {
             .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
     }
 
-    /// Get a status broadcast receiver for a project (used by IPC server for streaming).
-    pub async fn subscribe_status(
+    /// A receiver signalled on every state change of a project (the status
+    /// feed builds what subscribers are sent from these).
+    pub(super) async fn status_change_receiver(
         &self,
         project_root: &str,
     ) -> tokio::sync::broadcast::Receiver<()> {
@@ -108,11 +109,15 @@ impl Engine {
         }
     }
 
-    /// Record an agent's natural exit, then push a status update.
+    /// Push a status update for an agent's natural exit, record it, then push
+    /// again.
     ///
-    /// The manifest is written before subscribers are notified: once the session
-    /// handle is reaped, status falls back to the manifest, and an entry left at
-    /// `Running` would make clients treat the agent as alive and reattach.
+    /// The first push goes out as soon as the exit is seen: the session handle
+    /// already reports the exit, so clients learn of it without waiting on the
+    /// manifest's fsync, which a busy disk can stretch past 100ms. The second
+    /// follows the manifest write: once the session handle is reaped, status
+    /// falls back to the manifest, and an entry left at `Running` would make
+    /// clients treat the agent as alive and reattach.
     ///
     /// Exits of processes killed by daemon shutdown are not recorded (see
     /// `kill_all_sessions`).
@@ -128,6 +133,7 @@ impl Engine {
         mut exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
     ) {
         let status_channels = self.status_channels.clone();
+        let status_feeds = self.status_feeds.clone();
         let shutdown_killed = self.shutdown_killed.clone();
         let project_root = project_root.to_string();
         let agent_id = agent_id.to_string();
@@ -148,6 +154,14 @@ impl Engine {
                 return;
             }
             let exit_code = *exit_rx.borrow();
+            let notify = async || {
+                if let Some(tx) = status_channels.lock().await.get(&project_root) {
+                    let _ = tx.send(());
+                }
+            };
+            notify().await;
+            // Clients must not see a dead agent as running for a coalescing window.
+            super::status_feed::hurry(&status_feeds, &project_root);
 
             let pr = project_root.clone();
             tokio::task::spawn_blocking(move || {
@@ -156,9 +170,7 @@ impl Engine {
             .await
             .ok();
 
-            if let Some(tx) = status_channels.lock().await.get(&project_root) {
-                let _ = tx.send(());
-            }
+            notify().await;
         });
     }
 
@@ -195,6 +207,7 @@ impl Engine {
         &self,
         project_root: &str,
     ) -> Result<(Vec<WorktreeEntry>, Vec<AgentStatusReport>), PuError> {
+        let _perf = crate::perf::span("status_compute");
         let m = self.read_manifest_async(project_root).await?;
         let sessions = self.sessions.lock().await;
         let mut agents: Vec<AgentStatusReport> = m
@@ -418,6 +431,34 @@ mod natural_exit_tests {
         // The watcher only gets to run after teardown began.
         engine.watch_natural_exit(&tmp.path().to_string_lossy(), "ag-1", pid, exit_rx);
 
+        wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
+    }
+
+    #[tokio::test]
+    async fn given_natural_exit_should_tell_status_subscribers_before_the_manifest_write_lands() {
+        let tmp = project_with(agent("ag-1", Some(42), false));
+        let engine = Engine::new();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let mut changes = engine.status_change_receiver(&root).await;
+        // A slow disk: the exit's manifest write cannot finish yet.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(pu_core::paths::manifest_lock_path(tmp.path()))
+            .unwrap();
+        fs4::FileExt::lock(&lock).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        engine.watch_natural_exit(&root, "ag-1", 42, rx);
+
+        tx.send(Some(0)).unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
+            .await
+            .expect("subscribers told of the exit without waiting for the write")
+            .unwrap();
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Running);
+        fs4::FileExt::unlock(&lock).unwrap();
         wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
     }
 
