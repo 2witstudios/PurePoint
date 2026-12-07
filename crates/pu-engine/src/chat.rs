@@ -4934,6 +4934,7 @@ pub(crate) mod tests {
                         attachments: None,
                         mentions: None,
                         rewind: None,
+                        review: None,
                     },
                 ),
                 history_item("a1", ItemBody::AssistantMessage { text: "hi".into() }),
