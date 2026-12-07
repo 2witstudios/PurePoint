@@ -201,6 +201,12 @@ pub fn caller() -> Option<String> {
 /// exits non-zero with the app's message.
 pub async fn run(socket: &Path, target: Target, command: WorkspaceCommand) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    daemon_ctrl::ensure_protocol(
+        socket,
+        daemon_ctrl::WORKSPACE_PROTOCOL,
+        "workspace commands",
+    )
+    .await?;
     let project_root = crate::commands::project_root_string()?;
     let answer = send(socket, project_root, target.workspace, command).await?;
     print_answer(&answer, target.json)

@@ -63,9 +63,14 @@ impl Home {
     }
 
     async fn project(&self, daemon: &Daemon, name: &str) -> Result<PathBuf> {
+        self.project_with(daemon, name, &[]).await
+    }
+
+    /// [`Self::project`], whose fake agents take `knobs` (see `fake_tui.py`).
+    async fn project_with(&self, daemon: &Daemon, name: &str, knobs: &[&str]) -> Result<PathBuf> {
         let project = self.path.join(name);
         make_repo(&project)?;
-        daemon.init(&project).await?;
+        daemon.init_with(&project, knobs).await?;
         Ok(project)
     }
 }
@@ -145,19 +150,36 @@ async fn ag2(ctx: &Ctx) -> Result<Samples> {
     Ok(vec![samples])
 }
 
+/// The fake drawn like Claude Code 2.1.337's input box: a read of more than
+/// 300 characters becomes a paste placeholder (measured: 256 bytes per read
+/// typed, 300 pasted), each read takes 5ms to render (real Claude typed a
+/// 4KB prompt as 32 echoed 128-byte writes in 123ms, under 4ms each, on the
+/// measuring machine), and a long prompt scrolls inside a 10-row box under
+/// `↑ N more`.
+const CLAUDE_LIKE: &[&str] = &[
+    "PASTE_THRESHOLD=300",
+    "RENDER_DELAY_MS=5",
+    "BOX_ROWS=10",
+    "DRAW_PER_READ=1",
+];
+
 /// AG-3: with the input box ready, `pu send` a 4KB prompt; the reply comes
-/// once the engine has seen it submitted. Every character must arrive.
+/// once the engine has seen it submitted. Every character must arrive. The
+/// fake renders like Claude Code ([`CLAUDE_LIKE`]).
 async fn ag3(ctx: &Ctx) -> Result<Samples> {
     let home = Home::new()?;
     let d = Daemon::start(&home.path, ctx.events.clone()).await?;
-    let p = home.project(&d, "ag3").await?;
+    let p = home.project_with(&d, "ag3", CLAUDE_LIKE).await?;
     let (agent, _) = d.spawn(&p, None, "").await?;
     wait_ready(&p, &agent).await?;
     let mut samples = Vec::new();
     for i in 0..=ctx.runs {
         let text = prompt(i, 4096);
-        // The box is empty and idle: the previous submit has been redrawn.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Start from a ready box as the engine defines it: drawn, empty and
+        // quiet for its settle time since the previous submit's redraw, so
+        // the interval is typing and submitting, not the readiness wait.
+        let settle = pu_engine::delivery::DeliveryOptions::default().ready_settle;
+        tokio::time::sleep(settle + Duration::from_millis(50)).await;
         let t = Instant::now();
         d.request(&Request::Input {
             agent_id: agent.clone(),
@@ -181,8 +203,9 @@ async fn ag3(ctx: &Ctx) -> Result<Samples> {
     Ok(vec![samples])
 }
 
-/// AG-4: five worktree spawns with prompts, sent at once, until every prompt
-/// is delivered; divided by one such spawn timed in the same iteration.
+/// AG-4: a swarm of five agents in one worktree (`RunSwarm`), until every
+/// prompt is delivered; divided by one worktree spawn with a prompt, timed in
+/// the same iteration.
 async fn ag4(ctx: &Ctx) -> Result<Samples> {
     const PROMPT_BYTES: usize = 200;
     let home = Home::new()?;
@@ -191,20 +214,40 @@ async fn ag4(ctx: &Ctx) -> Result<Samples> {
     let mut samples = Vec::new();
     for i in 0..=ctx.runs {
         let text = prompt(i, PROMPT_BYTES);
+        let swarm_name = format!("ag4-{i}");
+        for request in [
+            serde_json::json!({"type": "save_agent_def", "project_root": root(&p),
+                "name": swarm_name, "agent_type": "claude", "inline_prompt": text,
+                "scope": "local"}),
+            serde_json::json!({"type": "save_swarm_def", "project_root": root(&p),
+                "name": swarm_name, "worktree_count": 1, "scope": "local",
+                "roster": [{"role": "builder", "agent_def": swarm_name, "quantity": 5}]}),
+        ] {
+            d.request(&serde_json::from_value(request).map_err(|e| e.to_string())?)
+                .await?;
+        }
+
         let t = Instant::now();
-        let one = d.spawn(&p, Some(&format!("ag4-{i}-solo")), &text).await?;
+        let (one, one_worktree) = d.spawn(&p, Some(&format!("ag4-{i}-solo")), &text).await?;
         let single = ms(t);
 
         let t = Instant::now();
-        let names: Vec<String> = (0..5).map(|n| format!("ag4-{i}-{n}")).collect();
-        let five = futures_join_all(names.iter().map(|n| d.spawn(&p, Some(n), &text))).await;
+        let reply = d
+            .request(&Request::RunSwarm {
+                project_root: root(&p),
+                swarm_name: swarm_name.clone(),
+                vars: Default::default(),
+            })
+            .await?;
         let swarm = ms(t);
 
-        let mut spawned = vec![one];
-        for result in five {
-            spawned.push(result?);
+        let Response::RunSwarmResult { spawned_agents } = reply else {
+            return Err(format!("run {i}: swarm: unexpected {reply:?}"));
+        };
+        if spawned_agents.len() != 5 {
+            return Err(format!("run {i}: swarm spawned {spawned_agents:?}"));
         }
-        for (agent, _) in &spawned {
+        for agent in spawned_agents.iter().chain([&one]) {
             if submits(&p, agent) != [text.clone()] {
                 return Err(format!(
                     "run {i}: {agent} did not get its prompt exactly once"
@@ -214,9 +257,16 @@ async fn ag4(ctx: &Ctx) -> Result<Samples> {
         if i > 0 {
             samples.push(swarm / single);
         }
-        for (_, worktree) in spawned {
-            d.delete_worktree(&p, &worktree.ok_or("no worktree")?)
-                .await?;
+        let manifest = pu_core::manifest::read_manifest(&p).map_err(|e| e.to_string())?;
+        let crew = manifest
+            .worktrees
+            .values()
+            .find(|wt| wt.agents.contains_key(&spawned_agents[0]))
+            .ok_or("no swarm worktree")?
+            .id
+            .clone();
+        for worktree in [one_worktree.ok_or("no worktree")?, crew] {
+            d.delete_worktree(&p, &worktree).await?;
         }
     }
     d.shutdown().await?;

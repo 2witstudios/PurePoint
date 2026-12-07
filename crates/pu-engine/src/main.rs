@@ -118,18 +118,29 @@ async fn main() {
         }
     };
 
+    // OpenCode actions ACP cannot reach go through `opencode serve`.
+    server.engine().register_action_route(
+        "opencode",
+        std::sync::Arc::new(pu_engine::opencode_route::OpencodeRoute::default()),
+    );
+
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
 
     // Start background scheduler for recurring tasks
     server.engine().start_scheduler();
     server.engine().start_chat_recovery();
+    // The first spawn should not wait on the login shell or agent probes.
+    server.engine().start_probe_warmup();
 
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();
 
     // Finish deleting worktrees a previous daemon moved to the trash
     server.engine().start_trash_sweeper();
+
+    // Remove worktrees a stopped daemon added but never published
+    server.engine().start_orphan_worktree_sweep();
 
     // In managed mode, exit when the parent process (macOS app) dies.
     // Without this, the daemon outlives app restarts and stale binaries persist.

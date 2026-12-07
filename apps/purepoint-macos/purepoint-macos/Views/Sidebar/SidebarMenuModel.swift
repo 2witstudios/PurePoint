@@ -26,6 +26,21 @@ enum SidebarMenuAction: Equatable {
     case moveProjectDown
 }
 
+extension SidebarMenuAction {
+    /// Whether the daemon carries the action out, so it waits for a live daemon.
+    var needsLiveDaemon: Bool {
+        switch self {
+        // Renaming a workspace renames the agent it is named after, through the daemon.
+        case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
+            .moveProjectUp, .moveProjectDown, .startDaemon, .renameWorkspace:
+            true
+        case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
+            .removeMachine, .retryLayout, .hideProject:
+            false
+        }
+    }
+}
+
 /// One line of a sidebar menu.
 enum SidebarMenuEntry: Equatable {
     case action(String, SidebarMenuAction, isEnabled: Bool = true)
@@ -36,12 +51,23 @@ enum SidebarMenuEntry: Equatable {
 enum SidebarMenus {
     /// A row's context menu, top to bottom. Empty for rows without one.
     static func contextMenu(for node: SidebarNode) -> [SidebarMenuEntry] {
+        let entries: [SidebarMenuEntry]
         switch node.kind {
-        case .workspace(let workspace): return workspaceMenu(workspace)
-        case .worktree(let worktree): return worktreeMenu(worktree)
-        case .project(let project): return projectMenu(project)
+        case .workspace(let workspace): entries = workspaceMenu(workspace)
+        case .worktree(let worktree): entries = worktreeMenu(worktree)
+        case .project(let project): entries = projectMenu(project)
         case .machine(let machine): return machineMenu(machine)
         case .sectionHeader, .localMachine: return []
+        }
+        return node.owner?.isProvisional == true ? awaitingDaemon(entries) : entries
+    }
+
+    /// `entries` for a row drawn before the daemon confirmed its project (PERF-LAUNCH-1):
+    /// every action the daemon carries out is shown, but disabled until it does.
+    static func awaitingDaemon(_ entries: [SidebarMenuEntry]) -> [SidebarMenuEntry] {
+        entries.map { entry in
+            guard case .action(let title, let action, _) = entry, action.needsLiveDaemon else { return entry }
+            return .action(title, action, isEnabled: false)
         }
     }
 

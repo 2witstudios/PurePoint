@@ -11,7 +11,7 @@ use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, Worktree
 
 use super::SpawnParams;
 use super::session_repair::inject_initial_prompt;
-use super::worktree_ops::{WorktreeBase, checkout_worktree};
+use super::worktree_ops::WorktreeBase;
 use crate::git;
 use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
@@ -36,31 +36,33 @@ pub(super) fn resolve_spawn_mode(
 
 /// A chat agent ready to be recorded: everything `handle_spawn` resolved
 /// before the point where a terminal agent would get its PTY.
-struct ChatSpawn {
-    project_root: String,
-    agent_cfg: pu_core::types::AgentConfig,
-    agent_id: String,
-    agent_name: String,
-    agent_type: String,
-    prompt: String,
-    cwd: String,
-    worktree_id: Option<String>,
-    created_worktree: bool,
-    base_branch: String,
-    parent_worktree_id: Option<String>,
-    session_id: Option<String>,
-    extra_args: Vec<String>,
-    plan_mode: bool,
-    no_trigger: bool,
-    trigger_name: Option<String>,
-    trigger_total: Option<u32>,
-    bare_launch: bool,
-    placement: Option<pu_core::types::SpawnPlacement>,
+pub(super) struct ChatSpawn {
+    pub project_root: String,
+    pub agent_cfg: pu_core::types::AgentConfig,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub agent_type: String,
+    pub prompt: String,
+    pub cwd: String,
+    pub worktree_id: Option<String>,
+    pub created_worktree: bool,
+    pub base_branch: String,
+    pub parent_worktree_id: Option<String>,
+    pub session_id: Option<String>,
+    pub extra_args: Vec<String>,
+    pub plan_mode: bool,
+    pub no_trigger: bool,
+    pub trigger_name: Option<String>,
+    pub trigger_total: Option<u32>,
+    pub bare_launch: bool,
+    pub placement: Option<pu_core::types::SpawnPlacement>,
+    /// Open an existing native session, or a fork of one, instead of a new one.
+    pub origin: Option<pu_core::conversation::SessionOrigin>,
 }
 
 impl Engine {
     /// Record a chat agent and start its process, submitting a prompt if supplied.
-    async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
+    pub(super) async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
         let ChatSpawn {
             project_root,
             agent_cfg,
@@ -81,6 +83,7 @@ impl Engine {
             trigger_total,
             bare_launch,
             placement,
+            origin,
         } = spawn;
         // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
@@ -92,7 +95,12 @@ impl Engine {
             // not make is left alone.
             if created_worktree {
                 let root_path = Path::new(&project_root);
-                let _ = git::prune_worktrees(root_path).await;
+                if let Some(id) = worktree_id.as_deref() {
+                    // Git still registers it; forget this worktree alone.
+                    let _git = self.lock_worktree_git(root_path).await;
+                    let gone = paths::worktree_path(root_path, id);
+                    let _ = git::unregister_missing_worktree(root_path, &gone).await;
+                }
                 self.rollback_worktree(
                     root_path,
                     worktree_id.as_deref(),
@@ -138,6 +146,21 @@ impl Engine {
             trigger_name,
             placement,
         };
+        if let Some(origin) = &origin
+            && let Err(e) = Self::save_chat_origin(root_path, &agent_id, origin).await
+        {
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message: format!("failed to save which session to open: {e}"),
+            };
+        }
+        // Until the session is registered, nothing else removes the origin
+        // of an agent that never started.
+        let forget_origin = async || {
+            if origin.is_some() {
+                let _ = tokio::fs::remove_file(Self::chat_origin_path(root_path, &agent_id)).await;
+            }
+        };
         let launch = match self
             .chat_launch(
                 &project_root,
@@ -151,6 +174,7 @@ impl Engine {
         {
             Ok(launch) => launch,
             Err(e) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -173,6 +197,7 @@ impl Engine {
         ) {
             Ok(session) => session,
             Err(error) => {
+                forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -184,6 +209,8 @@ impl Engine {
                 return error;
             }
         };
+        self.attach_routes(&agent_entry.agent_type, &project_root, &cwd, &session)
+            .await;
 
         let undo_unregistered = async |message: String| {
             self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
@@ -406,8 +433,11 @@ impl Engine {
             mode,
         } = params;
         let _perf = crate::perf::span("spawn");
-        let _activity = self.lock_project(&project_root).await;
-        if let Some(error) = self.project_removed(&project_root) {
+        // The project lock orders spawns against project removal. Removal
+        // already queued wins here; one that comes later is caught when the
+        // agent is published (below). Preparing the agent (its worktree and
+        // process) holds no project lock, so a swarm's spawns overlap.
+        if let Some(error) = self.project_removed_after_activity(&project_root).await {
             return error;
         }
         let root_path = Path::new(&project_root);
@@ -784,14 +814,15 @@ impl Engine {
             let wt_path = paths::worktree_path(root_path, &wt_id);
             let branch = format!("pu/{agent_name}");
 
-            if let Err(e) = checkout_worktree(
-                root_path,
-                &wt_path,
-                &branch,
-                &base_branch,
-                pinned_commit.as_deref(),
-            )
-            .await
+            if let Err(e) = self
+                .checkout_worktree(
+                    root_path,
+                    &wt_path,
+                    &branch,
+                    &base_branch,
+                    pinned_commit.as_deref(),
+                )
+                .await
             {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
@@ -819,6 +850,20 @@ impl Engine {
         };
 
         if mode.is_chat() {
+            // A chat is recorded and sent its prompt under the lock, as removal
+            // stops chats by what the manifest records.
+            let _publish = self.lock_project(&project_root).await;
+            if let Some(error) = self.project_removed(&project_root) {
+                if creating_new_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        Some(&format!("pu/{agent_name}")),
+                    )
+                    .await;
+                }
+                return error;
+            }
             return self
                 .spawn_chat(ChatSpawn {
                     project_root,
@@ -840,6 +885,7 @@ impl Engine {
                     trigger_total,
                     bare_launch: no_auto,
                     placement,
+                    origin: None,
                 })
                 .await;
         }
@@ -1053,6 +1099,34 @@ impl Engine {
             placement,
         };
 
+        #[cfg(test)]
+        let held = self.before_spawn_publish.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(held) = held {
+            let _ = held.await;
+        }
+        // Publish under the project lock: a removal that took it first has
+        // unregistered the project without seeing this agent, so undo it.
+        let publish = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            if let Some(handle) = self.sessions.lock().await.remove(&agent_id) {
+                self.pty_host
+                    .kill(&handle, Duration::from_secs(2))
+                    .await
+                    .ok();
+            }
+            self.pending_initial_inputs.lock().await.remove(&agent_id);
+            if created_worktree {
+                self.rollback_worktree(
+                    root_path,
+                    worktree_id.as_deref(),
+                    rollback_branch.as_deref(),
+                )
+                .await;
+            }
+            return error;
+        }
+
         let wt_id_for_manifest = worktree_id.clone();
         let agent_id_clone = agent_id.clone();
         // Off the async runtime: update_manifest blocks on the manifest file lock,
@@ -1117,8 +1191,11 @@ impl Engine {
         }
         self.notify_status_change(&project_root).await;
 
-        // Removal can now see and stop this agent even while prompt delivery waits.
+        // Removal (of the project, this worktree or its parent) can now see
+        // and stop this agent even while prompt delivery waits.
+        drop(publish);
         drop(worktree_guard);
+        drop(_parent_activity);
         if confirmed_prompt {
             let delivered = self.deliver_text(&agent_id, &opening_prompt).await;
             self.pending_initial_inputs.lock().await.remove(&agent_id);
@@ -1557,6 +1634,7 @@ mod chat_spawn_tests {
                 trigger_total: None,
                 bare_launch: false,
                 placement: None,
+                origin: None,
             })
             .await;
 
@@ -1568,5 +1646,211 @@ mod chat_spawn_tests {
             "{}",
             git(&root, &["worktree", "list", "--porcelain"])
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod project_lock_tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use pu_core::protocol::{Request, Response};
+
+    use crate::test_helpers::fake_claude_project as project;
+
+    fn spawn(root: &str, name: Option<&str>, prompt: &str) -> Request {
+        serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": root, "agent": "claude",
+            "prompt": prompt, "name": name, "root": name.is_none(),
+        }))
+        .unwrap()
+    }
+
+    fn agents(root: &str) -> Vec<pu_core::types::AgentEntry> {
+        pu_core::manifest::read_manifest(Path::new(root))
+            .unwrap()
+            .all_agents()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_claude_spawn_waiting_to_deliver_its_prompt_should_release_the_project_lock() {
+        // given: the input box appears only after 1.5s
+        let (engine, root, _tmp) = project(1500).await;
+        let request = spawn(&root, None, "hello there");
+        let spawning = engine.handle_request(request);
+        tokio::pin!(spawning);
+
+        // when: the agent is published and its prompt delivery is waiting
+        let lock_free = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    reply = &mut spawning => panic!("spawn returned before the box was ready: {reply:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                if !agents(&root).is_empty() {
+                    return engine.project_activity_lock(&root).try_lock().is_ok();
+                }
+            }
+        })
+        .await
+        .expect("the agent was never published");
+
+        // then: the project lock is free, and the prompt still arrives
+        assert!(lock_free, "prompt delivery held the project lock");
+        let reply = tokio::time::timeout(Duration::from_secs(20), spawning)
+            .await
+            .unwrap();
+        assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_many_worktree_spawns_at_once_should_create_every_worktree() {
+        // given: Git cannot add worktrees to one repository concurrently
+        let (engine, root, _tmp) = project(0).await;
+
+        // when
+        let replies = futures_util::future::join_all(
+            (0..12).map(|i| engine.handle_request(spawn(&root, Some(&format!("crowd-{i}")), ""))),
+        )
+        .await;
+
+        // then
+        for reply in &replies {
+            assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        }
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_one_name_claimed_by_concurrent_spawns_and_a_worktree_create_should_give_it_to_one()
+     {
+        // given: four requests for a worktree named `same` at once. Its
+        // branch `pu/same` is the reservation, made under the repository's
+        // worktree-git lock.
+        let (engine, root, _tmp) = project(0).await;
+        let create = Request::CreateWorktree {
+            project_root: root.clone(),
+            name: Some("same".into()),
+            base: None,
+        };
+
+        // when
+        let replies = futures_util::future::join_all([
+            engine.handle_request(spawn(&root, Some("same"), "")),
+            engine.handle_request(spawn(&root, Some("same"), "")),
+            engine.handle_request(create),
+            engine.handle_request(spawn(&root, Some("same"), "")),
+        ])
+        .await;
+
+        // then: exactly one gets it, the others fail cleanly
+        let won = replies
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Response::SpawnResult { .. } | Response::CreateWorktreeResult { .. }
+                )
+            })
+            .count();
+        assert_eq!(won, 1, "{replies:?}");
+        for reply in &replies {
+            if let Response::Error { code, .. } = reply {
+                assert!(
+                    code == "SPAWN_FAILED" || code == "CREATE_WORKTREE_FAILED",
+                    "{reply:?}"
+                );
+            }
+        }
+        let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
+        let named: Vec<_> = manifest
+            .worktrees
+            .values()
+            .filter(|wt| wt.branch == "pu/same")
+            .collect();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(Path::new(&named[0].path).is_dir());
+        let listed = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert_eq!(listed.matches("refs/heads/pu/same").count(), 1, "{listed}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_a_worktree_being_added_should_hold_the_next_worktree_spawn_until_it_is_done() {
+        // given: another spawn's worktree add in progress
+        let (engine, root, _tmp) = project(0).await;
+        // A first spawn pays for the login shell, which would hide the wait.
+        let warm = engine.handle_request(spawn(&root, None, "")).await;
+        assert!(matches!(warm, Response::SpawnResult { .. }), "{warm:?}");
+        let adding = engine.lock_worktree_git(Path::new(&root)).await;
+
+        // when: a worktree spawn arrives
+        let spawning = engine.handle_request(spawn(&root, Some("next"), ""));
+        tokio::pin!(spawning);
+        let waited = tokio::time::timeout(Duration::from_millis(500), &mut spawning).await;
+
+        // then: it waits for that add, then makes its worktree
+        assert!(
+            waited.is_err(),
+            "the spawn added its worktree alongside another"
+        );
+        drop(adding);
+        let reply = spawning.await;
+        assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_project_removed_while_a_spawn_prepares_should_undo_the_spawn() {
+        // given: a worktree spawn whose process has started, held before it
+        // publishes the agent
+        let (engine, root, _tmp) = project(0).await;
+        let (release, held) = tokio::sync::oneshot::channel();
+        *engine.before_spawn_publish.lock().unwrap() = Some(held);
+        let request = spawn(&root, Some("late"), "");
+        let spawning = engine.handle_request(request);
+        tokio::pin!(spawning);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.sessions.lock().await.is_empty() {
+                tokio::select! {
+                    reply = &mut spawning => panic!("spawn finished early: {reply:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the spawn never started its process");
+
+        // when: the project is removed, then the spawn goes on to publish
+        let removed = engine.handle_remove_project(&root, true).await;
+        assert!(
+            matches!(removed, Response::ProjectRemoved { removed: true, .. }),
+            "{removed:?}"
+        );
+        let _ = release.send(());
+        let reply = spawning.await;
+
+        // then: refused, with no agent, process or worktree left behind
+        assert!(
+            matches!(&reply, Response::Error { code, .. } if code == "PROJECT_REMOVED"),
+            "{reply:?}"
+        );
+        assert!(engine.sessions.lock().await.is_empty());
+        assert!(agents(&root).is_empty(), "{:?}", agents(&root));
+        let worktrees = pu_core::paths::worktree_path(Path::new(&root), "wt")
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let left = std::fs::read_dir(&worktrees).map_or(0, |dir| dir.count());
+        assert_eq!(left, 0, "a worktree was left in {}", worktrees.display());
     }
 }

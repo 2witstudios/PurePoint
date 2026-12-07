@@ -235,6 +235,14 @@ pub async fn run(
     daemon_ctrl::ensure_daemon(socket).await?;
     let project_root = crate::commands::project_root_string()?;
     let show = matches!(action, BrowserAction::Show { .. });
+    if show {
+        daemon_ctrl::ensure_protocol(
+            socket,
+            daemon_ctrl::WORKSPACE_PROTOCOL,
+            "workspace commands",
+        )
+        .await?;
+    }
     let chosen = tab.clone();
     if matches!(action, BrowserAction::Show { url: None }) && chosen.is_none() {
         return Err(CliError::Other(

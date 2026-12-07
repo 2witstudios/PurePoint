@@ -221,6 +221,62 @@ pub struct AgentStatusReport {
     pub mode: crate::types::AgentMode,
 }
 
+/// What a review can target in a chat agent's folder
+/// (`conversation_review_sources`), for clients with no git of their own:
+/// each list feeds one of the `ReviewTarget` kinds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewSources {
+    /// Staged, unstaged and untracked changes against `HEAD`.
+    pub uncommitted: UncommittedChanges,
+    /// The branch the agent's worktree was made from, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub base_branch: Option<String>,
+    /// Branches to compare against: local ones (the checked-out one left
+    /// out), then remote ones such as `origin/main`, each most recently
+    /// committed first.
+    pub branches: Vec<String>,
+    /// Commits on this branch since it left `base_branch`, newest first; the
+    /// latest commits when there is no recorded base. At most
+    /// [`REVIEW_COMMITS`].
+    pub commits: Vec<ReviewCommit>,
+}
+
+/// Most commits `conversation_review_sources` lists.
+pub const REVIEW_COMMITS: usize = 50;
+/// Most branches `conversation_review_sources` lists.
+pub const REVIEW_BRANCHES: usize = 100;
+
+/// The size of the uncommitted changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UncommittedChanges {
+    /// Files changed, untracked ones included.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub files: u64,
+    /// Lines added in tracked files.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added: u64,
+    /// Lines removed in tracked files.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub removed: u64,
+}
+
+/// One commit a review can target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewCommit {
+    /// The full SHA.
+    pub sha: String,
+    /// The subject line.
+    pub title: String,
+    pub author: String,
+    /// The commit time, in Unix milliseconds.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -342,6 +398,36 @@ pub enum ChatSupport {
     Unknown,
     /// This agent type has no chat driver.
     None,
+}
+
+/// A process PurePoint runs beside one chat agent, such as the
+/// `opencode serve` sidecar behind OpenCode's undo, rename and MCP sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CompanionHealth {
+    pub agent_id: String,
+    /// The agent's key in the config.
+    pub agent: String,
+    /// What runs, e.g. `opencode serve`.
+    pub kind: String,
+    /// The worktree it serves.
+    pub directory: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub port: Option<u16>,
+    /// Whether it listens only on this machine's loopback address.
+    pub loopback: bool,
+    /// When the chat's session info was last re-read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub last_refresh_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_error: Option<String>,
 }
 
 /// What a quick, passive look at one agent's program found.

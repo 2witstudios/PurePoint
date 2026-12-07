@@ -125,6 +125,11 @@ fn box_text(t: &ScreenTracker) -> Option<String> {
     t.input_box().map(|b| squash(&b.text))
 }
 
+/// The box still holds `want` (squashed), or its end when the box scrolled.
+fn box_shows(t: &ScreenTracker, want: &str) -> bool {
+    t.input_box().is_some_and(|b| b.shows(want))
+}
+
 async fn wait_ready(
     tracker: &mut ScreenTracker,
     output: &OutputBuffer,
@@ -135,12 +140,17 @@ async fn wait_ready(
         if !wait_until(tracker, output, deadline, |t| t.is_ready()).await {
             return Err(DeliveryError::NotReady);
         }
-        // Ready is only trustworthy once the screen stops redrawing.
+        // Ready is only trustworthy once the screen stops redrawing. Quiet
+        // time that has already passed counts: an idle box is typed into
+        // at once.
         let before = output.current_offset();
-        tokio::time::sleep(opts.ready_settle).await;
+        tokio::time::sleep(opts.ready_settle.saturating_sub(output.quiet_for())).await;
         tracker.sync(output);
         if output.current_offset() == before && tracker.is_ready() {
             return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(DeliveryError::NotReady); // never stopped redrawing
         }
     }
 }
@@ -177,7 +187,139 @@ async fn clear_box(
     Ok(())
 }
 
-/// Types `text` and waits until the box shows all of it.
+/// Most bytes per write on the first typing attempt. Claude Code turns input
+/// that arrives in one read into a `[Pasted text]` placeholder somewhere
+/// between 256 and 300 bytes (measured on 2.1.337: 256 typed, 300 pasted).
+/// Each write waits until the box has echoed everything before it, so the
+/// agent has read it all and one write is at most one read.
+const TYPE_CHUNK: usize = 200;
+/// Bytes per write on a retry, in case the agent mangled larger reads.
+const RETRY_CHUNK: usize = 16;
+/// The smallest write: what a box seen to show almost nothing still gets.
+const MIN_CHUNK: usize = 8;
+
+/// The typed text proved correct so far, frame by frame (see
+/// [`crate::screen::InputBox::confirms`]).
+struct Proof {
+    want: Vec<char>,
+    confirmed: usize,
+    /// Whether the last frame read agreed with `want`.
+    consistent: bool,
+    /// The most text the box has been seen to show at once (its rows times
+    /// their width). Once it scrolls, it shows at least this much.
+    capacity: usize,
+}
+
+impl Proof {
+    fn new(want: &str) -> Self {
+        Self {
+            want: want.chars().collect(),
+            confirmed: 0,
+            consistent: true,
+            capacity: 0,
+        }
+    }
+
+    /// Bytes to write next, at most `max`. A scrolled box shows only a
+    /// window, and each frame must overlap what is already proved, so a
+    /// write is kept to half of what the box can show (a narrow pane shows
+    /// little). Before the first frame, the smallest write.
+    fn chunk(&self, max: usize) -> usize {
+        (self.capacity / 2).clamp(MIN_CHUNK, max.max(MIN_CHUNK))
+    }
+
+    /// Reads the current frame. Returns whether the proof moved.
+    fn observe(&mut self, t: &ScreenTracker) -> bool {
+        let Some(found) = t.input_box() else {
+            return false; // mid-redraw: no evidence either way
+        };
+        let rows = found.text.lines().count().max(1);
+        // Less the side borders and prompt marker.
+        let row_chars = found.width.saturating_sub(6).max(1);
+        self.capacity = self.capacity.max(rows * row_chars);
+        let before = (self.confirmed, self.consistent);
+        match found.confirms(&self.want, self.confirmed) {
+            Some(k) => {
+                self.confirmed = k;
+                self.consistent = true;
+            }
+            None => self.consistent = false,
+        }
+        (self.confirmed, self.consistent) != before
+    }
+
+    fn complete(&self) -> bool {
+        self.consistent && self.confirmed == self.want.len()
+    }
+}
+
+/// Splits off the first at most `max` bytes of `rest`, on a char boundary.
+fn next_chunk(rest: &str, max: usize) -> (&str, &str) {
+    let mut end = rest.len().min(max);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+    }
+    rest.split_at(end)
+}
+
+/// One typing attempt: writes `text` in chunks of at most `chunk` bytes,
+/// each only once the box has proved everything before it, so input never
+/// queues up into a read the agent would take for a paste. Returns the
+/// proof: complete when the box proves the whole text, short when it stalls
+/// or the frame contradicts it.
+async fn type_attempt(
+    host: &NativePtyHost,
+    fd: &Pty,
+    tracker: &mut ScreenTracker,
+    output: &OutputBuffer,
+    text: &str,
+    chunk: usize,
+    opts: &DeliveryOptions,
+) -> Result<Proof, DeliveryError> {
+    let mut proof = Proof::new(&squash(text));
+    let _perf = crate::perf::span("pty_type");
+    let mut rx = output.subscribe();
+    let hard = Instant::now() + opts.type_timeout;
+    let mut last_change = Instant::now();
+    let mut rest = text;
+    let mut written = 0; // squashed chars written so far
+    // Size the first write by the box as drawn now.
+    tracker.sync(output);
+    proof.observe(tracker);
+    loop {
+        // Everything written so far is on screen: write the next chunk.
+        if proof.consistent && proof.confirmed >= written && !rest.is_empty() {
+            let (now, tail) = next_chunk(rest, proof.chunk(chunk));
+            rx.borrow_and_update();
+            host.write_to_pty(fd, now.as_bytes()).await?;
+            written += squash(now).chars().count();
+            rest = tail;
+            last_change = Instant::now();
+        }
+        tracker.sync(output);
+        if proof.observe(tracker) {
+            last_change = Instant::now();
+        }
+        if rest.is_empty() && proof.complete() {
+            return Ok(proof);
+        }
+        if proof.consistent && proof.confirmed >= written && !rest.is_empty() {
+            continue;
+        }
+        let deadline = (last_change + opts.type_stall).min(hard);
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(proof); // stalled, or the box contradicts the text
+        }
+        let _ = tokio::time::timeout(POLL.min(deadline - now), rx.changed()).await;
+    }
+}
+
+/// Types `text` and waits until the box proves all of it was typed. Retries
+/// type in smaller chunks, in case the agent mangled larger reads.
 async fn type_text(
     host: &NativePtyHost,
     fd: &Pty,
@@ -188,29 +330,17 @@ async fn type_text(
 ) -> Result<(), DeliveryError> {
     let want = squash(text);
     let mut seen = 0;
-    for _ in 0..opts.max_type_attempts {
-        host.write_chunked(fd, text.as_bytes()).await?;
-        let hard = Instant::now() + opts.type_timeout;
-        let mut last = box_text(tracker);
-        let mut last_change = Instant::now();
-        loop {
-            let deadline = (last_change + opts.type_stall).min(hard);
-            let done = wait_until(tracker, output, deadline, |t| {
-                box_text(t).as_deref() == Some(want.as_str()) || box_text(t) != last
-            })
-            .await;
-            let now_text = box_text(tracker);
-            if now_text.as_deref() == Some(want.as_str()) {
-                return Ok(());
-            }
-            if done {
-                last = now_text;
-                last_change = Instant::now();
-                continue;
-            }
-            break; // stalled or timed out
+    for attempt in 0..opts.max_type_attempts {
+        let chunk = if attempt == 0 {
+            TYPE_CHUNK
+        } else {
+            RETRY_CHUNK
+        };
+        let proof = type_attempt(host, fd, tracker, output, text, chunk, opts).await?;
+        if proof.complete() {
+            return Ok(());
         }
-        seen = box_text(tracker).map_or(0, |s| s.chars().count());
+        seen = proof.confirmed;
         // Clear after the last attempt too: a partial prompt left in the box
         // blocks the next delivery and invites a duplicate on resend.
         clear_box(host, fd, tracker, output, text).await?;
@@ -302,7 +432,7 @@ pub async fn deliver_prompt_watching(
     }
     // Enter may have been swallowed. Press it again only while the box still
     // holds the whole text, so a delivered prompt is never submitted twice.
-    if box_text(&tracker).as_deref() == Some(want.as_str()) {
+    if box_shows(&tracker, &want) {
         host.write_to_pty(fd, b"\r").await?;
     }
     let last = Instant::now() + opts.submit_timeout;

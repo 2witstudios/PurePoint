@@ -89,6 +89,13 @@ final class WorkspaceRegistry {
     /// so their tabs — and the split holding them — are not dropped as dead in the meantime.
     @ObservationIgnored private var unconfirmedAgents: [String: [LiveAgent]] = [:]
 
+    /// Projects drawn from disk before the daemon reported them (PERF-LAUNCH-1). Their
+    /// layout is neither read here nor written until the daemon's status confirms them:
+    /// a launch only reads, and a provisional reconcile could reflect stale agents.
+    @ObservationIgnored private var provisionalProjects = Set<String>()
+    /// Provisional projects whose layout changed meanwhile; saved once confirmed.
+    @ObservationIgnored private var heldSaves = Set<String>()
+
     init(loadWorkspaces: @escaping (String) throws -> [Workspace] = { try WorkspacePersistence.loadForRegistry(projectRoot: $0) }) {
         self.loadWorkspaces = loadWorkspaces
     }
@@ -98,6 +105,31 @@ final class WorkspaceRegistry {
     private func isAwaitingRemoteLayout(_ projectRoot: String) -> Bool {
         ProjectKey(id: projectRoot).isRemote && !loadedProjects.contains(projectRoot)
     }
+
+    /// Show a local project from disk until the daemon reports it (PERF-LAUNCH-1). `layout`
+    /// is its layout as read off the main thread with `WorkspacePersistence.readOnlyLayout`
+    /// and `modifiedMs` the file's time when read; nil leaves the layout to the normal load
+    /// once the project is confirmed (it needs a migration, which writes).
+    func showProvisionally(projectRoot: String, layout: [Workspace]?, modifiedMs: Int64?) {
+        guard !ProjectKey(id: projectRoot).isRemote, !loadedProjects.contains(projectRoot) else { return }
+        provisionalProjects.insert(projectRoot)
+        guard let layout else { return }
+        workspacesByProject[projectRoot] = layout
+        loadedProjects.insert(projectRoot)
+        // `updateValue` records a missing document as a nil stamp; `= nil` would drop the key.
+        localLayoutStamps.updateValue(modifiedMs, forKey: projectRoot)
+        layoutBases[projectRoot] = layout
+        layoutErrorsByProject[projectRoot] = nil
+    }
+
+    /// The daemon reported the project: it is no longer provisional, and a layout change
+    /// held meanwhile is saved.
+    func confirmProject(_ projectRoot: String) {
+        guard provisionalProjects.remove(projectRoot) != nil else { return }
+        if heldSaves.remove(projectRoot) != nil { scheduleSave(projectRoot: projectRoot) }
+    }
+
+    func isProvisional(_ projectRoot: String) -> Bool { provisionalProjects.contains(projectRoot) }
 
     /// Adopt a remote project's restored layout and route its saves through `save`.
     func registerRemoteProject(
@@ -304,6 +336,9 @@ final class WorkspaceRegistry {
             publish(projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live)
             return
         }
+        // A provisional project's layout is only what was read at launch; one that needs the
+        // writing load waits until the daemon confirms the project.
+        if provisionalProjects.contains(projectRoot), !loadedProjects.contains(projectRoot) { return }
         do { _ = try loadProjectIfNeeded(projectRoot) } catch { return }
         // A Mac working on this project over SSH may have just written the tab this new agent
         // was spawned for; take its layout first so the agent lands there.
@@ -605,8 +640,12 @@ final class WorkspaceRegistry {
     /// on the removed tabs, drop the workspace when nothing the user opened is left (the same
     /// rule the reconciler applies, applied now rather than at the next manifest change), and
     /// kill the removed agents.
+    ///
+    /// Nothing closes while the project is provisional (PERF-LAUNCH-1): its agents are the
+    /// last session's, and closing kills them through a daemon that has not confirmed them.
     private func removeTabs(workspaceId: String, surfaceIds: [Int], _ body: (inout Workspace) -> [String]) {
         guard let projectRoot = projectRoot(forWorkspace: workspaceId),
+            !provisionalProjects.contains(projectRoot),
             var list = workspacesByProject[projectRoot],
             let index = list.firstIndex(where: { $0.id == workspaceId })
         else { return }
@@ -976,6 +1015,10 @@ final class WorkspaceRegistry {
 
     /// Debounced write (1 second coalesce).
     private func scheduleSave(projectRoot: String) {
+        if provisionalProjects.contains(projectRoot) {
+            heldSaves.insert(projectRoot)
+            return
+        }
         saveWorkItems[projectRoot]?.cancel()
         let snapshot = workspacesByProject[projectRoot] ?? []
         let active = activeWorkspaceId(inProject: projectRoot)
@@ -1009,7 +1052,9 @@ final class WorkspaceRegistry {
 
     /// Flush pending writes — called on quit.
     func saveAll() {
-        for (projectRoot, workspaces) in workspacesByProject {
+        // A provisional project's layout was derived from the last session's files, not yet
+        // confirmed by the daemon: writing it could persist a stale layout (review S2).
+        for (projectRoot, workspaces) in workspacesByProject where !provisionalProjects.contains(projectRoot) {
             saveWorkItems[projectRoot]?.cancel()
             let active = activeWorkspaceId(inProject: projectRoot)
             let pending = pendingSaves.remove(projectRoot) != nil
@@ -1077,6 +1122,8 @@ final class WorkspaceRegistry {
         saveWorkItems[projectRoot]?.cancel()
         saveWorkItems[projectRoot] = nil
         pendingSaves.remove(projectRoot)
+        provisionalProjects.remove(projectRoot)
+        heldSaves.remove(projectRoot)
         workspacesByProject[projectRoot] = nil
         reservationsByProject[projectRoot] = nil
         liveByProject[projectRoot] = nil

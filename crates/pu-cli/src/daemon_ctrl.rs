@@ -217,6 +217,14 @@ pub enum HealthProbe {
 }
 
 pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
+    probe_daemon_health_classified(socket).await.0
+}
+
+/// One probe, plus whether nothing listens at the socket at all: no socket
+/// file, or a refused connection. A busy daemon still accepts and answers
+/// BUSY, and a slow one times out, so only an absent daemon looks like this,
+/// and waiting cannot make one appear.
+async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
     let probe = crate::client::send_request(socket, &Request::Health);
     // A relayed probe pays for an ssh handshake first.
     #[cfg(windows)]
@@ -227,7 +235,7 @@ pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
     };
     #[cfg(unix)]
     let limit = HEALTH_PROBE_TIMEOUT;
-    match tokio::time::timeout(limit, probe).await {
+    let probe = match tokio::time::timeout(limit, probe).await {
         Ok(Ok(Response::HealthReport {
             protocol_version, ..
         })) if protocol_version == PROTOCOL_VERSION => HealthProbe::Healthy,
@@ -237,14 +245,21 @@ pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
         Ok(Ok(Response::Error { code, message })) if code == "BUSY" => {
             HealthProbe::Busy { message }
         }
+        Ok(Err(CliError::DaemonNotRunning)) => return (HealthProbe::NotAnswering, true),
         _ => HealthProbe::NotAnswering,
-    }
+    };
+    (probe, false)
 }
 
 /// Check compatibility before any command; never restart a live daemon because
 /// doing so would terminate its agent sessions.
 pub async fn check_daemon_health(socket: &Path) -> Result<bool, CliError> {
-    match probe_daemon_health(socket).await {
+    health_verdict(probe_daemon_health(socket).await, socket)
+}
+
+/// Whether a probe found a compatible daemon; an incompatible or busy one is an error.
+fn health_verdict(probe: HealthProbe, socket: &Path) -> Result<bool, CliError> {
+    match probe {
         HealthProbe::Healthy => Ok(true),
         HealthProbe::NotAnswering => Ok(false),
         HealthProbe::Incompatible { protocol_version } => Err(CliError::Other(format!(
@@ -256,6 +271,28 @@ pub async fn check_daemon_health(socket: &Path) -> Result<bool, CliError> {
             code: "BUSY".into(),
             message,
         }),
+    }
+}
+
+/// The first protocol with effort, setting and action requests.
+pub const CHAT_CONTROLS_PROTOCOL: u32 = 20;
+
+/// The first protocol with workspace commands (`pu workspace`, `pu pane`,
+/// `pu tab`, `pu browser show`).
+pub const WORKSPACE_PROTOCOL: u32 = 21;
+
+/// Refuse, with the versions, a daemon too old to parse the requests behind
+/// `feature`, which first appeared in protocol `needed` (a remote daemon
+/// older than this CLI is otherwise accepted). Anything else is left to the
+/// request itself to report.
+pub async fn ensure_protocol(socket: &Path, needed: u32, feature: &str) -> Result<(), CliError> {
+    match probe_daemon_health(socket).await {
+        HealthProbe::Incompatible { protocol_version } if protocol_version < needed => {
+            Err(CliError::Other(format!(
+                "daemon protocol v{protocol_version} is incompatible with {feature}, which need protocol v{needed} — update PurePoint on that machine"
+            )))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -278,9 +315,11 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
+        // A v19 or v20 daemon serves all but the requests added since, which
+        // `ensure_protocol` checks for.
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 18,
+            protocol_version: 19 | 20,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
@@ -299,16 +338,8 @@ pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
     if let Some(machine) = crate::machine_target::remote_machine() {
         return ensure_remote_daemon(socket, machine).await;
     }
-    // Retry before concluding there is no daemon: a busy or restarting daemon
-    // can miss one check. (A daemon started needlessly exits on its own, since
-    // pu-engine holds a single-instance lock, but the retry avoids the churn.)
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
-        if check_daemon_health(socket).await? {
-            return Ok(());
-        }
+    if daemon_answers_before_start(socket).await? {
+        return Ok(());
     }
 
     // A supervisor accepting the start does not establish that its daemon
@@ -333,21 +364,46 @@ pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
     ))
 }
 
-/// Poll health until the daemon answers or the budget runs out, with
-/// exponential backoff: 10, 20, 40, 80, 160, 320, 640ms. The 3s budget is
+/// Whether a daemon answers before one is started. A probe that went
+/// unanswered is retried, 200 ms apart, so a busy or restarting daemon that
+/// misses one check is not replaced. (A daemon started needlessly exits on its
+/// own, since pu-engine holds a single-instance lock, but the retry avoids the
+/// churn.) When nothing listens at all (no socket, or refused), no retry can
+/// change that, so this returns at once and the start is not delayed.
+async fn daemon_answers_before_start(socket: &Path) -> Result<bool, CliError> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let (probe, absent) = probe_daemon_health_classified(socket).await;
+        if health_verdict(probe, socket)? {
+            return Ok(true);
+        }
+        if absent {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+/// How often a just-started daemon is probed. A cold daemon answers within
+/// tens of milliseconds, so a short fixed interval sees it healthy at most one
+/// interval late (a refused probe costs well under a millisecond).
+const STARTUP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Poll health every [`STARTUP_POLL_INTERVAL`] until the daemon answers or
+/// the budget runs out. The 3s budget is
 /// wall-clock and includes the probes themselves, which can each take up to
 /// HEALTH_PROBE_TIMEOUT against a daemon that never answers. Returns
 /// `Ok(Some(()))` once healthy, `Ok(None)` if the budget ran out, and
 /// propagates probe errors (incompatible protocol, BUSY) immediately.
 async fn wait_for_healthy(socket: &Path) -> Result<Option<()>, CliError> {
     let poll = async {
-        let mut delay_ms = 10u64;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            tokio::time::sleep(STARTUP_POLL_INTERVAL).await;
             if check_daemon_health(socket).await? {
                 return Ok::<(), CliError>(());
             }
-            delay_ms = (delay_ms * 2).min(640);
         }
     };
     match tokio::time::timeout(std::time::Duration::from_secs(3), poll).await {
@@ -1069,6 +1125,101 @@ mod tests {
         server.abort();
     }
 
+    fn health_reply(protocol_version: u32) -> String {
+        serde_json::to_string(&Response::HealthReport {
+            pid: 1,
+            uptime_seconds: 0,
+            protocol_version,
+            projects: vec![],
+            agent_count: 0,
+        })
+        .unwrap()
+            + "\n"
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_chat_controls_should_report_it_incompatible() {
+        // given: a v19 daemon, which cannot parse effort, setting or action
+        // requests. Locally it is refused outright; a remote one still
+        // serves everything else.
+        let old = CHAT_CONTROLS_PROTOCOL - 1;
+        assert_eq!(old, 19);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let local = ensure_daemon(&sock).await.unwrap_err().to_string();
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let action = crate::commands::chat_controls::action(
+            &sock,
+            "ag-1",
+            pu_core::conversation::ConversationAction::Stats,
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        let effort =
+            crate::commands::chat_controls::effort(&sock, "ag-1", Some("high".into()), false)
+                .await
+                .unwrap_err()
+                .to_string();
+        let setting = crate::commands::chat_controls::setting(
+            &sock,
+            "ag-1",
+            Some(("fast_mode".into(), "true".into())),
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        // then: a clean incompatible-protocol message, not a parse error
+        assert!(
+            local.contains("v19") && local.contains("incompatible"),
+            "{local}"
+        );
+        assert!(remote.is_ok(), "{remote:?}");
+        for error in [action, effort, setting] {
+            assert!(
+                error.contains("v19") && error.contains("v20") && error.contains("incompatible"),
+                "{error}"
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_workspace_commands_should_report_it_incompatible() {
+        // given: a v20 daemon, which serves the chat controls but cannot
+        // parse workspace requests. A remote one is still accepted.
+        let old = WORKSPACE_PROTOCOL - 1;
+        assert_eq!(old, 20);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let chat = ensure_protocol(&sock, CHAT_CONTROLS_PROTOCOL, "chat controls").await;
+        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands")
+            .await
+            .unwrap_err()
+            .to_string();
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(chat.is_ok(), "{chat:?}");
+        assert!(
+            workspace.contains("v20")
+                && workspace.contains("v21")
+                && workspace.contains("workspace commands"),
+            "{workspace}"
+        );
+        server.abort();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn given_healthy_daemon_wait_for_healthy_should_return_some() {
         // given
@@ -1132,6 +1283,105 @@ mod tests {
         // then: the full 3s budget is spent before giving up, without an error
         assert!(matches!(result, Ok(None)), "{result:?}");
         assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_no_daemon_socket_should_decide_to_start_one_without_sleeping() {
+        // given: no socket file at all
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("absent.sock");
+
+        // when
+        let started = std::time::Instant::now();
+        let answered = daemon_answers_before_start(&sock).await.unwrap();
+
+        // then: nothing listens, so no retry sleep is spent before starting one
+        assert!(!answered);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_refused_connection_should_decide_to_start_one_without_sleeping() {
+        // given: a socket file with nothing listening on it (a dead daemon's)
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+
+        // when
+        let started = std::time::Instant::now();
+        let answered = daemon_answers_before_start(&sock).await.unwrap();
+
+        // then
+        assert!(!answered);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_busy_daemon_should_treat_it_as_alive_before_starting() {
+        // given
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("busy.sock");
+        let server = fake_daemon(
+            &sock,
+            Some(
+                "{\"type\":\"error\",\"code\":\"BUSY\",\"message\":\"daemon connection limit reached\"}\n".into(),
+            ),
+        );
+
+        // when
+        let result = daemon_answers_before_start(&sock).await;
+
+        // then: alive, so nothing is started; its compatibility is unknown
+        assert!(
+            matches!(result, Err(CliError::DaemonError { ref code, .. }) if code == "BUSY"),
+            "{result:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_daemon_just_launched_should_see_it_healthy_within_a_poll_interval() {
+        // given: a daemon that starts answering a while after the wait begins
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("late.sock");
+        let reply = serde_json::to_string(&Response::HealthReport {
+            pid: 1,
+            uptime_seconds: 0,
+            protocol_version: PROTOCOL_VERSION,
+            projects: vec![],
+            agent_count: 0,
+        })
+        .unwrap()
+            + "\n";
+        let ready_after = std::time::Duration::from_millis(330);
+        let late_sock = sock.clone();
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(ready_after).await;
+            fake_daemon(&late_sock, Some(reply)).await.ok();
+        });
+
+        // when
+        let started = std::time::Instant::now();
+        let result = wait_for_healthy(&sock).await;
+
+        // then: seen soon after answering. The old doubling backoff (10ms..640ms) first
+        // polled after it at ~630ms; the bound leaves CI scheduling slack well short of that.
+        assert!(matches!(result, Ok(Some(()))), "{result:?}");
+        let seen = started.elapsed();
+        assert!(
+            seen < ready_after + std::time::Duration::from_millis(250),
+            "{seen:?}"
+        );
+        server.abort();
     }
 
     #[tokio::test(flavor = "current_thread")]

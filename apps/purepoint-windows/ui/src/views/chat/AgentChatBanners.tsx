@@ -98,6 +98,22 @@ export function AgentChatBanners({
                 )}
               </div>
             );
+          case 'turnError':
+            return (
+              <div key="turn-error" className="agent-chat-banner" data-kind="lost" role="alert">
+                <ChatIcon name="alert" size={18} />
+                <span className="agent-chat-banner-text">{banner.message}</span>
+                {actions.retry !== undefined && (
+                  <button
+                    type="button"
+                    className="agent-chat-banner-button"
+                    onClick={actions.retry}
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            );
           case 'signIn':
             return (
               <div key="signin" className="agent-chat-banner" data-kind="signin" role="alert">

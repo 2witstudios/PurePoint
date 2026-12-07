@@ -16,6 +16,9 @@ export function AgentChatInlineTool({
   running = false,
   fallbackOpen = false,
   testId,
+  accessibleLabel,
+  accessory,
+  subline,
   children,
 }: {
   id: string;
@@ -25,6 +28,12 @@ export function AgentChatInlineTool({
   running?: boolean;
   fallbackOpen?: boolean;
   testId?: string;
+  /** Overrides the label read from `label`'s parts. */
+  accessibleLabel?: string | undefined;
+  /** A control after the line, such as the diagnostics badge. */
+  accessory?: ReactNode;
+  /** A quiet second line, such as a subagent's live progress. */
+  subline?: ReactNode;
   children?: ReactNode;
 }) {
   const open = disclosures.open.get(id) ?? fallbackOpen;
@@ -41,28 +50,40 @@ export function AgentChatInlineTool({
       ))}
     </span>
   );
+  const line =
+    children === undefined ? (
+      <div className="agent-chat-tool-line" title={title} data-running={running}>
+        {text}
+      </div>
+    ) : (
+      <button
+        type="button"
+        className="agent-chat-tool-line"
+        data-running={running}
+        title={title}
+        aria-label={
+          accessibleLabel ?? label.map((part) => part.accessibleText ?? part.text).join('')
+        }
+        aria-expanded={open}
+        onClick={() => {
+          disclosures.toggle(id, fallbackOpen);
+        }}
+      >
+        {text}
+        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={10} strokeWidth={2} />
+      </button>
+    );
   return (
     <div className="agent-chat-tool" data-testid={testId}>
-      {children === undefined ? (
-        <div className="agent-chat-tool-line" title={title} data-running={running}>
-          {text}
-        </div>
+      {accessory === undefined ? (
+        line
       ) : (
-        <button
-          type="button"
-          className="agent-chat-tool-line"
-          data-running={running}
-          title={title}
-          aria-label={label.map((part) => part.accessibleText ?? part.text).join('')}
-          aria-expanded={open}
-          onClick={() => {
-            disclosures.toggle(id, fallbackOpen);
-          }}
-        >
-          {text}
-          <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={10} strokeWidth={2} />
-        </button>
+        <div className="agent-chat-tool-row">
+          {line}
+          {accessory}
+        </div>
       )}
+      {subline !== undefined && <div className="agent-chat-tool-subline">{subline}</div>}
       {open && children !== undefined && <div className="agent-chat-tool-detail">{children}</div>}
     </div>
   );

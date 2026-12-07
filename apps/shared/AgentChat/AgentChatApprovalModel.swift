@@ -31,13 +31,48 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         case plan([String])
         /// "{Tool}?" and the agent's description.
         case other(detail: String)
+        /// An MCP server's form (elicitation): its fields, then Send, Decline and Cancel.
+        case mcpForm(AgentChatMcpQuestion, [ConversationQuestion])
+        /// An MCP server's page to open: "Open sign-in page", then "Waiting for sign-in…", with the
+        /// agent's own Done, Decline and Cancel.
+        case signIn(AgentChatMcpQuestion, url: URL?)
     }
 
     let title: String
     let body: Body
     let buttons: [Button]
+    /// Why the agent asks, shown under the heading in the warning colour: such as Claude's safety
+    /// check asking even in bypass permissions. Nil when the agent gives none.
+    let reason: String?
 
     init(request: ConversationRequest, items: [ConversationItem] = []) {
+        if let mcp = AgentChatMcpQuestion(request) {
+            self.init(mcp: mcp, request: request)
+        } else {
+            self.init(approval: request, items: items)
+        }
+    }
+
+    private init(mcp: AgentChatMcpQuestion, request: ConversationRequest) {
+        reason = nil
+        title = mcp.title
+        switch mcp.kind {
+        case .form:
+            body = .mcpForm(mcp, request.questions)
+            buttons = []
+        case .url:
+            body = .signIn(mcp, url: mcp.url)
+            buttons = request.options.map { option in
+                Button(
+                    optionId: option.id, label: option.label,
+                    role: option.isAllow ? .primary : option.kind == "cancel" ? .deny : .secondary)
+            }
+        }
+    }
+
+    private init(approval request: ConversationRequest, items: [ConversationItem]) {
+        // A question card is the agent's own question: no permission reason to give.
+        self.reason = request.kind == "question" ? nil : Self.reason(request.reason)
         switch request.kind {
         case "question":
             let questions = request.questions
@@ -64,6 +99,13 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             body = .other(detail: request.detail)
         }
         buttons = Self.buttons(for: request.options, kind: request.kind)
+    }
+
+    /// The agent's reason for asking, from the request's own field; blank means none. The title
+    /// is never parsed for one.
+    static func reason(_ reason: String?) -> String? {
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     // MARK: - Buttons
@@ -136,24 +178,78 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
 
     // MARK: - Questions
 
-    /// The answers to send: chosen labels in the agent's order; typed text replaces a single
-    /// choice and joins multiple ones. Nil until every question has an answer.
+    /// The answers to send, one per question id. Nil until every question has an answer.
     static func answers(
         for questions: [ConversationQuestion], picked: [String: Set<String>], typed: [String: String]
     ) -> [String: [String]]? {
         guard !questions.isEmpty else { return nil }
         var result: [String: [String]] = [:]
         for question in questions {
-            let chosen = picked[question.id, default: []]
-            var values = question.options.map(\.label).filter { chosen.contains($0) }
-            let custom = typed[question.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !custom.isEmpty, question.allowCustom || question.options.isEmpty {
-                values = question.multiSelect ? values + [custom] : [custom]
-            }
+            let values = answer(for: question, picked: picked[question.id, default: []], typed: typed[question.id, default: ""])
             guard !values.isEmpty else { return nil }
             result[question.id] = values
         }
         return result
+    }
+
+    /// One question's answer: chosen labels in the agent's order; typed text replaces a single
+    /// choice and joins multiple ones, where the agent takes a custom answer (or offers no
+    /// options). Empty until the question is answered.
+    static func answer(for question: ConversationQuestion, picked: Set<String>, typed: String) -> [String] {
+        let values = question.options.map(\.label).filter { picked.contains($0) }
+        let custom = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !custom.isEmpty, question.allowCustom || question.options.isEmpty else { return values }
+        return question.multiSelect ? values + [custom] : [custom]
+    }
+
+    /// A question card's progress bar per question.
+    nonisolated enum Step: Equatable, Sendable { case current, answered, open }
+
+    static func steps(
+        for questions: [ConversationQuestion], page: Int, picked: [String: Set<String>], typed: [String: String]
+    ) -> [Step] {
+        questions.enumerated().map { index, question in
+            if index == page { return .current }
+            let values = answer(for: question, picked: picked[question.id, default: []], typed: typed[question.id, default: ""])
+            return values.isEmpty ? .open : .answered
+        }
+    }
+
+    /// "2 of 3" on a card with several questions; a single question shows no counter.
+    static func counter(page: Int, count: Int) -> String? {
+        count > 1 ? "\(page + 1) of \(count)" : nil
+    }
+
+    /// A single-choice pick moves on to the next page, except on the last page.
+    static func advancesOnPick(_ question: ConversationQuestion, page: Int, count: Int) -> Bool {
+        !question.multiSelect && page < count - 1
+    }
+
+    /// The option a number key (1–9) picks, or nil for any other key or one past the list.
+    static func shortcut(_ key: Character, optionCount: Int) -> Int? {
+        guard let digit = key.wholeNumberValue, key.isASCII, (1...9).contains(digit), digit <= optionCount else { return nil }
+        return digit - 1
+    }
+
+    /// A row's number key ("1"–"9"); rows past the ninth have none.
+    static func keyLabel(_ index: Int) -> String? {
+        index < 9 ? "\(index + 1)" : nil
+    }
+
+    /// A key on a question card: 1–9 picks, Return goes on, Escape goes back. Keys with Command,
+    /// Control or Option belong to the app; while "Something else…" has focus only Return counts;
+    /// a card that is sending takes none.
+    static func keyAction(
+        _ key: AgentChatQuestionKey, modified: Bool, typing: Bool, enabled: Bool, canGoOn: Bool, page: Int,
+        optionCount: Int
+    ) -> AgentChatQuestionKeyAction? {
+        guard enabled, !modified else { return nil }
+        switch key {
+        case .enter: return canGoOn ? .goOn : nil
+        case _ where typing: return nil
+        case .escape: return page > 0 ? .back : nil
+        case .character(let character): return shortcut(character, optionCount: optionCount).map { .pick($0) }
+        }
     }
 
     /// Picking a row: radio rows replace the choice, checkbox rows toggle.
@@ -165,6 +261,87 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         }
         return [label]
     }
+
+    /// The free-text field under a question: a lone unlabelled-choice question uses its own
+    /// label as the prompt, others offer "Something else…". A secret question (a password or
+    /// key) masks what is typed.
+    struct TypedAnswer: Equatable {
+        let placeholder: String
+        let accessibilityLabel: String
+        let masked: Bool
+
+        init(placeholder: String, accessibilityLabel: String, masked: Bool) {
+            self.placeholder = placeholder
+            self.accessibilityLabel = accessibilityLabel
+            self.masked = masked
+        }
+
+        init(_ question: ConversationQuestion, label: String?) {
+            let ownLabel = question.options.isEmpty ? label : nil
+            placeholder = ownLabel ?? "Something else…"
+            accessibilityLabel = ownLabel ?? "Something else"
+            masked = question.secret
+        }
+    }
+}
+
+/// A key pressed on a question card.
+nonisolated enum AgentChatQuestionKey: Equatable, Sendable {
+    case character(Character)
+    case enter
+    case escape
+}
+
+/// What a key does on a question card.
+nonisolated enum AgentChatQuestionKeyAction: Equatable, Sendable {
+    case pick(Int)
+    case goOn
+    case back
+}
+
+/// Which page a question card shows, and a pending move on after a single-choice pick. Times are
+/// seconds on any steady clock (the view uses the system uptime).
+nonisolated struct AgentChatQuestionPager: Equatable, Sendable {
+    /// How long a single-choice pick shows before the next page slides in.
+    static let advanceDelay: Duration = .milliseconds(200)
+    /// Taps this soon after a pick moved the card on are a double-click's second, not a pick.
+    static let settle: TimeInterval = 0.22
+
+    let count: Int
+    private(set) var page = 0
+    private(set) var forward = true
+    /// The page a single-choice pick will move on to once the delay passes.
+    private(set) var pending: Int?
+    private(set) var advancedAt: TimeInterval = -.infinity
+
+    init(count: Int) { self.count = count }
+
+    /// To another page; any pending move on is dropped.
+    mutating func go(to target: Int) {
+        pending = nil
+        guard (0..<count).contains(target), target != page else { return }
+        forward = target > page
+        page = target
+        advancedAt = -.infinity
+    }
+
+    /// A pick: a single-choice question before the last page moves on after the delay.
+    mutating func picked(_ question: ConversationQuestion) {
+        pending = AgentChatApproval.advancesOnPick(question, page: page, count: count) ? page + 1 : nil
+    }
+
+    /// The person carried on (typed, or went elsewhere): stay on this page.
+    mutating func cancelAdvance() { pending = nil }
+
+    /// The delay passed: move on, if the move is still pending.
+    mutating func advance(at now: TimeInterval) -> Bool {
+        guard let target = pending, target == page + 1 else { return false }
+        go(to: target)
+        advancedAt = now
+        return true
+    }
+
+    func acceptsTap(at now: TimeInterval) -> Bool { now - advancedAt >= Self.settle }
 }
 
 /// One line of an edit approval's preview.
@@ -236,6 +413,77 @@ nonisolated struct AgentChatApprovalDiffLine: Equatable, Sendable {
                 return .init(kind: .context, number: new, text: text)
             default: return nil
             }
+        }
+    }
+}
+
+// MARK: - MCP questions
+
+/// An MCP server's question (elicitation): a form from the server's schema, or a page to open
+/// (URL mode). Claude sends a page to open as a question and Codex as a tool request; a form is
+/// always a question. Nil for every other request, including an agent's own questions.
+nonisolated struct AgentChatMcpQuestion: Equatable, Sendable {
+    nonisolated enum Kind: Equatable, Sendable { case form, url }
+
+    /// The option IDs Claude and Codex take for a form's Decline and Cancel.
+    static let declineOptionId = "decline"
+    static let cancelOptionId = "cancel"
+
+    let kind: Kind
+    let server: String
+    /// The card's name: the server's title, else its message.
+    let title: String
+    /// The server's message under the title, when it gave a title too.
+    let message: String?
+    /// The page to open, http(s) only.
+    let url: URL?
+
+    init?(_ request: ConversationRequest) {
+        guard let server = request.server?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty else {
+            return nil
+        }
+        let link = request.url.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard !link.isEmpty || request.kind == "question" else { return nil }
+        kind = link.isEmpty ? .form : .url
+        self.server = server
+        title = request.title
+        let detail = request.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        message = detail.isEmpty ? nil : detail
+        url = URL(string: link).flatMap { $0.scheme == "https" || $0.scheme == "http" ? $0 : nil }
+    }
+
+    /// A field's label: its header, else its question.
+    static func fieldLabel(_ question: ConversationQuestion) -> String {
+        question.header.isEmpty ? question.question : question.header
+    }
+
+    /// "docs.example.com" for the sign-in card.
+    static func domain(_ url: URL?) -> String? {
+        guard let host = url?.host else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+}
+
+/// The quiet line a question leaves in the transcript once answered (round 2 decision 11);
+/// nil for approvals.
+/// The quiet line a question leaves once it stops pending (the daemon's `question` item): "Sent to
+/// pagespace · Docs", "Answered · Left", "Declined pagespace’s request", "Signed in to docs".
+/// Approvals leave none.
+nonisolated enum AgentChatAnsweredLine {
+    static func text(_ item: ConversationItem) -> String? {
+        guard case .question(_, let reported, let page, let outcome, let answers) = item.body else { return nil }
+        let summary = answers.trimmingCharacters(in: .whitespacesAndNewlines)
+        func with(_ lead: String, _ detail: String) -> String { detail.isEmpty ? lead : "\(lead) · \(detail)" }
+        let server = reported.flatMap { $0.isEmpty ? nil : $0 }
+        switch outcome {
+        case "declined":
+            return server.map { "Declined \($0)’s request" } ?? "Declined the question"
+        case "cancelled":
+            if page, let server { return "Sign-in cancelled · \(server)" }
+            return server.map { "Cancelled \($0)’s request" } ?? "Cancelled the question"
+        default:
+            if page, let server { return "Signed in to \(server)" }
+            return with(server.map { "Sent to \($0)" } ?? "Answered", summary)
         }
     }
 }

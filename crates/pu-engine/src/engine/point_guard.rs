@@ -56,6 +56,9 @@ fn allowed(request: &Request, session: &str) -> bool {
         | Request::ConversationAttachmentRead { agent_id, .. }
         | Request::ConversationSetModel { agent_id, .. }
         | Request::ConversationSetMode { agent_id, .. }
+        | Request::ConversationSetEffort { agent_id, .. }
+        | Request::ConversationSetSetting { agent_id, .. }
+        | Request::ConversationAction { agent_id, .. }
         | Request::ConversationCompact { agent_id }
         | Request::ConversationInterrupt { agent_id }
         | Request::ConversationRespond { agent_id, .. } => agent_id == session,
@@ -174,8 +177,13 @@ impl Engine {
             codex_sandbox: None,
             model: None,
             session_id: None,
+            origin: None,
+            host_capabilities: Default::default(),
             version: None,
             version_note: None,
+            remote_control: None,
+            allow_safety_checks: false,
+            launch_notes: Vec::new(),
             workspace_context: None,
         };
         let session = match self

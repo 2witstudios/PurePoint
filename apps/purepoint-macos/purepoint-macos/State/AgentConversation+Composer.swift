@@ -9,6 +9,8 @@ nonisolated struct AgentChatWorkspace: Sendable {
     let projectRoot: String
     let host: any ProjectHost
     let client: DaemonClient
+    /// The worktree's recorded base branch, for Review….
+    var baseBranch: String? = nil
 }
 
 /// The shared chat views drive the conversation through this (CHAT-2.5's requests in
@@ -32,6 +34,49 @@ extension AgentConversation {
         guard let workspace else { return [] }
         let entries = await HostIO.value { FileIndex.list(root: workspace.root, host: workspace.host) }
         return entries.map { ConversationFileEntry(relativePath: $0.relativePath) }
+    }
+
+    /// What Review… lists: the recorded base, branches, this branch's commits and the
+    /// uncommitted counts, read with git where the agent works.
+    func reviewSource() async -> AgentChatReviewSource? {
+        guard let workspace else { return nil }
+        let client = workspace.client
+        let agentId = self.agentId
+        // The daemon's list (protocol 20), the same one the iPhone gets; git when it cannot say.
+        return await AgentChatCommands.reviewSource(
+            nowMs: ConversationSnapshot.nowMs(),
+            daemon: {
+                guard case .conversationReviewSources(let reply)? = try? await client.send(
+                    .conversationReviewSources(agentId: agentId))
+                else { return nil }
+                return reply
+            },
+            fallback: { await Self.gitReviewSource(workspace) })
+    }
+
+    /// Review…'s targets read from the worktree with git, for a daemon before protocol 20.
+    private static func gitReviewSource(_ workspace: AgentChatWorkspace) async -> AgentChatReviewSource? {
+        let git = GitService(host: workspace.host)
+        let branch = await git.fetchBranchReview(at: workspace.root, baseBranch: workspace.baseBranch, summariesOnly: true)
+        let local = await git.fetchLocalReview(at: workspace.root, summariesOnly: true)
+        let iso = ISO8601DateFormatter()
+        let relative = RelativeDateTimeFormatter()
+        let commits = branch.commits.map { commit in
+            AgentChatReviewSource.Commit(
+                sha: commit.sha, title: commit.subject,
+                age: iso.date(from: commit.date).map { relative.localizedString(for: $0, relativeTo: Date()) })
+        }
+        let files = local.staged + local.unstaged + local.untracked
+        let base = workspace.baseBranch ?? (branch.comparisonBase.isEmpty ? nil : branch.comparisonBase)
+        return AgentChatReviewSource(
+            recordedBase: workspace.baseBranch,
+            branches: ([base].compactMap { $0 } + branch.availableBases),
+            commits: commits,
+            uncommitted: files.isEmpty
+                ? nil
+                : .init(
+                    files: local.uniquePathCount, added: files.reduce(0) { $0 + $1.added },
+                    removed: files.reduce(0) { $0 + $1.removed }))
     }
 
     /// The project's saved prompts with their text (`list_templates`, then `get_template` each).

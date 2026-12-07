@@ -13,6 +13,9 @@
 		C3B600000000000000000802 /* AgentChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000801 /* AgentChatScreen.swift */; };
 		C3B600000000000000000702 /* AgentChatComposerBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000701 /* AgentChatComposerBox.swift */; };
 		C3B600000000000000000602 /* AgentChatHeaderBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000601 /* AgentChatHeaderBar.swift */; };
+		C3B6000000000000000006A2 /* AgentChatSessionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006A1 /* AgentChatSessionViews.swift */; };
+		C3B6000000000000000006B2 /* AgentChatReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006B1 /* AgentChatReviewModel.swift */; };
+		C3B6000000000000000006C2 /* AgentChatReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006C1 /* AgentChatReviewViews.swift */; };
 		C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000501 /* AgentChatApprovalCards.swift */; };
 		C3B600000000000000000402 /* AgentChatComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000401 /* AgentChatComposerModel.swift */; };
 		C3B600000000000000000302 /* AgentChatHeaderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000301 /* AgentChatHeaderModel.swift */; };
@@ -30,6 +33,9 @@
 		C3B600000000000000000803 /* AgentChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000801 /* AgentChatScreen.swift */; };
 		C3B600000000000000000703 /* AgentChatComposerBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000701 /* AgentChatComposerBox.swift */; };
 		C3B600000000000000000603 /* AgentChatHeaderBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000601 /* AgentChatHeaderBar.swift */; };
+		C3B6000000000000000006A3 /* AgentChatSessionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006A1 /* AgentChatSessionViews.swift */; };
+		C3B6000000000000000006B3 /* AgentChatReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006B1 /* AgentChatReviewModel.swift */; };
+		C3B6000000000000000006C3 /* AgentChatReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B6000000000000000006C1 /* AgentChatReviewViews.swift */; };
 		C3B600000000000000000503 /* AgentChatApprovalCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000501 /* AgentChatApprovalCards.swift */; };
 		C3B600000000000000000403 /* AgentChatComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000401 /* AgentChatComposerModel.swift */; };
 		C3B600000000000000000303 /* AgentChatHeaderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000301 /* AgentChatHeaderModel.swift */; };
@@ -135,6 +141,9 @@
 		C3B600000000000000000801 /* AgentChatScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatScreen.swift; path = ../shared/AgentChat/AgentChatScreen.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000701 /* AgentChatComposerBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComposerBox.swift; path = ../shared/AgentChat/AgentChatComposerBox.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000601 /* AgentChatHeaderBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatHeaderBar.swift; path = ../shared/AgentChat/AgentChatHeaderBar.swift; sourceTree = SOURCE_ROOT; };
+		C3B6000000000000000006A1 /* AgentChatSessionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatSessionViews.swift; path = ../shared/AgentChat/AgentChatSessionViews.swift; sourceTree = SOURCE_ROOT; };
+		C3B6000000000000000006B1 /* AgentChatReviewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatReviewModel.swift; path = ../shared/AgentChat/AgentChatReviewModel.swift; sourceTree = SOURCE_ROOT; };
+		C3B6000000000000000006C1 /* AgentChatReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatReviewViews.swift; path = ../shared/AgentChat/AgentChatReviewViews.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000501 /* AgentChatApprovalCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatApprovalCards.swift; path = ../shared/AgentChat/AgentChatApprovalCards.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000401 /* AgentChatComposerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComposerModel.swift; path = ../shared/AgentChat/AgentChatComposerModel.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000301 /* AgentChatHeaderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatHeaderModel.swift; path = ../shared/AgentChat/AgentChatHeaderModel.swift; sourceTree = SOURCE_ROOT; };
@@ -304,6 +313,9 @@
 				C3B600000000000000000801 /* AgentChatScreen.swift */,
 				C3B600000000000000000701 /* AgentChatComposerBox.swift */,
 				C3B600000000000000000601 /* AgentChatHeaderBar.swift */,
+				C3B6000000000000000006A1 /* AgentChatSessionViews.swift */,
+				C3B6000000000000000006B1 /* AgentChatReviewModel.swift */,
+				C3B6000000000000000006C1 /* AgentChatReviewViews.swift */,
 				C3B600000000000000000501 /* AgentChatApprovalCards.swift */,
 				C3B600000000000000000401 /* AgentChatComposerModel.swift */,
 				C3B600000000000000000301 /* AgentChatHeaderModel.swift */,
@@ -675,6 +687,9 @@
 				C3B600000000000000000803 /* AgentChatScreen.swift in Sources */,
 				C3B600000000000000000703 /* AgentChatComposerBox.swift in Sources */,
 				C3B600000000000000000603 /* AgentChatHeaderBar.swift in Sources */,
+				C3B6000000000000000006A3 /* AgentChatSessionViews.swift in Sources */,
+				C3B6000000000000000006B3 /* AgentChatReviewModel.swift in Sources */,
+				C3B6000000000000000006C3 /* AgentChatReviewViews.swift in Sources */,
 				C3B600000000000000000503 /* AgentChatApprovalCards.swift in Sources */,
 				C3B600000000000000000403 /* AgentChatComposerModel.swift in Sources */,
 				C3B600000000000000000303 /* AgentChatHeaderModel.swift in Sources */,
@@ -713,6 +728,9 @@
 				C3B600000000000000000802 /* AgentChatScreen.swift in Sources */,
 				C3B600000000000000000702 /* AgentChatComposerBox.swift in Sources */,
 				C3B600000000000000000602 /* AgentChatHeaderBar.swift in Sources */,
+				C3B6000000000000000006A2 /* AgentChatSessionViews.swift in Sources */,
+				C3B6000000000000000006B2 /* AgentChatReviewModel.swift in Sources */,
+				C3B6000000000000000006C2 /* AgentChatReviewViews.swift in Sources */,
 				C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */,
 				C3B600000000000000000402 /* AgentChatComposerModel.swift in Sources */,
 				C3B600000000000000000302 /* AgentChatHeaderModel.swift in Sources */,

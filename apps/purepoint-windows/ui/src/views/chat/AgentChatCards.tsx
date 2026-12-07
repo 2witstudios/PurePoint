@@ -1,6 +1,11 @@
 // Fenced code in messages and diff previews shared by the transcript and approval cards.
 import { fenceLanguage } from '../../model/agentChatFormat.ts';
 import {
+  diagnosticRows,
+  diagnosticsBadge,
+  diagnosticsListLabel,
+} from '../../model/agentChatItems.ts';
+import {
   type DiffRow,
   diffPreview,
   diffRowCounts,
@@ -111,6 +116,8 @@ export function DiffTool({
     ...counts,
     ...status,
   ];
+  const badge = diagnosticsBadge(change);
+  const open = disclosures.open.get(id) ?? false;
   return (
     <AgentChatInlineTool
       id={id}
@@ -118,6 +125,21 @@ export function DiffTool({
       label={label}
       title={change.path}
       testId="agent-chat-file-change"
+      accessory={
+        badge === null ? undefined : (
+          <button
+            type="button"
+            className="agent-chat-diagnostics-badge"
+            aria-label={badge.accessibleLabel}
+            aria-expanded={open}
+            onClick={() => {
+              disclosures.toggle(id, false);
+            }}
+          >
+            {badge.text}
+          </button>
+        )
+      }
     >
       <DiffToolDetail
         id={`more:${id}`}
@@ -126,7 +148,33 @@ export function DiffTool({
         path={change.path}
         onOpen={change.kind === 'delete' ? undefined : onOpen}
       />
+      <Diagnostics change={change} />
     </AgentChatInlineTool>
+  );
+}
+
+/** What the agent's language servers reported after the edit, errors first (OC-C). */
+function Diagnostics({ change }: { change: FileChange }) {
+  const rows = diagnosticRows(change);
+  if (rows.length === 0) return null;
+  return (
+    <ul
+      className="agent-chat-diagnostics"
+      aria-label={diagnosticsListLabel(change)}
+      data-testid="agent-chat-diagnostics"
+    >
+      {rows.map((row, index) => (
+        <li key={index} data-severity={row.severity}>
+          {row.location !== null && (
+            <span className="agent-chat-diagnostic-location">{row.location}</span>
+          )}
+          <span className="agent-chat-diagnostic-message">{row.message}</span>
+          {row.source !== null && (
+            <span className="agent-chat-diagnostic-source">{row.source}</span>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 

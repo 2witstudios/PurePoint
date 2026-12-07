@@ -592,7 +592,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 20);
+    assert_eq!(PROTOCOL_VERSION, 21);
 }
 
 // --- Workspace commands ---
@@ -2668,6 +2668,8 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
         ItemBody::Subagent {
             title: "Explore".into(),
             agent: None,
+            progress: None,
+            duration_ms: None,
         },
     );
     item.parent_item_id = Some("s1".into());
@@ -2784,6 +2786,22 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
             "conversation_set_mode",
         ),
         (
+            r#"{"type":"conversation_set_effort","agent_id":"ag-1","effort":"high"}"#,
+            "conversation_set_effort",
+        ),
+        (
+            r#"{"type":"conversation_set_setting","agent_id":"ag-1","setting_id":"fast_mode","value":"true"}"#,
+            "conversation_set_setting",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"fork","at_item_id":"u1"}}"#,
+            "conversation_action",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"review","target":{"type":"base_branch","branch":"main"}}}"#,
+            "conversation_action",
+        ),
+        (
             r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
             "conversation_steer",
         ),
@@ -2833,4 +2851,44 @@ fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_
         serde_json::to_value(response).unwrap()["data_base64"],
         "YQ=="
     );
+}
+
+#[test]
+fn given_an_action_result_should_round_trip_as_a_response() {
+    let json = r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000},{"id":"s2","cwd":"/work","label":"Older"}]}}"#;
+    let response: Response = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        response,
+        Response::ConversationActionResult { .. }
+    ));
+    assert_eq!(serde_json::to_string(&response).unwrap(), json);
+}
+
+#[test]
+fn given_an_action_this_daemon_does_not_know_should_still_read_the_request() {
+    let json = r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"teleport","to":"mars"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        request,
+        Request::ConversationAction {
+            action: crate::conversation::ConversationAction::Unknown,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn given_review_sources_should_round_trip_the_request_and_reply() {
+    let request = r#"{"type":"conversation_review_sources","agent_id":"ag-1"}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(request).unwrap(),
+        Request::ConversationReviewSources { ref agent_id } if agent_id == "ag-1"
+    ));
+    let reply = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},"base_branch":"main","branches":["main","pu/other"],"commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}"#;
+    let response: Response = serde_json::from_str(reply).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), reply);
+    // No recorded base: the field is left out.
+    let bare = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}"#;
+    let response: Response = serde_json::from_str(bare).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), bare);
 }

@@ -4,6 +4,7 @@ import type { AgentQueryState } from './AgentQueryState';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { ChannelReference } from './ChannelReference';
+import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
 import type { GitHookInput } from './GitHookInput';
 import type { InventoryKind } from './InventoryKind';
@@ -212,6 +213,10 @@ export type Request =
     }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
+  | { type: 'conversation_set_effort'; agent_id: string; effort: string }
+  | { type: 'conversation_set_setting'; agent_id: string; setting_id: string; value: string }
+  | { type: 'conversation_action'; agent_id: string; action: ConversationAction }
+  | { type: 'conversation_review_sources'; agent_id: string }
   | { type: 'conversation_steer'; agent_id: string; queued_id: string }
   | {
       type: 'conversation_steer_tracked';

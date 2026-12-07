@@ -307,6 +307,65 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show a chat agent's reasoning efforts, or choose one
+    Effort {
+        agent_id: String,
+        /// The effort to use, such as low, medium or high
+        level: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List a chat agent's own settings, or change one
+    Setting {
+        agent_id: String,
+        /// The setting to change
+        #[arg(requires = "value")]
+        setting_id: Option<String>,
+        /// A choice's ID, or true/false for a toggle
+        value: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the agent's own sessions in this chat agent's worktree
+    Sessions {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a chat agent's session into a new chat agent
+    Fork {
+        agent_id: String,
+        /// Copy only up to this message
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rewind a chat agent to before one of its messages
+    Rewind {
+        agent_id: String,
+        /// The message to rewind to
+        item_id: String,
+        /// How to rewind, from the session's rewind options
+        #[arg(long)]
+        option: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo a chat agent's last rewind
+    Redo {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run any conversation action, given as JSON, e.g. '{"type":"stats"}'
+    Action {
+        agent_id: String,
+        /// The action, e.g. '{"type":"review","target":{"type":"uncommitted"}}'
+        action: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Read raw PTY bytes for diagnostics (deprecated for monitoring; use read)
     Logs {
         /// Agent ID
@@ -1166,6 +1225,60 @@ async fn async_main() {
             request,
             json,
         } => commands::conversation::answer(&socket, &agent_id, request, answers, json).await,
+        Commands::Effort {
+            agent_id,
+            level,
+            json,
+        } => commands::chat_controls::effort(&socket, &agent_id, level, json).await,
+        Commands::Setting {
+            agent_id,
+            setting_id,
+            value,
+            json,
+        } => {
+            commands::chat_controls::setting(&socket, &agent_id, setting_id.zip(value), json).await
+        }
+        Commands::Sessions { agent_id, json } => {
+            use pu_core::conversation::ConversationAction;
+            commands::chat_controls::action(
+                &socket,
+                &agent_id,
+                ConversationAction::ListSessions,
+                json,
+            )
+            .await
+        }
+        Commands::Fork { agent_id, at, json } => {
+            use pu_core::conversation::ConversationAction;
+            let fork = ConversationAction::Fork { at_item_id: at };
+            commands::chat_controls::action(&socket, &agent_id, fork, json).await
+        }
+        Commands::Rewind {
+            agent_id,
+            item_id,
+            option,
+            json,
+        } => {
+            use pu_core::conversation::ConversationAction;
+            let rewind = ConversationAction::Rewind {
+                item_id,
+                option_id: option,
+            };
+            commands::chat_controls::action(&socket, &agent_id, rewind, json).await
+        }
+        Commands::Redo { agent_id, json } => {
+            use pu_core::conversation::ConversationAction;
+            commands::chat_controls::action(&socket, &agent_id, ConversationAction::Redo, json)
+                .await
+        }
+        Commands::Action {
+            agent_id,
+            action,
+            json,
+        } => match commands::chat_controls::parse_action(&action) {
+            Ok(action) => commands::chat_controls::action(&socket, &agent_id, action, json).await,
+            Err(error) => Err(error),
+        },
         Commands::Logs {
             agent_id,
             tail,
@@ -1465,6 +1578,31 @@ async fn connect_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_chat_control_commands_should_parse_their_arguments() {
+        for args in [
+            vec!["pu", "effort", "ag-1"],
+            vec!["pu", "effort", "ag-1", "high", "--json"],
+            vec!["pu", "setting", "ag-1"],
+            vec!["pu", "setting", "ag-1", "fast_mode", "true"],
+            vec!["pu", "sessions", "ag-1", "--json"],
+            vec!["pu", "fork", "ag-1"],
+            vec!["pu", "fork", "ag-1", "--at", "user-3"],
+            vec!["pu", "rewind", "ag-1", "user-3", "--option", "files"],
+            vec!["pu", "redo", "ag-1"],
+            vec!["pu", "action", "ag-1", r#"{"type":"stats"}"#, "--json"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
+        for args in [
+            vec!["pu", "setting", "ag-1", "fast_mode"],
+            vec!["pu", "rewind", "ag-1", "user-3"],
+            vec!["pu", "action", "ag-1"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn given_read_command_should_accept_native_session_and_incremental_cursor() {

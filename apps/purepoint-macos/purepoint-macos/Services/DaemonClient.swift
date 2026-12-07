@@ -43,6 +43,9 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     /// Cancellation-aware: cancelling the task aborts a pending connect and closes the
     /// stream, and the call throws `CancellationError`, whatever error closing the stream
     /// made the pending connect, write or read fail with.
+    /// `@concurrent`: with approachable concurrency a nonisolated async call runs on its
+    /// caller's actor, so a main-actor caller would encode and decode the JSON on main.
+    @concurrent
     func send(_ request: DaemonRequest) async throws -> DaemonResponse {
         do {
             return try await sendTracked(request)
@@ -53,7 +56,8 @@ nonisolated final class DaemonClient: @unchecked Sendable {
 
     /// `send`, except that a transport failure is a `DaemonSendFailure` saying whether the
     /// request may have reached the daemon, so a caller can tell whether resending is safe.
-    /// Cancellation still throws `CancellationError`.
+    /// Cancellation still throws `CancellationError`. Runs off the caller's actor, as `send`.
+    @concurrent
     func sendTracked(_ request: DaemonRequest) async throws -> DaemonResponse {
         let holder = StreamHolder()
         defer { holder.close() }

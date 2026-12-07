@@ -20,6 +20,7 @@ struct PointGuardRuntime: Sendable {
         func resolve(_ relative: String, executable: Bool = false) throws -> URL {
             let url = resourceRoot.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
             guard !relative.hasPrefix("/"), url.path.hasPrefix(contents.path + "/"),
+                isSealCached(url, bundle: contents.deletingLastPathComponent()),
                 FileManager.default.fileExists(atPath: url.path),
                 !executable || FileManager.default.isExecutableFile(atPath: url.path)
             else { throw PiChatError("Point Guard package is incomplete. Reinstall PurePoint; its bundled resources are missing or invalid.") }
@@ -33,6 +34,17 @@ struct PointGuardRuntime: Sendable {
         for skill in manifest.paths.skills { _ = try resolve(skill) }
         guard manifest.paths.skills.count >= 2 else { throw PiChatError("Point Guard package is missing its bundled skills.") }
         return Self(node: node, pu: pu, lockHelper: lockHelper, entry: entry)
+    }
+
+    /// Whether `url` is in a part of the bundle the seal cache fingerprints, so a cached
+    /// "verified" can never cover a file Point Guard runs that it did not look at
+    /// (PERF-LAUNCH-4).
+    private static func isSealCached(_ url: URL, bundle: URL) -> Bool {
+        #if os(macOS)
+        return BundleFingerprint.isFingerprinted(url, bundleURL: bundle)
+        #else
+        return true
+        #endif
     }
 }
 struct PointGuardDescriptor: Decodable, Sendable {

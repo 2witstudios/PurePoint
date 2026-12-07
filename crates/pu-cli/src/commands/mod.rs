@@ -3,6 +3,7 @@ pub mod attach;
 pub mod bench;
 pub mod browser;
 pub mod channel;
+pub mod chat_controls;
 pub mod clean;
 pub mod conversation;
 pub mod daemon;

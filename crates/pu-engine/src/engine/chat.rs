@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus,
-    UserMessage,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, RemoteControl, Snapshot,
+    TurnStatus, UserMessage,
 };
 use pu_core::protocol::Response;
 use pu_core::signals::{
@@ -32,6 +32,8 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 pub(super) fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
+        ChatError::ActionFailed(_) => "ACTION_FAILED",
+        ChatError::Timeout(..) => "TIMEOUT",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
         ChatError::SaveDelivery(_) => "DELIVERY_STORE_ERROR",
         ChatError::TriggerNotIdle
@@ -249,6 +251,7 @@ impl Engine {
                 return Err(cannot_translate("--permission-prompt-tool"));
             }
             args.append(&mut session.rest);
+            claude_print_mode_flags(&mut args, &mut session);
         } else if let Some(arg) = session.rest.first() {
             return Err(cannot_translate(arg));
         }
@@ -336,6 +339,7 @@ impl Engine {
         context.write().await;
         crate::build_cache::apply_cargo_target_env(&mut env, worktree_id.map(|_| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
+        driver_env(kind, &mut env);
         Ok(Launch {
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
@@ -354,7 +358,22 @@ impl Engine {
             permission: if entry.plan_mode { PermissionMode::Plan } else { session.permission },
             codex_sandbox: session.sandbox,
             model: session.model,
+            // Claude Code 2.1.337 ignores its own waiver
+            // (`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`) in `-p`
+            // mode, so a bypass chat would stop on its safety checks.
+            allow_safety_checks: kind == DriverKind::Claude
+                && !entry.plan_mode
+                && session.permission == PermissionMode::Auto,
+            remote_control: session.remote_control,
+            launch_notes: session.notes,
             session_id: entry.session_id.clone(),
+            origin: Self::read_chat_origin(Path::new(project_root), &entry.id).await,
+            // Claude's sessions are listed from disk, so the host serves
+            // `list_sessions` itself.
+            host_capabilities: self.route_capabilities(agent_type).union(pu_core::conversation::Capabilities {
+                list_sessions: kind == DriverKind::Claude,
+                ..Default::default()
+            }),
             workspace_context: Some(context),
         })
     }
@@ -564,6 +583,51 @@ impl Engine {
         .flatten()
     }
 
+    /// A chat agent's project, manifest entry, working directory and
+    /// worktree, read from its project's manifest.
+    pub(super) async fn find_chat_entry(
+        &self,
+        agent_id: &str,
+    ) -> Option<(String, AgentEntry, String, Option<String>)> {
+        let root = self.find_chat_project(agent_id).await?;
+        let manifest = self.read_manifest_async(&root).await.ok()?;
+        match manifest.find_agent(agent_id)? {
+            AgentLocation::Root(agent) => Some((root.clone(), agent.clone(), root, None)),
+            AgentLocation::Worktree { worktree, agent } => Some((
+                root,
+                agent.clone(),
+                worktree.path.clone(),
+                Some(worktree.id.clone()),
+            )),
+        }
+    }
+
+    /// The launch arguments saved for a chat agent at spawn, if any.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn read_chat_args(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        entry: &AgentEntry,
+    ) -> Result<Vec<String>, Response> {
+        if !entry.has_chat_launch_args {
+            return Ok(Vec::new());
+        }
+        let path = Self::chat_args_path(Path::new(project_root), agent_id);
+        tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+            let file = pu_core::private_fs::open_private_no_follow(&path)?;
+            pu_core::private_fs::check_private_file(&file, &path)?;
+            serde_json::from_reader(file).map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result)
+        .map_err(|e| Response::Error {
+            code: "IO_ERROR".into(),
+            message: format!("could not read saved chat launch arguments: {e}"),
+        })
+    }
+
     /// The session for a chat agent, rebuilt from the manifest and the stored
     /// conversation if this daemon has not loaded it yet.
     #[allow(clippy::result_large_err)]
@@ -620,23 +684,7 @@ impl Engine {
                 code: "INVALID_ARGUMENT".into(),
                 message: format!("unknown agent type: {}", entry.agent_type),
             })?;
-        let args = if entry.has_chat_launch_args {
-            let path = Self::chat_args_path(Path::new(&project_root), agent_id);
-            tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
-                let file = pu_core::private_fs::open_private_no_follow(&path)?;
-                pu_core::private_fs::check_private_file(&file, &path)?;
-                serde_json::from_reader(file).map_err(std::io::Error::other)
-            })
-            .await
-            .map_err(std::io::Error::other)
-            .and_then(|result| result)
-            .map_err(|e| Response::Error {
-                code: "IO_ERROR".into(),
-                message: format!("could not read saved chat launch arguments: {e}"),
-            })?
-        } else {
-            Vec::new()
-        };
+        let args = self.read_chat_args(&project_root, agent_id, entry).await?;
         let launch = self
             .chat_launch(&project_root, agent_cfg, entry, cwd, worktree_id, &args)
             .await?;
@@ -675,13 +723,16 @@ impl Engine {
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
         }
-        self.open_chat(
+        let session = self.open_chat(
             &project_root,
             agent_id,
             launch,
             stored,
             entry.trigger_name.is_some(),
-        )
+        )?;
+        self.attach_routes(&entry.agent_type, &project_root, cwd, &session)
+            .await;
+        Ok(session)
     }
 
     pub(super) async fn lock_chat(
@@ -769,6 +820,7 @@ impl Engine {
             for id in agent_ids {
                 let _ = std::fs::remove_file(Self::chat_store(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));
+                let _ = std::fs::remove_file(Self::chat_origin_path(&project, &id));
                 crate::chat_attachments::remove_agent_cache(&id);
             }
         })
@@ -1091,6 +1143,29 @@ impl Engine {
         }
     }
 
+    pub(super) async fn handle_conversation_set_effort(
+        &self,
+        agent_id: &str,
+        effort: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_effort(effort).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_set_setting(
+        &self,
+        agent_id: &str,
+        setting_id: &str,
+        value: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_setting(setting_id, value).await),
+            Err(e) => e,
+        }
+    }
+
     pub(super) async fn handle_conversation_steer(
         &self,
         agent_id: &str,
@@ -1263,6 +1338,10 @@ struct ConfiguredSession {
     sandbox: Option<CodexSandbox>,
     /// The args left once the model and policy flags are taken out.
     rest: Vec<String>,
+    /// Claude: Remote Control asked for with `--remote-control`/`--rc`.
+    remote_control: Option<RemoteControl>,
+    /// Warnings for the chat about launch flags it cannot honour.
+    notes: Vec<String>,
 }
 
 /// Read the model and permission mode from launch args, in each agent's own
@@ -1358,7 +1437,60 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
         permission,
         sandbox,
         rest,
+        remote_control: None,
+        notes: Vec::new(),
     }
+}
+
+/// What a chat driver needs in its environment beyond the person's own.
+///
+/// Claude Code turns Artifacts off in `-p` stream-json mode (its gate answers
+/// `sdk_default_off`) unless `CLAUDE_CODE_ARTIFACT` is set, so `/design` would only
+/// offer consent and no `mcp__claude-artifacts__*` tools would load. The variable
+/// is undocumented and a later Claude Code may change it. A value the person set
+/// themselves, `0` included, is left as it is.
+///
+/// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set: Claude Code
+/// 2.1.337 ignores it in `-p` mode (checked live). A bypass chat gets the kit's
+/// `allow_safety_checks` instead (`Launch::allow_safety_checks`).
+fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
+    const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
+    if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {
+        env.push((ARTIFACT.into(), "1".into()));
+    }
+}
+
+/// Claude Code's launch flags that `-p` stream-json mode ignores (2.1.335):
+/// `--remote-control [name]` (`--rc`) starts no bridge there, so it is
+/// taken out and turned on through Claude's `remote_control` request.
+/// `--chrome` adds no browser tools there, so it is taken out with a
+/// warning for the chat. `--no-chrome` already holds and stays.
+fn claude_print_mode_flags(args: &mut Vec<String>, session: &mut ConfiguredSession) {
+    const CHROME_NOTE: &str = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
+                               off for this agent. Spawn it with --terminal to use it.";
+    let mut kept = Vec::with_capacity(args.len());
+    let mut taken = std::mem::take(args).into_iter().peekable();
+    while let Some(arg) = taken.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--remote-control" | "--rc" => {
+                let name = inline
+                    .or_else(|| taken.next_if(|next| !next.starts_with('-')))
+                    .filter(|name| !name.trim().is_empty());
+                session.remote_control = Some(RemoteControl { name });
+            }
+            "--chrome" if inline.is_none() => {
+                if !session.notes.iter().any(|note| note == CHROME_NOTE) {
+                    session.notes.push(CHROME_NOTE.to_owned());
+                }
+            }
+            _ => kept.push(arg),
+        }
+    }
+    *args = kept;
 }
 
 fn custom_claude_permission_tool(args: &[String]) -> bool {
@@ -1515,14 +1647,15 @@ impl Engine {
         };
         let command = program.to_string_lossy();
         let key = probe_key(agent_type, agent_cfg, &program);
-        if let Some((at, health)) = self
-            .agent_probes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            && at.elapsed() < PROBE_TTL
-        {
-            return health.clone();
+        if let Some(health) = self.cached_probe(&key) {
+            return health;
+        }
+        // One probe per program at a time: callers that arrive while it runs
+        // wait for its answer instead of starting their own.
+        let flight = self.probe_flight(&key);
+        let mut flight = flight.lock().await;
+        if let Some(health) = flight.clone().or_else(|| self.cached_probe(&key)) {
+            return health;
         }
         let capability = async {
             let (args, label) = match (driver, agent_type) {
@@ -1612,7 +1745,89 @@ impl Engine {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, (std::time::Instant::now(), health.clone()));
         }
+        *flight = Some(health.clone());
         health
+    }
+
+    fn cached_probe(&self, key: &str) -> Option<pu_core::protocol::AgentHealth> {
+        self.agent_probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < PROBE_TTL)
+            .map(|(_, health)| health.clone())
+    }
+
+    /// The probe of `key` in progress, shared by every caller until the last
+    /// one is done with it; it then holds the answer they all return.
+    fn probe_flight(
+        &self,
+        key: &str,
+    ) -> Arc<tokio::sync::Mutex<Option<pu_core::protocol::AgentHealth>>> {
+        let mut flights = self
+            .agent_probe_flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        flights.retain(|_, flight| flight.strong_count() > 0);
+        let slot = flights.entry(key.to_owned()).or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let flight = Arc::default();
+            *slot = Arc::downgrade(&flight);
+            flight
+        })
+    }
+
+    /// Runs, in the background, what the first spawn after the daemon starts
+    /// would otherwise wait on: the login shell's environment and the probes
+    /// of each agent the machine knows.
+    pub fn start_probe_warmup(self: &Arc<Self>) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let agents = match pu_core::config::machine_config() {
+                Ok(config) => config.agents,
+                Err(error) => {
+                    tracing::warn!("probe warm-up skipped: {error}");
+                    return;
+                }
+            };
+            engine.warm_probes(agents, super::LOGIN_SHELL_TIMEOUT).await;
+        });
+    }
+
+    /// Fills the login environment, then probes every agent in `agents`
+    /// that can run as a chat, as a spawn of it would. Gives up after
+    /// `bound`, killing any probe still running; a spawn then probes for
+    /// itself.
+    pub(crate) async fn warm_probes(
+        &self,
+        agents: indexmap::IndexMap<String, AgentConfig>,
+        bound: std::time::Duration,
+    ) {
+        let _perf = crate::perf::span("probe_warmup");
+        if tokio::time::timeout(bound, self.warm_probes_unbounded(agents))
+            .await
+            .is_err()
+        {
+            tracing::warn!("probe warm-up gave up after {bound:?}");
+        }
+    }
+
+    async fn warm_probes_unbounded(&self, agents: indexmap::IndexMap<String, AgentConfig>) {
+        self.agent_env().await;
+        let cwd = self
+            .home
+            .as_deref()
+            .unwrap_or(Path::new("/"))
+            .to_string_lossy()
+            .into_owned();
+        let cwd = &cwd;
+        futures_util::future::join_all(
+            agents
+                .iter()
+                .filter(|(name, cfg)| Self::chat_driver(cfg, name).is_ok())
+                .map(|(name, cfg)| self.agent_health(name, cfg, cwd)),
+        )
+        .await;
     }
 
     pub(super) async fn handle_agent_health(&self, project_root: &str) -> Response {
@@ -1634,7 +1849,8 @@ impl Engine {
                 .await;
             agents.push(health);
         }
-        Response::AgentHealthReport { agents }
+        let companions = self.route_health(project_root).await;
+        Response::AgentHealthReport { agents, companions }
     }
 
     async fn reported_health(
@@ -1763,6 +1979,76 @@ mod chat_config_tests {
     }
 
     #[test]
+    fn given_claude_launch_flags_print_mode_ignores_should_translate_or_warn_and_never_drop_them() {
+        // given: the launchArgs a user has in ~/.pu/agent-settings.yaml
+        let cfg = pu_core::types::default_agents()
+            .shift_remove("claude")
+            .unwrap();
+        let flags = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            Engine::prepare_chat_command(&cfg, "claude", false, &args).unwrap()
+        };
+        let chrome_note = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
+                           off for this agent. Spawn it with --terminal to use it.";
+
+        // when
+        let user = flags(&["--dangerously-skip-permissions", "--chrome", "--rc"]);
+
+        // then: bypass as before; Remote Control through Claude's request;
+        // a warning for --chrome; neither left on Claude's command line,
+        // where stream-json mode ignores them
+        assert_eq!(user.session.permission, PermissionMode::Auto);
+        assert_eq!(
+            user.session.remote_control,
+            Some(pu_core::conversation::RemoteControl { name: None })
+        );
+        assert_eq!(user.session.notes, [chrome_note]);
+        for gone in ["--chrome", "--rc", "--dangerously-skip-permissions"] {
+            assert!(!user.args.iter().any(|a| a == gone), "{:?}", user.args);
+        }
+
+        // and: the long flag, a name, the inline form, and flags around it
+        for (args, name) in [
+            (&["--remote-control"][..], None),
+            (
+                &["--remote-control", "pu demo", "--verbose"][..],
+                Some("pu demo"),
+            ),
+            (&["--rc=nightly"][..], Some("nightly")),
+            (&["--rc", "--verbose"][..], None),
+        ] {
+            let launch = flags(args);
+            assert_eq!(
+                launch.session.remote_control,
+                Some(pu_core::conversation::RemoteControl {
+                    name: name.map(str::to_owned)
+                }),
+                "{args:?}"
+            );
+            assert!(launch.session.notes.is_empty());
+            assert_eq!(
+                launch.args.iter().any(|a| a == "--verbose"),
+                args.contains(&"--verbose"),
+                "{args:?}"
+            );
+            assert!(
+                !launch
+                    .args
+                    .iter()
+                    .any(|a| a.starts_with("--r") || a == "pu demo"),
+                "{:?}",
+                launch.args
+            );
+        }
+
+        // and: --no-chrome already holds in chat mode, so it stays
+        let off = flags(&["--no-chrome"]);
+        assert!(off.args.iter().any(|a| a == "--no-chrome"));
+        assert!(off.session.notes.is_empty());
+        assert_eq!(off.session.remote_control, None);
+    }
+
+    #[test]
     fn both_codex_approval_bypass_flags_work_in_chat() {
         let cfg = pu_core::types::default_agents()
             .shift_remove("codex")
@@ -1815,6 +2101,130 @@ mod tests {
         );
         std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
         (engine, pr, tmp)
+    }
+
+    /// A Claude chat launched with bypass permissions has the kit allow
+    /// Claude's safety-check asks (while Claude's current mode is bypass);
+    /// Claude Code 2.1.337 ignores its own waiver in `-p` mode. No other
+    /// mode and no other agent.
+    #[tokio::test]
+    async fn given_a_claude_chat_launched_in_bypass_should_allow_claudes_safety_checks() {
+        async fn allows(agent_type: &str, args: &[&str]) -> bool {
+            let tmp = TempDir::new().unwrap();
+            let pr = tmp.path().to_string_lossy().into_owned();
+            let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+            engine
+                .login_env
+                .set(vec![("PATH".into(), "/usr/bin:/bin".into())])
+                .unwrap();
+            engine
+                .handle_request(Request::Init {
+                    project_root: pr.clone(),
+                })
+                .await;
+            let cfg = pu_core::types::default_agents()
+                .shift_remove(agent_type)
+                .unwrap();
+            let entry: pu_core::types::AgentEntry = serde_json::from_value(serde_json::json!({
+                "id": "ag-allow", "name": "allow", "agentType": agent_type, "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z", "suspended": false,
+            }))
+            .unwrap();
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let launch = engine
+                .chat_launch(&pr, &cfg, &entry, &pr, None, &args)
+                .await
+                .unwrap_or_else(|_| panic!("{agent_type} launches"));
+            assert!(
+                !launch
+                    .env
+                    .iter()
+                    .any(|(key, _)| key == "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"),
+                "the waiver Claude ignores in -p mode is not set"
+            );
+            launch.allow_safety_checks
+        }
+
+        // given a Claude chat launched with bypass permissions, either spelling
+        for bypass in [
+            &["--dangerously-skip-permissions"][..],
+            &["--permission-mode", "bypassPermissions"],
+        ] {
+            assert!(allows("claude", bypass).await, "{bypass:?}");
+        }
+
+        // other modes and other agents
+        for (agent_type, args) in [
+            ("claude", &[][..]),
+            ("claude", &["--permission-mode", "default"]),
+            ("claude", &["--permission-mode", "acceptEdits"]),
+            ("claude", &["--permission-mode", "plan"]),
+            ("claude", &["--permission-mode", "auto"]),
+            ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+            ("opencode", &[]),
+        ] {
+            assert!(!allows(agent_type, args).await, "{agent_type} {args:?}");
+        }
+    }
+
+    /// Claude Code's artifact gate is off in `-p` stream-json mode unless
+    /// `CLAUDE_CODE_ARTIFACT` is set, so a Claude chat starts with Artifacts on.
+    /// Only Claude: Codex and OpenCode are not told. A value the person set in
+    /// their own environment, `0` included, is theirs.
+    #[tokio::test]
+    async fn given_a_claude_chat_agent_should_start_with_claude_code_artifacts_on() {
+        async fn launch_env(
+            agent_type: &str,
+            user: Option<&str>,
+        ) -> (Vec<(String, String)>, DriverKind) {
+            let tmp = TempDir::new().unwrap();
+            let pr = tmp.path().to_string_lossy().into_owned();
+            let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+            let mut env: Vec<(String, String)> = vec![("PATH".into(), "/usr/bin:/bin".into())];
+            if let Some(value) = user {
+                env.push(("CLAUDE_CODE_ARTIFACT".into(), value.into()));
+            }
+            engine.login_env.set(env).unwrap();
+            engine
+                .handle_request(Request::Init {
+                    project_root: pr.clone(),
+                })
+                .await;
+            let cfg = pu_core::types::default_agents()
+                .shift_remove(agent_type)
+                .unwrap();
+            let entry: pu_core::types::AgentEntry = serde_json::from_value(serde_json::json!({
+                "id": "ag-art", "name": "art", "agentType": agent_type, "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z", "suspended": false,
+            }))
+            .unwrap();
+            let launch = engine
+                .chat_launch(&pr, &cfg, &entry, &pr, None, &[])
+                .await
+                .unwrap_or_else(|_| panic!("{agent_type} launches"));
+            (launch.env, launch.kind)
+        }
+        fn artifact(env: &[(String, String)]) -> Vec<&str> {
+            env.iter()
+                .filter(|(key, _)| key == "CLAUDE_CODE_ARTIFACT")
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+
+        let (env, kind) = launch_env("claude", None).await;
+        assert_eq!(kind, DriverKind::Claude);
+        assert_eq!(artifact(&env), ["1"]);
+
+        for agent_type in ["codex", "opencode"] {
+            let (env, kind) = launch_env(agent_type, None).await;
+            assert_ne!(kind, DriverKind::Claude);
+            assert!(artifact(&env).is_empty(), "{agent_type}: {env:?}");
+        }
+
+        for value in ["0", "1", ""] {
+            let (env, _) = launch_env("claude", Some(value)).await;
+            assert_eq!(artifact(&env), [value], "the person's {value:?} wins");
+        }
     }
 
     fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
@@ -2368,6 +2778,19 @@ mod tests {
                 mode: "some-mode".into(),
             })
             .await;
+        let effort = engine
+            .handle_request(Request::ConversationSetEffort {
+                agent_id: agent_id.clone(),
+                effort: "high".into(),
+            })
+            .await;
+        let setting = engine
+            .handle_request(Request::ConversationSetSetting {
+                agent_id: agent_id.clone(),
+                setting_id: "fast_mode".into(),
+                value: "true".into(),
+            })
+            .await;
         let steer = engine
             .handle_request(Request::ConversationSteer {
                 agent_id: agent_id.clone(),
@@ -2395,6 +2818,8 @@ mod tests {
         // then
         assert_eq!(code(&model), "NOT_SUPPORTED", "{model:?}");
         assert_eq!(code(&mode), "NOT_SUPPORTED", "{mode:?}");
+        assert_eq!(code(&effort), "NOT_SUPPORTED", "{effort:?}");
+        assert_eq!(code(&setting), "NOT_SUPPORTED", "{setting:?}");
         assert_eq!(code(&steer), "NOT_SUPPORTED", "{steer:?}");
         assert_eq!(code(&compact), "NOT_SUPPORTED", "{compact:?}");
         assert_eq!(code(&attach), "NOT_SUPPORTED", "{attach:?}");
@@ -2709,6 +3134,86 @@ mod tests {
             ItemBody::Command { command, output, .. } if command == "ls" && output == "a.txt"
         ));
         assert!(matches!(&reply.body, ItemBody::AssistantMessage { text } if text == "all done"));
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_agent_in_a_worktree_should_report_what_a_review_can_target() {
+        // given: a git project and a chat agent in a new worktree with one
+        // uncommitted file
+        let (engine, pr, _tmp) = project().await;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@test.com"])
+                .args(args)
+                .current_dir(&pr)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        let base = git(&["symbolic-ref", "--short", "HEAD"]);
+        let mut launch = fake_chat_launch(&pr, "fake", "", Some(AgentMode::Chat));
+        if let Request::Spawn { root, name, .. } = &mut launch {
+            *root = false;
+            *name = Some("review-me".into());
+        }
+        let spawned = tokio::time::timeout(Duration::from_secs(20), engine.handle_request(launch))
+            .await
+            .expect("spawn hung");
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("the chat agent did not start: {spawned:?}");
+        };
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        let worktree = manifest
+            .worktrees
+            .values()
+            .find(|wt| wt.agents.contains_key(&agent_id))
+            .expect("the agent's worktree")
+            .clone();
+        std::fs::write(Path::new(&worktree.path).join("new.txt"), "fresh\n").unwrap();
+
+        // when
+        let response = tokio::time::timeout(
+            Duration::from_secs(20),
+            engine.handle_request(Request::ConversationReviewSources {
+                agent_id: agent_id.clone(),
+            }),
+        )
+        .await
+        .expect("review sources hung");
+
+        // then
+        let Response::ConversationReviewSources {
+            agent_id: answered,
+            sources,
+        } = response
+        else {
+            panic!("{response:?}");
+        };
+        assert_eq!(answered, agent_id);
+        assert_eq!(worktree.base_branch.as_deref(), Some(base.as_str()));
+        assert_eq!(sources.base_branch.as_deref(), Some(base.as_str()));
+        assert_eq!(sources.uncommitted.files, 1);
+        assert!(sources.branches.contains(&base));
+        assert!(!sources.branches.contains(&worktree.branch));
+        assert!(
+            sources.commits.is_empty(),
+            "nothing committed on the branch yet"
+        );
+
+        // and an unknown agent is refused
+        let missing = engine
+            .handle_request(Request::ConversationReviewSources {
+                agent_id: "ag-missing".into(),
+            })
+            .await;
+        assert!(matches!(missing, Response::Error { .. }), "{missing:?}");
     }
 
     #[tokio::test]
@@ -4032,6 +4537,121 @@ done
         );
     }
 
+    /// A `claude` on PATH that logs each run to `runs` and answers its
+    /// probes after `delay`.
+    fn counted_claude(dir: &Path, delay: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let runs = dir.join("runs");
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{}'\n/bin/sleep {delay}\ncase \"$1\" in\n--version) echo '2.1.337 (Claude Code)';;\n--help) echo '--output-format stream-json';;\nesac\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, runs)
+    }
+
+    fn runs(path: &Path) -> usize {
+        std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_concurrent_health_checks_of_one_agent_should_probe_it_once() {
+        // given
+        let tmp = TempDir::new().unwrap();
+        let (bin, log) = counted_claude(tmp.path(), "0.3");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let cfg = pu_core::types::default_agents()["claude"].clone();
+        let cwd = tmp.path().display().to_string();
+
+        // when
+        let (a, b, c) = tokio::join!(
+            engine.agent_health("claude", &cfg, &cwd),
+            engine.agent_health("claude", &cfg, &cwd),
+            engine.agent_health("claude", &cfg, &cwd),
+        );
+
+        // then: one --version and one --help, shared by all three
+        assert_eq!(runs(&log), 2, "{}", std::fs::read_to_string(&log).unwrap());
+        for health in [a, b, c] {
+            assert_eq!(health.version.as_deref(), Some("2.1.337"));
+            assert_eq!(health.chat, pu_core::protocol::ChatSupport::Supported);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_probes_slower_than_the_warm_up_bound_should_give_up_and_leave_them_to_spawns() {
+        // given: an agent whose probes take 3s
+        let tmp = TempDir::new().unwrap();
+        let (bin, _log) = counted_claude(tmp.path(), "3");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let mut agents = pu_core::types::default_agents();
+        agents.retain(|name, _| name == "claude");
+
+        // when
+        let started = std::time::Instant::now();
+        engine.warm_probes(agents, Duration::from_millis(200)).await;
+
+        // then: it stops at the bound, and a spawn still gets an answer
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let health = engine
+            .agent_health(
+                "claude",
+                &pu_core::types::default_agents()["claude"],
+                &tmp.path().display().to_string(),
+            )
+            .await;
+        assert_eq!(health.version.as_deref(), Some("2.1.337"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_warmed_probes_should_answer_the_first_spawn_without_probing() {
+        // given: the daemon warmed its probes at start
+        let tmp = TempDir::new().unwrap();
+        let (bin, log) = counted_claude(tmp.path(), "0");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let mut agents = pu_core::types::default_agents();
+        agents.retain(|name, _| name == "claude" || name == "terminal");
+        engine.warm_probes(agents, Duration::from_secs(10)).await;
+        let warmed = runs(&log);
+        assert_eq!(warmed, 2);
+
+        // when: a spawn checks the agent
+        let health = engine
+            .agent_health(
+                "claude",
+                &pu_core::types::default_agents()["claude"],
+                &tmp.path().display().to_string(),
+            )
+            .await;
+
+        // then: answered from the warm probe
+        assert_eq!(health.chat, pu_core::protocol::ChatSupport::Supported);
+        assert_eq!(runs(&log), warmed);
+    }
+
     #[tokio::test]
     async fn generated_codex_default_gets_a_real_health_check() {
         use pu_core::protocol::ChatSupport;
@@ -4165,7 +4785,7 @@ esac
             .await;
 
         // then
-        let Response::AgentHealthReport { agents } = response else {
+        let Response::AgentHealthReport { agents, .. } = response else {
             panic!("expected AgentHealthReport, got {response:?}");
         };
         assert!(
@@ -5492,7 +6112,7 @@ mod windows_probe_tests {
                 project_root: root.clone(),
             })
             .await;
-        let Response::AgentHealthReport { agents } = report else {
+        let Response::AgentHealthReport { agents, .. } = report else {
             panic!("{report:?}")
         };
         let slow = agents.iter().find(|agent| agent.agent == "codex").unwrap();

@@ -324,7 +324,11 @@ pub(super) fn unsupported_receipts() -> Response {
     }
 }
 
-async fn request(socket: &Path, request: &Request, json: bool) -> Result<Response, CliError> {
+pub(crate) async fn request(
+    socket: &Path,
+    request: &Request,
+    json: bool,
+) -> Result<Response, CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     let response = client::send_request(socket, request).await?;
     output::check_response(response, json)
@@ -560,6 +564,7 @@ mod tests {
             kind: RequestKind::Command,
             title: "Run a command".into(),
             detail: String::new(),
+            reason: None,
             options: kinds
                 .iter()
                 .enumerate()
@@ -571,7 +576,35 @@ mod tests {
                 .collect(),
             questions: vec![],
             status: pu_core::conversation::RequestStatus::Pending,
+            server: None,
+            url: None,
         }
+    }
+
+    #[test]
+    fn given_a_request_with_a_reason_should_print_why_under_the_plain_title() {
+        // given: Claude's safety check asking for a command
+        let mut request = offering(&[OptionKind::AllowOnce, OptionKind::Deny]);
+        request.detail = "rm -rf $(cat stale.txt)".into();
+        request.reason = Some(
+            "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation".into(),
+        );
+
+        // when
+        let shown = format_request("ag-1", &request);
+
+        // then: the title says what, the next line why, then the command
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines[0], "Waiting on you: Run a command  [req-1]");
+        assert_eq!(
+            lines[1],
+            "  why: Claude's safety check asks even in Bypass Permissions: Dangerous rm operation"
+        );
+        assert!(lines[2].contains("rm -rf $(cat stale.txt)"), "{shown}");
+
+        // and: no reason, no line
+        request.reason = None;
+        assert!(!format_request("ag-1", &request).contains("why:"));
     }
 
     #[test]

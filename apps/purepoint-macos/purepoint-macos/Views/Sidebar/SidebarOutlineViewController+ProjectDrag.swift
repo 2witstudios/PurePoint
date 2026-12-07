@@ -14,7 +14,9 @@ extension SidebarOutlineViewController {
     }
 
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-        guard let node = item as? SidebarNode, case .project(let project) = node.kind else { return nil }
+        guard let node = item as? SidebarNode, case .project(let project) = node.kind,
+            !project.isProvisional  // reordered once the daemon confirms it (PERF-LAUNCH-1)
+        else { return nil }
         let pasteboardItem = NSPasteboardItem()
         pasteboardItem.setString(project.projectId, forType: Self.projectDragType)
         return pasteboardItem

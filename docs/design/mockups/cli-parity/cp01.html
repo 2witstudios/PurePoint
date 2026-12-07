@@ -1,0 +1,571 @@
+<style>
+/* PurePoint agent chat — CLI parity design canvases. Shared base.
+   Colours, radii and type sizes are the --pp-agent-chat-* tokens (AgentChatTheme.swift / tokens.css).
+   Dark is the design's base; light uses the app's light theme on the same scale (REQ-CHATUI-059). */
+:root{
+  --bg:#ffffff;--surface:#f6f6f7;--raised:#f6f6f7;--cardhead:#f3f3f4;--cardbody:#fafafb;--code:#f5f5f7;--codeborder:#e1e1e4;
+  --chip:#e9e9ec;--inlinecode:#ebebee;--hl:#e4e4e8;--rule:#e1e1e4;--border:#dcdce0;--borderstrong:#d1d1d6;--borderbtn:#c7c7cc;
+  --t1:#1a1a1f;--body:#26262b;--mono:#33333b;--btn:#404048;--t2:#4a4a52;--t3:#6e6e76;--muted:#787882;
+  --accent:#bd4f00;--accenttext:#9e4500;--onaccent:#ffffff;--accentsoft:rgba(189,79,0,.10);--accentring:rgba(189,79,0,.45);
+  --green:#1a6b1a;--addbg:#d1edd6;--addline:#19591e;--red:#941a1a;--delbg:#f0d1d1;--delline:#801e19;
+  --warn:#9a6700;--warnbg:#fcf2d9;--warnborder:rgba(154,103,0,.30);--warntext:#734d00;
+  --err:#941a1a;--errbg:#fcebeb;--errborder:rgba(148,26,26,.25);--errtext:#801919;
+  --info:#0060c7;--infosoft:rgba(0,96,199,.10);
+  --kw:#b8341c;--ty:#0b5cad;--str:#1a6b1a;--num:#9a6700;
+  --shadow:0 8px 32px rgba(0,0,0,.14);--scrim:rgba(0,0,0,.28);
+  --boardbg:#ececee;--frame:#ffffff;--label:#69696f;--note:#4a4a52;
+  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --monofont:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.dark{
+  --bg:#141416;--surface:#1B1B1F;--raised:#1E1E23;--cardhead:#1A1A1E;--cardbody:#17171A;--code:#101012;--codeborder:#232328;
+  --chip:#26262C;--inlinecode:#222227;--hl:#2C2C33;--rule:#232328;--border:#26262C;--borderstrong:#2E2E35;--borderbtn:#33333B;
+  --t1:#EDEDEF;--body:#E4E4E8;--mono:#D4D4DA;--btn:#C9C9D0;--t2:#B4B4BC;--t3:#9A9AA3;--muted:#8E8E98;
+  --accent:#FF8A3D;--accenttext:#FFB07A;--onaccent:#1A0E05;--accentsoft:rgba(255,138,61,.12);--accentring:rgba(255,138,61,.55);
+  --green:#56D364;--addbg:rgba(86,211,100,.10);--addline:#C9E8CC;--red:#F47067;--delbg:rgba(244,112,103,.10);--delline:#E4C6C3;
+  --warn:#F2B84B;--warnbg:rgba(242,184,75,.08);--warnborder:rgba(242,184,75,.28);--warntext:#F4D9A6;
+  --err:#F47067;--errbg:rgba(244,112,103,.07);--errborder:rgba(244,112,103,.28);--errtext:#F5C4BF;
+  --info:#7CB7FF;--infosoft:rgba(124,183,255,.12);
+  --kw:#FF8F7A;--ty:#7CB7FF;--str:#C9E8CC;--num:#F2B84B;
+  --shadow:0 8px 32px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.5);
+  --boardbg:#0d0d0f;--frame:#141416;--label:#8E8E98;--note:#9A9AA3;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{background:var(--boardbg)}
+body{margin:0;color:var(--t1);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:var(--accenttext)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mono{font-family:var(--monofont)}
+.muted{color:var(--muted)}.t3{color:var(--t3)}.t2{color:var(--t2)}
+.add{color:var(--green)}.del{color:var(--red)}
+.ic{width:14px;height:14px;flex:none;display:inline-block;vertical-align:-2px}
+
+/* ── Board chrome (not part of the product) ── */
+.board{min-height:100vh;padding:0 0 28px}
+.boardbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 20px;background:var(--boardbg);border-bottom:1px solid var(--borderstrong)}
+.boardbar h1{margin:0;font-size:14px;font-weight:600}
+.boardbar .sub{color:var(--label);font-size:12px}
+.boardbar .spacer{flex:1}
+.seg{display:inline-flex;padding:2px;border-radius:9px;background:var(--chip);gap:2px}
+.seg button{border:0;background:transparent;border-radius:7px;padding:4px 10px;font-size:12px;color:var(--t2)}
+.seg button[aria-pressed="true"]{background:var(--frame);color:var(--t1);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.toolbtn{border:1px solid var(--borderbtn);background:transparent;border-radius:8px;padding:4px 10px;font-size:12px;color:var(--btn)}
+.artboards{display:flex;flex-wrap:wrap;gap:20px;padding:20px;align-items:flex-start}
+.art{display:flex;flex-direction:column;gap:8px;min-width:0}
+.art>.cap{font-size:11.5px;color:var(--label);display:flex;gap:8px;align-items:baseline}
+.art>.cap b{color:var(--t1);font-weight:600}
+.frame{background:var(--frame);border:1px solid var(--borderstrong);border-radius:12px;position:relative;overflow:visible}
+.note{font-size:11.5px;color:var(--note);line-height:1.5;max-width:100%}
+.note b{color:var(--t1);font-weight:600}
+.tag{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:6px;background:var(--infosoft);color:var(--info);font-weight:500}
+.tag.r2{background:var(--accentsoft);color:var(--accenttext)}
+.tag.agreed{background:var(--addbg);color:var(--green)}
+.a11ycap{position:fixed;right:20px;bottom:16px;z-index:60;max-width:360px;background:var(--frame);border:1px solid var(--borderstrong);border-radius:10px;padding:8px 12px;font-size:12px;box-shadow:var(--shadow);display:flex;gap:8px;align-items:center}
+.a11ycap .lbl{color:var(--label);font-size:11px;white-space:nowrap}
+.a11ycap .txt{font-weight:600}
+
+/* ── Chat: header ── */
+.chathead{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--rule);min-height:58px}
+.chathead .ttl{flex:1 1 auto;min-width:0}
+.chathead .ttl b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chathead .ttl span{display:block;font-size:12px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hactions{display:flex;align-items:center;gap:8px;position:relative}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:6px 10px;border-radius:999px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pill .d{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.pill.ready{color:var(--t2);background:var(--chip)}.pill.ready .d{background:var(--green)}
+.pill.working{color:var(--accenttext);background:var(--accentsoft)}.pill.working .d{background:var(--accent)}
+.pill.amber{color:var(--warn);background:var(--warnbg);box-shadow:inset 0 0 0 1px var(--warnborder)}
+.pill.accent{color:var(--accenttext);background:var(--accentsoft)}
+.pill.wait{color:var(--info);background:var(--infosoft)}
+.pill.failed{color:var(--err);background:var(--errbg);box-shadow:inset 0 0 0 1px var(--errborder)}
+.pill .spin{width:11px;height:11px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin 1s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.hbtn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:999px;border:0;background:var(--chip);color:var(--t2);font-size:12px;white-space:nowrap}
+.hbtn:hover{background:var(--hl)}
+.hbtn.warn{background:var(--warnbg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warnborder)}
+.hbtn.plain{background:transparent}
+.iconbtn{width:32px;height:32px;border-radius:8px;border:0;background:transparent;color:var(--t3);display:inline-flex;align-items:center;justify-content:center}
+.iconbtn:hover{background:var(--chip);color:var(--t1)}
+.cost{font-size:12px;color:var(--t3);padding:0 4px}
+
+/* ── Popovers and menus ── */
+.pop{position:absolute;z-index:40;border-radius:14px;background:var(--raised);border:1px solid var(--borderstrong);box-shadow:var(--shadow);padding:6px;min-width:220px;color:var(--t1)}
+.pop[hidden]{display:none}
+.pop.pad{padding:16px}
+.menu{display:flex;flex-direction:column}
+.grp{padding:8px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+.mi{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;text-align:left;font-size:13px;color:var(--t1)}
+.mi:hover,.mi.hl,.mi:focus-visible{background:var(--hl);outline:none}
+.mi[aria-disabled="true"]{color:var(--muted);cursor:default}
+.mi .chk{width:14px;flex:none;color:var(--accent)}
+.mi .desc{display:block;font-size:12px;color:var(--t3);margin-top:1px}
+.mi .kbd{margin-left:auto;font-size:11.5px;color:var(--muted)}
+.mi .grow{flex:1 1 auto;min-width:0}
+.sep{height:1px;background:var(--border);margin:6px 4px}
+.kv{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--t2)}
+.kv>span:last-child{color:var(--t1);font-variant-numeric:tabular-nums;text-align:right}
+.poptitle{font-size:13px;font-weight:600;padding:4px 6px 8px}
+.popsec{font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;margin:2px 0 6px}
+.btn{height:34px;padding:0 14px;border-radius:10px;border:1px solid var(--borderbtn);background:transparent;color:var(--btn);font-size:13px;white-space:nowrap}
+.btn:hover{background:var(--chip)}
+.btn.primary{border:0;background:var(--accent);color:var(--onaccent);font-weight:600}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.ghost{border:0;color:var(--t2)}
+.btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:8px}
+.btn[disabled]{opacity:.45;cursor:default}
+.lnk{border:0;background:none;padding:0;color:var(--accenttext);font-size:12.5px}
+.bar{height:6px;border-radius:999px;background:var(--chip);overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--t3);border-radius:999px}
+.bar.warn>i{background:var(--warn)}
+.bar.acc>i{background:var(--accent)}
+
+/* ── Composer ── */
+.composer{border-radius:20px;background:var(--raised);border:1px solid var(--borderstrong);padding:12px 12px 10px 16px;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow);position:relative}
+.composer:focus-within{border-color:var(--borderbtn)}
+.composer textarea{border:0;outline:none;background:transparent;resize:none;font-size:15px;line-height:1.55;min-height:24px;color:var(--t1);width:100%;padding:0}
+.composer textarea::placeholder{color:var(--muted)}
+.crow{display:flex;align-items:center;gap:6px;min-width:0}
+.chips{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:nowrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:10px;border:0;background:var(--chip);color:var(--t2);font-size:12.5px;white-space:nowrap;transition:box-shadow .2s,background .2s,color .2s}
+.chip:hover{background:var(--hl);color:var(--t1)}
+.chip[aria-expanded="true"]{background:var(--hl);color:var(--t1)}
+.chip .chev{width:10px;height:10px;opacity:.8}
+.chip.flash{background:var(--accentsoft);color:var(--accenttext);box-shadow:0 0 0 2px var(--accentring)}
+.chip.shake{animation:shake .32s}
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-4px)}50%{transform:translateX(4px)}75%{transform:translateX(-2px)}}
+.chip.iconchip{width:30px;padding:0;justify-content:center}
+.chip.dis{opacity:.5}
+.send{width:36px;height:36px;border-radius:50%;border:0;background:var(--accent);color:var(--onaccent);display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.send.stop{background:var(--chip);color:var(--t1)}
+.attach{width:30px;height:30px;border-radius:50%;border:0;background:transparent;color:var(--t3);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.attach:hover{background:var(--chip)}
+
+/* options popover rows */
+.optrow{display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:center;padding:8px 6px}
+.optrow>label,.optrow>.ol{font-size:13px;color:var(--t2)}
+.segc{display:inline-flex;flex-wrap:wrap;gap:4px}
+.segc button{height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--borderstrong);background:transparent;color:var(--t2);font-size:12.5px}
+.segc button[aria-checked="true"]{background:var(--accentsoft);border-color:var(--accentring);color:var(--accenttext)}
+.sel{height:30px;border-radius:8px;border:1px solid var(--borderstrong);background:var(--surface);color:var(--t1);padding:0 8px;font-size:12.5px}
+.tog{width:36px;height:22px;border-radius:999px;border:0;background:var(--borderbtn);position:relative;padding:0;flex:none}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+.tog[aria-checked="true"]{background:var(--accent)}
+.tog[aria-checked="true"]::after{left:17px}
+.tog[disabled]{opacity:.45}
+
+/* ── Transcript ── */
+.transcript{display:flex;flex-direction:column;gap:22px;padding:24px 24px 16px;max-width:760px;margin:0 auto;width:100%}
+.ubub{align-self:flex-end;max-width:80%;background:var(--chip);border-radius:18px 18px 6px 18px;padding:12px 16px;font-size:15px;line-height:1.55;color:var(--t1)}
+.atext{font-size:15px;line-height:1.65;color:var(--body);margin:0}
+.atext code,.icode{font-family:var(--monofont);font-size:13px;background:var(--inlinecode);padding:1px 6px;border-radius:6px}
+.tline{align-self:flex-start;max-width:100%;min-height:28px;display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:var(--t3);font-size:13px;text-align:left}
+.tline:hover{color:var(--t1)}
+.tline .chev{width:10px;height:10px;transition:transform .15s;flex:none}
+.tline[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.tbody{padding:2px 0 8px 16px;display:flex;flex-direction:column;gap:6px}
+.tbody[hidden]{display:none}
+.trow{display:flex;gap:10px;font-size:13px;color:var(--t3)}
+.trow .v{width:62px;flex:none}
+.trow .tg{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--monofont);font-size:12.5px;color:var(--t2)}
+.diff{font-family:var(--monofont);font-size:12.5px;line-height:1.7;overflow-x:auto}
+.diff>div{display:flex;gap:12px;white-space:pre}
+.diff .n{width:26px;flex:none;text-align:right;color:var(--muted)}
+.diff .s{width:8px;flex:none}
+.diff .a{background:var(--addbg);color:var(--addline)}.diff .a .s{color:var(--green)}
+.diff .r{background:var(--delbg);color:var(--delline)}.diff .r .s{color:var(--red)}
+.diff .c{color:var(--mono)}
+.card{border-radius:16px;background:var(--surface);border:1px solid var(--borderstrong);padding:16px;display:flex;flex-direction:column;gap:12px}
+.cardh{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600}
+.cardh img{width:22px;height:22px;object-fit:contain}
+.notice{border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:12px;font-size:14px;flex-wrap:wrap}
+.notice.err{background:var(--errbg);border:1px solid var(--errborder);color:var(--errtext)}
+.notice.warn{background:var(--warnbg);border:1px solid var(--warnborder);color:var(--warntext)}
+.notice .grow{flex:1 1 auto;min-width:0}
+.codeblock{border-radius:12px;background:var(--code);border:1px solid var(--codeborder);padding:12px 14px;font-family:var(--monofont);font-size:13px;color:var(--mono);white-space:pre;overflow-x:auto;margin:0}
+.logo{width:22px;height:22px;object-fit:contain;flex:none}
+.dark .logo{filter:none}
+:root:not(.dark) .logo{filter:invert(1) brightness(.25)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.chatframe{width:760px;height:560px;display:flex;flex-direction:column;background:var(--bg);border-radius:12px;overflow:visible}
+.chatframe .transcript{flex:1;overflow:hidden}
+.compwrap{padding:0 24px 20px;position:relative}
+.compwrap .pop{bottom:calc(100% - 14px)}
+.simbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--note);padding:2px 2px 0}
+.simbar label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.simbar input{accent-color:var(--accent)}
+.kbdk{display:inline-block;min-width:18px;padding:0 5px;border-radius:5px;border:1px solid var(--borderbtn);font-size:11px;line-height:17px;text-align:center;color:var(--t2);background:var(--surface)}
+.mini{display:flex;flex-direction:column;gap:10px;width:420px;background:var(--bg);border-radius:12px;padding:16px}
+.step{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:12px;background:var(--surface);border:1px solid var(--border)}
+.step .h{font-size:12px;color:var(--t3);display:flex;gap:8px;align-items:center}
+.step .h b{color:var(--t1);font-weight:600}
+.step.on{box-shadow:0 0 0 2px var(--accentring)}
+.static .chip{cursor:default}
+.optframe{width:500px;min-height:330px;background:var(--bg);border-radius:12px;padding:16px;position:relative}
+.optframe .pop{position:relative;display:block;width:100%}
+.slashframe{width:560px;background:var(--bg);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.slashrow{display:flex;align-items:center;gap:12px}
+.slashrow .nm{font-family:var(--monofont);font-size:13px;min-width:112px;color:var(--t1)}
+.slashrow .ds{flex:1 1 auto;font-size:13px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slashrow .to{font-size:11.5px;color:var(--muted);display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.mi.hl .nm{color:var(--accenttext)}
+.slashpop{position:absolute;left:24px;right:24px;bottom:calc(100% - 14px);max-height:330px;overflow:auto}
+.slashframe .slashpop{position:relative;left:0;right:0;bottom:auto;max-height:420px}
+.order{width:420px;background:var(--bg);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.cyc{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px}
+.cyc .m{padding:4px 10px;border-radius:10px;background:var(--chip);color:var(--t2)}
+.cyc .m.opt{border:1px dashed var(--borderbtn);background:transparent}
+.cyc .ar{color:var(--muted)}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP01 — Composer, effort, options and Shift+Tab</h1>
+    <span class="sub">Chip row <span class="tag agreed">Round 1 · agreed</span> · <code>/</code> menu equivalents <span class="tag r2">Round 2 · proposal</span></span>
+    <span class="spacer"></span>
+    <div class="seg" id="harness" role="group" aria-label="Harness">
+      <button data-harness="claude">Claude Code</button><button data-harness="codex">Codex</button><button data-harness="opencode">OpenCode</button>
+    </div>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+
+  <div class="artboards">
+    <!-- A. Live composer -->
+    <div class="art">
+      <div class="cap"><b>A · Composer</b> chips [Mode ▾] [Model ▾] [Effort ▾] [⚙] · menus open · focus the message box and press <span class="kbdk">⇧</span><span class="kbdk">⇥</span></div>
+      <div class="frame chatframe">
+        <div class="transcript">
+          <div class="ubub">The daemon restarts twice when the app updates. Can you find out why?</div>
+          <p class="atext">The second restart comes from the <code>pu</code> CLI: it sees an engine newer than its PID file and relaunches it while the app is already attaching. I’ll make the CLI defer to a running app.</p>
+          <button class="tline" data-disc="a-read">Thought 9s, read 3 files, searched 1 <span data-ic="right"></span></button>
+          <div class="tbody" id="a-read" hidden>
+            <div class="trow"><span class="v">Read</span><span class="tg">crates/pu-cli/src/daemon_launch.rs</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">apps/purepoint-macos/Services/DaemonSupervisor.swift</span></div>
+            <div class="trow"><span class="v">Searched</span><span class="tg">pid_file_mtime</span></div>
+          </div>
+        </div>
+        <div class="compwrap" id="compA"></div>
+      </div>
+      <div class="simbar">
+        <span data-only="claude">Claude launch:</span>
+        <label data-only="claude"><input type="checkbox" id="simBypass"> launched with bypass</label>
+        <label data-only="claude"><input type="checkbox" id="simAuto" checked> auto mode available</label>
+        <label data-only="codex"><input type="checkbox" id="simRun"> turn running</label>
+        <span><span class="kbdk">⌃</span><span class="kbdk">⇧</span><span class="kbdk">⇥</span> leaves the composer (Apple) · <span class="kbdk">Esc</span> then <span class="kbdk">⇧</span><span class="kbdk">⇥</span> (Windows)</span>
+      </div>
+    </div>
+
+    <!-- E. Shift+Tab order -->
+    <div class="art">
+      <div class="cap"><b>B · Shift+Tab</b> native order per harness</div>
+      <div class="frame order" id="orderBox"></div>
+    </div>
+
+    <!-- B. Effort follows model -->
+    <div class="art">
+      <div class="cap"><b>C · Effort follows the model</b> levels per model · clamp · hide</div>
+      <div class="frame mini" id="effortDemo"></div>
+    </div>
+
+    <!-- C. Options -->
+    <div class="art">
+      <div class="cap"><b>D · ⚙ Options</b> one popover, labelled rows per harness · applies to the next turn</div>
+      <div class="frame optframe" id="optStatic"></div>
+    </div>
+
+    <!-- D. Slash menu -->
+    <div class="art">
+      <div class="cap"><b>E · <code>/</code> menu</b> <span data-only="codex">Codex slash commands with PurePoint equivalents</span><span data-only="claude opencode">Commands · Skills · Saved prompts</span> <span class="tag r2">proposal</span></div>
+      <div class="frame slashframe">
+        <div class="pop slashpop" id="slashStatic" role="listbox" aria-label="Slash commands"></div>
+        <div class="composer" style="box-shadow:none">
+          <label class="sr" for="slashInput">Message</label>
+          <textarea id="slashInput" rows="1">/</textarea>
+        </div>
+        <div class="note" id="slashNote"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">Screen reader announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/* Shared canvas runtime: theme toggle, harness switcher, popovers/menus with keyboard, announcer, icons. */
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const IC={
+  chev:'<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  right:'<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  shield:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>',
+  plan:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+  gauge:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg>',
+  gear:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+  plus:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  up:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  stop:'<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  dots:'<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+  check:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  rewind:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>',
+  term:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l5 6-5 6M12 18h8"/></svg>',
+  clock:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  alert:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>',
+  globe:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
+  link:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  ext:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  search:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+  sun:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/></svg>',
+  x:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+};
+const ring=(pct,size=16,stroke=5,col='var(--t2)')=>{const c=2*Math.PI*14,d=Math.max(0,Math.min(1,pct/100))*c;return `<svg width="${size}" height="${size}" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="14" fill="none" stroke="var(--borderbtn)" stroke-width="${stroke}"/><circle cx="18" cy="18" r="14" fill="none" stroke="${col}" stroke-width="${stroke}" stroke-dasharray="${d.toFixed(1)} 200" stroke-linecap="round" transform="rotate(-90 18 18)"/></svg>`};
+
+/* Theme: the PageSpace bridge sets .dark; the board toggle flips it locally. */
+function wireTheme(){const b=$('#themeBtn');if(!b)return;const lab=()=>{const d=document.documentElement.classList.contains('dark');b.textContent=d?'Dark':'Light';b.setAttribute('aria-label','Appearance: '+(d?'Dark':'Light')+'. Switch')};b.onclick=()=>{document.documentElement.classList.toggle('dark');lab()};new MutationObserver(lab).observe(document.documentElement,{attributes:true,attributeFilter:['class']});lab()}
+
+/* Harness switcher: [data-harness] buttons in #harness; [data-only="claude codex"] blocks shown per harness. */
+let H='claude';const harnessHooks=[];
+function onHarness(f){harnessHooks.push(f)}
+function setHarness(h){H=h;document.body.dataset.h=h;$$('#harness [data-harness]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.harness===h));$$('[data-only]').forEach(el=>{el.hidden=!el.dataset.only.split(' ').includes(h)});closePops();harnessHooks.forEach(f=>f(h))}
+function wireHarness(def){$$('#harness [data-harness]').forEach(b=>b.onclick=()=>setHarness(b.dataset.harness));setHarness(def||'claude')}
+const AGENT={claude:'Claude',codex:'Codex',opencode:'OpenCode'};
+
+/* Popovers. Trigger: [data-pop="id"]. Menus: role=menu with [role=menuitem*] children get ↑/↓/Home/End/Enter/Esc. */
+let openPop=null,openTrig=null;
+function closePops(ret){if(openPop){openPop.hidden=true;if(openTrig){openTrig.setAttribute('aria-expanded','false');if(ret)openTrig.focus()}}openPop=null;openTrig=null}
+function openPopFor(trig,pop,focusFirst){closePops();pop.hidden=false;openPop=pop;openTrig=trig;trig.setAttribute('aria-expanded','true');if(pop.onopen)pop.onopen();if(focusFirst){const items=menuItems(pop);(items.find(i=>i.getAttribute('aria-checked')==='true')||items[0]||pop.querySelector('button,input,select,textarea,[tabindex]'))?.focus()}}
+function menuItems(pop){return $$('[role^="menuitem"],[role="option"]',pop).filter(x=>x.offsetParent!==null&&x.getAttribute('aria-disabled')!=='true')}
+function togglePop(trig,focusFirst){const pop=document.getElementById(trig.dataset.pop);if(!pop)return;if(openPop===pop){closePops(true)}else openPopFor(trig,pop,focusFirst)}
+document.addEventListener('click',e=>{if(!document.contains(e.target))return;const t=e.target.closest('[data-pop]');if(t){e.preventDefault();togglePop(t,e.detail===0);return}if(openPop&&!openPop.contains(e.target))closePops()});
+document.addEventListener('keydown',e=>{
+  if(!openPop)return;
+  if(e.key==='Escape'){e.preventDefault();closePops(true);return}
+  if(!openPop.contains(document.activeElement))return;
+  const items=menuItems(openPop);if(!items.length)return;const i=items.indexOf(document.activeElement);
+  if(e.key==='ArrowDown'){e.preventDefault();items[(i+1)%items.length].focus()}
+  else if(e.key==='ArrowUp'){e.preventDefault();items[(i-1+items.length)%items.length].focus()}
+  else if(e.key==='Home'){e.preventDefault();items[0].focus()}
+  else if(e.key==='End'){e.preventDefault();items[items.length-1].focus()}
+});
+document.addEventListener('keydown',e=>{const t=e.target.closest&&e.target.closest('[data-pop]');if(t&&(e.key==='ArrowDown'||e.key==='ArrowUp')&&!openPop){e.preventDefault();togglePop(t,true)}});
+
+/* Announcer: a live region (what VoiceOver/Narrator says) mirrored into a visible caption for review. */
+function announce(text){const live=$('#live');if(live){live.textContent='';setTimeout(()=>live.textContent=text,30)}const cap=$('#a11ytxt');if(cap){cap.textContent='“'+text+'”';cap.parentElement.animate?.([{opacity:.4},{opacity:1}],{duration:250})}}
+
+/* Disclosure lines: [data-disc] toggles next .tbody */
+function wireDisclosures(root=document){$$('[data-disc]',root).forEach(b=>{if(b._w)return;b._w=1;b.setAttribute('aria-expanded',b.getAttribute('aria-expanded')||'false');b.onclick=()=>{const body=document.getElementById(b.dataset.disc);const o=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',o);if(body)body.hidden=!o}})}
+
+/* Live clocks: [data-tick="seconds"] counts up m:ss; [data-down="seconds"] counts down to 0 */
+const fmt=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+setInterval(()=>{$$('[data-tick]').forEach(el=>{if(el.dataset.paused)return;const v=+el.dataset.tick+1;el.dataset.tick=v;el.textContent=fmt(v)});$$('[data-down]').forEach(el=>{let v=+el.dataset.down;v=v<=1?+el.dataset.reset||8:v-1;el.dataset.down=v;el.textContent=v+'s'})},1000);
+
+function fillIcons(r=document){$$('[data-ic]',r).forEach(e=>{e.outerHTML=IC[e.dataset.ic]})}
+
+const L5=['Low','Medium','High','Extra high','Max'];
+const DATA={
+  claude:{agent:'Claude',
+    models:[{n:'Opus 5.5',e:L5,fast:1},{n:'Fable 5.2',e:L5,fast:1},{n:'Sonnet 5.5',e:L5},{n:'Haiku 5.5',e:L5},{n:'Opus 4.6',e:['Low','Medium','High','Max']},{n:'Haiku 4.5',e:null}],
+    model:'Opus 5.5',effort:'Extra high'},
+  codex:{agent:'Codex',
+    models:[{n:'GPT-6.2-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6.1-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6-Luna',e:L5},{n:'GPT-5.6-Luna',e:L5}],
+    model:'GPT-6.2-Sol',effort:'Ultra'},
+  opencode:{agent:'OpenCode',
+    models:[{n:'Claude Sonnet 5.5',p:'anthropic',e:['Default','Low','Medium','High','Xhigh','Max']},{n:'Kimi K3',p:'kimi-code-plan-cn',e:['Default','Low','High','Max']},{n:'Qwen3 Coder',p:'opencode-go',e:null}],
+    model:'Claude Sonnet 5.5',effort:'High'}
+};
+const MODES={
+  claude:()=>['Ask first','Accept edits','Plan',...($('#simBypass')?.checked?['Bypass permissions']:[]),...($('#simAuto')?.checked?['Auto']:[])],
+  codex:()=>['Ask first','Auto','Plan'],
+  opencode:()=>['Build','Plan','Reviewer']
+};
+const MODEDESC={Build:'The default agent. Executes tools based on configured permissions.',Plan:'',Reviewer:'Custom agent · .opencode/agent/reviewer.md'};
+const OCPLAN='Read-only agent for exploring the codebase and planning work before implementation.';
+const S={claude:{mode:'Ask first'},codex:{mode:'Ask first',lastNonPlan:'Ask first'},opencode:{mode:'Build'}};
+for(const h in DATA){S[h].model=DATA[h].model;S[h].req=DATA[h].effort;S[h].effort=DATA[h].effort}
+const OPT={claude:{style:'Default',fast:false},codex:{sandbox:'Workspace write',speed:'Standard',summary:'Auto'}};
+const model=h=>DATA[h].models.find(m=>m.n===S[h].model);
+function clampEffort(levels,want){ if(!levels)return null; if(levels.includes(want))return want;
+  const order=['Low','Medium','High','Extra high','Xhigh','Max','Ultra']; const wi=order.indexOf(want);
+  const below=levels.filter(l=>order.indexOf(l)>=0&&order.indexOf(l)<=wi); return below.length?below[below.length-1]:levels[0]; }
+
+/* ── Chip row ── */
+function chipsHTML(h,id){
+  const m=model(h),st=S[h],running=h==='codex'&&$('#simRun')?.checked;
+  const eff=m.e&&st.effort?`<button class="chip" id="${id}-eff" data-pop="${id}-effpop" aria-haspopup="menu" aria-expanded="false" aria-label="Effort: ${st.effort}">${IC.gauge}<span>${st.effort}</span>${IC.chev}</button>`:'';
+  const gear=h!=='opencode'?`<button class="chip iconchip" id="${id}-opt" data-pop="${id}-optpop" aria-haspopup="dialog" aria-expanded="false" aria-label="Options">${IC.gear}</button>`:'';
+  return `<button class="attach" aria-label="Attach files or images">${IC.plus}</button>
+  <div class="chips">
+   <button class="chip${running?' dis':''}" id="${id}-mode" data-pop="${id}-modepop" aria-haspopup="menu" aria-expanded="false" aria-label="Mode: ${st.mode}"${running?' aria-disabled="true"':''}>${st.mode==='Plan'?IC.plan:IC.shield}<span>${st.mode}</span>${IC.chev}</button>
+   <button class="chip" id="${id}-model" data-pop="${id}-modelpop" aria-haspopup="menu" aria-expanded="false" aria-label="Model: ${m.n}"><span>${m.n}</span>${IC.chev}</button>
+   ${eff}${gear}
+  </div>
+  ${running?`<button class="send stop" aria-label="Stop ${DATA[h].agent}">${IC.stop}</button>`:`<button class="send" aria-label="Send message">${IC.up}</button>`}`;
+}
+function modeMenu(h,id){const ms=MODES[h](),st=S[h];
+  return `<div class="pop menu" id="${id}-modepop" role="menu" aria-label="Mode" hidden style="left:40px;width:${h==='opencode'?320:230}px">
+  <div class="grp" style="display:flex">Mode<span style="margin-left:auto;font-weight:400"><span class="kbdk">⇧</span><span class="kbdk">⇥</span></span></div>
+  ${ms.map(x=>`<button class="mi" role="menuitemradio" aria-checked="${x===st.mode}" data-setmode="${x}"><span class="chk">${x===st.mode?IC.check:''}</span><span class="grow">${x}${h==='opencode'?`<span class="desc">${x==='Plan'?OCPLAN:MODEDESC[x]}</span>`:''}</span></button>`).join('')}</div>`}
+function modelMenu(h,id){const st=S[h];
+  return `<div class="pop menu" id="${id}-modelpop" role="menu" aria-label="Model" hidden style="left:150px;width:260px">
+  <div class="grp">Model</div>
+  ${DATA[h].models.map(m=>`<button class="mi" role="menuitemradio" aria-checked="${m.n===st.model}" data-setmodel="${m.n}"><span class="chk">${m.n===st.model?IC.check:''}</span><span class="grow">${m.n}${m.p?`<span class="desc">${m.p}</span>`:''}</span><span class="kbd">${m.e?m.e.length-(m.e[0]==='Default'?1:0)+' efforts':'no effort'}</span></button>`).join('')}</div>`}
+function effortMenu(h,id){const m=model(h),st=S[h];if(!m.e)return'';
+  return `<div class="pop menu" id="${id}-effpop" role="menu" aria-label="Effort" hidden style="left:250px;width:200px">
+  <div class="grp">Effort · ${m.n}</div>
+  ${m.e.map(x=>`<button class="mi" role="menuitemradio" aria-checked="${x===st.effort}" data-seteffort="${x}"><span class="chk">${x===st.effort?IC.check:''}</span><span class="grow">${x}</span></button>`).join('')}</div>`}
+function optionsBody(h){const m=model(h),o=OPT[h];
+  const seg=(key,vals,lab)=>`<div class="segc" role="radiogroup" aria-label="${lab}">${vals.map(v=>`<button role="radio" aria-checked="${o[key]===v}" data-opt="${key}" data-val="${v}">${v}</button>`).join('')}</div>`;
+  if(h==='claude')return `<div class="poptitle">Options</div>
+    <div class="optrow"><label for="ostyle-${Math.random().toString(36).slice(2,6)}">Output style</label><select class="sel" data-optsel="style" aria-label="Output style">${['Default','Proactive','Concise','Explanatory','Learning'].map(v=>`<option${o.style===v?' selected':''}>${v}</option>`).join('')}</select></div>
+    ${m.fast?`<div class="optrow"><span class="ol">Fast mode</span><span><button class="tog" role="switch" aria-checked="${o.fast}" aria-label="Fast mode" data-tog="fast"></button></span></div>`:''}`;
+  if(h==='codex')return `<div class="poptitle">Options</div>
+    <div class="optrow"><span class="ol">Sandbox</span>${seg('sandbox',['Read only','Workspace write','Full access'],'Sandbox')}</div>
+    ${m.fast?`<div class="optrow"><span class="ol">Speed</span>${seg('speed',['Standard','Fast'],'Speed')}</div>`:''}
+    <div class="optrow"><span class="ol">Reasoning summary</span>${seg('summary',['Auto','Concise','Detailed','None'],'Reasoning summary')}</div>`;
+  return '';
+}
+function optionsPop(h,id){if(h==='opencode')return'';return `<div class="pop pad" id="${id}-optpop" role="dialog" aria-label="Options" hidden style="left:${h==='codex'?120:160}px;width:${h==='codex'?480:330}px">${optionsBody(h)}</div>`}
+
+/* Slash menu data */
+const SLASH={
+  claude:[{g:'Commands',items:[['/compact','Clear conversation history but keep a summary in context'],['/context','Visualize current context usage'],['/init','Initialize a new CLAUDE.md file with codebase documentation'],['/review','Review a pull request'],['/security-review','Complete a security review of the pending changes']]},
+          {g:'Skills',items:[['/frontend-design','Distinctive, intentional visual design for new UI'],['/rust-skills','Rust coding guidelines: ownership, errors, async']]},
+          {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md'],['/task','PurePoint · task.md']]}],
+  codex:[{g:'Commands',items:[
+    ['/model','choose what model and reasoning effort to use','Model chip'],
+    ['/fast','2x speed, increased usage','Speed in ⚙'],
+    ['/permissions','choose what Codex is allowed to do','Mode chip · Sandbox in ⚙'],
+    ['/plan','switch to Plan mode','Mode chip',1],
+    ['/review','review my current changes and find issues','Review…',1],
+    ['/compact','summarize conversation to prevent hitting the context limit','Compact now',1],
+    ['/init','create an AGENTS.md file with instructions for Codex','sent as a turn',1],
+    ['/rename','rename the current thread','Rename…'],
+    ['/fork','fork the current chat','Fork this chat',1],
+    ['/resume','resume a saved chat','Sessions…',1],
+    ['/new','start a new chat during a conversation','new chat tab',1],
+    ['/status','show current session configuration and token usage','Usage'],
+    ['/mcp','list MCP tools; /mcp login <name>','Usage · MCP'],
+    ['/goal','set or view the goal for a long-running task','sent to Codex'],
+    ['/ps','list background terminals','shells chip'],
+    ['/stop','stop all background terminals','shells · Stop all']]},
+    {g:'Skills',items:[['/pu','PurePoint CLI reference — spawn, status, logs'],['/review-rust','Rust review checklist']]},
+    {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md']]}],
+  opencode:[{g:'Commands',items:[['/init','create/update AGENTS.md'],['/review','review changes [commit|branch|pr], defaults to uncommitted'],['/compact','compact the session'],['/test-all','run every workspace test suite'],['/pu','PurePoint CLI reference (skill)']]},
+          {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md']]}]
+};
+function slashItems(h,q){const running=h==='codex'&&$('#simRun')?.checked;const out=[];SLASH[h].forEach(g=>{const it=g.items.filter(r=>r[0].slice(1).startsWith(q.slice(1).toLowerCase())||r[0].includes(q.slice(1).toLowerCase()));if(it.length)out.push({g:g.g,items:it.slice(0,8),running})});return out}
+function slashHTML(h,q,hl){let n=0;return slashItems(h,q).map(g=>`<div class="grp">${g.g}</div>`+g.items.map(r=>{const dis=g.running&&r[3];const i=n++;return `<button class="mi slashrow${i===hl?' hl':''}" role="option" aria-selected="${i===hl}" data-slash="${r[0]}"${dis?' aria-disabled="true"':''}><span class="nm">${esc(r[0])}</span><span class="ds">${esc(r[1])}</span>${r[2]&&h==='codex'?`<span class="to">${dis?'after this turn':'→ '+esc(r[2])}</span>`:''}</button>`}).join('')).join('')||''}
+
+/* ── Composer instance ── */
+const comps={};
+function Composer(rootId,id){
+  const root=document.getElementById(rootId);const c={id,root,slashHl:0,slashOpen:false};
+  c.render=()=>{const h=H;const keep=$('textarea',root);const val=keep?keep.value:'';const focused=document.activeElement===keep;const sel=keep?keep.selectionStart:0;
+    root.innerHTML=`<div class="pop slashpop" id="${id}-slash" role="listbox" aria-label="Slash commands" hidden></div>
+      ${modeMenu(h,id)}${modelMenu(h,id)}${effortMenu(h,id)}${optionsPop(h,id)}
+      <div class="composer"><label class="sr" for="${id}-ta">Message ${DATA[h].agent}</label>
+      <textarea id="${id}-ta" rows="1" placeholder="Message ${DATA[h].agent}">${esc(val)}</textarea>
+      <div class="crow">${chipsHTML(h,id)}</div></div>`;
+    const ta=$('textarea',root);if(focused){ta.focus();ta.setSelectionRange(sel,sel)}
+    wireComposer(c);
+  };
+  comps[id]=c;return c;
+}
+function cycleMode(h,c){
+  const chip=$('#'+c.id+'-mode');
+  if(h==='codex'&&$('#simRun').checked){chip.classList.remove('shake');void chip.offsetWidth;chip.classList.add('shake');announce('Mode can’t change while Codex is working');return}
+  const ms=MODES[h](),st=S[h];let next;
+  if(h==='codex'){next=st.mode==='Plan'?st.lastNonPlan:'Plan'}else{next=ms[(ms.indexOf(st.mode)+1)%ms.length]}
+  setMode(h,next);
+  const nc=$('#'+c.id+'-mode');nc.classList.add('flash');setTimeout(()=>nc.classList.remove('flash'),700);
+}
+function setMode(h,m){const st=S[h];if(h==='codex'&&m!=='Plan')st.lastNonPlan=m;st.mode=m;renderAll();announce('Mode: '+m)}
+function setModel(h,n){const st=S[h],before=st.effort;st.model=n;const m=model(h);
+  if(h==='claude'){st.effort=clampEffort(m.e,st.req)}             // Claude clamps and restores; UI shows what Claude applied
+  else if(h==='codex'){st.effort=clampEffort(m.e,st.effort||st.req);st.req=st.effort||st.req} // staged selection clamped to the new list
+  else{st.effort=m.e?(m.e.includes(st.effort)?st.effort:'Default'):null}
+  renderAll();
+  if(!m.e)announce('Model: '+n+'. Effort unavailable');else if(before&&before!==st.effort)announce('Model: '+n+'. Effort: '+st.effort);else announce('Model: '+n);
+}
+function wireComposer(c){const h=H,root=c.root,ta=$('textarea',root),sp=$('#'+c.id+'-slash');
+  const auto=()=>{ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,140)+'px'};auto();
+  const showSlash=()=>{const v=ta.value;if(/^\/\S*$/.test(v)){sp.innerHTML=slashHTML(h,v,c.slashHl);sp.hidden=!sp.innerHTML;c.slashOpen=!sp.hidden;$$('[data-slash]',sp).forEach(b=>b.onmousedown=e=>{e.preventDefault();chooseSlash(c,b.dataset.slash)})}else{sp.hidden=true;c.slashOpen=false}};
+  ta.oninput=()=>{c.slashHl=0;auto();showSlash()};
+  ta.onkeydown=e=>{
+    if(c.slashOpen){const rows=$$('[data-slash]:not([aria-disabled="true"])',sp);const all=$$('[data-slash]',sp);
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=all.length;let i=c.slashHl;do{i=(i+(e.key==='ArrowDown'?1:-1)+n)%n}while(all[i].getAttribute('aria-disabled')==='true'&&rows.length);c.slashHl=i;showSlash();return}
+      if(e.key==='Enter'||(e.key==='Tab'&&!e.shiftKey)){e.preventDefault();const b=all[c.slashHl];if(b&&b.getAttribute('aria-disabled')!=='true')chooseSlash(c,b.dataset.slash);return}
+      if(e.key==='Escape'){e.preventDefault();sp.hidden=true;c.slashOpen=false;return}
+      if(e.key==='Tab'&&e.shiftKey){e.preventDefault();return}
+    }
+    if(e.key==='Escape'){c.escArmed=Date.now();return}
+    if(e.key==='Tab'&&e.shiftKey){
+      if(e.ctrlKey||(c.escArmed&&Date.now()-c.escArmed<2000)){c.escArmed=0;e.preventDefault();const att=$('.attach',root);const prev=prevFocusable(ta);(prev||att).focus();announce('Left the message box');return}
+      e.preventDefault();cycleMode(h,c);return}
+    if(e.key==='Enter'&&!e.shiftKey){e.preventDefault()}
+  };
+  $$('[data-setmode]',root).forEach(b=>b.onclick=()=>{if(h==='codex'&&$('#simRun').checked){announce('Mode can’t change while Codex is working');return}closePops();setMode(h,b.dataset.setmode);$('#'+c.id+'-mode').focus()});
+  $$('[data-setmodel]',root).forEach(b=>b.onclick=()=>{closePops();setModel(h,b.dataset.setmodel);$('#'+c.id+'-model').focus()});
+  $$('[data-seteffort]',root).forEach(b=>b.onclick=()=>{closePops();S[h].effort=S[h].req=b.dataset.seteffort;renderAll();announce('Effort: '+S[h].effort);$('#'+c.id+'-eff')?.focus()});
+  wireOptions(root,h);
+}
+function prevFocusable(el){const f=$$('button,textarea,input,select,[tabindex]:not([tabindex="-1"])').filter(x=>!x.disabled&&x.offsetParent!==null);const i=f.indexOf(el);return f[i-1]}
+function chooseSlash(c,name){const h=H,ta=$('textarea',c.root);$('#'+c.id+'-slash').hidden=true;c.slashOpen=false;
+  if(h==='codex'&&name==='/plan'){ta.value='';setMode(h,'Plan');return}
+  if(h==='codex'&&name==='/model'){ta.value='';renderAll();togglePop($('#'+c.id+'-model'),true);return}
+  if(h==='codex'&&name==='/fast'){ta.value='';if(model(h).fast){OPT.codex.speed=OPT.codex.speed==='Fast'?'Standard':'Fast';renderAll();announce('Speed: '+OPT.codex.speed)}return}
+  ta.value=name+' ';ta.focus();}
+function afterOpt(pid){renderAll();const p=pid&&document.getElementById(pid);if(p&&!p.closest('.optframe')){p.hidden=false;openPop=p;openTrig=$('[data-pop="'+pid+'"]');openTrig?.setAttribute('aria-expanded','true')}}
+function wireOptions(root,h){
+  $$('[data-opt]',root).forEach(b=>b.onclick=()=>{OPT[h][b.dataset.opt]=b.dataset.val;const pid=b.closest('.pop')?.id;afterOpt(pid);announce(b.closest('[role=radiogroup]').getAttribute('aria-label')+': '+b.dataset.val);(pid?document.querySelector(`#${pid} [data-opt="${b.dataset.opt}"][data-val="${b.dataset.val}"]`):document.querySelector(`#optStatic [data-opt="${b.dataset.opt}"][data-val="${b.dataset.val}"]`))?.focus()});
+  $$('[data-optsel]',root).forEach(s=>s.onchange=()=>{OPT[h][s.dataset.optsel]=s.value;afterOpt(s.closest('.pop')?.id);announce('Output style: '+s.value)});
+  $$('[data-tog]',root).forEach(t=>t.onclick=()=>{OPT[h][t.dataset.tog]=!OPT[h][t.dataset.tog];afterOpt(t.closest('.pop')?.id);announce('Fast mode: '+(OPT[h].fast?'On':'Off'))});
+}
+
+/* ── Static boards ── */
+function renderOrder(){const h=H,box=$('#orderBox');
+  const m=(x,opt)=>`<span class="m${opt?' opt':''}">${x}</span>`,ar='<span class="ar">→</span>';
+  let html='';
+  if(h==='claude')html=`<div class="cyc">${m('Ask first')}${ar}${m('Accept edits')}${ar}${m('Plan')}${ar}${m('Bypass permissions',1)}${ar}${m('Auto',1)}${ar}<span class="ar">↺</span></div>
+   <div class="note">Claude’s TUI order. <b>Bypass permissions</b> appears only when the chat was launched with it; <b>Auto</b> only when Claude reports it available for the model. Works with text typed.</div>`;
+  if(h==='codex')html=`<div class="cyc">${m('Ask first')}<span class="ar">⇄</span>${m('Plan')}</div>
+   <div class="note">Codex toggles Plan against the current non-Plan mode (Ask first or Auto). While a turn runs the switch is refused: the mode chip is dimmed and <span class="kbdk">⇧</span><span class="kbdk">⇥</span> gives a short shake and the announcement “Mode can’t change while Codex is working”. Tick <b>turn running</b> under A to try it.</div>`;
+  if(h==='opencode')html=`<div class="cyc">${m('Build')}${ar}${m('Plan')}${ar}${m('Reviewer',1)}${ar}<span class="ar">↺</span></div>
+   <div class="note">OpenCode’s next primary agent, in its order. Custom primary agents (here <b>Reviewer</b>, from <code class="icode">.opencode/agent/reviewer.md</code>) follow Build and Plan; subagents and hidden agents never appear.</div>`;
+  html+=`<div class="sep"></div><div class="note"><b>Rules.</b> Only with the composer focused and no <code class="icode">/</code> or <code class="icode">@</code> menu open (there, <span class="kbdk">⇧</span><span class="kbdk">⇥</span> does nothing). The chip flashes accent for 0.7 s and the live region announces “Mode: Plan”. Reverse focus out of the composer: <span class="kbdk">⌃</span><span class="kbdk">⇧</span><span class="kbdk">⇥</span> on macOS/iPad, <span class="kbdk">Esc</span> then <span class="kbdk">⇧</span><span class="kbdk">⇥</span> on Windows.</div>`;
+  box.innerHTML=html;
+}
+function chipRowStatic(mode,modelN,eff,gear){return `<div class="crow static">${`<span class="chip">${IC.shield}${mode}${IC.chev}</span><span class="chip">${modelN}${IC.chev}</span>`}${eff?`<span class="chip">${IC.gauge}${eff}${IC.chev}</span>`:''}${gear?`<span class="chip iconchip">${IC.gear}</span>`:''}</div>`}
+const DEMO={
+  claude:[['Opus 5.5','Extra high','Picked Extra high on Opus 5.5 (Low · Medium · High · Extra high · Max).'],['Opus 4.6','High','Opus 4.6 has no Extra high. Claude applies High; the chip shows what Claude applied (re-read after the switch, never clamped by PurePoint).'],['Haiku 4.5',null,'Haiku 4.5 has no effort. The chip is hidden, not disabled.'],['Haiku 5.5','Extra high','Back on a model with Extra high: Claude restores it, so the chip shows Extra high again.']],
+  codex:[['GPT-6.2-Sol','Ultra','Staged Ultra on GPT-6.2-Sol (Low … Ultra).'],['GPT-6-Luna','Max','GPT-6-Luna stops at Max. The staged Ultra is clamped to the highest level it has and sent with the next turn.'],['GPT-6.2-Sol','Max','Codex does not restore: the selection stays Max until changed.']],
+  opencode:[['Claude Sonnet 5.5','High','OpenCode’s thought_level option for this model (Default · Low · Medium · High · Xhigh · Max).'],['Kimi K3','Default','Kimi K3 lists Default · Low · High · Max. OpenCode re-reports the option; Medium isn’t offered, so it reads Default.'],['Qwen3 Coder',null,'No thought_level for this model: the chip is hidden.']]
+};
+function renderEffortDemo(){const h=H,d=DEMO[h],mode=MODES[h]()[0];
+  $('#effortDemo').innerHTML=d.map((s,i)=>`<div class="step" id="ed${i}"><div class="h"><b>${i+1}</b> ${i?'Switch model to '+s[0]:'Start'}</div>${chipRowStatic(mode,s[0],s[1],h!=='opencode')}<div class="note">${s[2]}</div></div>`).join('')+
+  `<button class="btn sm" id="playDemo" style="align-self:flex-start">Play in composer A</button>`;
+  $('#playDemo').onclick=()=>{let i=0;const run=()=>{$$('.step').forEach(x=>x.classList.remove('on'));if(i>=d.length)return;$('#ed'+i).classList.add('on');if(i===0){S[h].model=d[0][0];S[h].req=S[h].effort=d[0][1];renderAll();announce('Model: '+d[0][0]+'. Effort: '+d[0][1])}else setModel(h,d[i][0]);const chip=$('#A-eff');if(chip){chip.classList.add('flash');setTimeout(()=>chip.classList.remove('flash'),700)}i++;setTimeout(run,1700)};run()};
+}
+function renderStatic(){const h=H,box=$('#optStatic');
+  if(h==='opencode'){box.innerHTML=`<div class="crow static" style="margin-bottom:12px"><span class="chip">${IC.shield}Build${IC.chev}</span><span class="chip">Claude Sonnet 5.5${IC.chev}</span><span class="chip">${IC.gauge}High${IC.chev}</span></div><div class="note">No ⚙ chip for OpenCode: it reports no settings beyond agent, model and thought level, all of which already have chips. The chip appears only when a harness reports at least one option (hidden, not disabled).</div>`;return}
+  box.innerHTML=`<div class="pop pad" role="dialog" aria-label="Options">${optionsBody(h)}</div>
+  <div class="note" style="margin-top:12px">${h==='claude'?'<b>Output style</b>: Claude’s list (Default, Proactive, Concise, Explanatory, Learning). <b>Fast mode</b> row only on models that support it (Opus 5.5, Fable 5.2); pick Sonnet 5.5 in A to see it go. Changes apply from the next turn.':'<b>Sandbox</b> Read only / Workspace write / Full access. <b>Speed</b> from the model’s service tiers plus Standard (Fast = priority); hidden on GPT-6-Luna. <b>Reasoning summary</b> Auto / Concise / Detailed / None, sticky. All apply from the next turn, so a running turn is not affected.'}</div>`;
+  wireOptions(box,h);
+}
+let slashHlStatic=0;
+function renderSlash(){const h=H,inp=$('#slashInput');const q=inp.value.startsWith('/')?inp.value.split(' ')[0]:'/';
+  $('#slashStatic').innerHTML=slashHTML(h,q,slashHlStatic)||'<div class="grp">No match — the menu closes</div>';
+  $$('#slashStatic [data-slash]').forEach(b=>b.onclick=()=>{inp.value=b.dataset.slash+' ';inp.focus()});
+  $('#slashNote').innerHTML=h==='codex'?'<b>Codex equivalents.</b> Every Codex command PurePoint supports, in Codex’s order with Codex’s descriptions. The right column says what it does here: most open the matching PurePoint control instead of being sent. Commands Codex refuses during a turn (<code class="icode">/review</code>, <code class="icode">/compact</code>, <code class="icode">/plan</code>, <code class="icode">/fork</code>…) dim with “after this turn” while one runs (tick <b>turn running</b>). TUI-only commands (<code class="icode">/vim</code>, <code class="icode">/theme</code>, <code class="icode">/logout</code>…) are not listed.':'Unchanged from the approved design (REQ-CHATUI-042): best 8 per group, filtered as you type; <span class="kbdk">↑</span><span class="kbdk">↓</span> move, <span class="kbdk">Enter</span>/<span class="kbdk">Tab</span> choose, <span class="kbdk">Esc</span> closes. '+(h==='opencode'?'OpenCode skills arrive as commands, so they sit under Commands.':'');
+}
+$('#slashInput').oninput=()=>{slashHlStatic=0;renderSlash()};
+$('#slashInput').onkeydown=e=>{const all=$$('#slashStatic [data-slash]');if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();slashHlStatic=(slashHlStatic+(e.key==='ArrowDown'?1:-1)+all.length)%all.length;renderSlash()}if(e.key==='Enter'||e.key==='Tab'&&!e.shiftKey){e.preventDefault();all[slashHlStatic]?.click()}};
+
+function renderAll(){const op=openPop?.id;comps.A.render();renderStatic();renderSlash();if(op&&document.getElementById(op)&&!document.getElementById(op).closest('.optframe')){}}
+Composer('compA','A');
+['simBypass','simAuto'].forEach(id=>$('#'+id).onchange=()=>{const ms=MODES.claude();if(!ms.includes(S.claude.mode))S.claude.mode='Ask first';renderAll();renderOrder()});
+$('#simRun').onchange=()=>{renderAll();announce($('#simRun').checked?'Codex is working':'Codex finished')};
+onHarness(()=>{renderAll();renderOrder();renderEffortDemo()});
+fillIcons();wireTheme();wireDisclosures();wireHarness('claude');
+</script>

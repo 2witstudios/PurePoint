@@ -3,6 +3,8 @@ mod attach_file;
 mod build_cache;
 mod channel;
 mod chat;
+mod chat_actions;
+pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod definitions;
@@ -84,6 +86,8 @@ pub(super) struct SaveTriggerParams {
 
 // Project root, agent type, and the configured command at the time of the spawn.
 type ChatFallbackKey = (String, String, String);
+type ProbeFlights =
+    std::sync::Mutex<HashMap<String, Weak<Mutex<Option<pu_core::protocol::AgentHealth>>>>>;
 type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
 #[cfg(test)]
@@ -91,6 +95,11 @@ type EarlyChatStartProbe = (
     tokio::sync::oneshot::Sender<bool>,
     tokio::sync::oneshot::Sender<()>,
 );
+
+/// The longest the login shell may take to report its environment, and so
+/// the longest any background work that waits on it, like probe warm-up,
+/// may run.
+pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
@@ -150,14 +159,25 @@ pub struct Engine {
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
     #[cfg(test)]
     early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
+    /// Holds a spawn after its process starts, before it takes the project
+    /// lock to publish the agent.
+    #[cfg(test)]
+    before_spawn_publish: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// Per project, held while Git adds or removes a worktree for a spawn or
+    /// worktree creation: Git cannot add worktrees to one repository at once.
+    worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// Probes in progress by probe key, so concurrent callers share one.
+    agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
+    /// Engine-side handlers for conversation actions, by agent type.
+    action_routes: Arc<std::sync::Mutex<chat_actions::ActionRoutes>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
@@ -297,12 +317,17 @@ impl Engine {
             chat_epochs: None,
             #[cfg(test)]
             early_chat_start_probe: Default::default(),
+            #[cfg(test)]
+            before_spawn_publish: Default::default(),
             point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
+            agent_probe_flights: Default::default(),
+            worktree_git: Default::default(),
             chat_fallbacks: Arc::default(),
+            action_routes: Arc::default(),
             browsers: Arc::default(),
             trash_lock: Arc::default(),
         }
@@ -385,7 +410,7 @@ impl Engine {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), probe).await {
+        match tokio::time::timeout(LOGIN_SHELL_TIMEOUT, probe).await {
             Ok(Ok(output)) if output.status.success() => output
                 .stdout
                 .split(|&b| b == 0)
@@ -430,7 +455,8 @@ impl Engine {
         let _ = tokio::time::timeout(budget, async {
             tokio::join!(
                 self.stop_all_chats(budget),
-                self.kill_all_sessions(pty_grace)
+                self.kill_all_sessions(pty_grace),
+                self.shutdown_routes()
             )
         })
         .await;
@@ -890,6 +916,24 @@ impl Engine {
             }
             Request::ConversationSetMode { agent_id, mode } => {
                 self.handle_conversation_set_mode(&agent_id, &mode).await
+            }
+            Request::ConversationSetEffort { agent_id, effort } => {
+                self.handle_conversation_set_effort(&agent_id, &effort)
+                    .await
+            }
+            Request::ConversationSetSetting {
+                agent_id,
+                setting_id,
+                value,
+            } => {
+                self.handle_conversation_set_setting(&agent_id, &setting_id, &value)
+                    .await
+            }
+            Request::ConversationAction { agent_id, action } => {
+                self.handle_conversation_action(&agent_id, action).await
+            }
+            Request::ConversationReviewSources { agent_id } => {
+                self.handle_conversation_review_sources(&agent_id).await
             }
             Request::ConversationSteer {
                 agent_id,

@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { Event, Item, RuntimeRequest, Snapshot } from '../protocol';
+import type { Event, Item, Question, RuntimeRequest, Snapshot } from '../protocol';
 import {
   applyConversationEvent,
   collectAnswers,
   diffCounts,
+  pickChoice,
+  questionAnswer,
+  questionCounter,
+  questionKeyAction,
+  questionKeyLabel,
+  questionShortcut,
+  questionSteps,
+  pagerAcceptsTap,
+  pagerAdvance,
+  pagerCancelAdvance,
+  pagerGo,
+  pagerPicked,
+  startPager,
+  advancesOnPick,
   agentHealthSummary,
   isConversationStarting,
   opensAgentsAsChat,
@@ -368,6 +382,195 @@ describe('collectAnswers', () => {
     const answers = collectAnswers(question, { q0: ['B', 'A'] }, { q0: ' other ', q1: '' });
 
     expect(answers).toEqual({ q0: ['A', 'B', 'other'] });
+  });
+
+  it('given typed text on a single-choice question should send the text instead of the pick', () => {
+    const single: RuntimeRequest = {
+      ...question,
+      questions: [
+        {
+          id: 'q0',
+          question: 'Which?',
+          options: [{ label: 'A' }, { label: 'B' }],
+          multi_select: false,
+          allow_custom: true,
+        },
+      ],
+    };
+
+    expect(collectAnswers(single, { q0: ['A'] }, { q0: ' iPhone ' })).toEqual({ q0: ['iPhone'] });
+  });
+});
+
+describe('questionAnswer', () => {
+  const closed: Question = {
+    id: 'q',
+    question: 'Which?',
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: true,
+    allow_custom: false,
+  };
+
+  it('given typed text where the agent takes no custom answer should ignore it', () => {
+    expect(questionAnswer(closed, [], 'C')).toEqual([]);
+  });
+
+  it('given a question without options should take the typed text', () => {
+    expect(questionAnswer({ ...closed, options: [] }, [], ' why ')).toEqual(['why']);
+  });
+});
+
+describe('pickChoice', () => {
+  const radio: Question = {
+    id: 'q',
+    question: '?',
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: false,
+    allow_custom: false,
+  };
+  const check: Question = { ...radio, multi_select: true };
+
+  it('given a single-choice question should replace the pick', () => {
+    expect(pickChoice(radio, ['A'], 'B')).toEqual(['B']);
+    expect(pickChoice(radio, ['A'], 'A')).toEqual(['A']);
+  });
+
+  it('given a multi-select question should toggle the pick', () => {
+    expect(pickChoice(check, ['A'], 'A')).toEqual([]);
+    expect(pickChoice(check, ['A'], 'B')).toEqual(['A', 'B']);
+  });
+});
+
+describe('question pages', () => {
+  const page = (id: string, multi = false): Question => ({
+    id,
+    question: `${id}?`,
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: multi,
+    allow_custom: false,
+  });
+  const first = page('a');
+  const last = page('b');
+  const multi = page('c', true);
+  const questions = [first, last, multi];
+
+  it('given the second page with the first answered should mark answered, current and open steps', () => {
+    expect(questionSteps(questions, 1, { a: ['A'], c: [] }, {})).toEqual([
+      'answered',
+      'current',
+      'open',
+    ]);
+  });
+
+  it('given several questions should count the page, and given one should show no counter', () => {
+    expect(questionCounter(1, 3)).toBe('2 of 3');
+    expect(questionCounter(0, 1)).toBeNull();
+  });
+
+  it('given a single-choice pick before the last page should move on, and otherwise stay', () => {
+    expect(advancesOnPick(first, 0, 3)).toBe(true);
+    expect(advancesOnPick(last, 1, 2)).toBe(false);
+    expect(advancesOnPick(multi, 0, 3)).toBe(false);
+  });
+
+  it('given a number key should pick the matching option, and ignore keys past the list', () => {
+    expect(questionShortcut('1', 2)).toBe(0);
+    expect(questionShortcut('2', 2)).toBe(1);
+    expect(questionShortcut('3', 2)).toBeNull();
+    expect(questionShortcut('0', 9)).toBeNull();
+    expect(questionShortcut('a', 9)).toBeNull();
+  });
+});
+
+describe('questionKeyAction', () => {
+  const at = {
+    modified: false,
+    composing: false,
+    inField: false,
+    enabled: true,
+    canGoOn: true,
+    page: 1,
+    optionCount: 3,
+  };
+
+  it('given a number key should pick, Enter should go on and Escape should go back', () => {
+    expect(questionKeyAction({ ...at, key: '2' })).toEqual({ kind: 'pick', index: 1 });
+    expect(questionKeyAction({ ...at, key: 'Enter' })).toEqual({ kind: 'go-on' });
+    expect(questionKeyAction({ ...at, key: 'Escape' })).toEqual({ kind: 'back' });
+  });
+
+  it('given a held Ctrl, Meta or Alt should leave the key to the app', () => {
+    expect(questionKeyAction({ ...at, key: '1', modified: true })).toBeNull();
+    expect(questionKeyAction({ ...at, key: 'Enter', modified: true })).toBeNull();
+  });
+
+  it('given typing in the text field should take only Enter, and not while composing', () => {
+    const typing = { ...at, inField: true };
+    expect(questionKeyAction({ ...typing, key: '1' })).toBeNull();
+    expect(questionKeyAction({ ...typing, key: 'Escape' })).toBeNull();
+    expect(questionKeyAction({ ...typing, key: 'Enter' })).toEqual({ kind: 'go-on' });
+    expect(questionKeyAction({ ...typing, key: 'Enter', composing: true })).toBeNull();
+  });
+
+  it('given a card that is sending should ignore every key', () => {
+    expect(questionKeyAction({ ...at, key: 'Escape', enabled: false })).toBeNull();
+    expect(questionKeyAction({ ...at, key: '1', enabled: false })).toBeNull();
+  });
+
+  it('given the first page or an unanswered page should neither go back nor on', () => {
+    expect(questionKeyAction({ ...at, key: 'Escape', page: 0 })).toBeNull();
+    expect(questionKeyAction({ ...at, key: 'Enter', canGoOn: false })).toBeNull();
+  });
+});
+
+describe('questionKeyLabel', () => {
+  it('given the first nine options should number them, and given more should leave them blank', () => {
+    expect(questionKeyLabel(0)).toBe('1');
+    expect(questionKeyLabel(8)).toBe('9');
+    expect(questionKeyLabel(9)).toBeNull();
+  });
+});
+
+describe('question pager', () => {
+  const radio: Question = {
+    id: 'q',
+    question: '?',
+    options: [{ label: 'A' }],
+    multi_select: false,
+    allow_custom: true,
+  };
+
+  it('given a single-choice pick should move on once the delay passes', () => {
+    const picked = pagerPicked(startPager(), radio, 3);
+    expect(pagerAdvance(picked, 3, 1000).page).toBe(1);
+  });
+
+  it('given Back or Escape before the delay passes should cancel the move', () => {
+    const onSecond = pagerGo(startPager(), 1, 3);
+    const picked = pagerPicked(onSecond, radio, 3);
+    const back = pagerGo(picked, 0, 3);
+    expect(pagerAdvance(back, 3, 200).page).toBe(0);
+  });
+
+  it('given typing into Something else before the delay passes should stay on the page', () => {
+    const typing = pagerCancelAdvance(pagerPicked(startPager(), radio, 3));
+    expect(pagerAdvance(typing, 3, 200).page).toBe(0);
+  });
+
+  it('given a single-choice pick on the last page should neither move nor send', () => {
+    const last = pagerGo(startPager(), 2, 3);
+    expect(pagerAdvance(pagerPicked(last, radio, 3), 3, 1000).page).toBe(2);
+  });
+
+  it('given a click just after a pick moved the card on should ignore it as a double-click', () => {
+    const advanced = pagerAdvance(pagerPicked(startPager(), radio, 3), 3, 1000);
+    expect(pagerAcceptsTap(advanced, 1100)).toBe(false);
+    expect(pagerAcceptsTap(advanced, 1300)).toBe(true);
+  });
+
+  it('given Next or Back should take the next click at once', () => {
+    expect(pagerAcceptsTap(pagerGo(startPager(), 1, 3), 0)).toBe(true);
+    expect(pagerAcceptsTap(startPager(), 0)).toBe(true);
   });
 });
 

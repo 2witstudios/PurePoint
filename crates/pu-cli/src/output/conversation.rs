@@ -183,13 +183,66 @@ pub fn format_item(item: &Item) -> Option<String> {
             out
         }
         ItemBody::Compaction { .. } => "Conversation compacted\n".to_owned(),
-        ItemBody::Subagent { title, agent } => {
+        ItemBody::Subagent { title, agent, .. } => {
             let who = agent.as_deref().unwrap_or("subagent");
             format!(
                 "Delegated to {}: {}{status}\n",
                 clean_text(who),
                 clean_text(title)
             )
+        }
+        ItemBody::Hook {
+            event,
+            name,
+            output,
+            ..
+        } => format!(
+            "Hook {} ({}){status}\n{}",
+            clean_text(name),
+            clean_text(event),
+            indent(output, MAX_OUTPUT_LINES)
+        ),
+        ItemBody::PermissionDenied {
+            tool,
+            reason,
+            input_summary,
+        } => {
+            let mut out = format!("Denied {}", clean_text(tool));
+            if let Some(input) = input_summary {
+                out.push_str(&format!(" ({})", clean_text(input)));
+            }
+            if let Some(reason) = reason {
+                out.push_str(&format!(": {}", clean_text(reason)));
+            }
+            out.push('\n');
+            out
+        }
+        ItemBody::TurnDiff { changes } => {
+            let paths: Vec<String> = changes.iter().map(|c| clean_text(&c.path)).collect();
+            format!("Turn changes{status}: {}\n", paths.join(", "))
+        }
+        ItemBody::GeneratedImage {
+            path,
+            prompt,
+            revised_prompt,
+            ..
+        } => {
+            let what = revised_prompt
+                .as_deref()
+                .or(prompt.as_deref())
+                .unwrap_or("");
+            let at = path.as_deref().unwrap_or("");
+            format!(
+                "Generated image {}{status}\n  {}\n",
+                clean_text(at),
+                clean_text(what)
+            )
+        }
+        ItemBody::PlanProposal { text } => {
+            format!("Proposed plan{status}\n{}", indent(text, usize::MAX))
+        }
+        ItemBody::Question { .. } => {
+            pu_core::conversation::question_line(&item.body).unwrap_or_default()
         }
     })
 }
@@ -201,6 +254,9 @@ pub fn format_request(agent_id: &str, request: &RuntimeRequest) -> String {
         clean_text(&request.title),
         request.id
     );
+    if let Some(reason) = request.reason.as_deref().filter(|r| !r.is_empty()) {
+        out.push_str(&format!("  why: {}\n", clean_text(reason)));
+    }
     if !request.detail.is_empty() {
         out.push_str(&indent(&request.detail, MAX_OUTPUT_LINES));
     }
@@ -271,4 +327,31 @@ pub fn print_snapshot(snapshot: &Snapshot) {
         println!("{}", format_request(&snapshot.agent_id, request));
     }
     println!("{}", turn_line(snapshot));
+}
+
+#[cfg(test)]
+mod tests {
+    use pu_core::conversation::QuestionOutcome;
+
+    use super::*;
+
+    #[test]
+    fn given_an_ended_question_should_show_how_it_ended() {
+        let item = Item::new(
+            "question:r1",
+            None,
+            ItemStatus::Completed,
+            ItemBody::Question {
+                title: "Where should I deploy?".into(),
+                server: Some("deploy".into()),
+                page: false,
+                outcome: QuestionOutcome::Answered,
+                summary: "staging".into(),
+            },
+        );
+        assert_eq!(
+            format_item(&item).as_deref(),
+            Some("Answered deploy's request: Where should I deploy? (staging)")
+        );
+    }
 }

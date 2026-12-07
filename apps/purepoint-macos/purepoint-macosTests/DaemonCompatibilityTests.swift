@@ -70,8 +70,128 @@ final class DaemonCompatibilityTests: XCTestCase {
         XCTAssertEqual(decide(.busy, bundled: bundled, running: nil), .attach)
     }
 
-    func testGivenNoDaemonShouldLaunch() {
+    func testGivenDaemonThatNeverAnsweredShouldReplaceIt() {
         XCTAssertEqual(decide(.unreachable, bundled: bundled, running: nil), .launch)
+    }
+
+    func testGivenNothingListeningShouldStartOneWithoutStoppingAnything() {
+        XCTAssertEqual(decide(.absent, bundled: bundled, running: nil), .start)
+    }
+
+    // MARK: - What to stop before starting (review S1)
+
+    func testGivenNothingListeningAndALiveDaemonInThePidFileShouldNotStopIt() {
+        // A daemon writes its PID file before it binds its socket, so a starting daemon
+        // looks exactly like this for its whole initialization.
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .none)
+    }
+
+    func testGivenNothingListeningAndADeadPidInThePidFileShouldOnlyClearTheFile() {
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in false }),
+            .clearStalePidFile)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: nil, isLiveDaemon: { _ in true }),
+            .none)
+    }
+
+    func testGivenWedgedDaemonShouldStopTheProcessThePidFileNames() {
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .launch, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .stop(42))
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .launch, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in false }),
+            .clearStalePidFile)
+    }
+
+    func testGivenRestartShouldStopOnlyTheDaemonThatAnswered() {
+        let restart = DaemonStartDecision.restart(.executableMismatch)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: restart, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .stop(7))
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: restart, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { $0 != 7 }),
+            .none)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .attach, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .none)
+    }
+
+    // MARK: - Probing before a launch (PERF-LAUNCH-5)
+
+    func testGivenNoDaemonSocketOrRefusedConnectionShouldLaunchWithoutProbingAgain() {
+        // No daemon process is alive: nothing will start listening by waiting.
+        XCTAssertFalse(
+            DaemonStartupPolicy.shouldProbeAgain(after: .absent, attempt: 0, of: 3, daemonProcessAlive: false))
+    }
+
+    func testGivenRefusedConnectionFromALiveDaemonProcessShouldProbeAgainBeforeReplacingIt() {
+        // A daemon whose listen queue is full refuses connections; it must not be killed for one refusal.
+        XCTAssertTrue(
+            DaemonStartupPolicy.shouldProbeAgain(after: .absent, attempt: 0, of: 3, daemonProcessAlive: true))
+        XCTAssertFalse(
+            DaemonStartupPolicy.shouldProbeAgain(after: .absent, attempt: 2, of: 3, daemonProcessAlive: true))
+    }
+
+    func testGivenUnansweredProbeShouldProbeAgainUntilAttemptsRunOut() {
+        XCTAssertTrue(
+            DaemonStartupPolicy.shouldProbeAgain(after: .unreachable, attempt: 0, of: 3, daemonProcessAlive: false))
+        XCTAssertFalse(
+            DaemonStartupPolicy.shouldProbeAgain(after: .unreachable, attempt: 2, of: 3, daemonProcessAlive: false))
+    }
+
+    func testGivenBusyDaemonShouldTreatItAsAliveWithoutProbingAgain() {
+        XCTAssertFalse(
+            DaemonStartupPolicy.shouldProbeAgain(after: .busy, attempt: 0, of: 3, daemonProcessAlive: true))
+        XCTAssertEqual(DaemonStartupPolicy.launchOutcome(of: .busy), .alive(ownedPid: nil))
+    }
+
+    func testGivenJustLaunchedDaemonShouldPollEvery25To50Milliseconds() {
+        let interval = DaemonStartupPolicy.launchPollInterval
+        XCTAssertGreaterThanOrEqual(interval, .milliseconds(25))
+        XCTAssertLessThanOrEqual(interval, .milliseconds(50))
+        // A daemon that binds within 100ms is seen healthy within the 150ms budget.
+        XCTAssertLessThanOrEqual(.milliseconds(100) + interval, .milliseconds(150))
+    }
+
+    func testGivenJustLaunchedDaemonShouldKeepPollingUntilTheStartupBudgetRunsOut() {
+        XCTAssertEqual(
+            DaemonStartupPolicy.nextPoll(afterElapsed: .zero), DaemonStartupPolicy.launchPollInterval)
+        XCTAssertEqual(
+            DaemonStartupPolicy.nextPoll(afterElapsed: .milliseconds(2_900)), DaemonStartupPolicy.launchPollInterval)
+        XCTAssertNil(DaemonStartupPolicy.nextPoll(afterElapsed: DaemonStartupPolicy.startupBudget))
+    }
+
+    func testGivenJustLaunchedDaemonAnsweringShouldOwnItOnlyIfItIsTheProcessStarted() {
+        XCTAssertEqual(
+            DaemonStartupPolicy.launchOutcome(of: .healthy(pid: 42, protocolVersion: app), launchedPid: 42),
+            .alive(ownedPid: 42))
+        XCTAssertEqual(
+            DaemonStartupPolicy.launchOutcome(of: .healthy(pid: 7, protocolVersion: app), launchedPid: 42),
+            .alive(ownedPid: nil))
+        XCTAssertEqual(DaemonStartupPolicy.launchOutcome(of: .absent, launchedPid: 42), .keepPolling)
+        XCTAssertEqual(DaemonStartupPolicy.launchOutcome(of: .unreachable, launchedPid: 42), .keepPolling)
+    }
+
+    // MARK: - Engine digest cache
+
+    func testGivenUnchangedFileShouldReuseItsDigest() {
+        var cache = EngineDigestCache()
+        let stamp = EngineFileStamp(path: "/e", device: 1, inode: 2, size: 3, modified: 4)
+        cache.store("abc", for: stamp)
+        XCTAssertEqual(cache.digest(for: stamp), "abc")
+    }
+
+    func testGivenFileReplacedOrRewrittenShouldNotReuseItsDigest() {
+        var cache = EngineDigestCache()
+        let stamp = EngineFileStamp(path: "/e", device: 1, inode: 2, size: 3, modified: 4)
+        cache.store("abc", for: stamp)
+        XCTAssertNil(cache.digest(for: EngineFileStamp(path: "/e", device: 1, inode: 9, size: 3, modified: 4)))
+        XCTAssertNil(cache.digest(for: EngineFileStamp(path: "/e", device: 1, inode: 2, size: 5, modified: 4)))
+        XCTAssertNil(cache.digest(for: EngineFileStamp(path: "/e", device: 1, inode: 2, size: 3, modified: 8)))
+        XCTAssertNil(cache.digest(for: EngineFileStamp(path: "/f", device: 1, inode: 2, size: 3, modified: 4)))
     }
 
     // MARK: - Reading identities

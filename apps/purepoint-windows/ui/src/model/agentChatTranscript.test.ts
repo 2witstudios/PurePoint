@@ -541,3 +541,95 @@ describe('latestPlan', () => {
     expect(latestPlan([])).toBeNull();
   });
 });
+
+describe('round-2 transcript items', () => {
+  const hook = (id: string, exit: number, extra: Partial<Item> = {}): Item =>
+    ({
+      id,
+      status: 'completed',
+      type: 'hook',
+      event: 'PreToolUse',
+      name: 'Bash',
+      output: 'ok',
+      exit_code: exit,
+      ...extra,
+    }) as Item;
+  const blocks = (items: Item[]) => {
+    const section = transcriptSections(items)[0];
+    return section?.kind === 'agent' ? section.blocks : [];
+  };
+
+  it('given a hook that exited 0 between tools should fold it into the activity group', () => {
+    const result = blocks([read('r1', 'a.rs'), hook('h1', 0), read('r2', 'b.rs')]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.kind).toBe('activity');
+    expect(activitySummary(result[0]?.kind === 'activity' ? result[0].items : [])).toBe(
+      'Read 2 files',
+    );
+  });
+
+  it('given only hooks in a group should summarize them as hooks', () => {
+    expect(activitySummary([hook('h1', 0), hook('h2', 0)])).toBe('Ran 2 hooks');
+  });
+
+  it('given a blocking or running hook should give it its own line', () => {
+    const result = blocks([
+      read('r1', 'a.rs'),
+      hook('h1', 2),
+      hook('h2', 0, { status: 'running' }),
+    ]);
+    expect(result.map((block) => block.kind)).toEqual(['activity', 'hook', 'hook']);
+  });
+
+  it('given a denial, a turn diff, an image and a plan should give each its own block', () => {
+    const items = [
+      { id: 'd', status: 'completed', type: 'permission_denied', tool: 'Bash' },
+      {
+        id: 't',
+        status: 'completed',
+        type: 'turn_diff',
+        changes: [{ path: 'a.rs', kind: 'modify', diff: '+a\n' }],
+      },
+      { id: 'e', status: 'completed', type: 'turn_diff', changes: [] },
+      { id: 'i', status: 'completed', type: 'generated_image', path: '/x/a.png' },
+      { id: 'p', status: 'completed', type: 'plan_proposal', text: '1. Read' },
+    ] as Item[];
+    expect(blocks(items).map((block) => block.kind)).toEqual([
+      'denied',
+      'turn_diff',
+      'image',
+      'plan_proposal',
+    ]);
+    expect(isWelcome(items, 0)).toBe(false);
+  });
+
+  it('given a hook under a subagent should count it as an inline step', () => {
+    expect(isInlineActivity(hook('h', 0))).toBe(true);
+  });
+});
+
+describe('question outcomes', () => {
+  it('should keep an answered question as its own line where it happened', () => {
+    const question: Item = {
+      id: 'question:q1',
+      turn_id: 't1',
+      status: 'completed',
+      type: 'question',
+      title: 'Linear needs details',
+      server: 'linear',
+      outcome: 'declined',
+    };
+    const sections = transcriptSections([
+      user('u1', 'file an issue'),
+      read('r1', '/w/a.rs'),
+      question,
+      text('a1', 'Okay, skipping it.'),
+    ]);
+    const agent = sections[1];
+    expect(agent?.kind === 'agent' ? agent.blocks.map((block) => block.kind) : []).toEqual([
+      'activity',
+      'question',
+      'text',
+    ]);
+  });
+});

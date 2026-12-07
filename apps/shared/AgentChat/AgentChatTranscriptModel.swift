@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 // The agent chat transcript's pure rules (CHAT-3.2, CHAT-3.3): how the conversation's items
 // become what the transcript draws (user bubbles, agent sections, activity groups, cards), the
@@ -41,6 +42,19 @@ nonisolated enum AgentChatDuration {
             nowMs: item.status == .running ? nowMs : item.startedAtMs ?? nowMs
         ), item.status == .running || item.endedAtMs != nil else { return word }
         return "\(word) \(short(ms: ms))"
+    }
+
+    /// "2 minutes 14 seconds", "1 hour 2 minutes": a duration read aloud.
+    static func spoken(ms: Int64) -> String {
+        let seconds = max(1, (max(0, ms) + 500) / 1000)
+        func unit(_ n: Int64, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        if seconds < 60 { return unit(seconds, "second") }
+        if seconds < 3600 {
+            let rest = seconds % 60
+            return rest == 0 ? unit(seconds / 60, "minute") : unit(seconds / 60, "minute") + " " + unit(rest, "second")
+        }
+        let minutes = (seconds % 3600) / 60
+        return minutes == 0 ? unit(seconds / 3600, "hour") : unit(seconds / 3600, "hour") + " " + unit(minutes, "minute")
     }
 
     /// How long something ran: to its end, or to `nowMs` while it runs. Nil without a start.
@@ -309,10 +323,12 @@ nonisolated enum AgentChatActivity {
 
 nonisolated enum AgentChatActivityLabel: Equatable, Sendable {
     case plain(String), monospace(String), added(Int), removed(Int), failure(String)
+    /// Amber: a hook that blocked or failed.
+    case warning(String)
 
     var text: String {
         switch self {
-        case .plain(let text), .monospace(let text), .failure(let text): return text
+        case .plain(let text), .monospace(let text), .failure(let text), .warning(let text): return text
         case .added(let count): return "+\(count)"
         case .removed(let count): return "−\(count)"
         }
@@ -398,12 +414,33 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     /// A subagent with the items done under it and its final reply.
     case subagent(ConversationItem, children: [ConversationItem], reply: String?, nested: [AgentChatBlock])
     case notice(ConversationItem)
+    /// "Hook PreToolUse:Bash · exit 0", folded to its output.
+    case hook(ConversationItem)
+    /// "Denied Bash · touch target/.daemon.lock".
+    case denied(ConversationItem)
+    /// "Changes in this turn · 3 files +42 −9" (Codex).
+    case turnDiff(ConversationItem)
+    /// A generated image card.
+    case image(ConversationItem)
+    /// The plan the agent proposes (Codex Plan mode): Implement plan / Keep planning.
+    case planProposal(ConversationItem)
+    /// "Sent to pagespace · Docs": what became of a question, MCP form or sign-in page.
+    case questionOutcome(ConversationItem)
+    /// "Reviewing changes against 'main'" while the review runs, from the request's target (the
+    /// user message). `request` is the review request's ID.
+    case reviewStart(ConversationItem, request: String)
+    /// "Review · 2 findings": a review's result, parsed into findings.
+    case reviewResult(ConversationItem, AgentChatReviewResult)
 
     var id: String {
         switch self {
         case .activity(let id, _): return "group-" + id
-        case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _):
+        case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
+            .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item),
+            .reviewResult(let item, _), .questionOutcome(let item):
             return item.id
+        case .reviewStart(let item, let request):
+            return item.id == request ? "review-" + item.id : item.id
         }
     }
 }
@@ -427,11 +464,11 @@ nonisolated enum AgentChatEntry: Equatable, Identifiable, Sendable {
 nonisolated enum AgentChatTranscriptBuilder {
     /// The transcript for `items` (CHATUI-005: the client groups, the daemon sends one item per
     /// thing the agent did). Items done under a subagent appear only in its card (REQ-CHATUI-014).
-    static func entries(_ items: [ConversationItem]) -> [AgentChatEntry] {
-        ChatPerf.measure("TranscriptBuilder.entries", count: items.count) { buildEntries(items) }
+    static func entries(_ items: [ConversationItem], projectRoot: String? = nil) -> [AgentChatEntry] {
+        ChatPerf.measure("TranscriptBuilder.entries", count: items.count) { buildEntries(items, projectRoot: projectRoot) }
     }
 
-    private static func buildEntries(_ items: [ConversationItem]) -> [AgentChatEntry] {
+    private static func buildEntries(_ items: [ConversationItem], projectRoot: String?) -> [AgentChatEntry] {
         let ids = Set(items.map(\.id))
         var children: [String: [ConversationItem]] = [:]
         var top: [ConversationItem] = []
@@ -447,11 +484,25 @@ nonisolated enum AgentChatTranscriptBuilder {
         var entries: [AgentChatEntry] = []
         var section: [ConversationItem] = []
         var sectionTurn: String?
+        // The review request, until the next message: Codex's review-mode items follow it.
+        var review: ConversationItem?
+        var reviewLineShown = false
 
         func flush() {
-            guard let first = section.first else { return }
-            let blocks = self.blocks(section, children: children)
-            if !blocks.isEmpty { entries.append(.agent(id: first.id, blocks: blocks)) }
+            var blocks: [AgentChatBlock] = []
+            if let review {
+                blocks = reviewBlocks(section, children: children, projectRoot: projectRoot)
+                // The line shows at once, before Codex sends anything.
+                if !reviewLineShown {
+                    blocks.insert(.reviewStart(review, request: review.id), at: 0)
+                    reviewLineShown = true
+                }
+            } else if !section.isEmpty {
+                blocks = self.blocks(section, children: children)
+            }
+            if !blocks.isEmpty, let id = section.first?.id ?? review.map({ "review-" + $0.id }) {
+                entries.append(.agent(id: id, blocks: blocks))
+            }
             section = []
             sectionTurn = nil
         }
@@ -461,6 +512,8 @@ nonisolated enum AgentChatTranscriptBuilder {
             switch item.body {
             case .userMessage:
                 flush()
+                review = AgentChatReviewResult.isReviewRequest(item) ? item : nil
+                reviewLineShown = false
                 entries.append(.user(item))
             case .compaction:
                 flush()
@@ -508,12 +561,67 @@ nonisolated enum AgentChatTranscriptBuilder {
             case .notice(_, let text) where !text.isEmpty:
                 closeRun()
                 blocks.append(.notice(item))
+            case .hook:
+                closeRun()
+                blocks.append(.hook(item))
+            case .permissionDenied:
+                closeRun()
+                blocks.append(.denied(item))
+            case .turnDiff(let changes) where !changes.isEmpty:
+                closeRun()
+                blocks.append(.turnDiff(item))
+            case .generatedImage:
+                closeRun()
+                blocks.append(.image(item))
+            case .question:
+                closeRun()
+                blocks.append(.questionOutcome(item))
+            case .planProposal(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                closeRun()
+                blocks.append(.planProposal(item))
             default:
                 break
             }
         }
         closeRun()
         return blocks
+    }
+
+    /// A review turn's blocks. Codex's entering-review notice is dropped (the request's line says
+    /// it), and its result (the closing notice, repeated as the agent's message) is one card when
+    /// findings parse.
+    static func reviewBlocks(
+        _ items: [ConversationItem], children: [String: [ConversationItem]], projectRoot: String?
+    ) -> [AgentChatBlock] {
+        let said = Set(items.compactMap { item -> String? in
+            if case .assistantMessage(let text) = item.body { return text }
+            return nil
+        })
+        var enteredDropped = false
+        var kept: [ConversationItem] = []
+        var results: [String: AgentChatReviewResult] = [:]
+        for item in items {
+            switch item.body {
+            case .notice("info", let text) where said.contains(text):
+                continue
+            case .notice("info", let text) where !enteredDropped && !text.isEmpty:
+                enteredDropped = true
+                continue
+            case .notice("info", let text), .assistantMessage(let text):
+                if let result = AgentChatReviewResult.parse(text, projectRoot: projectRoot) { results[item.id] = result }
+            default:
+                break
+            }
+            kept.append(item)
+        }
+        return blocks(kept, children: children).map { block in
+            switch block {
+            case .notice(let item), .text(let item):
+                return results[item.id].map { .reviewResult(item, $0) } ?? block
+            default:
+                return block
+            }
+        }
     }
 
     static func isInlineActivity(_ item: ConversationItem) -> Bool {
@@ -602,21 +710,24 @@ nonisolated final class AgentChatTranscriptCache {
     /// How many times the items were grouped; read by tests and the signposts.
     private(set) var builds = 0
     private var items: [ConversationItem]?
+    private var projectRoot: String?
     private var rows: [AgentChatTranscriptRow] = []
     private var lastRevision = 0
 
     init() {}
 
-    func entries(for items: [ConversationItem]) -> [AgentChatEntry] {
-        rows(for: items).map(\.entry)
+    func entries(for items: [ConversationItem], projectRoot: String? = nil) -> [AgentChatEntry] {
+        rows(for: items, projectRoot: projectRoot).map(\.entry)
     }
 
-    func rows(for items: [ConversationItem]) -> [AgentChatTranscriptRow] {
-        if let cached = self.items, cached == items { return rows }
+    /// Review findings show paths relative to the project root, so a new root regroups too.
+    func rows(for items: [ConversationItem], projectRoot: String? = nil) -> [AgentChatTranscriptRow] {
+        if let cached = self.items, cached == items, self.projectRoot == projectRoot { return rows }
         builds += 1
         self.items = items
+        self.projectRoot = projectRoot
         let previous = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        rows = AgentChatTranscriptBuilder.entries(items).map { entry in
+        rows = AgentChatTranscriptBuilder.entries(items, projectRoot: projectRoot).map { entry in
             if let old = previous[entry.id], old.entry == entry { return old }
             lastRevision += 1
             return AgentChatTranscriptRow(entry: entry, revision: lastRevision)
@@ -670,10 +781,216 @@ nonisolated enum AgentChatSubagent {
     }
 
     static func duration(_ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64) -> String? {
+        elapsedMs(item, turn: turn, nowMs: nowMs).map { AgentChatDuration.short(ms: $0) }
+    }
+
+    /// How long it ran: the agent's own duration once it finished, else from its times.
+    static func elapsedMs(_ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64) -> Int64? {
+        if item.status != .running, let durationMs = item.durationMs { return durationMs }
         guard let end = endedAtMs(item, turn: turn) ?? (item.status == .running ? nowMs : nil),
             let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs)
         else { return nil }
-        return AgentChatDuration.short(ms: ms)
+        return ms
+    }
+
+    /// The live sub-line of a running subagent: "12.4k tokens · 8 tool uses · Read".
+    static func progressLine(_ item: ConversationItem) -> String? {
+        guard item.status == .running, let progress = item.subagentProgress else { return nil }
+        var parts: [String] = []
+        if let tokens = progress.tokens, tokens > 0 { parts.append("\(AgentChatFormat.tokens(Int(tokens))) tokens") }
+        if let uses = progress.toolUses, uses > 0 { parts.append("\(uses) tool \(uses == 1 ? "use" : "uses")") }
+        if let tool = progress.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty { parts.append(tool) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "{name}, {task}, running" while it works; "{name}, {task} finished, 2 minutes 14 seconds".
+    static func accessibilityLabel(
+        _ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64, agentNames: [String: String] = [:]
+    ) -> String {
+        let name = title(item, agentNames: agentNames)
+        let end = endedAtMs(item, turn: turn)
+        if item.status == .running && end == nil { return name + ", running" }
+        guard let ms = elapsedMs(item, turn: turn, nowMs: nowMs) else { return name + " finished" }
+        return name + " finished, " + AgentChatDuration.spoken(ms: ms)
+    }
+}
+
+// MARK: - Hooks, denials, diagnostics, turn changes, web results, images, thoughts
+
+/// A hook the agent ran: "Hook PreToolUse:Bash · exit 0", folded to its output. A hook that
+/// blocked or failed warns (amber) and shows its output open.
+nonisolated struct AgentChatHookLine: Equatable, Sendable {
+    let title: String
+    let output: String
+    let warns: Bool
+    let running: Bool
+
+    init?(_ item: ConversationItem) {
+        guard case .hook(let event, let name, let output, let exitCode, let outcome) = item.body else { return nil }
+        let hookName = AgentChatActivity.firstLine(name)
+        var title = "Hook " + (hookName.isEmpty || hookName.hasPrefix(event)
+            ? (hookName.isEmpty ? event : hookName) : "\(event) · \(hookName)")
+        running = item.status == .running
+        if !running {
+            if let exitCode { title += " · exit \(exitCode)" } else if outcome == "error" { title += " · failed" }
+        }
+        self.title = title
+        self.output = output.trimmingCharacters(in: .newlines)
+        warns = !running && ((exitCode.map { $0 != 0 } ?? false) || outcome == "error")
+    }
+}
+
+/// A tool call the agent's rules refused: "Denied Bash · touch target/.daemon.lock", opening
+/// to the rule (or that you denied it), as the agent said.
+nonisolated struct AgentChatDenialLine: Equatable, Sendable {
+    let title: String
+    let reason: String?
+
+    init?(_ item: ConversationItem) {
+        guard case .permissionDenied(let tool, let reason, let inputSummary) = item.body else { return nil }
+        let target = AgentChatActivity.firstLine(inputSummary ?? "")
+        title = "Denied \(tool)" + (target.isEmpty ? "" : " · " + target)
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reason = trimmed?.isEmpty == false ? trimmed : nil
+    }
+}
+
+/// What the language servers said after an edit: a red "2 errors" badge (errors only), and every
+/// error and warning listed under the diff when it is opened.
+nonisolated struct AgentChatDiagnostics: Equatable, Sendable {
+    nonisolated struct Row: Equatable, Sendable {
+        /// "12:4", or the line alone.
+        let location: String
+        let message: String
+        let source: String?
+        let isError: Bool
+    }
+
+    let rows: [Row]
+    let errorCount: Int
+    private let fileName: String
+
+    init(_ change: ConversationFileChange) {
+        let shown = change.diagnostics.filter { $0.severity == "error" || $0.severity == "warning" }
+        let ordered = shown.filter { $0.severity == "error" } + shown.filter { $0.severity == "warning" }
+        rows = ordered.map { diagnostic in
+            let location = [diagnostic.line, diagnostic.column].compactMap { $0 }.map(String.init).joined(separator: ":")
+            return Row(
+                location: location, message: diagnostic.message, source: diagnostic.source,
+                isError: diagnostic.severity == "error")
+        }
+        errorCount = shown.filter { $0.severity == "error" }.count
+        fileName = AgentChatDiff.fileName(change.path)
+    }
+
+    private var errors: String { errorCount == 1 ? "1 error" : "\(errorCount) errors" }
+
+    /// "2 errors"; nil without errors (round 2 decision 13).
+    var badge: String? { errorCount > 0 ? errors : nil }
+    var badgeAccessibilityLabel: String { "\(errors) after this edit. Show" }
+    var listTitle: String { "\(errors) in \(fileName)" }
+}
+
+/// "Changes in this turn · 3 files +42 −9", opening to one diff per file (Codex `turn/diff`).
+nonisolated enum AgentChatTurnDiff {
+    static func parts(_ changes: [ConversationFileChange]) -> [AgentChatActivityLabel] {
+        var added = 0, removed = 0
+        for change in changes {
+            let counts = AgentChatDiff.counts(AgentChatDiff.lines(change))
+            added += counts.added
+            removed += counts.removed
+        }
+        let files = Set(changes.map(\.path)).count
+        return [.plain("Changes in this turn · \(files) \(files == 1 ? "file" : "files")")]
+            + AgentChatActivity.lineCounts(added: added, removed: removed)
+    }
+
+    /// What the row opens to: one diff per file, in the agent's order, each with its own
+    /// disclosure. A file named twice shows once, its diffs joined.
+    static func files(itemId: String, _ changes: [ConversationFileChange]) -> [(id: String, change: ConversationFileChange)] {
+        var order: [String] = []
+        var byPath: [String: ConversationFileChange] = [:]
+        for change in changes {
+            if let earlier = byPath[change.path] {
+                byPath[change.path] = ConversationFileChange(
+                    path: change.path, kind: earlier.kind, diff: earlier.diff + "\n" + change.diff,
+                    hunks: earlier.hunks + change.hunks, diagnostics: change.diagnostics)
+            } else {
+                order.append(change.path)
+                byPath[change.path] = change
+            }
+        }
+        return order.compactMap { path in
+            byPath[path].map { (AgentChatDiff.disclosureID(itemID: itemId, path: path), $0) }
+        }
+    }
+}
+
+/// A web search's results: a link per page, titled, with its domain.
+nonisolated struct AgentChatWebResultRow: Equatable, Sendable {
+    let title: String
+    let domain: String
+    let url: URL
+
+    static func rows(_ results: [ConversationWebResult]) -> [AgentChatWebResultRow] {
+        results.compactMap { result in
+            guard let url = URL(string: result.url), url.scheme == "https" || url.scheme == "http",
+                let host = url.host, !host.isEmpty
+            else { return nil }
+            let domain = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            let title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return AgentChatWebResultRow(title: title.isEmpty ? domain : title, domain: domain, url: url)
+        }
+    }
+}
+
+/// An image the agent generated: a card that enlarges, captioned by the prompt the image model
+/// used.
+nonisolated struct AgentChatGeneratedImage: Equatable, Sendable {
+    static let dialogTitle = "Generated image"
+    static let closeLabel = "Close image"
+
+    let itemId: String
+    /// The revised prompt, else the prompt; nil when neither was given.
+    let caption: String?
+
+    init?(_ item: ConversationItem) {
+        guard case .generatedImage(_, let prompt, let revisedPrompt) = item.body else { return nil }
+        itemId = item.id
+        caption = [revisedPrompt, prompt].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    var accessibilityLabel: String {
+        caption.map { "Generated image: \($0). Enlarge" } ?? "Generated image. Enlarge"
+    }
+
+    /// The picture: the daemon's stored copy of the item's attachment 0, which the hosts read
+    /// with `conversation_attachment_read`; nil when it cannot be read or is not an image.
+    func picture(_ fetch: (String, Int) async -> Data?) async -> CGImage? {
+        guard let data = await fetch(itemId, 0), let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+}
+
+/// What a Thought line opens to: the agent's summary as paragraphs (Codex reasoning summaries),
+/// or the raw reasoning text.
+nonisolated enum AgentChatThought {
+    nonisolated enum Detail: Equatable, Sendable {
+        case summary([String])
+        case raw(String)
+    }
+
+    static func detail(_ item: ConversationItem) -> Detail? {
+        guard case .reasoning(let text) = item.body else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard item.reasoningSummary else { return .raw(trimmed) }
+        let paragraphs = trimmed.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return .summary(paragraphs)
     }
 }
 
@@ -798,6 +1115,9 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     case usageLimit(resetsAtMs: Int64?)
     /// "Lost connection to Claude" with Retry.
     case lostConnection
+    /// The failed turn's own error (an OpenCode provider error, say) with Retry, when no error
+    /// notice in the turn already says it.
+    case turnError(String)
     /// "Message failed" with Retry once an auth failure has been resolved.
     case retryAfterSignIn
     /// "Codex isn’t signed in" with Sign in.
@@ -807,7 +1127,8 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     /// limit, which wins over a lost connection. A completed turn proves the agent is signed in
     /// and clears every banner but a limit the agent still reports.
     static func derive(
-        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64
+        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64,
+        items: [ConversationItem] = []
     ) -> AgentChatBanner? {
         let failed = turn?.status == "failed"
         let completed = turn?.status == "completed"
@@ -820,7 +1141,15 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
             let reset = (limitedTurn ? turn?.retryAtMs : nil) ?? rateLimit?.resetsAtMs
             return .usageLimit(resetsAtMs: reset.flatMap { $0 > nowMs ? $0 : nil })
         }
-        if failed { return authFailure ? .retryAfterSignIn : .lostConnection }
+        if failed && authFailure { return .retryAfterSignIn }
+        if failed, let turn {
+            let message = turn.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let noticed = items.contains {
+                guard $0.turnId == turn.id, case .notice(let level, _) = $0.body else { return false }
+                return level == "error"
+            }
+            return message.isEmpty || noticed ? .lostConnection : .turnError(message)
+        }
         return nil
     }
 
@@ -940,5 +1269,214 @@ nonisolated enum PiChatPresentation {
 
     static func notice(id: String, text: String) -> ConversationItem {
         ConversationItem(id: id, turnId: nil, status: .completed, body: .notice(level: "info", text: text))
+    }
+}
+
+// MARK: - Rewind and undo (CLI parity, round 1)
+
+/// The ↺ menu on a user message: "Rewind to before this message" with the agent's options
+/// (`session.rewind_options`) that can rewind to this message (`item.rewind`).
+nonisolated struct AgentChatRewindMenu: Equatable, Sendable {
+    nonisolated struct Option: Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        /// The agent's one-line description, or why the option waits for the turn.
+        let description: String
+        let isDisabled: Bool
+        let restoresFiles: Bool
+        let rewindsConversation: Bool
+        /// An undo the agent can redo (OpenCode): the "Undid N messages · Redo" row brings the
+        /// messages back, so the text is not put in the composer.
+        var undoes = false
+    }
+
+    static let title = "Rewind to before this message"
+    static let buttonLabel = "Rewind options for this message"
+
+    let itemId: String
+    let options: [Option]
+
+    /// Nil when the agent cannot rewind to this message. Every option waits while a turn runs.
+    init?(item: ConversationItem, snapshot: ConversationSnapshot?, agentName: String) {
+        guard let snapshot, snapshot.capabilities.rewind, case .userMessage = item.body, !item.rewind.isEmpty
+        else { return nil }
+        let offered = Set(item.rewind)
+        let waits = snapshot.isRunning
+        let canRedo = snapshot.capabilities.redo
+        let options = snapshot.session.rewindOptions.filter { offered.contains($0.id) }.map { option in
+            Option(
+                id: option.id, label: option.label,
+                description: waits ? "Available when \(agentName) finishes the turn." : option.description,
+                isDisabled: waits, restoresFiles: option.restoresFiles,
+                rewindsConversation: option.rewindsConversation,
+                undoes: canRedo && option.rewindsConversation)
+        }
+        guard !options.isEmpty else { return nil }
+        itemId = item.id
+        self.options = options
+    }
+
+    /// A rewind that forgets the message puts its text back in the composer; an undo, which can
+    /// be redone, does not.
+    static func restoresDraft(_ option: Option) -> Bool { option.rewindsConversation && !option.undoes }
+
+    /// What a finished rewind announces.
+    static func announcement(_ option: Option, undo: AgentChatUndo?) -> String {
+        if let undo { return undo.label }
+        if restoresDraft(option) {
+            return option.restoresFiles
+                ? "Restored files and rewound the conversation. Message is back in the composer"
+                : "Conversation rewound. Message is back in the composer"
+        }
+        if option.restoresFiles && !option.rewindsConversation { return "Restored files to before this message" }
+        return "Rewound to before this message"
+    }
+}
+
+/// "Undid N messages · Redo" after an undo the agent can redo (`capabilities.redo`). Redo
+/// stays until the next turn starts.
+nonisolated struct AgentChatUndo: Equatable, Sendable {
+    /// The user and agent messages the undo took out.
+    let count: Int
+    /// The turn current at the undo; a different one means a new prompt ended redo.
+    let turnId: String?
+
+    /// The row to show after undoing to `itemId` with `option`; nil when the agent cannot redo.
+    static func after(
+        undoing itemId: String, with option: AgentChatRewindMenu.Option, snapshot: ConversationSnapshot
+    ) -> AgentChatUndo? {
+        guard snapshot.capabilities.redo, option.rewindsConversation,
+            let start = snapshot.items.firstIndex(where: { $0.id == itemId })
+        else { return nil }
+        let count = snapshot.items[start...].filter { item in
+            guard item.parentItemId == nil else { return false }
+            switch item.body {
+            case .userMessage, .assistantMessage: return true
+            default: return false
+            }
+        }.count
+        return AgentChatUndo(count: count, turnId: snapshot.turn?.id)
+    }
+
+    /// Still redoable: the agent can redo and no new turn has started.
+    func isCurrent(in snapshot: ConversationSnapshot?) -> Bool {
+        guard let snapshot, snapshot.capabilities.redo else { return false }
+        return snapshot.turn?.id == turnId
+    }
+
+    var label: String { count == 1 ? "Undid 1 message" : "Undid \(count) messages" }
+
+    static let redoneAnnouncement = "Redone. Messages and file changes restored"
+}
+
+// MARK: - Plan card
+
+/// The Codex plan card (REQ-CHATUI-027): Implement plan / Keep planning while it is the newest
+/// plan and nothing was sent after it; without buttons while a turn runs or the agent cannot
+/// implement it; a "Plan" line that opens in place once implemented or replaced (decision 14).
+nonisolated enum AgentChatPlanCard {
+    nonisolated enum State: Equatable, Sendable { case open, plain, collapsed }
+
+    static let title = "Plan"
+    static let implementLabel = "Implement plan"
+    static let keepPlanningLabel = "Keep planning"
+
+    static func state(items: [ConversationItem], plan: ConversationItem, canImplement: Bool, running: Bool) -> State {
+        if let at = items.firstIndex(where: { $0.id == plan.id }) {
+            let superseded = items[(at + 1)...].contains { item in
+                switch item.body {
+                case .userMessage, .planProposal: return item.parentItemId == nil
+                default: return false
+                }
+            }
+            if superseded { return .collapsed }
+        }
+        return canImplement && !running ? .open : .plain
+    }
+}
+
+/// A message's actions (Copy, and a user message's rewind options): the long-press menu on iPhone.
+nonisolated enum AgentChatMessageActionsCopy {
+    static let title = "Message actions"
+
+    /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available".
+    static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
+}
+
+/// A message's context menu (long-press on iPhone and iPad, right-click on the Mac): Copy (under
+/// "Message actions" on iPhone and iPad), then a user message's rewind options under "Rewind to
+/// before this message", then Fork from here.
+nonisolated struct AgentChatMessageMenu: Equatable, Sendable {
+    nonisolated enum Item: Equatable, Sendable {
+        case copy
+        case rewind(AgentChatRewindMenu.Option)
+        case fork(AgentChatForkFromHere)
+
+        var label: String {
+            switch self {
+            case .copy: return "Copy"
+            case .rewind(let option): return option.label
+            case .fork: return AgentChatForkFromHere.label
+            }
+        }
+    }
+
+    nonisolated struct Section: Equatable, Sendable {
+        let title: String?
+        let items: [Item]
+    }
+
+    let sections: [Section]
+
+    init(touch: Bool, rewind: AgentChatRewindMenu?, fork: AgentChatForkFromHere?) {
+        var sections = [Section(title: touch ? AgentChatMessageActionsCopy.title : nil, items: [.copy])]
+        if let rewind { sections.append(Section(title: AgentChatRewindMenu.title, items: rewind.options.map(Item.rewind))) }
+        if let fork { sections.append(Section(title: nil, items: [.fork(fork)])) }
+        self.sections = sections
+    }
+}
+
+/// Fork from here (SES-B): a new chat holding the conversation before this user message, with the
+/// message waiting in its message box. Claude and Codex fork at a message; ACP forks whole
+/// sessions only, so it is not offered there. Not offered on the first message unless earlier
+/// history was left out of the snapshot.
+nonisolated struct AgentChatForkFromHere: Equatable, Sendable {
+    static let label = "Fork from here"
+    static let tooltip = "Fork a new chat from this message"
+    static let announcement = "Forked into a new tab. The message is in its message box"
+    static let drivers: Set<String> = ["claude", "codex"]
+
+    let itemId: String
+    /// The message, handed to the new chat's message box.
+    let text: String
+
+    init?(item: ConversationItem, items: [ConversationItem], snapshot: ConversationSnapshot?) {
+        guard let snapshot, snapshot.capabilities.fork, Self.drivers.contains(snapshot.thread.driver),
+            case .userMessage(let text) = item.body
+        else { return nil }
+        let first = items.first { if case .userMessage = $0.body { return $0.parentItemId == nil } else { return false } }
+        guard first?.id != item.id || snapshot.omittedItems > 0 else { return nil }
+        itemId = item.id
+        self.text = text
+    }
+
+    var action: ConversationAction { .fork(atItemId: itemId) }
+}
+
+/// A message handed to a chat that is about to open (Fork from here). The new chat puts it in its
+/// message box when that is empty.
+@MainActor
+enum AgentChatDraftHandoff {
+    private static var pending: [String: String] = [:]
+
+    static func hand(_ text: String, to agentId: String) {
+        pending[agentId] = text
+    }
+
+    /// The draft the chat should show: the handed message when its box is empty; nil leaves it.
+    /// The message is taken either way, so it arrives once.
+    static func receive(agentId: String?, draft: String) -> String? {
+        guard let agentId, let text = pending.removeValue(forKey: agentId) else { return nil }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : nil
     }
 }

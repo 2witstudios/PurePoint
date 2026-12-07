@@ -363,6 +363,20 @@ nonisolated enum WorkspacePersistence {
         }
     }
 
+    /// `loadForRegistry` without its writes, for drawing the layout before the daemon
+    /// answers (PERF-LAUNCH-1). Nil when the layout needs a migration (a legacy file, or IDs
+    /// to rewrite), which only `loadForRegistry` may write; `[]` when there is no layout.
+    /// Blocking: call off the main thread.
+    static func readOnlyLayout(projectRoot: String) -> [Workspace]? {
+        let url = URL(fileURLWithPath: filePath(projectRoot: projectRoot))
+        guard let data = try? Data(contentsOf: url) else {
+            return FileManager.default.fileExists(atPath: legacyFilePath(projectRoot: projectRoot)) ? nil : []
+        }
+        guard let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data) else { return nil }
+        let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
+        return zip(document.workspaces, restored).allSatisfy({ $0.id == $1.id }) ? restored : nil
+    }
+
     private static func loadLocked(
         projectRoot: String, url: URL, writeMigration: (Data, URL) throws -> Void
     ) throws -> [Workspace] {

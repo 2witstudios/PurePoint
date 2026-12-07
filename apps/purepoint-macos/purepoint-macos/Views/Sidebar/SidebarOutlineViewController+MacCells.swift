@@ -98,6 +98,7 @@ final class SidebarMacCell: NSTableCellView {
 
         if let glyph = row.glyph {
             let slot = makeSlot(glyph, machineColor: machineColor)
+            kindIcon?.alphaValue = row.glyphIsDimmed ? 0.35 : 1
             if canDisclose {
                 let button = NSButton()
                 button.setButtonType(.momentaryPushIn)

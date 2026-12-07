@@ -12,6 +12,7 @@ pub mod guidance;
 pub mod id;
 pub mod machines;
 pub mod manifest;
+pub mod opencode_server;
 pub mod paths;
 pub mod private_fs;
 pub mod process;

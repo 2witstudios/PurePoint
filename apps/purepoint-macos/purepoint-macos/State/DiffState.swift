@@ -108,9 +108,14 @@ final class DiffState {
     private var initialPRSelectionMade = false
     private var hasSelectedPR = false
     private var lastPRRefresh = Date.distantPast
+    @ObservationIgnored private var reviewInterval: PerfRecorder.Token?
 
-    func loadForWorktree(_ worktree: WorktreeModel) {
+    /// `reviewInterval` (`nav.worktree.review`) ends when this worktree's branch or local
+    /// changes are first published, or on the next frame when a revisit already shows them.
+    func loadForWorktree(_ worktree: WorktreeModel, reviewInterval: PerfRecorder.Token? = nil) {
+        let shown = loadedKey == worktree.path + "\u{0}" + worktree.branch && (hasLoadedBranch || hasLoadedLocal)
         load(path: worktree.path, branch: worktree.branch, base: worktree.baseBranch)
+        if shown { AppPerf.endAfterCommit(reviewInterval) } else { self.reviewInterval = reviewInterval }
     }
     func loadForProject(root: String) { load(path: root, branch: nil, base: nil) }
     func loadForProject(projectRoot: String) { loadForProject(root: projectRoot) }
@@ -275,6 +280,8 @@ final class DiffState {
             }
             guard !Task.isCancelled, generation == token else { return }
             localTask = nil
+            // Errors on both sides show no review content: not what the click waited for.
+            reviewInterval = nil
         }
     }
 
@@ -285,6 +292,7 @@ final class DiffState {
         update(\.availableBases, review.availableBases)
         update(\.branchError, review.error)
         if review.error == nil {
+            AppPerf.end(reviewInterval); reviewInterval = nil
             if !FileDiff.sameRows(branchDiff, review.files) { branchDiff = review.files }
             update(\.commits, review.commits)
             if let selectedCommit {
@@ -299,6 +307,7 @@ final class DiffState {
     /// Publish point for the working-tree review (`nav.worktree.review`), written only where changed.
     private func publishLocal(_ local: GitLocalReview) {
         update(\.localError, local.error)
+        if local.error == nil { AppPerf.end(reviewInterval); reviewInterval = nil }
         if local.stagedError == nil, !FileDiff.sameRows(stagedDiff, local.staged) { stagedDiff = local.staged }
         if local.unstagedError == nil, !FileDiff.sameRows(unstagedDiff, local.unstaged) { unstagedDiff = local.unstaged }
         if local.untrackedError == nil, !FileDiff.sameRows(untrackedDiff, local.untracked) { untrackedDiff = local.untracked }
@@ -342,6 +351,7 @@ final class DiffState {
     func stopWatching() {
         generation = UUID()
         path = nil
+        reviewInterval = nil
         #if os(macOS)
         watcher?.stop(); watcher = nil
         #endif

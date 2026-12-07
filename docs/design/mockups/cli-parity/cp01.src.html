@@ -1,0 +1,312 @@
+<style>
+/*@BASE_CSS*/
+.chatframe{width:760px;height:560px;display:flex;flex-direction:column;background:var(--bg);border-radius:12px;overflow:visible}
+.chatframe .transcript{flex:1;overflow:hidden}
+.compwrap{padding:0 24px 20px;position:relative}
+.compwrap .pop{bottom:calc(100% - 14px)}
+.simbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--note);padding:2px 2px 0}
+.simbar label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.simbar input{accent-color:var(--accent)}
+.kbdk{display:inline-block;min-width:18px;padding:0 5px;border-radius:5px;border:1px solid var(--borderbtn);font-size:11px;line-height:17px;text-align:center;color:var(--t2);background:var(--surface)}
+.mini{display:flex;flex-direction:column;gap:10px;width:420px;background:var(--bg);border-radius:12px;padding:16px}
+.step{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:12px;background:var(--surface);border:1px solid var(--border)}
+.step .h{font-size:12px;color:var(--t3);display:flex;gap:8px;align-items:center}
+.step .h b{color:var(--t1);font-weight:600}
+.step.on{box-shadow:0 0 0 2px var(--accentring)}
+.static .chip{cursor:default}
+.optframe{width:500px;min-height:330px;background:var(--bg);border-radius:12px;padding:16px;position:relative}
+.optframe .pop{position:relative;display:block;width:100%}
+.slashframe{width:560px;background:var(--bg);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.slashrow{display:flex;align-items:center;gap:12px}
+.slashrow .nm{font-family:var(--monofont);font-size:13px;min-width:112px;color:var(--t1)}
+.slashrow .ds{flex:1 1 auto;font-size:13px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slashrow .to{font-size:11.5px;color:var(--muted);display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.mi.hl .nm{color:var(--accenttext)}
+.slashpop{position:absolute;left:24px;right:24px;bottom:calc(100% - 14px);max-height:330px;overflow:auto}
+.slashframe .slashpop{position:relative;left:0;right:0;bottom:auto;max-height:420px}
+.order{width:420px;background:var(--bg);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.cyc{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px}
+.cyc .m{padding:4px 10px;border-radius:10px;background:var(--chip);color:var(--t2)}
+.cyc .m.opt{border:1px dashed var(--borderbtn);background:transparent}
+.cyc .ar{color:var(--muted)}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP01 — Composer, effort, options and Shift+Tab</h1>
+    <span class="sub">Chip row <span class="tag agreed">Round 1 · agreed</span> · <code>/</code> menu equivalents <span class="tag r2">Round 2 · proposal</span></span>
+    <span class="spacer"></span>
+    <div class="seg" id="harness" role="group" aria-label="Harness">
+      <button data-harness="claude">Claude Code</button><button data-harness="codex">Codex</button><button data-harness="opencode">OpenCode</button>
+    </div>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+
+  <div class="artboards">
+    <!-- A. Live composer -->
+    <div class="art">
+      <div class="cap"><b>A · Composer</b> chips [Mode ▾] [Model ▾] [Effort ▾] [⚙] · menus open · focus the message box and press <span class="kbdk">⇧</span><span class="kbdk">⇥</span></div>
+      <div class="frame chatframe">
+        <div class="transcript">
+          <div class="ubub">The daemon restarts twice when the app updates. Can you find out why?</div>
+          <p class="atext">The second restart comes from the <code>pu</code> CLI: it sees an engine newer than its PID file and relaunches it while the app is already attaching. I’ll make the CLI defer to a running app.</p>
+          <button class="tline" data-disc="a-read">Thought 9s, read 3 files, searched 1 <span data-ic="right"></span></button>
+          <div class="tbody" id="a-read" hidden>
+            <div class="trow"><span class="v">Read</span><span class="tg">crates/pu-cli/src/daemon_launch.rs</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">apps/purepoint-macos/Services/DaemonSupervisor.swift</span></div>
+            <div class="trow"><span class="v">Searched</span><span class="tg">pid_file_mtime</span></div>
+          </div>
+        </div>
+        <div class="compwrap" id="compA"></div>
+      </div>
+      <div class="simbar">
+        <span data-only="claude">Claude launch:</span>
+        <label data-only="claude"><input type="checkbox" id="simBypass"> launched with bypass</label>
+        <label data-only="claude"><input type="checkbox" id="simAuto" checked> auto mode available</label>
+        <label data-only="codex"><input type="checkbox" id="simRun"> turn running</label>
+        <span><span class="kbdk">⌃</span><span class="kbdk">⇧</span><span class="kbdk">⇥</span> leaves the composer (Apple) · <span class="kbdk">Esc</span> then <span class="kbdk">⇧</span><span class="kbdk">⇥</span> (Windows)</span>
+      </div>
+    </div>
+
+    <!-- E. Shift+Tab order -->
+    <div class="art">
+      <div class="cap"><b>B · Shift+Tab</b> native order per harness</div>
+      <div class="frame order" id="orderBox"></div>
+    </div>
+
+    <!-- B. Effort follows model -->
+    <div class="art">
+      <div class="cap"><b>C · Effort follows the model</b> levels per model · clamp · hide</div>
+      <div class="frame mini" id="effortDemo"></div>
+    </div>
+
+    <!-- C. Options -->
+    <div class="art">
+      <div class="cap"><b>D · ⚙ Options</b> one popover, labelled rows per harness · applies to the next turn</div>
+      <div class="frame optframe" id="optStatic"></div>
+    </div>
+
+    <!-- D. Slash menu -->
+    <div class="art">
+      <div class="cap"><b>E · <code>/</code> menu</b> <span data-only="codex">Codex slash commands with PurePoint equivalents</span><span data-only="claude opencode">Commands · Skills · Saved prompts</span> <span class="tag r2">proposal</span></div>
+      <div class="frame slashframe">
+        <div class="pop slashpop" id="slashStatic" role="listbox" aria-label="Slash commands"></div>
+        <div class="composer" style="box-shadow:none">
+          <label class="sr" for="slashInput">Message</label>
+          <textarea id="slashInput" rows="1">/</textarea>
+        </div>
+        <div class="note" id="slashNote"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">Screen reader announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/*@BASE_JS*/
+const L5=['Low','Medium','High','Extra high','Max'];
+const DATA={
+  claude:{agent:'Claude',
+    models:[{n:'Opus 5.5',e:L5,fast:1},{n:'Fable 5.2',e:L5,fast:1},{n:'Sonnet 5.5',e:L5},{n:'Haiku 5.5',e:L5},{n:'Opus 4.6',e:['Low','Medium','High','Max']},{n:'Haiku 4.5',e:null}],
+    model:'Opus 5.5',effort:'Extra high'},
+  codex:{agent:'Codex',
+    models:[{n:'GPT-6.2-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6.1-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6-Luna',e:L5},{n:'GPT-5.6-Luna',e:L5}],
+    model:'GPT-6.2-Sol',effort:'Ultra'},
+  opencode:{agent:'OpenCode',
+    models:[{n:'Claude Sonnet 5.5',p:'anthropic',e:['Default','Low','Medium','High','Xhigh','Max']},{n:'Kimi K3',p:'kimi-code-plan-cn',e:['Default','Low','High','Max']},{n:'Qwen3 Coder',p:'opencode-go',e:null}],
+    model:'Claude Sonnet 5.5',effort:'High'}
+};
+const MODES={
+  claude:()=>['Ask first','Accept edits','Plan',...($('#simBypass')?.checked?['Bypass permissions']:[]),...($('#simAuto')?.checked?['Auto']:[])],
+  codex:()=>['Ask first','Auto','Plan'],
+  opencode:()=>['Build','Plan','Reviewer']
+};
+const MODEDESC={Build:'The default agent. Executes tools based on configured permissions.',Plan:'',Reviewer:'Custom agent · .opencode/agent/reviewer.md'};
+const OCPLAN='Read-only agent for exploring the codebase and planning work before implementation.';
+const S={claude:{mode:'Ask first'},codex:{mode:'Ask first',lastNonPlan:'Ask first'},opencode:{mode:'Build'}};
+for(const h in DATA){S[h].model=DATA[h].model;S[h].req=DATA[h].effort;S[h].effort=DATA[h].effort}
+const OPT={claude:{style:'Default',fast:false},codex:{sandbox:'Workspace write',speed:'Standard',summary:'Auto'}};
+const model=h=>DATA[h].models.find(m=>m.n===S[h].model);
+function clampEffort(levels,want){ if(!levels)return null; if(levels.includes(want))return want;
+  const order=['Low','Medium','High','Extra high','Xhigh','Max','Ultra']; const wi=order.indexOf(want);
+  const below=levels.filter(l=>order.indexOf(l)>=0&&order.indexOf(l)<=wi); return below.length?below[below.length-1]:levels[0]; }
+
+/* ── Chip row ── */
+function chipsHTML(h,id){
+  const m=model(h),st=S[h],running=h==='codex'&&$('#simRun')?.checked;
+  const eff=m.e&&st.effort?`<button class="chip" id="${id}-eff" data-pop="${id}-effpop" aria-haspopup="menu" aria-expanded="false" aria-label="Effort: ${st.effort}">${IC.gauge}<span>${st.effort}</span>${IC.chev}</button>`:'';
+  const gear=h!=='opencode'?`<button class="chip iconchip" id="${id}-opt" data-pop="${id}-optpop" aria-haspopup="dialog" aria-expanded="false" aria-label="Options">${IC.gear}</button>`:'';
+  return `<button class="attach" aria-label="Attach files or images">${IC.plus}</button>
+  <div class="chips">
+   <button class="chip${running?' dis':''}" id="${id}-mode" data-pop="${id}-modepop" aria-haspopup="menu" aria-expanded="false" aria-label="Mode: ${st.mode}"${running?' aria-disabled="true"':''}>${st.mode==='Plan'?IC.plan:IC.shield}<span>${st.mode}</span>${IC.chev}</button>
+   <button class="chip" id="${id}-model" data-pop="${id}-modelpop" aria-haspopup="menu" aria-expanded="false" aria-label="Model: ${m.n}"><span>${m.n}</span>${IC.chev}</button>
+   ${eff}${gear}
+  </div>
+  ${running?`<button class="send stop" aria-label="Stop ${DATA[h].agent}">${IC.stop}</button>`:`<button class="send" aria-label="Send message">${IC.up}</button>`}`;
+}
+function modeMenu(h,id){const ms=MODES[h](),st=S[h];
+  return `<div class="pop menu" id="${id}-modepop" role="menu" aria-label="Mode" hidden style="left:40px;width:${h==='opencode'?320:230}px">
+  <div class="grp" style="display:flex">Mode<span style="margin-left:auto;font-weight:400"><span class="kbdk">⇧</span><span class="kbdk">⇥</span></span></div>
+  ${ms.map(x=>`<button class="mi" role="menuitemradio" aria-checked="${x===st.mode}" data-setmode="${x}"><span class="chk">${x===st.mode?IC.check:''}</span><span class="grow">${x}${h==='opencode'?`<span class="desc">${x==='Plan'?OCPLAN:MODEDESC[x]}</span>`:''}</span></button>`).join('')}</div>`}
+function modelMenu(h,id){const st=S[h];
+  return `<div class="pop menu" id="${id}-modelpop" role="menu" aria-label="Model" hidden style="left:150px;width:260px">
+  <div class="grp">Model</div>
+  ${DATA[h].models.map(m=>`<button class="mi" role="menuitemradio" aria-checked="${m.n===st.model}" data-setmodel="${m.n}"><span class="chk">${m.n===st.model?IC.check:''}</span><span class="grow">${m.n}${m.p?`<span class="desc">${m.p}</span>`:''}</span><span class="kbd">${m.e?m.e.length-(m.e[0]==='Default'?1:0)+' efforts':'no effort'}</span></button>`).join('')}</div>`}
+function effortMenu(h,id){const m=model(h),st=S[h];if(!m.e)return'';
+  return `<div class="pop menu" id="${id}-effpop" role="menu" aria-label="Effort" hidden style="left:250px;width:200px">
+  <div class="grp">Effort · ${m.n}</div>
+  ${m.e.map(x=>`<button class="mi" role="menuitemradio" aria-checked="${x===st.effort}" data-seteffort="${x}"><span class="chk">${x===st.effort?IC.check:''}</span><span class="grow">${x}</span></button>`).join('')}</div>`}
+function optionsBody(h){const m=model(h),o=OPT[h];
+  const seg=(key,vals,lab)=>`<div class="segc" role="radiogroup" aria-label="${lab}">${vals.map(v=>`<button role="radio" aria-checked="${o[key]===v}" data-opt="${key}" data-val="${v}">${v}</button>`).join('')}</div>`;
+  if(h==='claude')return `<div class="poptitle">Options</div>
+    <div class="optrow"><label for="ostyle-${Math.random().toString(36).slice(2,6)}">Output style</label><select class="sel" data-optsel="style" aria-label="Output style">${['Default','Proactive','Concise','Explanatory','Learning'].map(v=>`<option${o.style===v?' selected':''}>${v}</option>`).join('')}</select></div>
+    ${m.fast?`<div class="optrow"><span class="ol">Fast mode</span><span><button class="tog" role="switch" aria-checked="${o.fast}" aria-label="Fast mode" data-tog="fast"></button></span></div>`:''}`;
+  if(h==='codex')return `<div class="poptitle">Options</div>
+    <div class="optrow"><span class="ol">Sandbox</span>${seg('sandbox',['Read only','Workspace write','Full access'],'Sandbox')}</div>
+    ${m.fast?`<div class="optrow"><span class="ol">Speed</span>${seg('speed',['Standard','Fast'],'Speed')}</div>`:''}
+    <div class="optrow"><span class="ol">Reasoning summary</span>${seg('summary',['Auto','Concise','Detailed','None'],'Reasoning summary')}</div>`;
+  return '';
+}
+function optionsPop(h,id){if(h==='opencode')return'';return `<div class="pop pad" id="${id}-optpop" role="dialog" aria-label="Options" hidden style="left:${h==='codex'?120:160}px;width:${h==='codex'?480:330}px">${optionsBody(h)}</div>`}
+
+/* Slash menu data */
+const SLASH={
+  claude:[{g:'Commands',items:[['/compact','Clear conversation history but keep a summary in context'],['/context','Visualize current context usage'],['/init','Initialize a new CLAUDE.md file with codebase documentation'],['/review','Review a pull request'],['/security-review','Complete a security review of the pending changes']]},
+          {g:'Skills',items:[['/frontend-design','Distinctive, intentional visual design for new UI'],['/rust-skills','Rust coding guidelines: ownership, errors, async']]},
+          {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md'],['/task','PurePoint · task.md']]}],
+  codex:[{g:'Commands',items:[
+    ['/model','choose what model and reasoning effort to use','Model chip'],
+    ['/fast','2x speed, increased usage','Speed in ⚙'],
+    ['/permissions','choose what Codex is allowed to do','Mode chip · Sandbox in ⚙'],
+    ['/plan','switch to Plan mode','Mode chip',1],
+    ['/review','review my current changes and find issues','Review…',1],
+    ['/compact','summarize conversation to prevent hitting the context limit','Compact now',1],
+    ['/init','create an AGENTS.md file with instructions for Codex','sent as a turn',1],
+    ['/rename','rename the current thread','Rename…'],
+    ['/fork','fork the current chat','Fork this chat',1],
+    ['/resume','resume a saved chat','Sessions…',1],
+    ['/new','start a new chat during a conversation','new chat tab',1],
+    ['/status','show current session configuration and token usage','Usage'],
+    ['/mcp','list MCP tools; /mcp login <name>','Usage · MCP'],
+    ['/goal','set or view the goal for a long-running task','sent to Codex'],
+    ['/ps','list background terminals','shells chip'],
+    ['/stop','stop all background terminals','shells · Stop all']]},
+    {g:'Skills',items:[['/pu','PurePoint CLI reference — spawn, status, logs'],['/review-rust','Rust review checklist']]},
+    {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md']]}],
+  opencode:[{g:'Commands',items:[['/init','create/update AGENTS.md'],['/review','review changes [commit|branch|pr], defaults to uncommitted'],['/compact','compact the session'],['/test-all','run every workspace test suite'],['/pu','PurePoint CLI reference (skill)']]},
+          {g:'Saved prompts',items:[['/handoff','PurePoint · handoff.md']]}]
+};
+function slashItems(h,q){const running=h==='codex'&&$('#simRun')?.checked;const out=[];SLASH[h].forEach(g=>{const it=g.items.filter(r=>r[0].slice(1).startsWith(q.slice(1).toLowerCase())||r[0].includes(q.slice(1).toLowerCase()));if(it.length)out.push({g:g.g,items:it.slice(0,8),running})});return out}
+function slashHTML(h,q,hl){let n=0;return slashItems(h,q).map(g=>`<div class="grp">${g.g}</div>`+g.items.map(r=>{const dis=g.running&&r[3];const i=n++;return `<button class="mi slashrow${i===hl?' hl':''}" role="option" aria-selected="${i===hl}" data-slash="${r[0]}"${dis?' aria-disabled="true"':''}><span class="nm">${esc(r[0])}</span><span class="ds">${esc(r[1])}</span>${r[2]&&h==='codex'?`<span class="to">${dis?'after this turn':'→ '+esc(r[2])}</span>`:''}</button>`}).join('')).join('')||''}
+
+/* ── Composer instance ── */
+const comps={};
+function Composer(rootId,id){
+  const root=document.getElementById(rootId);const c={id,root,slashHl:0,slashOpen:false};
+  c.render=()=>{const h=H;const keep=$('textarea',root);const val=keep?keep.value:'';const focused=document.activeElement===keep;const sel=keep?keep.selectionStart:0;
+    root.innerHTML=`<div class="pop slashpop" id="${id}-slash" role="listbox" aria-label="Slash commands" hidden></div>
+      ${modeMenu(h,id)}${modelMenu(h,id)}${effortMenu(h,id)}${optionsPop(h,id)}
+      <div class="composer"><label class="sr" for="${id}-ta">Message ${DATA[h].agent}</label>
+      <textarea id="${id}-ta" rows="1" placeholder="Message ${DATA[h].agent}">${esc(val)}</textarea>
+      <div class="crow">${chipsHTML(h,id)}</div></div>`;
+    const ta=$('textarea',root);if(focused){ta.focus();ta.setSelectionRange(sel,sel)}
+    wireComposer(c);
+  };
+  comps[id]=c;return c;
+}
+function cycleMode(h,c){
+  const chip=$('#'+c.id+'-mode');
+  if(h==='codex'&&$('#simRun').checked){chip.classList.remove('shake');void chip.offsetWidth;chip.classList.add('shake');announce('Mode can’t change while Codex is working');return}
+  const ms=MODES[h](),st=S[h];let next;
+  if(h==='codex'){next=st.mode==='Plan'?st.lastNonPlan:'Plan'}else{next=ms[(ms.indexOf(st.mode)+1)%ms.length]}
+  setMode(h,next);
+  const nc=$('#'+c.id+'-mode');nc.classList.add('flash');setTimeout(()=>nc.classList.remove('flash'),700);
+}
+function setMode(h,m){const st=S[h];if(h==='codex'&&m!=='Plan')st.lastNonPlan=m;st.mode=m;renderAll();announce('Mode: '+m)}
+function setModel(h,n){const st=S[h],before=st.effort;st.model=n;const m=model(h);
+  if(h==='claude'){st.effort=clampEffort(m.e,st.req)}             // Claude clamps and restores; UI shows what Claude applied
+  else if(h==='codex'){st.effort=clampEffort(m.e,st.effort||st.req);st.req=st.effort||st.req} // staged selection clamped to the new list
+  else{st.effort=m.e?(m.e.includes(st.effort)?st.effort:'Default'):null}
+  renderAll();
+  if(!m.e)announce('Model: '+n+'. Effort unavailable');else if(before&&before!==st.effort)announce('Model: '+n+'. Effort: '+st.effort);else announce('Model: '+n);
+}
+function wireComposer(c){const h=H,root=c.root,ta=$('textarea',root),sp=$('#'+c.id+'-slash');
+  const auto=()=>{ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,140)+'px'};auto();
+  const showSlash=()=>{const v=ta.value;if(/^\/\S*$/.test(v)){sp.innerHTML=slashHTML(h,v,c.slashHl);sp.hidden=!sp.innerHTML;c.slashOpen=!sp.hidden;$$('[data-slash]',sp).forEach(b=>b.onmousedown=e=>{e.preventDefault();chooseSlash(c,b.dataset.slash)})}else{sp.hidden=true;c.slashOpen=false}};
+  ta.oninput=()=>{c.slashHl=0;auto();showSlash()};
+  ta.onkeydown=e=>{
+    if(c.slashOpen){const rows=$$('[data-slash]:not([aria-disabled="true"])',sp);const all=$$('[data-slash]',sp);
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=all.length;let i=c.slashHl;do{i=(i+(e.key==='ArrowDown'?1:-1)+n)%n}while(all[i].getAttribute('aria-disabled')==='true'&&rows.length);c.slashHl=i;showSlash();return}
+      if(e.key==='Enter'||(e.key==='Tab'&&!e.shiftKey)){e.preventDefault();const b=all[c.slashHl];if(b&&b.getAttribute('aria-disabled')!=='true')chooseSlash(c,b.dataset.slash);return}
+      if(e.key==='Escape'){e.preventDefault();sp.hidden=true;c.slashOpen=false;return}
+      if(e.key==='Tab'&&e.shiftKey){e.preventDefault();return}
+    }
+    if(e.key==='Escape'){c.escArmed=Date.now();return}
+    if(e.key==='Tab'&&e.shiftKey){
+      if(e.ctrlKey||(c.escArmed&&Date.now()-c.escArmed<2000)){c.escArmed=0;e.preventDefault();const att=$('.attach',root);const prev=prevFocusable(ta);(prev||att).focus();announce('Left the message box');return}
+      e.preventDefault();cycleMode(h,c);return}
+    if(e.key==='Enter'&&!e.shiftKey){e.preventDefault()}
+  };
+  $$('[data-setmode]',root).forEach(b=>b.onclick=()=>{if(h==='codex'&&$('#simRun').checked){announce('Mode can’t change while Codex is working');return}closePops();setMode(h,b.dataset.setmode);$('#'+c.id+'-mode').focus()});
+  $$('[data-setmodel]',root).forEach(b=>b.onclick=()=>{closePops();setModel(h,b.dataset.setmodel);$('#'+c.id+'-model').focus()});
+  $$('[data-seteffort]',root).forEach(b=>b.onclick=()=>{closePops();S[h].effort=S[h].req=b.dataset.seteffort;renderAll();announce('Effort: '+S[h].effort);$('#'+c.id+'-eff')?.focus()});
+  wireOptions(root,h);
+}
+function prevFocusable(el){const f=$$('button,textarea,input,select,[tabindex]:not([tabindex="-1"])').filter(x=>!x.disabled&&x.offsetParent!==null);const i=f.indexOf(el);return f[i-1]}
+function chooseSlash(c,name){const h=H,ta=$('textarea',c.root);$('#'+c.id+'-slash').hidden=true;c.slashOpen=false;
+  if(h==='codex'&&name==='/plan'){ta.value='';setMode(h,'Plan');return}
+  if(h==='codex'&&name==='/model'){ta.value='';renderAll();togglePop($('#'+c.id+'-model'),true);return}
+  if(h==='codex'&&name==='/fast'){ta.value='';if(model(h).fast){OPT.codex.speed=OPT.codex.speed==='Fast'?'Standard':'Fast';renderAll();announce('Speed: '+OPT.codex.speed)}return}
+  ta.value=name+' ';ta.focus();}
+function afterOpt(pid){renderAll();const p=pid&&document.getElementById(pid);if(p&&!p.closest('.optframe')){p.hidden=false;openPop=p;openTrig=$('[data-pop="'+pid+'"]');openTrig?.setAttribute('aria-expanded','true')}}
+function wireOptions(root,h){
+  $$('[data-opt]',root).forEach(b=>b.onclick=()=>{OPT[h][b.dataset.opt]=b.dataset.val;const pid=b.closest('.pop')?.id;afterOpt(pid);announce(b.closest('[role=radiogroup]').getAttribute('aria-label')+': '+b.dataset.val);(pid?document.querySelector(`#${pid} [data-opt="${b.dataset.opt}"][data-val="${b.dataset.val}"]`):document.querySelector(`#optStatic [data-opt="${b.dataset.opt}"][data-val="${b.dataset.val}"]`))?.focus()});
+  $$('[data-optsel]',root).forEach(s=>s.onchange=()=>{OPT[h][s.dataset.optsel]=s.value;afterOpt(s.closest('.pop')?.id);announce('Output style: '+s.value)});
+  $$('[data-tog]',root).forEach(t=>t.onclick=()=>{OPT[h][t.dataset.tog]=!OPT[h][t.dataset.tog];afterOpt(t.closest('.pop')?.id);announce('Fast mode: '+(OPT[h].fast?'On':'Off'))});
+}
+
+/* ── Static boards ── */
+function renderOrder(){const h=H,box=$('#orderBox');
+  const m=(x,opt)=>`<span class="m${opt?' opt':''}">${x}</span>`,ar='<span class="ar">→</span>';
+  let html='';
+  if(h==='claude')html=`<div class="cyc">${m('Ask first')}${ar}${m('Accept edits')}${ar}${m('Plan')}${ar}${m('Bypass permissions',1)}${ar}${m('Auto',1)}${ar}<span class="ar">↺</span></div>
+   <div class="note">Claude’s TUI order. <b>Bypass permissions</b> appears only when the chat was launched with it; <b>Auto</b> only when Claude reports it available for the model. Works with text typed.</div>`;
+  if(h==='codex')html=`<div class="cyc">${m('Ask first')}<span class="ar">⇄</span>${m('Plan')}</div>
+   <div class="note">Codex toggles Plan against the current non-Plan mode (Ask first or Auto). While a turn runs the switch is refused: the mode chip is dimmed and <span class="kbdk">⇧</span><span class="kbdk">⇥</span> gives a short shake and the announcement “Mode can’t change while Codex is working”. Tick <b>turn running</b> under A to try it.</div>`;
+  if(h==='opencode')html=`<div class="cyc">${m('Build')}${ar}${m('Plan')}${ar}${m('Reviewer',1)}${ar}<span class="ar">↺</span></div>
+   <div class="note">OpenCode’s next primary agent, in its order. Custom primary agents (here <b>Reviewer</b>, from <code class="icode">.opencode/agent/reviewer.md</code>) follow Build and Plan; subagents and hidden agents never appear.</div>`;
+  html+=`<div class="sep"></div><div class="note"><b>Rules.</b> Only with the composer focused and no <code class="icode">/</code> or <code class="icode">@</code> menu open (there, <span class="kbdk">⇧</span><span class="kbdk">⇥</span> does nothing). The chip flashes accent for 0.7 s and the live region announces “Mode: Plan”. Reverse focus out of the composer: <span class="kbdk">⌃</span><span class="kbdk">⇧</span><span class="kbdk">⇥</span> on macOS/iPad, <span class="kbdk">Esc</span> then <span class="kbdk">⇧</span><span class="kbdk">⇥</span> on Windows.</div>`;
+  box.innerHTML=html;
+}
+function chipRowStatic(mode,modelN,eff,gear){return `<div class="crow static">${`<span class="chip">${IC.shield}${mode}${IC.chev}</span><span class="chip">${modelN}${IC.chev}</span>`}${eff?`<span class="chip">${IC.gauge}${eff}${IC.chev}</span>`:''}${gear?`<span class="chip iconchip">${IC.gear}</span>`:''}</div>`}
+const DEMO={
+  claude:[['Opus 5.5','Extra high','Picked Extra high on Opus 5.5 (Low · Medium · High · Extra high · Max).'],['Opus 4.6','High','Opus 4.6 has no Extra high. Claude applies High; the chip shows what Claude applied (re-read after the switch, never clamped by PurePoint).'],['Haiku 4.5',null,'Haiku 4.5 has no effort. The chip is hidden, not disabled.'],['Haiku 5.5','Extra high','Back on a model with Extra high: Claude restores it, so the chip shows Extra high again.']],
+  codex:[['GPT-6.2-Sol','Ultra','Staged Ultra on GPT-6.2-Sol (Low … Ultra).'],['GPT-6-Luna','Max','GPT-6-Luna stops at Max. The staged Ultra is clamped to the highest level it has and sent with the next turn.'],['GPT-6.2-Sol','Max','Codex does not restore: the selection stays Max until changed.']],
+  opencode:[['Claude Sonnet 5.5','High','OpenCode’s thought_level option for this model (Default · Low · Medium · High · Xhigh · Max).'],['Kimi K3','Default','Kimi K3 lists Default · Low · High · Max. OpenCode re-reports the option; Medium isn’t offered, so it reads Default.'],['Qwen3 Coder',null,'No thought_level for this model: the chip is hidden.']]
+};
+function renderEffortDemo(){const h=H,d=DEMO[h],mode=MODES[h]()[0];
+  $('#effortDemo').innerHTML=d.map((s,i)=>`<div class="step" id="ed${i}"><div class="h"><b>${i+1}</b> ${i?'Switch model to '+s[0]:'Start'}</div>${chipRowStatic(mode,s[0],s[1],h!=='opencode')}<div class="note">${s[2]}</div></div>`).join('')+
+  `<button class="btn sm" id="playDemo" style="align-self:flex-start">Play in composer A</button>`;
+  $('#playDemo').onclick=()=>{let i=0;const run=()=>{$$('.step').forEach(x=>x.classList.remove('on'));if(i>=d.length)return;$('#ed'+i).classList.add('on');if(i===0){S[h].model=d[0][0];S[h].req=S[h].effort=d[0][1];renderAll();announce('Model: '+d[0][0]+'. Effort: '+d[0][1])}else setModel(h,d[i][0]);const chip=$('#A-eff');if(chip){chip.classList.add('flash');setTimeout(()=>chip.classList.remove('flash'),700)}i++;setTimeout(run,1700)};run()};
+}
+function renderStatic(){const h=H,box=$('#optStatic');
+  if(h==='opencode'){box.innerHTML=`<div class="crow static" style="margin-bottom:12px"><span class="chip">${IC.shield}Build${IC.chev}</span><span class="chip">Claude Sonnet 5.5${IC.chev}</span><span class="chip">${IC.gauge}High${IC.chev}</span></div><div class="note">No ⚙ chip for OpenCode: it reports no settings beyond agent, model and thought level, all of which already have chips. The chip appears only when a harness reports at least one option (hidden, not disabled).</div>`;return}
+  box.innerHTML=`<div class="pop pad" role="dialog" aria-label="Options">${optionsBody(h)}</div>
+  <div class="note" style="margin-top:12px">${h==='claude'?'<b>Output style</b>: Claude’s list (Default, Proactive, Concise, Explanatory, Learning). <b>Fast mode</b> row only on models that support it (Opus 5.5, Fable 5.2); pick Sonnet 5.5 in A to see it go. Changes apply from the next turn.':'<b>Sandbox</b> Read only / Workspace write / Full access. <b>Speed</b> from the model’s service tiers plus Standard (Fast = priority); hidden on GPT-6-Luna. <b>Reasoning summary</b> Auto / Concise / Detailed / None, sticky. All apply from the next turn, so a running turn is not affected.'}</div>`;
+  wireOptions(box,h);
+}
+let slashHlStatic=0;
+function renderSlash(){const h=H,inp=$('#slashInput');const q=inp.value.startsWith('/')?inp.value.split(' ')[0]:'/';
+  $('#slashStatic').innerHTML=slashHTML(h,q,slashHlStatic)||'<div class="grp">No match — the menu closes</div>';
+  $$('#slashStatic [data-slash]').forEach(b=>b.onclick=()=>{inp.value=b.dataset.slash+' ';inp.focus()});
+  $('#slashNote').innerHTML=h==='codex'?'<b>Codex equivalents.</b> Every Codex command PurePoint supports, in Codex’s order with Codex’s descriptions. The right column says what it does here: most open the matching PurePoint control instead of being sent. Commands Codex refuses during a turn (<code class="icode">/review</code>, <code class="icode">/compact</code>, <code class="icode">/plan</code>, <code class="icode">/fork</code>…) dim with “after this turn” while one runs (tick <b>turn running</b>). TUI-only commands (<code class="icode">/vim</code>, <code class="icode">/theme</code>, <code class="icode">/logout</code>…) are not listed.':'Unchanged from the approved design (REQ-CHATUI-042): best 8 per group, filtered as you type; <span class="kbdk">↑</span><span class="kbdk">↓</span> move, <span class="kbdk">Enter</span>/<span class="kbdk">Tab</span> choose, <span class="kbdk">Esc</span> closes. '+(h==='opencode'?'OpenCode skills arrive as commands, so they sit under Commands.':'');
+}
+$('#slashInput').oninput=()=>{slashHlStatic=0;renderSlash()};
+$('#slashInput').onkeydown=e=>{const all=$$('#slashStatic [data-slash]');if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();slashHlStatic=(slashHlStatic+(e.key==='ArrowDown'?1:-1)+all.length)%all.length;renderSlash()}if(e.key==='Enter'||e.key==='Tab'&&!e.shiftKey){e.preventDefault();all[slashHlStatic]?.click()}};
+
+function renderAll(){const op=openPop?.id;comps.A.render();renderStatic();renderSlash();if(op&&document.getElementById(op)&&!document.getElementById(op).closest('.optframe')){}}
+Composer('compA','A');
+['simBypass','simAuto'].forEach(id=>$('#'+id).onchange=()=>{const ms=MODES.claude();if(!ms.includes(S.claude.mode))S.claude.mode='Ask first';renderAll();renderOrder()});
+$('#simRun').onchange=()=>{renderAll();announce($('#simRun').checked?'Codex is working':'Codex finished')};
+onHarness(()=>{renderAll();renderOrder();renderEffortDemo()});
+fillIcons();wireTheme();wireDisclosures();wireHarness('claude');
+</script>
