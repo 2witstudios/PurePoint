@@ -79,17 +79,19 @@ mod tests {
         );
         let opened = driver
             .handle(&json!({"id":3, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
-        // Codex's config holds Plan's effort; a Plan turn waits for it.
-        let config = opened
-            .iter()
-            .find_map(|effect| match effect {
-                Effect::Write(frame) if frame["method"] == "config/read" => {
-                    Some(frame["id"].clone())
-                }
-                _ => None,
-            })
-            .expect("the driver reads Codex's config");
-        driver.handle(&json!({"id": config, "result": {"config": {}}}));
+        // Codex's config holds Plan's effort, checked against the model
+        // list; a Plan turn waits for both.
+        let read = |method: &str| {
+            opened
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Write(frame) if frame["method"] == method => Some(frame["id"].clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the driver sends {method}"))
+        };
+        driver.handle(&json!({"id": read("config/read"), "result": {"config": {}}}));
+        driver.handle(&json!({"id": read("model/list"), "result": {"data": []}}));
 
         let effects = driver.send(ids(), "plan the change").unwrap();
         assert!(
