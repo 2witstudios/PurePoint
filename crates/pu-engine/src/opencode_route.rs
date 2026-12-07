@@ -1047,3 +1047,7 @@ async fn follow(
 #[cfg(all(test, unix))]
 #[path = "opencode_route_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "opencode_route_live_tests.rs"]
+mod live_tests;
