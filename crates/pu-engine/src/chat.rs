@@ -1512,6 +1512,26 @@ impl ChatSession {
         Ok(())
     }
 
+    /// Change the reasoning effort through the agent's own control (CONV-054).
+    pub async fn set_effort(self: &Arc<Self>, effort: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        if !snapshot.capabilities.set_effort {
+            return Err(ChatError::Unsupported("changing the effort"));
+        }
+        let efforts = &snapshot.session.efforts;
+        if !efforts.iter().any(|e| e.id == effort) {
+            return Err(ChatError::InvalidState(format!(
+                "{effort} is not one of the agent's efforts"
+            )));
+        }
+        self.ensure_process(&mut inner, Start::Explicit).await?;
+        let process = inner.process.as_mut().expect("ensured above");
+        let effects = process.driver.set_effort(effort)?;
+        self.run(&mut inner, effects);
+        Ok(())
+    }
+
     /// Hand a queued message to the agent now (CONV-028): into the running
     /// turn where the agent takes it, as the next turn where there is none.
     pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {

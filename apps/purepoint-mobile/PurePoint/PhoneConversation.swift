@@ -461,6 +461,7 @@ final class PhoneConversation: AgentConversationControls {
 
     func setModel(_ model: String) { perform("conversation_set_model", ["model": model]) }
     func setMode(_ mode: String) { perform("conversation_set_mode", ["mode": mode]) }
+    func setEffort(_ effort: String) { perform("conversation_set_effort", ["effort": effort]) }
     func sendNow(queuedId: String) {
         guard canAct else { return }
         var fields: [String: Any] = ["queued_id": queuedId]

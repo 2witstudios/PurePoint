@@ -871,6 +871,9 @@ impl Engine {
             Request::ConversationSetMode { agent_id, mode } => {
                 self.handle_conversation_set_mode(&agent_id, &mode).await
             }
+            Request::ConversationSetEffort { agent_id, effort } => {
+                self.handle_conversation_set_effort(&agent_id, &effort).await
+            }
             Request::ConversationSteer {
                 agent_id,
                 queued_id,

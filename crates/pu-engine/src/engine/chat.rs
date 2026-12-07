@@ -1091,6 +1091,17 @@ impl Engine {
         }
     }
 
+    pub(super) async fn handle_conversation_set_effort(
+        &self,
+        agent_id: &str,
+        effort: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_effort(effort).await),
+            Err(e) => e,
+        }
+    }
+
     pub(super) async fn handle_conversation_steer(
         &self,
         agent_id: &str,

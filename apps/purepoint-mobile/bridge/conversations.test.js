@@ -35,6 +35,7 @@ async function until(fn) {
 const v17 = [
   "conversation_set_model",
   "conversation_set_mode",
+  "conversation_set_effort",
   "conversation_steer",
   "conversation_unqueue",
   "conversation_compact",
@@ -280,6 +281,8 @@ function sample(op) {
       return { ...base, model: "opus" };
     case "conversation_set_mode":
       return { ...base, mode: "plan" };
+    case "conversation_set_effort":
+      return { ...base, effort: "high" };
     case "conversation_submit":
       return { ...base, text: "Follow up", request_id: "follow-1", follow_up_turn_id: "active", ui: true };
     case "conversation_submit_steered":
@@ -324,6 +327,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
       "conversation_respond",
       "conversation_retry",
       "conversation_send",
+      "conversation_set_effort",
       "conversation_set_mode",
       "conversation_set_model",
       "conversation_sign_in",

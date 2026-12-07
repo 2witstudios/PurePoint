@@ -26,6 +26,7 @@ export const conversationActOperations = Object.freeze([
   "conversation_interrupt",
   "conversation_set_model",
   "conversation_set_mode",
+  "conversation_set_effort",
   "conversation_steer",
   "conversation_submit",
   "conversation_submit_steered",

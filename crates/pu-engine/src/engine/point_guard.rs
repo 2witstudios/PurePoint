@@ -56,6 +56,7 @@ fn allowed(request: &Request, session: &str) -> bool {
         | Request::ConversationAttachmentRead { agent_id, .. }
         | Request::ConversationSetModel { agent_id, .. }
         | Request::ConversationSetMode { agent_id, .. }
+        | Request::ConversationSetEffort { agent_id, .. }
         | Request::ConversationCompact { agent_id }
         | Request::ConversationInterrupt { agent_id }
         | Request::ConversationRespond { agent_id, .. } => agent_id == session,

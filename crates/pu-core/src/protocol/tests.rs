@@ -2994,6 +2994,10 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
             "conversation_set_mode",
         ),
         (
+            r#"{"type":"conversation_set_effort","agent_id":"ag-1","effort":"high"}"#,
+            "conversation_set_effort",
+        ),
+        (
             r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
             "conversation_steer",
         ),

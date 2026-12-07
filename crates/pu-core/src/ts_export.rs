@@ -43,6 +43,7 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"conversation_send","agent_id":"ag-abc","text":"see this","attachments":[{"path":"/u/a.png","mime":"image/png"}],"mentions":[{"path":"src/lib.rs"}]}"#,
     r#"{"type":"conversation_set_model","agent_id":"ag-abc","model":"opus"}"#,
     r#"{"type":"conversation_set_mode","agent_id":"ag-abc","mode":"acceptEdits"}"#,
+    r#"{"type":"conversation_set_effort","agent_id":"ag-abc","effort":"high"}"#,
     r#"{"type":"conversation_steer","agent_id":"ag-abc","queued_id":"user-1"}"#,
     r#"{"type":"conversation_unqueue","agent_id":"ag-abc","queued_id":"user-1"}"#,
     r#"{"type":"conversation_compact","agent_id":"ag-abc"}"#,

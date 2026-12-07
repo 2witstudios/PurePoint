@@ -329,6 +329,11 @@ pub enum Request {
         agent_id: String,
         mode: String,
     },
+    /// Change the agent's reasoning effort. Needs `set_effort`.
+    ConversationSetEffort {
+        agent_id: String,
+        effort: String,
+    },
     /// Send a queued message now instead of after the running turn. Needs `steer`.
     ConversationSteer {
         agent_id: String,
