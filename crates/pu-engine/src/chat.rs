@@ -1640,6 +1640,19 @@ impl ChatSession {
 
     /// The working directory and native session this chat runs in, for
     /// host routes and spawning a sibling.
+    /// The agent's own ID anchoring transcript item `item_id`, from the
+    /// running driver ([`Driver::native_id`]): for an action route that acts
+    /// through the agent's own API. Its meaning is per agent. `None` when no
+    /// process runs or the driver keeps no link.
+    pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .and_then(|process| process.driver.native_id(item_id))
+    }
+
     pub async fn native_session_id(&self) -> Option<String> {
         self.inner
             .lock()
@@ -4855,7 +4868,7 @@ mod tests {
         assert!(claude.generated_image_roots().is_empty());
     }
 
-    fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
+    pub(super) fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
         ChatSession::new(
             "ag-test",
             "/project",
@@ -8363,6 +8376,12 @@ rl.on('line', (line) => {
             started.iter().map(|p| p.pid).collect::<Vec<_>>()
         );
     }
+}
+
+#[cfg(all(test, unix))]
+mod action_tests {
+    use super::tests::session;
+    use super::*;
 
     /// A driver standing in for an agent: answers `list_sessions` at once,
     /// `stats` only when the test says the agent replied, and nothing else.
@@ -8374,6 +8393,9 @@ rl.on('line', (line) => {
     impl Driver for ActionDriver {
         fn kind(&self) -> DriverKind {
             DriverKind::Acp
+        }
+        fn native_id(&self, item_id: &str) -> Option<String> {
+            (item_id == "user-1").then(|| "msg_native".to_owned())
         }
         fn capabilities(&self) -> Capabilities {
             Capabilities::default()
@@ -8477,6 +8499,24 @@ rl.on('line', (line) => {
             })
         );
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_running_driver_should_report_its_native_id_for_an_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+
+        assert_eq!(
+            chat.native_item_id("user-1").await.as_deref(),
+            Some("msg_native")
+        );
+        assert_eq!(chat.native_item_id("other").await, None);
+        chat.stop().await;
+        assert_eq!(
+            chat.native_item_id("user-1").await,
+            None,
+            "no process, no link"
+        );
     }
 
     #[tokio::test]

@@ -151,6 +151,14 @@ Conversation revisions are ordered integers within JavaScript's exact range. The
 
 Events (CLI parity): `activity {activity?}` sets `session.activity`, or clears it when `activity` is absent. Every `turn_ended` also clears it.
 
+`items_removed {item_ids}` takes items back out after a rewind or undo. It removes:
+
+- the named items;
+- every item nested under them, following the `parent_item_id` chain;
+- requests whose `item_id` was removed.
+
+Unknown IDs are ignored. A redo restores items by sending them again as `item` events. Clients count the removed `user_message` items when they need to say how many messages were undone.
+
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).
 
 `decision` is `{option_id?, answers?, text?}`: an approval names one of the request's option IDs; a question maps each question ID to the chosen labels or typed text. Status reports and manifest entries carry `mode: "chat"`.
@@ -230,7 +238,7 @@ RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a U
 Usage: total (session) and last (call) already existed; TokenCounts.reasoning_tokens already existed (OC-E).
 ```
 
-A generated image's bytes are read through `conversation_attachment_read` at index 0 and copied privately on first read, so they outlive the agent's file. Only these locations are allowed:
+A `generated_image` the agent sent inline (`data_base64`, Codex when it saved no file) is decoded and checked as a PNG or GIF. It is kept as the item's private copy, and the base64 is stripped as the frame arrives, so no snapshot, event or saved conversation carries it. One that cannot be kept is shown without its image. Otherwise a generated image's bytes are read through `conversation_attachment_read` at index 0 and copied privately on first read, so they outlive the agent's file. Only these locations are allowed:
 
 - For Codex, the file must resolve, after links, to a regular `.png` or `.gif` whose bytes match its extension.
 - It must sit under `$CODEX_HOME/generated_images/` (default `~/.codex`, with `CODEX_HOME` read from the agent's environment), or under `<cwd>/generated_images/`, where Codex saves when it has no home.
@@ -262,7 +270,10 @@ A generated image's bytes are read through `conversation_attachment_read` at ind
 The daemon routes each action in this order:
 
 1. `open_session` is the engine's own job. It needs no driver.
-2. An `ActionRoute` registered for the agent type (`Engine::register_action_route`) serves actions the driver cannot reach, such as the OpenCode server API or Claude's on-disk session list. A route's `capabilities()` are unioned into every chat of that type. `ChatSession::extend_capabilities` adds ones that become known later.
+2. An `ActionRoute` registered for the agent type (`Engine::register_action_route`) serves actions the driver cannot reach, such as the OpenCode server API or Claude's on-disk session list. A route's `capabilities()` are unioned into every chat of that type. `ChatSession::extend_capabilities` adds ones that become known later. A route reaches the agent's own IDs through `context.session.native_item_id(item_id)` (`Driver::native_id`).
+
+   - Its meaning is per agent. For example, OpenCode anchors a live user item on the first assistant message of its turn.
+   - A route that changes the transcript, such as an OpenCode undo, applies `items_removed` and `item` events through the host.
 3. `list_sessions` with no route uses the `/resume` listing. Claude's sessions are read from disk, and the host reports the capability. The others go through `Driver::list_sessions`, which ACP reports when the agent lists sessions and Codex always reports. A listing-only process is started when none runs.
 4. Otherwise the driver gets `Driver::action(token, action)`. It answers with `Effect::ActionResult {token, result}`, either at once or from `handle` when the agent's reply frame arrives.
 

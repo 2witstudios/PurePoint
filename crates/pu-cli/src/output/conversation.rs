@@ -225,6 +225,7 @@ pub fn format_item(item: &Item) -> Option<String> {
             path,
             prompt,
             revised_prompt,
+            ..
         } => {
             let what = revised_prompt
                 .as_deref()
