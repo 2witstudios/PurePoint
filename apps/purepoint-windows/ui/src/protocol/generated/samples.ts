@@ -965,6 +965,40 @@ export const responseOutputs: Response[] = [
     event: { type: 'items_removed', item_ids: ['user-2', 'agent-2'] },
   },
   {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 8,
+    event: {
+      type: 'item',
+      item: {
+        id: 'question:r1',
+        turn_id: 't1',
+        status: 'completed',
+        type: 'question',
+        title: 'Sign in to Linear',
+        server: 'linear',
+        page: true,
+        outcome: 'declined',
+      },
+    },
+  },
+  {
+    type: 'conversation_update',
+    agent_id: 'ag-1',
+    revision: 9,
+    event: {
+      type: 'item',
+      item: {
+        id: 'question:r2',
+        status: 'completed',
+        type: 'question',
+        title: 'Which colour?',
+        outcome: 'answered',
+        summary: 'Blue, Large',
+      },
+    },
+  },
+  {
     type: 'conversation_action_result',
     agent_id: 'ag-1',
     result: {
