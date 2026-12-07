@@ -33,6 +33,16 @@ The client sends requests the drivers do not send yet (`set_model`, `turn/steer`
 | `claude-permissions` | `can_use_tool` for Write approved (44–46) and for Bash denied (98–102), with `permission_suggestions` |
 | `claude-controls` | `set_model` → local-command echo and reply (24–27, 41–44); a turn on the new model (28–40); `set_permission_mode` acceptEdits / plan / default (45–47, 96–102); a message sent mid-turn with a `uuid`: `command_lifecycle` queued → started → completed, run as the next turn (111–171); a queued message cancelled with `cancel_async_message` (177–184); `/compact` → `compact_boundary` with `pre_tokens`/`post_tokens` (203–219); `get_context_usage` after compaction (242) |
 | `claude-steer` | a message sent mid-turn with `priority: "now"`: the running tool call is cut short, the turn ends, and the message runs at once as the next turn (26–111) |
+| `claude-effort` | CLI-parity captures, 2026-12-06, Claude Code 2.1.335 (findings: `docs/research/cli-parity-audits/claude-captures.md`). `apply_flag_settings {effortLevel}` low → turn → max → turn, `null`, `xhigh`, then `set_model` to models with fewer or no levels, each followed by `get_settings` (`applied.effort`) |
+| `claude-effort-launch` | `--effort high`: `get_settings.applied.effort` (no turn) |
+| `claude-rewind` | `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`: two editing turns; `rewind_files` dry run, real and unknown id; `rewind_conversation`; a turn after it; `fork_conversation` refused |
+| `claude-rewind-off` | `rewind_files` without the checkpointing env var |
+| `claude-sessions` | `-n` name: `session_title_changed`; `generate_session_title`; `rename_session` |
+| `claude-fork`, `claude-fork-at` | `--resume --fork-session`, and with `--resume-session-at` |
+| `claude-errors` | a fake API: `api_retry` on 529, then error results for 529 and 400 |
+| `claude-background` | a background Bash task, `get_task_output`, `stop_task`; `get_context_usage` summary; a denied `can_use_tool` and a `--disallowedTools` refusal (`permission_denied`, `result.permission_denials`); `apply_flag_settings` `outputStyle` and `fastMode` |
+| `claude-hooks` | `--include-hook-events`: `hook_started`/`hook_response` for PreToolUse, PostToolUse and Stop |
+| `claude-mcp` | `mcp_status`; `elicitation` accepted and declined; `mcp_reconnect`, `mcp_toggle`, `mcp_authenticate` (OAuth and stdio) |
 | `codex-startup` | `initialize` (1–3); `thread/start` (4–7); `model/list` (15); `skills/list` (17); `account/read` (19); `account/rateLimits/read` with `resetsAt` (23); `mcpServerStatus/list` (27); a turn with `thread/tokenUsage/updated` carrying `modelContextWindow` (39) and `account/rateLimits/updated` |
 | `codex-inputs` | a `skill` input item (7–36); a `mention` input item (37–56); a `localImage` input item (57–70) |
 | `codex-tools` | `untrusted` approval policy: `item/commandExecution/requestApproval` accepted (40–42), declined (74–76) and accepted (120–122); a sub-agent: `subAgentActivity` started (164), the child thread's own `turn/started` with the parent's `rootTurnId` (170), `collabAgentToolCall` wait (175), the child's approval (178) and reply (190), `subAgentActivity` completed (197) |
