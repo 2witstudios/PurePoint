@@ -72,7 +72,8 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
 
     private init(approval request: ConversationRequest, items: [ConversationItem]) {
         let (subject, reason) = Self.reason(in: request.title)
-        self.reason = reason
+        // A question card is the agent's own question: no permission reason to give.
+        self.reason = request.kind == "question" ? nil : reason
         switch request.kind {
         case "question":
             let questions = request.questions
