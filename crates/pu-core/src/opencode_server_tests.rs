@@ -900,8 +900,7 @@ fn given_the_live_mcp_sign_in_should_go_from_needs_auth_to_connected_through_the
     let after = servers(
         notes
             .iter()
-            .filter(|n| n.get("mcp_servers").is_some())
-            .last()
+            .rfind(|n| n.get("mcp_servers").is_some())
             .unwrap(),
     );
     assert!(
