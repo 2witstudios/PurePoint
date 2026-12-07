@@ -13,9 +13,9 @@ final class TerminalViewCache {
     @ObservationIgnored private var views: [String: TerminalPaneNSView] = [:]
     @ObservationIgnored private var lastAccess: [String: Date] = [:]
     @ObservationIgnored private var evictionTimer: Timer?
-    /// Current status of an agent, or nil if the app no longer knows it.
+    /// The app's current model of an agent, or nil if it does not know it.
     /// Set by the app; a view's own `agent` is a stale creation-time snapshot.
-    @ObservationIgnored var agentStatus: ((String) -> AgentStatus?)?
+    @ObservationIgnored var agentLookup: ((String) -> AgentModel?)?
     /// The daemon owning an agent; remote agents attach through their machine's forward.
     @ObservationIgnored var clientForAgent: ((String) -> DaemonClient?)?
     /// Agents whose terminal printed output while it was off screen (a background tab),
@@ -48,7 +48,7 @@ final class TerminalViewCache {
         let view = TerminalPaneNSView(agent: agent)
         let agentId = agent.id
         if let client = clientForAgent?(agentId) { view.client = client }
-        view.isAgentAlive = { [weak self] in self?.isAlive(agentId) ?? false }
+        view.agentPresence = { [weak self] in self?.presence(agentId) ?? .unknown }
         view.onBackgroundOutput = { [weak self] in self?.markUnseenOutput(agentId) }
         views[agent.id] = view
         return view
@@ -105,8 +105,12 @@ final class TerminalViewCache {
 
     /// Evict terminal views for completed/killed/failed agents that haven't
     /// been viewed in evictionDelay seconds and are not currently visible.
+    private func presence(_ agentId: String) -> AgentAttachPresence {
+        AgentAttachPresence(agentLookup?(agentId))
+    }
+
     private func isAlive(_ agentId: String) -> Bool {
-        agentStatus?(agentId)?.isAlive ?? false
+        presence(agentId).isAlive
     }
 
     private func evictStale() {
@@ -114,8 +118,8 @@ final class TerminalViewCache {
         var toEvict: [String] = []
 
         for (id, view) in views {
-            // Agent confirmed gone by daemon — evict immediately
-            if view.isAgentGone {
+            // Agent confirmed gone by the daemon and the app — evict immediately
+            if view.isAgentGone, !isAlive(id) {
                 toEvict.append(id)
                 continue
             }

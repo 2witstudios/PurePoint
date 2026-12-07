@@ -19,6 +19,7 @@ mod scheduler;
 mod session_repair;
 mod spawn;
 mod status;
+mod status_feed;
 mod subscriptions;
 mod trigger_executor;
 mod worktree_ops;
@@ -117,6 +118,8 @@ pub struct Engine {
     grid_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<GridCommand>>>>,
     /// Per-project broadcast channels for status push updates.
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
+    /// Per-project status feeds: one build per change, sent to every subscriber.
+    status_feeds: status_feed::StatusFeeds,
     /// Projects added with `Init` and not removed since — scheduler scans these —
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
@@ -271,6 +274,7 @@ impl Engine {
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             grid_channels: Arc::new(Mutex::new(HashMap::new())),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
+            status_feeds: Arc::default(),
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
@@ -1342,7 +1346,8 @@ impl Engine {
         // Nothing holds the sessions lock while waiting on the manifest lock,
         // so taking it inside the manifest update cannot deadlock.
         let sessions = self.sessions.clone();
-        tokio::task::spawn_blocking(move || {
+        let root_name = project_root.clone();
+        let response = tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
             let initial = Manifest::new(project_root.clone());
             match pu_core::manifest::initialize_manifest(root, &initial) {
@@ -1369,7 +1374,12 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
-        })
+        });
+        // Reconcile may have retired agents a previous daemon left running.
+        if matches!(response, Response::InitResult { .. }) {
+            self.notify_status_change(&root_name).await;
+        }
+        response
     }
 
     /// Load the machine settings, or save `update` first when given.

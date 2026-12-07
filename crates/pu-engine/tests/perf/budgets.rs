@@ -13,7 +13,8 @@ pub const TOLERANCE: f64 = 0.20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Millis,
-    /// A multiple of another measured interval (AG-4: of one spawn).
+    /// A multiple of another measured interval (AG-4: of one spawn), or of
+    /// what a design allows (AG-8 burst: status builds per coalescing window).
     Ratio,
     /// A count per event (AG-8: manifest reads per state change).
     Count,
@@ -107,7 +108,21 @@ pub const BUDGETS: &[Budget] = &[
         interval: "manifest reads per state change (3 subscribers)",
         limit: 1.0,
         unit: Unit::Count,
-        enforced: false,
+        enforced: true,
+    },
+    Budget {
+        goal: "AG-8 builds",
+        interval: "status builds per state change (3 subscribers)",
+        limit: 1.0,
+        unit: Unit::Count,
+        enforced: true,
+    },
+    Budget {
+        goal: "AG-8 burst",
+        interval: "status builds for 10 changes sent within 50ms ÷ (1 + one per 50ms they took to land), 3 subscribers",
+        limit: 1.0,
+        unit: Unit::Ratio,
+        enforced: true,
     },
     Budget {
         goal: "LAUNCH-3",

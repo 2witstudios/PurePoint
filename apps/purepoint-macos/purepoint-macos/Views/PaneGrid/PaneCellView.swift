@@ -53,7 +53,7 @@ struct PaneCellView: View {
     private var content: some View {
         switch activeTab?.content {
         case .agent(let agentId):
-            if let agent = appState.agent(byId: agentId) {
+            if let agent = appState.observedAgent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(

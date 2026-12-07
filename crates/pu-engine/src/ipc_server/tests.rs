@@ -873,6 +873,7 @@ async fn given_legacy_attachment_should_never_receive_size_or_resync_frames() {
 #[tokio::test]
 async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter() {
     let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
+    let engine = std::sync::Arc::new(engine);
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     let (server, client) = pair().await;
     let (read, mut write) = server.into_split();
@@ -953,6 +954,7 @@ async fn given_rapid_applied_sizes_should_report_every_change_in_order() {
 #[tokio::test]
 async fn given_cancellable_request_and_eof_already_buffered_should_never_start_typing() {
     let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
+    let engine = std::sync::Arc::new(engine);
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let (server, client) = pair().await;
@@ -998,6 +1000,7 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
 async fn given_cancellable_request_and_eof_already_buffered_should_never_start_typing() {
     let (engine, id, _tmp) =
         crate::test_helpers::init_and_spawn_command(Some(crate::test_helpers::ECHO_COMMAND)).await;
+    let engine = std::sync::Arc::new(engine);
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     // Startup output (a ConPTY's first paint) is in before the baseline, and
     // an echoing terminal would show any byte that was typed.
