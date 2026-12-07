@@ -19,6 +19,12 @@ export type ChatComposerKeyAction =
   | { readonly kind: 'dismissCompletion' }
   /** Windows: Esc with an empty composer while the agent works stops it (REQ-CHATUI-057). */
   | { readonly kind: 'stop' }
+  /** Shift+Tab with no menu open: the next mode in the agent's order (KEY-A). */
+  | { readonly kind: 'cycleMode' }
+  /** Esc then Shift+Tab (Windows): focus moves back out of the composer as usual. */
+  | { readonly kind: 'leave' }
+  /** A key that does nothing here, such as Shift+Tab while a menu is open. */
+  | { readonly kind: 'ignore' }
   | { readonly kind: 'passThrough' };
 
 export interface ChatComposerKeyEvent {
@@ -30,17 +36,26 @@ export interface ChatComposerKeyEvent {
   readonly completionOpen: boolean;
   /** The draft is empty and Stop is offered, so Esc stops the agent. */
   readonly canStop?: boolean;
+  readonly ctrlKey?: boolean;
+  /** The agent has a mode cycle and allows mode changes, so Shift+Tab steps through it. */
+  readonly canCycleMode?: boolean;
+  /** The previous key was Esc, so Shift+Tab leaves the composer instead (Windows). */
+  readonly escapeArmed?: boolean;
 }
 
 /**
  * Swift `ChatComposerKeyHandling.action`: Enter sends; Shift+Enter or Alt+Enter inserts a line
- * break; with a `/` or `@` menu open, Enter and Tab insert the selected row, the arrows move and
- * Esc closes it; while an input method is composing, every key is its own.
+ * break; with a `/` or `@` menu open, Enter and Tab insert the selected row, the arrows move, Esc
+ * closes it and Shift+Tab does nothing; while an input method is composing, every key is its own.
+ * With no menu open, Shift+Tab steps to the next mode even with text typed, unless Esc came just
+ * before it: then focus leaves the composer (the Windows escape; Ctrl+Shift+Tab on Apple).
  */
 export function chatComposerKeyAction(event: ChatComposerKeyEvent): ChatComposerKeyAction {
   if (event.composing) return { kind: 'passThrough' };
   const newline = event.shiftKey || event.altKey;
+  const backTab = event.key === 'Tab' && event.shiftKey && !event.altKey && event.ctrlKey !== true;
   if (event.completionOpen) {
+    if (backTab) return { kind: 'ignore' };
     switch (event.key) {
       case 'Enter':
         return newline ? { kind: 'insertNewline' } : { kind: 'acceptCompletion' };
@@ -55,6 +70,10 @@ export function chatComposerKeyAction(event: ChatComposerKeyEvent): ChatComposer
       default:
         return { kind: 'passThrough' };
     }
+  }
+  if (backTab) {
+    if (event.escapeArmed === true) return { kind: 'leave' };
+    return event.canCycleMode === true ? { kind: 'cycleMode' } : { kind: 'passThrough' };
   }
   if (event.key === 'Escape' && event.canStop === true) return { kind: 'stop' };
   if (event.key !== 'Enter') return { kind: 'passThrough' };

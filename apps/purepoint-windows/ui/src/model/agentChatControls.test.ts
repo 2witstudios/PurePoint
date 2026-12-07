@@ -1,0 +1,516 @@
+import { describe, expect, it } from 'vitest';
+import type { BackgroundTask, Item, SessionSetting, Snapshot } from '../protocol';
+import { inTimeZone } from '../test/timeZone.ts';
+import {
+  contextBreakdown,
+  effortChip,
+  limitChip,
+  limitRows,
+  mcpRows,
+  messagesFrom,
+  modeChangeRefusal,
+  modeLabel,
+  modelChangeAnnouncement,
+  moreMenu,
+  nextCycleMode,
+  optionSettings,
+  resetTime,
+  rewindChoices,
+  runningShells,
+  sessionRows,
+  settingAnnouncement,
+  settingControl,
+  shellName,
+  shellRunningText,
+  shellsChipText,
+  undidText,
+} from './agentChatControls.ts';
+
+const base: Snapshot = {
+  schema_version: 1,
+  agent_id: 'ag',
+  revision: 1,
+  thread: { driver: 'claude', native_session_id: 's1' },
+  capabilities: {
+    streaming: true,
+    interrupt: true,
+    approvals: true,
+    questions: true,
+    resume: true,
+  },
+  items: [],
+  requests: [],
+};
+
+const running = (snapshot: Snapshot): Snapshot => ({
+  ...snapshot,
+  turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 },
+});
+
+describe('effortChip', () => {
+  const efforts = [
+    { id: 'low', label: 'Low' },
+    { id: 'high', label: 'High', description: 'Deeper' },
+  ];
+
+  it('given the capability and efforts should label it with the current effort and model', () => {
+    const chip = effortChip({
+      ...base,
+      capabilities: { ...base.capabilities, set_effort: true },
+      session: {
+        efforts,
+        current_effort: 'high',
+        models: [{ id: 'opus', label: 'Opus 5.5' }],
+        current_model: 'opus',
+      },
+    });
+    expect(chip).toEqual({
+      label: 'High',
+      accessibleLabel: 'Effort: High',
+      title: 'Effort · Opus 5.5',
+      choices: [
+        { id: 'low', label: 'Low', selected: false },
+        { id: 'high', label: 'High', detail: 'Deeper', selected: true },
+      ],
+    });
+  });
+
+  it('given no current effort or model should say Effort with nothing selected', () => {
+    const chip = effortChip({
+      ...base,
+      capabilities: { ...base.capabilities, set_effort: true },
+      session: { efforts },
+    });
+    expect(chip?.label).toBe('Effort');
+    expect(chip?.title).toBe('Effort');
+    expect(chip?.choices.every((choice) => !choice.selected)).toBe(true);
+  });
+
+  it('given no capability or no efforts (a model without levels) should hide it', () => {
+    expect(effortChip({ ...base, session: { efforts } })).toBeNull();
+    expect(
+      effortChip({ ...base, capabilities: { ...base.capabilities, set_effort: true } }),
+    ).toBeNull();
+    expect(effortChip(null)).toBeNull();
+  });
+
+  it('announces a model change with what happened to the effort', () => {
+    expect(modelChangeAnnouncement('Opus 4.6', 'Extra high', 'High')).toBe(
+      'Model: Opus 4.6. Effort: High',
+    );
+    expect(modelChangeAnnouncement('Haiku 4.5', 'High', null)).toBe(
+      'Model: Haiku 4.5. Effort unavailable',
+    );
+    expect(modelChangeAnnouncement('Opus 5.5', 'High', 'High')).toBe('Model: Opus 5.5');
+    expect(modelChangeAnnouncement('Opus 5.5', null, null)).toBe('Model: Opus 5.5');
+  });
+});
+
+describe('options', () => {
+  const choice = (n: number): SessionSetting => ({
+    id: 'style',
+    label: 'Output style',
+    kind: 'choice',
+    choices: Array.from({ length: n }, (_, i) => ({ id: `c${String(i)}`, label: `C${String(i)}` })),
+    current: 'c0',
+    applies: 'next_turn',
+  });
+
+  it('given up to four choices should draw segments, more a menu, and a toggle a switch', () => {
+    expect(settingControl(choice(4)).kind).toBe('segmented');
+    expect(settingControl(choice(5)).kind).toBe('menu');
+    expect(
+      settingControl({
+        id: 'fast',
+        label: 'Fast mode',
+        kind: 'toggle',
+        current: 'true',
+        applies: 'next_turn',
+      }),
+    ).toEqual({ kind: 'switch', on: true });
+    expect(
+      settingControl({ id: 'fast', label: 'Fast mode', kind: 'toggle', applies: 'next_turn' }),
+    ).toEqual({ kind: 'switch', on: false });
+  });
+
+  it('lists only settings with something to choose', () => {
+    const toggle: SessionSetting = {
+      id: 'f',
+      label: 'Fast mode',
+      kind: 'toggle',
+      applies: 'immediately',
+    };
+    expect(
+      optionSettings({ ...base, session: { settings: [choice(0), choice(2), toggle] } }),
+    ).toEqual([choice(2), toggle]);
+    expect(optionSettings(null)).toEqual([]);
+  });
+
+  it('announces each change as row and value', () => {
+    expect(settingAnnouncement(choice(3), 'c2')).toBe('Output style: C2');
+    expect(settingAnnouncement(choice(3), 'zz')).toBe('Output style: zz');
+    const toggle: SessionSetting = {
+      id: 'f',
+      label: 'Fast mode',
+      kind: 'toggle',
+      applies: 'next_turn',
+    };
+    expect(settingAnnouncement(toggle, 'true')).toBe('Fast mode: On');
+    expect(settingAnnouncement(toggle, 'false')).toBe('Fast mode: Off');
+  });
+});
+
+describe('mode cycle', () => {
+  const modes = [
+    { id: 'default', label: 'Ask first' },
+    { id: 'acceptEdits', label: 'Accept edits' },
+    { id: 'plan', label: 'Plan' },
+  ];
+
+  it('steps to the next mode in the agent’s order and wraps', () => {
+    const cycle = ['default', 'acceptEdits', 'plan'];
+    expect(nextCycleMode({ modes, mode_cycle: cycle, current_mode: 'default' })).toBe(
+      'acceptEdits',
+    );
+    expect(nextCycleMode({ modes, mode_cycle: cycle, current_mode: 'plan' })).toBe('default');
+  });
+
+  it('given a mode outside the cycle should start it; given no cycle nothing', () => {
+    expect(nextCycleMode({ mode_cycle: ['default', 'plan'], current_mode: 'bypass' })).toBe(
+      'default',
+    );
+    expect(nextCycleMode({ mode_cycle: ['default', 'plan'] })).toBe('default');
+    expect(nextCycleMode({ mode_cycle: ['plan'], current_mode: 'plan' })).toBeNull();
+    expect(nextCycleMode({ current_mode: 'plan' })).toBeNull();
+    expect(nextCycleMode(undefined)).toBeNull();
+  });
+
+  it('labels a mode by the agent’s name for it', () => {
+    expect(modeLabel({ modes }, 'plan')).toBe('Plan');
+    expect(modeLabel({ modes }, 'auto')).toBe('auto');
+  });
+
+  it('given Codex with a running turn should refuse; otherwise allow', () => {
+    const codex: Snapshot = { ...base, thread: { driver: 'codex' } };
+    expect(modeChangeRefusal(running(codex))).toBe('Mode can’t change while Codex is working');
+    expect(modeChangeRefusal(codex)).toBeNull();
+    expect(modeChangeRefusal(running(base))).toBeNull();
+  });
+});
+
+describe('limits', () => {
+  it('given a warning window should show the most used one in the chip', () => {
+    expect(
+      limitChip({
+        rate_limits: [
+          { id: 'five_hour', label: '5-hour limit', status: 'warning', utilization: 0.86 },
+          { id: 'weekly', label: 'Weekly limit', status: 'ok', utilization: 0.95 },
+        ],
+      }),
+    ).toEqual({ label: 'Limit 86%', accessibleLabel: 'Usage limit 86 percent used. Show limits' });
+    expect(
+      limitChip({ rate_limits: [{ id: 'w', label: 'Weekly limit', status: 'limited' }] }),
+    ).toEqual({ label: 'Limit', accessibleLabel: 'Usage limit reached. Show limits' });
+  });
+
+  it('given every window ok or none should show no chip', () => {
+    expect(
+      limitChip({ rate_limits: [{ id: 'w', label: 'Weekly', status: 'ok', utilization: 0.5 }] }),
+    ).toBeNull();
+    expect(limitChip(undefined)).toBeNull();
+  });
+
+  inTimeZone('America/New_York', () => {
+    const now = Date.UTC(2026, 11, 7, 15, 0); // Mon 10:00 AM
+    it('says when a window resets: today, this week, or the date', () => {
+      expect(resetTime(Date.UTC(2026, 11, 7, 21, 0), now)).toBe('4:00 PM');
+      expect(resetTime(Date.UTC(2026, 11, 10, 14, 0), now)).toBe('Thu 9:00 AM');
+      expect(resetTime(Date.UTC(2026, 11, 21, 3, 46), now)).toBe('Dec 20, 10:46 PM');
+    });
+
+    it('rows each window with its share, warning and reset time', () => {
+      expect(
+        limitRows(
+          [
+            {
+              id: 'five_hour',
+              label: '5-hour limit',
+              status: 'warning',
+              utilization: 0.861,
+              resets_at_ms: Date.UTC(2026, 11, 7, 21, 0),
+            },
+            { id: 'weekly', label: 'Weekly limit', status: 'ok', resets_at_ms: now - 1 },
+          ],
+          now,
+        ),
+      ).toEqual([
+        {
+          id: 'five_hour',
+          label: '5-hour limit',
+          percent: 86,
+          warning: true,
+          reset: 'Resets 4:00 PM',
+        },
+        { id: 'weekly', label: 'Weekly limit', percent: null, warning: false, reset: null },
+      ]);
+    });
+  });
+});
+
+describe('contextBreakdown', () => {
+  it('adds free space up to the window and names each part', () => {
+    const model = contextBreakdown({
+      type: 'context_breakdown',
+      categories: [
+        { name: 'System prompt', tokens: 3_100 },
+        { name: 'Autocompact buffer', tokens: 33_000 },
+        { name: 'Messages', tokens: 47_600 },
+        { name: 'Empty', tokens: 0 },
+      ],
+      total: 83_700,
+      window: 200_000,
+    });
+    expect(model.segments.map((s) => [s.name, s.style, s.tone])).toEqual([
+      ['System prompt', 'filled', 0],
+      ['Autocompact buffer', 'buffer', 0],
+      ['Messages', 'filled', 1],
+      ['Free space', 'free', 0],
+    ]);
+    expect(model.segments[3]?.tokens).toBe(116_300);
+    expect(model.segments[0]?.share).toBeCloseTo(1.55);
+    expect(model.accessibleLabel).toBe(
+      'Context: System prompt 3.1k, Autocompact buffer 33k, Messages 47.6k, free 116.3k',
+    );
+  });
+
+  it('given the agent’s own free space or no window should not add one', () => {
+    const own = contextBreakdown({
+      type: 'context_breakdown',
+      categories: [
+        { name: 'Messages', tokens: 50 },
+        { name: 'Free space', tokens: 150 },
+      ],
+      total: 50,
+      window: 200,
+    });
+    expect(own.segments.map((s) => s.style)).toEqual(['filled', 'free']);
+    const bare = contextBreakdown({
+      type: 'context_breakdown',
+      categories: [{ name: 'Messages', tokens: 50 }],
+      total: 50,
+    });
+    expect(bare.segments).toHaveLength(1);
+    expect(bare.segments[0]?.share).toBe(100);
+  });
+});
+
+describe('mcpRows', () => {
+  const servers = [
+    { name: 'pagespace', status: 'connected' as const },
+    { name: 'github', status: 'needs_auth' as const },
+    { name: 'sentry', status: 'failed' as const },
+    { name: 'slow', status: 'pending' as const },
+    { name: 'off', status: 'disabled' as const },
+    { name: 'odd', status: 'other' as const },
+  ];
+
+  it('given mcp actions should offer Sign in and Reconnect where they help', () => {
+    const rows = mcpRows(servers, true);
+    expect(rows.map((row) => [row.status, row.action?.accessibleLabel ?? null])).toEqual([
+      ['Connected', null],
+      ['Needs sign-in', 'Sign in to github'],
+      ['Failed', 'Reconnect sentry'],
+      ['Connecting…', null],
+      ['Disabled', null],
+      ['Unavailable', 'Reconnect odd'],
+    ]);
+  });
+
+  it('given no mcp actions should show status only', () => {
+    expect(mcpRows(servers, false).every((row) => row.action === null)).toBe(true);
+  });
+});
+
+describe('moreMenu and sessions', () => {
+  it('lists only what the agent supports, Review only with the picker', () => {
+    const all = {
+      ...base.capabilities,
+      list_sessions: true,
+      fork: true,
+      rename: true,
+      review_targets: true,
+      stats: true,
+      saved_permissions: true,
+    };
+    expect(moreMenu(all).map((item) => item.label)).toEqual([
+      'Sessions…',
+      'Fork this chat',
+      'Rename…',
+      'Stats',
+      'Saved permissions',
+    ]);
+    expect(moreMenu(all, { review: true }).map((item) => item.id)).toContain('review');
+    expect(moreMenu(base.capabilities)).toEqual([]);
+    expect(moreMenu(undefined)).toEqual([]);
+  });
+
+  it('marks this chat’s session Current and names unnamed ones by ID', () => {
+    expect(
+      sessionRows(
+        [
+          { id: 's1', cwd: '/w', label: 'Fix daemon' },
+          { id: 's2', cwd: '/w', label: '  ' },
+        ],
+        's1',
+      ),
+    ).toEqual([
+      { id: 's1', title: 'Fix daemon', current: true },
+      { id: 's2', title: 's2', current: false },
+    ]);
+  });
+});
+
+describe('background shells', () => {
+  const task = (extra: Partial<BackgroundTask>): BackgroundTask => ({
+    id: 'b1',
+    kind: 'shell',
+    description: 'watch tests',
+    status: 'running',
+    ...extra,
+  });
+
+  it('given the capability should list running shells only', () => {
+    const tasks = [
+      task({ id: 'a' }),
+      task({ id: 'b', status: 'completed' }),
+      task({ id: 'c', kind: 'agent' }),
+    ];
+    expect(
+      runningShells({
+        ...base,
+        capabilities: { ...base.capabilities, background_tasks: true },
+        session: { background_tasks: tasks },
+      }).map((t) => t.id),
+    ).toEqual(['a']);
+    expect(runningShells({ ...base, session: { background_tasks: tasks } })).toEqual([]);
+  });
+
+  it('labels the chip and each row', () => {
+    expect(shellsChipText(1)).toEqual({
+      label: '1 shell',
+      accessibleLabel: '1 background shell running',
+    });
+    expect(shellsChipText(2).label).toBe('2 shells');
+    expect(shellName(task({ command: 'cargo watch' }))).toBe('cargo watch');
+    expect(shellName(task({ command: '' }))).toBe('watch tests');
+    expect(shellRunningText(task({}), 0)).toBe('Running');
+    expect(shellRunningText(task({ started_at_ms: 0 }), 5_000)).toBe('Running · 1 min');
+    expect(shellRunningText(task({ started_at_ms: 0 }), 12 * 60_000)).toBe('Running · 12 min');
+    expect(shellRunningText(task({ started_at_ms: 0 }), 65 * 60_000)).toBe('Running · 1 h 5 min');
+    expect(shellRunningText(task({ started_at_ms: 0 }), 120 * 60_000)).toBe('Running · 2 h');
+  });
+});
+
+describe('rewind', () => {
+  const options = [
+    {
+      id: 'files',
+      label: 'Restore files',
+      description: 'Files back.',
+      restores_files: true,
+      rewinds_conversation: false,
+    },
+    {
+      id: 'conversation',
+      label: 'Rewind conversation',
+      description: 'Forget.',
+      restores_files: false,
+      rewinds_conversation: true,
+    },
+  ];
+  const message = (rewind?: string[]): Extract<Item, { type: 'user_message' }> => ({
+    id: 'u1',
+    status: 'completed',
+    type: 'user_message',
+    text: 'hi',
+    ...(rewind === undefined ? {} : { rewind }),
+  });
+  const withRewind: Snapshot = {
+    ...base,
+    capabilities: { ...base.capabilities, rewind: true },
+    session: { rewind_options: options },
+  };
+
+  it('lists the session’s options the message names, in the session’s order', () => {
+    expect(
+      rewindChoices(withRewind, message(['conversation', 'files']), 'Claude').map(
+        (c) => c.option.id,
+      ),
+    ).toEqual(['files', 'conversation']);
+    expect(rewindChoices(withRewind, message(['conversation']), 'Claude')[0]).toEqual({
+      option: options[1],
+      disabled: false,
+      description: 'Forget.',
+    });
+  });
+
+  it('given no capability or no ids on the message should offer nothing', () => {
+    expect(rewindChoices(withRewind, message(), 'Claude')).toEqual([]);
+    expect(rewindChoices(withRewind, message([]), 'Claude')).toEqual([]);
+    expect(
+      rewindChoices(
+        { ...withRewind, capabilities: base.capabilities },
+        message(['files']),
+        'Claude',
+      ),
+    ).toEqual([]);
+  });
+
+  it('given a running turn should wait to undo files and conversation together (OpenCode)', () => {
+    const undo = {
+      id: 'undo',
+      label: 'Undo to here',
+      description: 'Removes this message and everything after it.',
+      restores_files: true,
+      rewinds_conversation: true,
+    };
+    const opencode: Snapshot = running({
+      ...withRewind,
+      thread: { driver: 'acp' },
+      session: { rewind_options: [undo] },
+    });
+    expect(rewindChoices(opencode, message(['undo']), 'OpenCode')[0]).toEqual({
+      option: undo,
+      disabled: true,
+      description: 'Available when OpenCode finishes the turn.',
+    });
+    expect(
+      rewindChoices(
+        { ...withRewind, thread: { driver: 'acp' }, session: { rewind_options: [undo] } },
+        message(['undo']),
+        'OpenCode',
+      )[0]?.disabled,
+    ).toBe(false);
+    // Claude's separate halves stay available while it works.
+    expect(
+      rewindChoices(running(withRewind), message(['files', 'conversation']), 'Claude').map(
+        (choice) => choice.disabled,
+      ),
+    ).toEqual([false, false]);
+  });
+
+  it('counts the messages from a point on', () => {
+    const items: Item[] = [
+      { id: 'u0', status: 'completed', type: 'user_message', text: '' },
+      { id: 'a0', status: 'completed', type: 'assistant_message', text: '' },
+      { id: 'u1', status: 'completed', type: 'user_message', text: '' },
+      { id: 'c1', status: 'completed', type: 'command', command: 'ls', output: '' },
+      { id: 'a1', status: 'completed', type: 'assistant_message', text: '' },
+    ];
+    expect(messagesFrom(items, 'u1')).toBe(2);
+    expect(messagesFrom(items, 'u0')).toBe(4);
+    expect(messagesFrom(items, 'zz')).toBe(0);
+    expect(undidText(1)).toBe('Undid 1 message');
+    expect(undidText(3)).toBe('Undid 3 messages');
+  });
+});

@@ -257,7 +257,8 @@ export function mergeSessionInfo(
 }
 
 function withoutActivity(session: SessionInfo): SessionInfo {
-  const { activity: _, ...rest } = session;
+  const rest = { ...session };
+  delete rest.activity;
   return rest;
 }
 

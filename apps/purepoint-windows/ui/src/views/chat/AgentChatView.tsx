@@ -26,12 +26,34 @@ import {
   mcpSummary,
   usageSummary,
 } from '../../model/agentChatSession.ts';
+import {
+  contextBreakdown,
+  effortChip as effortChipModel,
+  limitChip,
+  limitRows,
+  type McpRow,
+  mcpRows,
+  messagesFrom,
+  modeChangeRefusal,
+  modeLabel,
+  modelChangeAnnouncement,
+  moreMenu,
+  nextCycleMode,
+  optionSettings,
+  rewindChoices,
+  runningShells,
+} from '../../model/agentChatControls.ts';
 import { isWelcome, latestPlan, transcriptSections } from '../../model/agentChatTranscript.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
-import { steeringActionLabel, isConversationRunning } from '../../model/conversation.ts';
+import {
+  agentProductName,
+  isConversationRunning,
+  steeringActionLabel,
+} from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
-import type { AgentHealth, Snapshot, TemplateInfo } from '../../protocol';
+import type { AgentHealth, Item, RewindOption, Snapshot, TemplateInfo } from '../../protocol';
+import { openExternal } from '../../services/opener.ts';
 import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
 import { type ChatReminders, chatReminders } from '../../services/chatReminders.ts';
@@ -50,9 +72,13 @@ import {
   type ComposerChip,
 } from './AgentChatComposer.tsx';
 import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
+import { AgentChatMoreMenu } from './AgentChatMore.tsx';
+import { OptionsChip } from './AgentChatOptions.tsx';
+import { RewindButton, UndoRow } from './AgentChatRewind.tsx';
+import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
-import { useNow } from './agentChatParts.tsx';
+import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -78,6 +104,10 @@ export interface AgentChatHost {
   readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
   readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
+  /** Open an agent's chat as a new tab in this worktree (a forked or reopened session). */
+  readonly openAgent?: (agentId: string) => void;
+  /** Open a URL in the browser (an MCP server's sign-in page). */
+  readonly openUrl?: (url: string) => void;
 }
 
 export interface AgentChatViewProps {
@@ -163,6 +193,14 @@ export function AgentChatPane({
         : {
             openFile: (path: string) => {
               registry.newTab(workspaceId, leafId, fileContent(joinPath(root, path)));
+            },
+          }),
+      ...(registry === undefined || workspaceId === undefined || leafId === undefined
+        ? {}
+        : {
+            openAgent: (spawned: string) => {
+              const surfaceId = registry.newTab(workspaceId, leafId);
+              if (surfaceId !== null) registry.setAgent(spawned, workspaceId, surfaceId);
             },
           }),
     };
@@ -252,12 +290,14 @@ export function AgentChatView({
 }: AgentChatViewProps) {
   const conversation = useAgentConversation(agentId, client, directSend);
   const { snapshot } = conversation;
+  const { announce, region: announcements } = useAnnouncer();
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
   const requests = snapshot?.requests ?? [];
   const capabilities = snapshot?.capabilities;
   const session = snapshot?.session;
   const running = isConversationRunning(snapshot);
-  const now = useNow(running);
+  const shells = runningShells(snapshot);
+  const now = useNow(running || shells.length > 0 || session?.activity !== undefined);
   const agent = agentDisplayName(agentType, agentName);
   // While the first answer is on its way the pane is not a new chat yet.
   const welcome = snapshot !== null && isWelcome(items, requests.length);
@@ -329,8 +369,35 @@ export function AgentChatView({
           void conversation.compact();
         }
       : undefined;
+  const { runAction } = conversation;
+  const limits = limitRows(session?.rate_limits ?? [], now);
+  const limit = limitChip(session);
+  const mcpActions = capabilities?.mcp_actions === true;
+  const onMcpAction = useCallback(
+    async (row: McpRow) => {
+      if (row.action === null) return;
+      if (row.action.kind === 'reconnect') {
+        await runAction({ type: 'mcp_reconnect', server: row.name });
+        return;
+      }
+      const result = await runAction({ type: 'mcp_authenticate', server: row.name });
+      if (result?.type === 'auth_url') (host.openUrl ?? openExternal)(result.url);
+    },
+    [runAction, host.openUrl],
+  );
+  const canBreakdown = capabilities?.context_breakdown === true;
+  const loadBreakdown = useMemo(
+    () =>
+      canBreakdown
+        ? async () => {
+            const result = await runAction({ type: 'context_breakdown' }, true);
+            return result?.type === 'context_breakdown' ? contextBreakdown(result) : null;
+          }
+        : undefined,
+    [canBreakdown, runAction],
+  );
   const usageData: UsagePopoverData | null =
-    usage === null && compact === undefined
+    usage === null && compact === undefined && limits.length === 0
       ? null
       : {
           usage,
@@ -338,6 +405,11 @@ export function AgentChatView({
           mcp: mcpSummary(snapshot),
           account: accountPlan(snapshot),
           onCompact: compact,
+          limits,
+          limitChip: limit,
+          mcpRows: mcpRows(session?.mcp_servers ?? [], mcpActions),
+          onMcpAction: mcpActions ? onMcpAction : undefined,
+          loadBreakdown,
         };
   const retry = () => {
     void conversation.retry();
@@ -361,31 +433,88 @@ export function AgentChatView({
   };
 
   const modes = session?.modes ?? [];
-  const modeLabel = currentModeLabel(snapshot);
-  const { setMode, setModel } = conversation;
+  const currentMode = currentModeLabel(snapshot);
+  const { setMode, setModel, setEffort, setSetting } = conversation;
+  const refusal = modeChangeRefusal(snapshot);
+  const changeMode = (id: string) => {
+    if (refusal !== null) {
+      announce(refusal);
+      return false;
+    }
+    void setMode(id);
+    announce(`Mode: ${modeLabel(session, id)}`);
+    return true;
+  };
   const modeChip: ComposerChip | null =
-    capabilities?.set_mode === true && modes.length > 0 && modeLabel !== null
+    capabilities?.set_mode === true && modes.length > 0 && currentMode !== null
       ? {
-          label: modeLabel,
+          label: currentMode,
+          accessibleLabel: `Mode: ${currentMode}`,
+          refused: refusal !== null,
           items: modes.map((mode) => ({
             id: mode.id,
             label: mode.label,
             ...(mode.description === undefined ? {} : { detail: mode.description }),
             selected: mode.id === session?.current_mode,
             onSelect: () => {
-              void setMode(mode.id);
+              changeMode(mode.id);
             },
           })),
         }
       : null;
+  const nextMode = capabilities?.set_mode === true ? nextCycleMode(session) : null;
+  const cycleMode =
+    nextMode === null
+      ? undefined
+      : () => (changeMode(nextMode) ? ('changed' as const) : ('refused' as const));
+  const effort = effortChipModel(snapshot);
+  const effortChip: ComposerChip | null =
+    effort === null
+      ? null
+      : {
+          label: effort.label,
+          accessibleLabel: effort.accessibleLabel,
+          title: effort.title,
+          items: effort.choices.map((choice) => ({
+            ...choice,
+            onSelect: () => {
+              void setEffort(choice.id);
+              announce(`Effort: ${choice.label}`);
+            },
+          })),
+        };
+  const settings = optionSettings(snapshot);
+  const optionsChip =
+    settings.length === 0 ? null : (
+      <OptionsChip settings={settings} onChange={setSetting} announce={announce} />
+    );
   const models = session?.models ?? [];
   const currentModel = session?.current_model;
+  const currentModelName = currentModel
+    ? (models.find((model) => model.id === currentModel)?.label ?? currentModel)
+    : null;
+  // Announce a model change with what it did to the effort (EFF-D).
+  const effortName =
+    effort === null || effort.choices.every((c) => !c.selected) ? null : effort.label;
+  const [announcedModel, setAnnouncedModel] = useState({
+    model: currentModelName,
+    effort: effortName,
+  });
+  if (announcedModel.model !== currentModelName || announcedModel.effort !== effortName) {
+    setAnnouncedModel({ model: currentModelName, effort: effortName });
+    if (
+      announcedModel.model !== null &&
+      currentModelName !== null &&
+      announcedModel.model !== currentModelName
+    ) {
+      announce(modelChangeAnnouncement(currentModelName, announcedModel.effort, effortName));
+    }
+  }
   const modelChip: ComposerChip | null =
     capabilities?.set_model === true && models.length > 0
       ? {
-          label: currentModel
-            ? (models.find((model) => model.id === currentModel)?.label ?? currentModel)
-            : 'Model',
+          label: currentModelName ?? 'Model',
+          ...(currentModelName === null ? {} : { accessibleLabel: `Model: ${currentModelName}` }),
           items: models.map((model) => ({
             id: model.id,
             label: model.label,
@@ -441,6 +570,44 @@ export function AgentChatView({
         : readConversationImage(client, agentId, itemId, index, mime, signal),
     [agentId, client],
   );
+  const [undo, setUndo] = useState<{ count: number; session: string | undefined } | null>(null);
+  const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
+    undefined,
+  );
+  const sessionId = snapshot?.thread.native_session_id;
+  const rewind = async (item: Extract<Item, { type: 'user_message' }>, option: RewindOption) => {
+    const removed = messagesFrom(items, item.id);
+    const result = await runAction({ type: 'rewind', item_id: item.id, option_id: option.id });
+    if (result === null) return;
+    if (option.rewinds_conversation && capabilities?.redo === true) {
+      setUndo({ count: removed, session: sessionId });
+      announce(`Undid ${String(removed)} message${removed === 1 ? '' : 's'}`);
+    } else if (option.rewinds_conversation) {
+      setDraftRequest((previous) => ({ text: item.text, serial: (previous?.serial ?? 0) + 1 }));
+      announce('Conversation rewound. Message is back in the composer');
+    } else {
+      announce('Files restored to before this message');
+    }
+  };
+  const redo = async () => {
+    const result = await runAction({ type: 'redo' });
+    if (result === null) return;
+    setUndo(null);
+    announce('Redone. Messages and file changes restored');
+  };
+  const shownUndo = undo !== null && undo.session === sessionId ? undo : null;
+  const userActions = (item: Extract<Item, { type: 'user_message' }>) => {
+    const choices = rewindChoices(snapshot, item, agentProductName(agentType));
+    return choices.length === 0 ? null : (
+      <RewindButton
+        choices={choices}
+        onRewind={(option) => {
+          void rewind(item, option);
+        }}
+      />
+    );
+  };
+
   const context: TranscriptContext = {
     agentName: agent,
     agentNames: host.agentNames,
@@ -452,6 +619,7 @@ export function AgentChatView({
     root,
     openFile: host.openFile,
     loadImage,
+    userActions,
   };
   const steerLabel = running && !directSend ? steeringActionLabel(snapshot) : undefined;
   const runningTurnId = snapshot?.turn?.id;
@@ -476,7 +644,10 @@ export function AgentChatView({
           ? runningTurnId
           : undefined
       }
-      onSent={follow}
+      onSent={() => {
+        follow();
+        setUndo(null);
+      }}
       attachments={attachments}
       dropFrame={frame}
       dropScope={JSON.stringify([
@@ -492,6 +663,11 @@ export function AgentChatView({
       }
       modeChip={modeChip}
       modelChip={modelChip}
+      effortChip={effortChip}
+      optionsChip={optionsChip}
+      onCycleMode={cycleMode}
+      announce={announce}
+      draftRequest={draftRequest}
       queued={snapshot?.queued ?? []}
       deliveriesByMessage={context.deliveriesByMessage}
       queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
@@ -514,6 +690,8 @@ export function AgentChatView({
       loadFiles={loadFiles}
     />
   );
+
+  const moreItems = moreMenu(capabilities);
 
   const bannerViews = (
     <AgentChatBanners banners={banners} agent={agent} now={now} actions={bannerActions} />
@@ -539,7 +717,27 @@ export function AgentChatView({
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}
+        shells={
+          shells.length === 0 ? null : (
+            <AgentChatShells shells={shells} now={now} runAction={runAction} announce={announce} />
+          )
+        }
+        more={
+          moreItems.length === 0 ? null : (
+            <AgentChatMoreMenu
+              items={moreItems}
+              runAction={runAction}
+              currentSessionId={sessionId}
+              title={header.title}
+              projectName={host.projectName ?? null}
+              agent={agentProductName(agentType)}
+              openAgent={host.openAgent}
+              announce={announce}
+            />
+          )
+        }
       />
+      {announcements}
       <div className="agent-chat-stage">
         {welcome ? (
           <div className="agent-chat-welcome">
@@ -563,6 +761,15 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
+                {shownUndo !== null && (
+                  <UndoRow
+                    count={shownUndo.count}
+                    canRedo={capabilities?.redo === true ? !running : null}
+                    onRedo={() => {
+                      void redo();
+                    }}
+                  />
+                )}
                 {requests.map((request) => (
                   <AgentChatRequestCard
                     key={request.id}
