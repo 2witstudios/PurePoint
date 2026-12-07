@@ -66,17 +66,39 @@ struct AgentChatTranscriptRowView: View, Equatable {
     /// The user message's delivery; nil for other rows.
     let delivery: ConversationDelivery?
     let context: AgentChatTranscriptContext
+    /// What the row draws from `context`, as a Sendable value `==` can read off the main actor.
+    let drawn: Drawn
+
+    nonisolated struct Drawn: Equatable, Sendable {
+        let agentName: String
+        let projectRoot: String?
+        let turn: ConversationTurn?
+        let agentNames: [String: String]
+        let fetchesAttachments: Bool
+        let opensFiles: Bool
+        let reportsDisclosure: Bool
+
+        init(_ context: AgentChatTranscriptContext) {
+            agentName = context.agentName
+            projectRoot = context.projectRoot
+            turn = context.turn
+            agentNames = context.agentNames
+            fetchesAttachments = context.fetchAttachment != nil
+            opensFiles = context.onOpenFile != nil
+            reportsDisclosure = context.onToolDisclosureChange != nil
+        }
+    }
+
+    init(row: AgentChatTranscriptRow, delivery: ConversationDelivery?, context: AgentChatTranscriptContext) {
+        self.row = row
+        self.delivery = delivery
+        self.context = context
+        self.drawn = Drawn(context)
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         ChatPerf.measure("TranscriptRow.==") {
-            lhs.row == rhs.row && lhs.delivery == rhs.delivery
-                && lhs.context.agentName == rhs.context.agentName
-                && lhs.context.projectRoot == rhs.context.projectRoot
-                && lhs.context.turn == rhs.context.turn
-                && lhs.context.agentNames == rhs.context.agentNames
-                && (lhs.context.fetchAttachment == nil) == (rhs.context.fetchAttachment == nil)
-                && (lhs.context.onOpenFile == nil) == (rhs.context.onOpenFile == nil)
-                && (lhs.context.onToolDisclosureChange == nil) == (rhs.context.onToolDisclosureChange == nil)
+            lhs.row == rhs.row && lhs.delivery == rhs.delivery && lhs.drawn == rhs.drawn
         }
     }
 
