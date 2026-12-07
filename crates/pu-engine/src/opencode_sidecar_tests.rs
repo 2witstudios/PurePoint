@@ -13,26 +13,26 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 
 #[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    auth: Option<String>,
-    body: String,
+pub(crate) struct Seen {
+    pub method: String,
+    pub path: String,
+    pub auth: Option<String>,
+    pub body: String,
 }
 
-type Responder = Arc<dyn Fn(&Seen, usize) -> Reply + Send + Sync>;
+pub(crate) type Responder = Arc<dyn Fn(&Seen, usize) -> Reply + Send + Sync>;
 
-enum Reply {
+pub(crate) enum Reply {
     Json(u16, &'static str),
     Sse(Vec<&'static str>),
 }
 
-struct Stub {
-    port: u16,
-    seen: Arc<StdMutex<Vec<Seen>>>,
+pub(crate) struct Stub {
+    pub port: u16,
+    pub seen: Arc<StdMutex<Vec<Seen>>>,
 }
 
-async fn stub(responder: Responder) -> Stub {
+pub(crate) async fn stub(responder: Responder) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(StdMutex::new(Vec::new()));
@@ -127,7 +127,7 @@ async fn serve(mut socket: TcpStream, log: Arc<StdMutex<Vec<Seen>>>, responder: 
 
 /// A fake `opencode` that announces the stub, records its password and env,
 /// then waits for stdin to close.
-fn fake_launch(dir: &Path, port: u16, announce_host: &str) -> SidecarLaunch {
+pub(crate) fn fake_launch(dir: &Path, port: u16, announce_host: &str) -> SidecarLaunch {
     let script = format!(
         r#"printf '%s' "$OPENCODE_PASSWORD" > "{dir}/password"; printf '%s' "$*" > "{dir}/args"; pwd -P > "{dir}/cwd"; echo '{{"url":"http://{announce_host}:{port}"}}'; exec cat > /dev/null"#,
         dir = dir.display()

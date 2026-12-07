@@ -15,7 +15,7 @@ Settings › Agents also lists each agent with what PurePoint found: whether it 
 ```
 claude       2.1.333        signed in        chat: yes
 codex        not installed  sign-in unknown  chat: untested
-opencode     1.19.6         sign-in unknown  chat: yes
+opencode     2.1.3          sign-in unknown  chat: yes
 ```
 
 PurePoint finds this out with quick commands such as `--version`. It does not start a session to check. An agent whose command is set in the project's `.pu/config.yaml` is not run to check: the list only says whether its program is there, until you start that agent.

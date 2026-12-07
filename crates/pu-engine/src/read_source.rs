@@ -115,95 +115,19 @@ pub fn native_root(runtime: Runtime, env: &[(String, String)]) -> Result<PathBuf
     })
 }
 
+/// Claude Code's own sessions for `cwd`, newest first, as its `/resume`
+/// lists them: titled by the latest custom title, else the AI title, else
+/// the latest prompt, else the first one (`claude::sessions`).
 pub(crate) fn list_claude_sessions(
     cwd: &str,
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::driver::NativeSession>, SourceError> {
-    use pu_core::conversation::driver::NativeSession;
-
-    let directory = resolve_exact(Runtime::Claude, "index", cwd, env)?.path;
-    let directory = directory.parent().ok_or(SourceError::IdentityUnavailable)?;
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut found = Vec::new();
-    for entry in entries.take(MAX_DISCOVERY).flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl")
-            || !entry.file_type().is_ok_and(|kind| kind.is_file())
-        {
-            continue;
-        }
-        let Some(id) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .filter(|id| valid_session_id(id))
-        else {
-            continue;
-        };
-        let Ok(file) = std::fs::File::open(&path) else {
-            continue;
-        };
-        let records: Vec<Value> = std::io::BufReader::new(file.take(256 * 1024))
-            .lines()
-            .take(64)
-            .filter_map(Result::ok)
-            .filter_map(|line| serde_json::from_str(&line).ok())
-            .collect();
-        let bound = records.iter().any(|value| {
-            value["sessionId"] == id
-                && value["cwd"].as_str().is_some_and(|recorded| {
-                    recorded == cwd
-                        || pu_core::canon::canonicalize(recorded)
-                            .ok()
-                            .zip(pu_core::canon::canonicalize(cwd).ok())
-                            .is_some_and(|(left, right)| left == right)
-                })
-        });
-        if !bound {
-            continue;
-        }
-        let label = records
-            .iter()
-            .filter(|value| value["type"] == "user" && value["isMeta"] != true)
-            .find_map(|value| {
-                let content = &value["message"]["content"];
-                content.as_str().or_else(|| {
-                    content
-                        .as_array()?
-                        .iter()
-                        .find_map(|part| part["text"].as_str())
-                })
-            })
-            .unwrap_or_default()
-            .chars()
-            .take(100)
-            .collect();
-        let time = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok();
-        found.push((
-            time,
-            NativeSession {
-                id: id.to_owned(),
-                cwd: cwd.to_owned(),
-                label,
-            },
-        ));
-    }
-    found.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.id.cmp(&right.1.id))
-    });
-    Ok(found
+    let config = native_root(Runtime::Claude, env)?;
+    let sessions = pu_core::conversation::claude::sessions::list_sessions(&config, cwd)?;
+    Ok(sessions
         .into_iter()
+        .filter(|session| valid_session_id(&session.id))
         .take(100)
-        .map(|(_, session)| session)
         .collect())
 }
 
@@ -1129,6 +1053,61 @@ fn read_opencode_files(binding: &Binding) -> Result<Transcript, SourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_claude_sessions_on_disk_should_list_them_newest_first_with_claudes_titles() {
+        // given: CLAUDE_CONFIG_DIR from the worker's environment
+        let config = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(work.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let folder: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = config.path().join("projects").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = "11111111-1111-4111-8111-111111111111";
+        let new = "22222222-2222-4222-8222-222222222222";
+        let user = |text: &str| {
+            serde_json::json!({"type": "user", "cwd": cwd, "message": {"content": text}})
+                .to_string()
+        };
+        std::fs::write(
+            dir.join(format!("{old}.jsonl")),
+            user("first prompt") + "\n",
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let titled = [
+            user("make a file"),
+            r#"{"type":"ai-title","aiTitle":"File creation"}"#.into(),
+            r#"{"type":"custom-title","customTitle":"Renamed by host"}"#.into(),
+        ]
+        .join("\n");
+        std::fs::write(dir.join(format!("{new}.jsonl")), titled).unwrap();
+        std::fs::write(dir.join("not a session.jsonl"), user("x")).unwrap();
+        let env = vec![
+            ("HOME".to_owned(), "/nowhere".to_owned()),
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().to_string_lossy().into_owned(),
+            ),
+        ];
+
+        // when
+        let sessions = list_claude_sessions(&cwd, &env).unwrap();
+
+        // then
+        let listed: Vec<(&str, &str)> = sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.label.as_str()))
+            .collect();
+        assert_eq!(listed, [(new, "Renamed by host"), (old, "first prompt")]);
+        assert_eq!(sessions[0].cwd, cwd);
+    }
 
     #[test]
     fn given_first_native_record_is_partial_should_return_pending_without_text() {
