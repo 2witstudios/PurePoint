@@ -3086,3 +3086,19 @@ fn given_an_action_this_daemon_does_not_know_should_still_read_the_request() {
         }
     ));
 }
+
+#[test]
+fn given_review_sources_should_round_trip_the_request_and_reply() {
+    let request = r#"{"type":"conversation_review_sources","agent_id":"ag-1"}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(request).unwrap(),
+        Request::ConversationReviewSources { ref agent_id } if agent_id == "ag-1"
+    ));
+    let reply = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},"base_branch":"main","branches":["main","pu/other"],"commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}"#;
+    let response: Response = serde_json::from_str(reply).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), reply);
+    // No recorded base: the field is left out.
+    let bare = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}"#;
+    let response: Response = serde_json::from_str(bare).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), bare);
+}

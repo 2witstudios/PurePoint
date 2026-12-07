@@ -2778,6 +2778,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_chat_agent_in_a_worktree_should_report_what_a_review_can_target() {
+        // given: a git project and a chat agent in a new worktree with one
+        // uncommitted file
+        let (engine, pr, _tmp) = project().await;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@test.com"])
+                .args(args)
+                .current_dir(&pr)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        let base = git(&["symbolic-ref", "--short", "HEAD"]);
+        let mut launch = fake_chat_launch(&pr, "fake", "", Some(AgentMode::Chat));
+        if let Request::Spawn { root, name, .. } = &mut launch {
+            *root = false;
+            *name = Some("review-me".into());
+        }
+        let spawned = tokio::time::timeout(Duration::from_secs(20), engine.handle_request(launch))
+            .await
+            .expect("spawn hung");
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("the chat agent did not start: {spawned:?}");
+        };
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        let worktree = manifest
+            .worktrees
+            .values()
+            .find(|wt| wt.agents.contains_key(&agent_id))
+            .expect("the agent's worktree")
+            .clone();
+        std::fs::write(Path::new(&worktree.path).join("new.txt"), "fresh\n").unwrap();
+
+        // when
+        let response = tokio::time::timeout(
+            Duration::from_secs(20),
+            engine.handle_request(Request::ConversationReviewSources {
+                agent_id: agent_id.clone(),
+            }),
+        )
+        .await
+        .expect("review sources hung");
+
+        // then
+        let Response::ConversationReviewSources {
+            agent_id: answered,
+            sources,
+        } = response
+        else {
+            panic!("{response:?}");
+        };
+        assert_eq!(answered, agent_id);
+        assert_eq!(worktree.base_branch.as_deref(), Some(base.as_str()));
+        assert_eq!(sources.base_branch.as_deref(), Some(base.as_str()));
+        assert_eq!(sources.uncommitted.files, 1);
+        assert!(sources.branches.contains(&base));
+        assert!(!sources.branches.contains(&worktree.branch));
+        assert!(sources.commits.is_empty(), "nothing committed on the branch yet");
+
+        // and an unknown agent is refused
+        let missing = engine
+            .handle_request(Request::ConversationReviewSources {
+                agent_id: "ag-missing".into(),
+            })
+            .await;
+        assert!(matches!(missing, Response::Error { .. }), "{missing:?}");
+    }
+
+    #[tokio::test]
     async fn given_a_blank_chat_spawn_into_a_missing_worktree_should_refuse_and_record_nothing() {
         // given
         let (engine, pr, _tmp) = project().await;
