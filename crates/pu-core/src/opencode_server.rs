@@ -20,6 +20,13 @@ pub fn launch_args() -> [&'static str; 4] {
 /// The env var the sidecar reads its password from.
 pub const PASSWORD_ENV: &str = "OPENCODE_PASSWORD";
 
+/// A fresh sidecar password: 32 random bytes, base64url (what OpenCode
+/// itself generates for its private servers).
+pub fn new_password() -> String {
+    let bytes: [u8; 32] = rand::random();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// The user name OpenCode's Basic auth expects.
 const USER: &str = "opencode";
 

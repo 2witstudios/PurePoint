@@ -96,6 +96,17 @@ fn given_a_password_should_build_basic_auth_for_the_opencode_user() {
 }
 
 #[test]
+fn given_two_new_passwords_should_be_long_url_safe_and_distinct() {
+    let (a, b) = (new_password(), new_password());
+    assert_eq!(a.len(), 43);
+    assert!(
+        a.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    );
+    assert_ne!(a, b);
+}
+
+#[test]
 fn given_launch_args_should_bind_loopback_on_a_random_port_over_stdio() {
     assert_eq!(launch_args(), ["serve", "--stdio", "--port", "0"]);
 }
