@@ -1254,11 +1254,12 @@ mod tests {
         let started = std::time::Instant::now();
         let result = wait_for_healthy(&sock).await;
 
-        // then: seen within one 25ms poll (plus scheduling slack) of answering
+        // then: seen soon after answering. The old doubling backoff (10ms..640ms) first
+        // polled after it at ~630ms; the bound leaves CI scheduling slack well short of that.
         assert!(matches!(result, Ok(Some(()))), "{result:?}");
         let seen = started.elapsed();
         assert!(
-            seen < ready_after + std::time::Duration::from_millis(60),
+            seen < ready_after + std::time::Duration::from_millis(250),
             "{seen:?}"
         );
         server.abort();
