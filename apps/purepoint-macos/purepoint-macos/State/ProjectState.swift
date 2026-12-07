@@ -38,8 +38,10 @@ final class ProjectState: Identifiable {
 
     let channel: ChannelState
 
-    var rootAgents: [AgentModel] = []
-    var worktrees: [WorktreeModel] = []
+    var rootAgents: [AgentModel] = [] { didSet { agentIndex.update(allAgents) } }
+    var worktrees: [WorktreeModel] = [] { didSet { agentIndex.update(allAgents) } }
+    /// This project's agents by id, each observable on its own (PERF-NAV-1).
+    @ObservationIgnored let agentIndex = AgentIndex()
 
     /// Whether a snapshot of this project's manifest has been applied at least once.
     /// `worktrees` is empty both before that and for a project that genuinely has none, so a

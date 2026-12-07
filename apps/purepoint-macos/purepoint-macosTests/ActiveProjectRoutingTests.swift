@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import PurePoint
@@ -197,5 +198,94 @@ struct OpenProjectActiveRootTests {
         state.initializeActiveProjectIfNeeded(root: "/second")
 
         #expect(state.activeProjectRoot == "/first")
+    }
+}
+
+// MARK: - Switch cost (PERF-NAV-1)
+
+/// Whether reading `read` registers a dependency that `change` then invalidates.
+@MainActor
+private func invalidates(_ read: @escaping () -> Void, when change: () -> Void) -> Bool {
+    var fired = false
+    withObservationTracking(read) { fired = true }
+    change()
+    return fired
+}
+
+@MainActor private func renamed(_ id: String) -> AgentModel {
+    AgentModel(id: id, name: id + "-renamed", agentType: "claude", status: .running, prompt: "", startedAt: "")
+}
+
+@Suite(.serialized)
+@MainActor
+struct SwitchCostTests {
+
+    @Test func givenAnAgentChangeElsewhereShouldNotReevaluateAPaneShowingAnotherAgent() {
+        let state = AppState(service: StubWorkspaceService())
+        let first = makeProject(root: "/a", agentIds: ["ag-a", "ag-a2"])
+        let second = makeProject(root: "/b", agentIds: ["ag-b"])
+        state.projects = [first, second]
+
+        #expect(state.observedAgent(byId: "ag-b")?.id == "ag-b")
+        // Another project's agent.
+        #expect(!invalidates({ _ = state.observedAgent(byId: "ag-b") }, when: {
+            first.rootAgents = [renamed("ag-a"), makeAgent(id: "ag-a2")]
+        }))
+        // Another agent in the same project.
+        #expect(!invalidates({ _ = state.observedAgent(byId: "ag-a2") }, when: {
+            first.rootAgents = [makeAgent(id: "ag-a"), makeAgent(id: "ag-a2")]
+        }))
+        // The pane's own agent.
+        #expect(invalidates({ _ = state.observedAgent(byId: "ag-b") }, when: {
+            second.rootAgents = [renamed("ag-b")]
+        }))
+        #expect(state.observedAgent(byId: "ag-b")?.name == "ag-b-renamed")
+    }
+
+    @Test func givenAnAgentNotDeliveredYetShouldPickItUpWhenItArrives() {
+        let state = AppState(service: StubWorkspaceService())
+        let project = makeProject(root: "/a", worktreeId: "wt-1", worktreeAgentIds: ["ag-wt"])
+        state.projects = [project]
+
+        #expect(state.observedAgent(byId: "ag-wt")?.id == "ag-wt")
+        #expect(state.observedAgent(byId: "ag-new") == nil)
+        #expect(invalidates({ _ = state.observedAgent(byId: "ag-new") }, when: {
+            project.rootAgents = [makeAgent(id: "ag-new")]
+        }))
+        #expect(state.observedAgent(byId: "ag-new")?.id == "ag-new")
+    }
+
+    @Test func givenASelectionAlreadyAppliedShouldInvalidateNothingWhenAppliedAgain() {
+        // The sidebar applies a click itself, in the same transaction as the selection;
+        // ContentView's onChange then applies it again, which must cost no second body pass.
+        let state = AppState(service: StubWorkspaceService())
+        state.projects = [makeProject(root: "/a", agentIds: ["ag-a"]), makeProject(root: "/b", agentIds: ["ag-b"])]
+        let registry = makeRegistry(state.projects)
+        state.registry = registry
+        let target = SidebarSelection.workspace(workspaceId(registry, forAgent: "ag-b"))
+
+        let read = {
+            _ = state.activeSidebarSelection
+            _ = state.activeProjectRoot
+            _ = registry.activeWorkspaceId
+            _ = registry.workspacesByProject
+        }
+        #expect(invalidates(read, when: { state.applySidebarSelection(target) }))
+        #expect(registry.activeWorkspaceId == workspaceId(registry, forAgent: "ag-b"))
+        #expect(state.activeProjectRoot == "/b")
+
+        #expect(!invalidates(read, when: { state.applySidebarSelection(target) }))
+    }
+
+    @Test func givenANonWorkspaceSelectionShouldClearTheActiveWorkspaceOnce() {
+        let state = AppState(service: StubWorkspaceService())
+        state.projects = [makeProject(root: "/a", agentIds: ["ag-a"])]
+        let registry = makeRegistry(state.projects)
+        state.registry = registry
+        state.applySidebarSelection(.workspace(workspaceId(registry, forAgent: "ag-a")))
+
+        state.applySidebarSelection(.project("/a"))
+        #expect(registry.activeWorkspaceId == nil)
+        #expect(!invalidates({ _ = registry.activeWorkspaceId }, when: { state.applySidebarSelection(.project("/a")) }))
     }
 }

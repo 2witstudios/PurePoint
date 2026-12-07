@@ -148,7 +148,7 @@ private struct PaneTab: View {
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
-    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.agent(byId: $0) } }
+    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.observedAgent(byId: $0) } }
 
     private var hasUnseenOutput: Bool {
         guard !isActive, let agentId = surface.content.agentId else { return false }
