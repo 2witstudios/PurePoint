@@ -306,6 +306,14 @@ pub(crate) fn descendant_probes(pid: u32) -> Vec<DescendantProbe> {
 const CHUNK_SIZE: usize = 8;
 /// Chunked-submit tuning: delay between chunks to simulate typing (ms).
 const CHUNK_DELAY_MS: u64 = 6;
+/// Echo-paced typing: most bytes per write. Claude Code turns input that
+/// arrives in one read into a `[Pasted text]` placeholder somewhere between
+/// 256 and 300 bytes (measured on 2.1.337), so one write stays well under,
+/// and two writes landing in one read still type.
+const ECHO_PACED_CHUNK: usize = 128;
+/// Echo-paced typing: the longest wait for the agent to redraw after a write
+/// before writing the next one anyway.
+const ECHO_WAIT: Duration = Duration::from_millis(100);
 /// Chunked-submit tuning: delay before sending Enter so the input widget can
 /// process all buffered bytes (ms).
 const PRE_SUBMIT_DELAY_MS: u64 = 180;
@@ -740,6 +748,40 @@ impl NativePtyHost {
         for chunk in data.chunks(CHUNK_SIZE) {
             self.write_to_pty(pty, chunk).await?;
             tokio::time::sleep(Duration::from_millis(CHUNK_DELAY_MS)).await;
+        }
+        Ok(())
+    }
+
+    /// Types `text` as fast as the agent takes it: each write of at most
+    /// [`ECHO_PACED_CHUNK`] bytes waits for the agent to redraw (or
+    /// [`ECHO_WAIT`]) before the next. A busy agent never finds several writes
+    /// queued into one read, which it would take for a paste. Writes end on
+    /// character boundaries.
+    pub async fn write_echo_paced(
+        &self,
+        pty: &Pty,
+        output: &OutputBuffer,
+        text: &str,
+    ) -> Result<(), std::io::Error> {
+        let _perf = crate::perf::span("pty_type");
+        let mut redraws = output.subscribe();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(ECHO_PACED_CHUNK);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end == 0 {
+                // A character wider than a chunk (never for UTF-8's 4 bytes).
+                end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+            }
+            let (chunk, tail) = rest.split_at(end);
+            redraws.borrow_and_update();
+            self.write_to_pty(pty, chunk.as_bytes()).await?;
+            rest = tail;
+            if !rest.is_empty() {
+                let _ = tokio::time::timeout(ECHO_WAIT, redraws.changed()).await;
+            }
         }
         Ok(())
     }

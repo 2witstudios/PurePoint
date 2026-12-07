@@ -125,6 +125,11 @@ fn box_text(t: &ScreenTracker) -> Option<String> {
     t.input_box().map(|b| squash(&b.text))
 }
 
+/// The box shows all of `want` (squashed), or its end when the box scrolled.
+fn box_shows(t: &ScreenTracker, want: &str) -> bool {
+    t.input_box().is_some_and(|b| b.shows(want))
+}
+
 async fn wait_ready(
     tracker: &mut ScreenTracker,
     output: &OutputBuffer,
@@ -135,9 +140,11 @@ async fn wait_ready(
         if !wait_until(tracker, output, deadline, |t| t.is_ready()).await {
             return Err(DeliveryError::NotReady);
         }
-        // Ready is only trustworthy once the screen stops redrawing.
+        // Ready is only trustworthy once the screen stops redrawing. Quiet
+        // time that has already passed counts: an idle box is typed into
+        // at once.
         let before = output.current_offset();
-        tokio::time::sleep(opts.ready_settle).await;
+        tokio::time::sleep(opts.ready_settle.saturating_sub(output.quiet_for())).await;
         tracker.sync(output);
         if output.current_offset() == before && tracker.is_ready() {
             return Ok(());
@@ -177,7 +184,9 @@ async fn clear_box(
     Ok(())
 }
 
-/// Types `text` and waits until the box shows all of it.
+/// Types `text` and waits until the box shows all of it. The first attempt
+/// types at the speed the agent redraws; retries type slowly, in case the
+/// agent took fast input for a paste.
 async fn type_text(
     host: &NativePtyHost,
     fd: &Pty,
@@ -188,21 +197,25 @@ async fn type_text(
 ) -> Result<(), DeliveryError> {
     let want = squash(text);
     let mut seen = 0;
-    for _ in 0..opts.max_type_attempts {
-        host.write_chunked(fd, text.as_bytes()).await?;
+    for attempt in 0..opts.max_type_attempts {
+        if attempt == 0 {
+            host.write_echo_paced(fd, output, text).await?;
+        } else {
+            host.write_chunked(fd, text.as_bytes()).await?;
+        }
         let hard = Instant::now() + opts.type_timeout;
         let mut last = box_text(tracker);
         let mut last_change = Instant::now();
         loop {
             let deadline = (last_change + opts.type_stall).min(hard);
             let done = wait_until(tracker, output, deadline, |t| {
-                box_text(t).as_deref() == Some(want.as_str()) || box_text(t) != last
+                box_shows(t, &want) || box_text(t) != last
             })
             .await;
-            let now_text = box_text(tracker);
-            if now_text.as_deref() == Some(want.as_str()) {
+            if box_shows(tracker, &want) {
                 return Ok(());
             }
+            let now_text = box_text(tracker);
             if done {
                 last = now_text;
                 last_change = Instant::now();
@@ -302,7 +315,7 @@ pub async fn deliver_prompt_watching(
     }
     // Enter may have been swallowed. Press it again only while the box still
     // holds the whole text, so a delivered prompt is never submitted twice.
-    if box_text(&tracker).as_deref() == Some(want.as_str()) {
+    if box_shows(&tracker, &want) {
         host.write_to_pty(fd, b"\r").await?;
     }
     let last = Instant::now() + opts.submit_timeout;

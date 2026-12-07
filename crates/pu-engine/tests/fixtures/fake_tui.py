@@ -18,6 +18,16 @@ Knobs (env):
   BLANK_ON_ENTER    number of leading Enter presses that are ignored and
                     leave the screen without an input box (models Enter
                     landing mid-redraw, so the box cannot be read)
+  PASTE_THRESHOLD   printable characters arriving in one read beyond this
+                    many become a `[Pasted text #N]` placeholder instead of
+                    text, as Claude Code does (it typed 256 bytes per read and
+                    pasted 300 when measured on 2.1.337)
+  RENDER_DELAY_MS   time each read takes to render before the next read
+                    (models a busy TUI, so input written meanwhile coalesces)
+  BOX_ROWS          the box shows at most this many text rows; longer input
+                    scrolls and the top border reads `↑ N more`, as Claude
+                    Code's box does
+  DRAW_PER_READ     redraw once per read rather than once per character
   SUBMIT_LOG        file that receives one JSON line per submitted turn
   BOX_LOG           file overwritten with the box contents on every redraw
   HOLD_DRAW_FOR     when the box equals this text, log it before waiting
@@ -65,6 +75,11 @@ log_path = (
 box_log = os.environ.get("BOX_LOG")
 hold_draw_for = os.environ.get("HOLD_DRAW_FOR")
 box_draw_release = os.environ.get("BOX_DRAW_RELEASE")
+paste_threshold = int(os.environ.get("PASTE_THRESHOLD", "0"))
+render_delay = int(os.environ.get("RENDER_DELAY_MS", "0")) / 1000
+box_rows = int(os.environ.get("BOX_ROWS", "0"))
+draw_per_read = os.environ.get("DRAW_PER_READ") == "1"
+pastes = 0
 printable = 0
 COLS = 60
 
@@ -108,8 +123,13 @@ def draw():
     else:
         for t in transcript[-8:]:
             rows.append("\x1b[1m> " + t + "\x1b[0m\r\n")
-    rows.append("╭" + "─" * (COLS - 2) + "╮\r\n")
-    for i, c in enumerate(chunks):
+    hidden = len(chunks) - box_rows if box_rows and len(chunks) > box_rows else 0
+    if hidden:
+        label = " ↑ %d more " % hidden
+        rows.append("╭" + label + "─" * (COLS - 2 - len(label)) + "╮\r\n")
+    else:
+        rows.append("╭" + "─" * (COLS - 2) + "╮\r\n")
+    for i, c in enumerate(chunks[hidden:], start=hidden):
         mark = ">" if i == 0 else " "
         rows.append("│ " + mark + " " + c.ljust(COLS - 6) + " │\r\n")
     rows.append("╰" + "─" * (COLS - 2) + "╯\r\n")
@@ -161,7 +181,22 @@ while True:
     if not data:
         break
     typed = False
-    for ch in data.decode("utf-8", "replace"):
+    if render_delay:
+        time.sleep(render_delay)
+        # Whatever arrived while rendering is read together, as one paste.
+        while select.select([fd], [], [], 0)[0]:
+            more = os.read(fd, 4096)
+            if not more:
+                break
+            data += more
+    text = data.decode("utf-8", "replace")
+    if paste_threshold and sum(c >= " " for c in text) > paste_threshold:
+        pastes += 1
+        with lock:
+            buf.extend("[Pasted text #%d]" % pastes)
+            draw()
+        continue
+    for ch in text:
         with lock:
             if ch == "\r":
                 if blank > 0:
@@ -193,7 +228,7 @@ while True:
                 if PROCESS_DELAY:
                     last = pending[-1][0] if pending else time.time()
                     pending.append((max(last, time.time()) + PROCESS_DELAY, ch))
-                elif perf:
+                elif perf or draw_per_read:
                     buf.append(ch)
                     typed = True
                 else:

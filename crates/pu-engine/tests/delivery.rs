@@ -399,3 +399,89 @@ async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
         "{r:?}"
     );
 }
+
+/// ASCII words of exactly `len` bytes ending in a marker, like a long brief.
+fn long_prompt(len: usize) -> String {
+    let mut text = String::new();
+    let mut word = 0;
+    while text.len() < len {
+        text.push_str(&format!("w{word:04} lorem ipsum dolor "));
+        word += 1;
+    }
+    text.truncate(len - 4);
+    text.push_str("ENDZ");
+    text
+}
+
+/// Waits until the fake has drawn its box and gone quiet, so a timed
+/// delivery starts from a ready input box.
+async fn ready(f: &Fake) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.handle.output_buffer.input_phase().eq("input_ready") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fake never drew its input box");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+// The knobs below exist only in the Unix fake.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_prompt_taller_than_a_scrolling_box_should_deliver_it_once() {
+    // given: like Claude Code, the box shows its last 3 rows under `↑ N more`
+    let f = spawn_fake(&[("BOX_ROWS", "3"), ("DRAW_PER_READ", "1")]).await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_ready_box_should_submit_a_4kb_prompt_well_within_a_second() {
+    // given
+    let f = spawn_fake(&[("BOX_ROWS", "10"), ("DRAW_PER_READ", "1")]).await;
+    ready(&f).await;
+    let text = long_prompt(4096);
+    // when
+    let started = std::time::Instant::now();
+    let r = deliver(&f, &text).await;
+    let elapsed = started.elapsed();
+    settle().await;
+    // then: PERF-AG-3's budget is 400ms; this bound only has to catch
+    // typing at 8 bytes per 6ms (3.5s), on any CI machine.
+    assert!(r.is_ok(), "{r:?}");
+    assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_busy_tui_that_pastes_large_reads_should_type_without_a_paste_placeholder() {
+    // given: each read takes 10ms to render, and a read of more than 300
+    // characters becomes `[Pasted text #N]`, as Claude Code does
+    let f = spawn_fake(&[
+        ("BOX_ROWS", "10"),
+        ("DRAW_PER_READ", "1"),
+        ("RENDER_DELAY_MS", "10"),
+        ("PASTE_THRESHOLD", "300"),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(4096);
+    // when
+    let started = std::time::Instant::now();
+    let r = deliver(&f, &text).await;
+    let elapsed = started.elapsed();
+    settle().await;
+    // then: the full text, typed on the first attempt (a pasted attempt
+    // would stall, clear and retype slowly, taking several seconds)
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+    assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
+}

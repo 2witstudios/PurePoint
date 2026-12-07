@@ -9,13 +9,30 @@ use crate::output_buffer::OutputBuffer;
 /// What the agent's input box currently holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputBox {
-    /// Text typed into the box; wrapped rows are joined with `\n`.
+    /// Text typed into the box; wrapped rows are joined with `\n`. When the
+    /// box has scrolled, only the rows it shows.
     pub text: String,
+    /// Rows of input scrolled out of view above the box (Claude Code's top
+    /// border then reads `↑ N more`).
+    pub hidden_rows: usize,
+    /// Screen width, which bounds how much text a hidden row can hold.
+    pub width: usize,
 }
 
 impl InputBox {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty()
+        self.hidden_rows == 0 && self.text.trim().is_empty()
+    }
+
+    /// Whether the box shows `want` (whitespace-squashed): all of it, or for
+    /// a scrolled box, its end below enough hidden rows to hold the rest.
+    pub fn shows(&self, want: &str) -> bool {
+        let seen = squash(&self.text);
+        if self.hidden_rows == 0 {
+            return seen == want;
+        }
+        let room = self.hidden_rows * self.width + seen.chars().count();
+        !seen.is_empty() && want.ends_with(&seen) && room >= want.chars().count()
     }
 }
 
@@ -39,6 +56,17 @@ fn is_top_border(row: &str) -> bool {
     t.starts_with('╭') || t.starts_with('─')
 }
 
+/// The rows a top border says scrolled out above, e.g. `─── ↑ 21 more ───`.
+fn hidden_rows(row: &str) -> usize {
+    if !is_top_border(row) {
+        return 0;
+    }
+    row.split_once('↑')
+        .and_then(|(_, rest)| rest.trim_start().split_once(" more"))
+        .and_then(|(n, _)| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// Strips the box side border and padding from a row.
 fn strip_sides(row: &str) -> &str {
     let t = row.trim();
@@ -54,12 +82,18 @@ fn strip_sides(row: &str) -> &str {
 pub fn find_input_box(rows: &[String]) -> Option<InputBox> {
     for start in (0..rows.len()).rev() {
         let first = strip_sides(&rows[start]);
-        let mut chars = first.chars();
-        let Some(marker) = chars.next() else { continue };
-        if !is_prompt_marker(marker) || start == 0 || !is_top_border(&rows[start - 1]) {
+        if start == 0 || !is_top_border(&rows[start - 1]) {
             continue;
         }
-        let mut lines = vec![chars.as_str().trim().to_string()];
+        let mut chars = first.chars();
+        let hidden_rows = hidden_rows(&rows[start - 1]);
+        let first = match chars.next() {
+            Some(marker) if is_prompt_marker(marker) => chars.as_str().trim(),
+            // The prompt marker scrolled away with the first rows.
+            Some(_) if hidden_rows > 0 => first,
+            _ => continue,
+        };
+        let mut lines = vec![first.to_string()];
         let mut end = start + 1;
         while end < rows.len() && !is_border(&rows[end]) {
             lines.push(strip_sides(&rows[end]).to_string());
@@ -73,6 +107,8 @@ pub fn find_input_box(rows: &[String]) -> Option<InputBox> {
         }
         return Some(InputBox {
             text: lines.join("\n"),
+            hidden_rows,
+            width: rows[start].chars().count(),
         });
     }
     None
@@ -266,6 +302,34 @@ mod tests {
     fn given_rule_style_input_should_be_found() {
         let r = rows(&["────────", "❯ hello", "────────"]);
         assert_eq!(find_input_box(&r).unwrap().text, "hello");
+    }
+
+    #[test]
+    fn given_box_scrolled_past_its_first_rows_should_read_the_rows_it_shows() {
+        // As Claude Code 2.1 draws a prompt taller than its box.
+        let r = rows(&[
+            "─── ↑ 21 more ────────",
+            "  dolor w0169 lorem",
+            "  ipsum ENDZ",
+            "─────────────────────",
+        ]);
+        let b = find_input_box(&r).unwrap();
+        assert_eq!(b.hidden_rows, 21);
+        assert!(!b.is_empty());
+        assert!(b.shows("w0168loremipsumdolorw0169loremipsumENDZ"));
+        assert!(!b.shows("w0169loremipsumENDZtypo"));
+        // 21 hidden rows of 19 columns cannot hold this much more text, so
+        // the screen is the tail of a prompt still being typed.
+        assert!(!b.shows(&format!("{}dolorw0169loremipsumENDZ", "x".repeat(500))));
+    }
+
+    #[test]
+    fn given_unscrolled_box_should_show_only_the_whole_text() {
+        let r = rows(&["────────", "❯ ipsum ENDZ", "────────"]);
+        let b = find_input_box(&r).unwrap();
+        assert_eq!(b.hidden_rows, 0);
+        assert!(b.shows("ipsumENDZ"));
+        assert!(!b.shows("loremipsumENDZ"));
     }
 
     #[test]
