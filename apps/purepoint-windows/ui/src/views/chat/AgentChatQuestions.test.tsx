@@ -103,7 +103,10 @@ describe('MCP form questions', () => {
       });
     });
     expect(await line()).toHaveTextContent('Sent to linear · Daemon restarts twice, Engine');
-    expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
+    // Announced from an effect once the item arrives: a render after the line.
+    await waitFor(() => {
+      expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
+    });
   });
 
   it('should decline or cancel without answers', async () => {
