@@ -36,6 +36,14 @@ pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
         perf_event("manifest_snapshot_hit", started);
         return Ok(manifest);
     }
+    read_manifest_from_disk(project_root, started)
+}
+
+/// Parses the file itself, never the snapshot.
+fn read_manifest_from_disk(
+    project_root: &Path,
+    started: std::time::Instant,
+) -> Result<Manifest, PuError> {
     let manifest = parse_manifest(project_root);
     perf_event("manifest_read", started);
     manifest
@@ -197,7 +205,9 @@ pub fn update_manifest(
     updater: impl FnOnce(Manifest) -> Manifest,
 ) -> Result<Manifest, PuError> {
     let _lock = lock_manifest(project_root)?;
-    let manifest = read_manifest(project_root)?;
+    // Always from disk: a stale snapshot written back would erase another
+    // process's change. One read is cheap next to the write's fsync.
+    let manifest = read_manifest_from_disk(project_root, std::time::Instant::now())?;
     let mut updated = updater(manifest);
     updated.updated_at = chrono::Utc::now();
     write_manifest(project_root, &updated)?;

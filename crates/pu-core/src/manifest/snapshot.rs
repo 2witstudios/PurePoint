@@ -1,6 +1,9 @@
 //! The last manifest this process read or wrote, per project, so a read of a
 //! file that has not changed since costs one `stat` instead of a parse.
 //!
+//! Only read-only paths use it: `update_manifest` always reads the file, so a
+//! stale snapshot can never be written back over another process's change.
+//!
 //! Every lookup is validated against the file as it is now: device, inode,
 //! length and modification time. Every writer this repository ships (the
 //! daemon, the CLI, older binaries) replaces the file by rename, which gives
@@ -8,6 +11,11 @@
 //! read within [`RACY_WINDOW`] of its last modification is not remembered:
 //! a same-length rewrite in place could land in the same timestamp tick, the
 //! way git's index treats "racily clean" files. When in doubt, re-read.
+//!
+//! Unix only. Windows has no inode in `std::fs::Metadata`, and NTFS carries a
+//! replaced file's creation time over to its replacement (file tunnelling),
+//! so nothing a stat sees tells a rename-replace from the old file; there
+//! every read parses the file, as before.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,33 +29,32 @@ const RACY_WINDOW: Duration = Duration::from_secs(1);
 
 /// What identifies one version of the manifest file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) struct Stamp {
     len: u64,
     modified: SystemTime,
-    /// A file renamed into place keeps its own creation time (Windows has no
-    /// inode to tell two files apart).
-    created: Option<SystemTime>,
-    #[cfg(unix)]
     dev: u64,
-    #[cfg(unix)]
     ino: u64,
 }
 
 impl Stamp {
+    #[cfg(unix)]
     pub(super) fn of(meta: &std::fs::Metadata) -> Option<Self> {
-        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Some(Self {
             len: meta.len(),
             modified: meta.modified().ok()?,
-            created: meta.created().ok(),
-            #[cfg(unix)]
             dev: meta.dev(),
-            #[cfg(unix)]
             ino: meta.ino(),
         })
     }
 
+    #[cfg(not(unix))]
+    pub(super) fn of(_meta: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn is_racy(&self) -> bool {
         SystemTime::now()
             .duration_since(self.modified)
@@ -158,6 +165,7 @@ mod tests {
         file.set_modified(at).unwrap();
     }
 
+    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_a_manifest_this_process_wrote_should_serve_the_next_read_from_memory() {
         let tmp = project();
@@ -170,6 +178,7 @@ mod tests {
         assert_eq!(read.agents["ag-1"].name, "alpha");
     }
 
+    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_an_update_should_serve_the_result_from_memory() {
         let tmp = project();
@@ -293,6 +302,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_a_settled_file_read_from_disk_should_serve_the_next_read_from_memory() {
         let tmp = project();
@@ -310,6 +320,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_a_racy_read_finishing_after_a_write_should_keep_the_written_snapshot() {
         let tmp = project();
@@ -332,6 +343,38 @@ mod tests {
             read_manifest(tmp.path()).unwrap().agents["ag-1"].name,
             "beta"
         );
+    }
+
+    #[test]
+    fn given_an_edit_the_snapshot_cannot_see_should_survive_the_next_update() {
+        let tmp = project();
+        let path = paths::manifest_path(tmp.path());
+        write_manifest(tmp.path(), &manifest_named(tmp.path(), "alpha")).unwrap();
+        // Another process edits in place: same length, same timestamp tick.
+        // A read-only path may be served the old snapshot; an update must not.
+        let meta = std::fs::metadata(&path).unwrap();
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("alpha", "gamma");
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file.set_modified(meta.modified().unwrap()).unwrap();
+        drop(file);
+
+        update_manifest(tmp.path(), |mut m| {
+            m.agents
+                .insert("ag-2".into(), agent("ag-2", serde_json::json!({})));
+            m
+        })
+        .unwrap();
+
+        super::forget(&path);
+        let stored = read_manifest(tmp.path()).unwrap();
+        assert_eq!(
+            stored.agents["ag-1"].name, "gamma",
+            "the other process's edit"
+        );
+        assert!(stored.agents.contains_key("ag-2"), "and this one");
     }
 
     #[test]
