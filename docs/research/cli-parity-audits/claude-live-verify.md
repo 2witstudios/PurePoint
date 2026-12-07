@@ -162,3 +162,30 @@ Findings:
 | the person's `CLAUDE_CODE_ARTIFACT=0` in the daemon's login environment | PASS | Launched with `0`. Neither init lists the server, and no artifact tools load |
 
 A direct `claude -p` run with `CLAUDE_CODE_ARTIFACT=1` in the environment and `--settings '{"env":{"CLAUDE_CODE_ARTIFACT":"0"}}'` also lists no `claude-artifacts` server. Claude applies its settings `env` over the process environment, so a `settings.json` value wins too.
+
+## The bypass removal waiver in chat mode (2026-12-07, Claude Code 2.1.337)
+
+`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` was checked in the binary (`~/.local/share/claude/versions/2.1.337`, fixed-string greps) and live. PurePoint does not set it.
+
+What the binary shows:
+- Every ask that a safety check raises names a circuit breaker. In bypass mode the waiver lifts only one breaker, `dangerousRemoval`, the only one marked `waivableInBypass`. That breaker covers:
+  - "Dangerous rm operation on …": a command-substitution target, the working directory or a parent, or `*`.
+  - "Claude Code can't be sure it read this command the way the shell will" (`unparsed_line`).
+  - A `sh -c` script that runs `rm` and could not be checked.
+- These breakers are bypass-immune and keep asking even with the waiver: `removalCheckedWhenRun` (a removal Claude converts to "checked when run"), `unfinishedCheck` ("The permission check for this command did not finish, so its safety checks did not run."), `outsideReadsBlocked`, `restrictedMode`, `connectorFileSend`, `claudeChatsRead` and `memoryAfterChatsRead`.
+- The waiver has no effect when any of these hold:
+  - deny or ask rules on the Bash or edit tools, or `blockReadsOutsideWorkingDirectories`;
+  - PermissionRequest hooks, or hooks and organisation approvals still loading;
+  - managed settings that cannot be read;
+  - `CLAUDE_CODE_CHILD_SESSION`.
+- Claude removes the variable from its tools' subprocess environment.
+
+| Case | Result |
+|---|---|
+| Daemon, bypass chat (`--dangerously-skip-permissions`), the variable set (`waiver_env: 1` in Claude's environment, mode `bypassPermissions`), Haiku: `rm -rf "$(dirname <tmp>/victim/x)"` | Still asked: "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation on statically-unresolvable target: command substitution output", with the warning notice. The folder was kept |
+| Same chat: `cd build-cache && rm -rf *` | Did not ask |
+| Plain `claude -p --dangerously-skip-permissions --output-format stream-json`, clean temp HOME, no stdio permission route, the same `rm`, without the variable | `system/permission_denied` (`decision_reason_type: safetyCheck`), and the folder was kept |
+| The same with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` | The same denial. In `-p` mode Claude prints none of its startup messages for the variable |
+
+So in chat (`-p` stream-json) mode, 2.1.337 ignores the waiver, and a bypass-launched chat still stops on these safety checks. The chat shows each one with its reason.
+

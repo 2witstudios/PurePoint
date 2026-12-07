@@ -1436,11 +1436,6 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
     }
 }
 
-/// Claude Code's launch flags that `-p` stream-json mode ignores (2.1.335):
-/// `--remote-control [name]` (`--rc`) starts no bridge there, so it is
-/// taken out and turned on through Claude's `remote_control` request.
-/// `--chrome` adds no browser tools there, so it is taken out with a
-/// warning for the chat. `--no-chrome` already holds and stays.
 /// What a chat driver needs in its environment beyond the person's own.
 ///
 /// Claude Code turns Artifacts off in `-p` stream-json mode (its gate answers
@@ -1448,6 +1443,10 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
 /// offer consent and no `mcp__claude-artifacts__*` tools would load. The variable
 /// is undocumented and a later Claude Code may change it. A value the person set
 /// themselves, `0` included, is left as it is.
+///
+/// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set: Claude Code
+/// 2.1.337 ignores it in `-p` mode (checked live), so a bypass chat would still
+/// stop on Claude's removal checks.
 fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
     const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
     if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {
@@ -1455,6 +1454,11 @@ fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
     }
 }
 
+/// Claude Code's launch flags that `-p` stream-json mode ignores (2.1.335):
+/// `--remote-control [name]` (`--rc`) starts no bridge there, so it is
+/// taken out and turned on through Claude's `remote_control` request.
+/// `--chrome` adds no browser tools there, so it is taken out with a
+/// warning for the chat. `--no-chrome` already holds and stays.
 fn claude_print_mode_flags(args: &mut Vec<String>, session: &mut ConfiguredSession) {
     const CHROME_NOTE: &str = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
                                off for this agent. Spawn it with --terminal to use it.";
