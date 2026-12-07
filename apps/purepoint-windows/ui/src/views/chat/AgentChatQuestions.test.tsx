@@ -1,0 +1,186 @@
+// MCP server questions in the agent chat (CP03 G; VIS-G, CL-J): the form card with Send / Decline /
+// Cancel, the URL-mode sign-in card, and the quiet line an answered question leaves.
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { RuntimeRequest, Snapshot } from '../../protocol';
+import { announced, chat, daemon, renderChat } from './agentChatTestHarness.tsx';
+
+const form: RuntimeRequest = {
+  id: 'q1',
+  kind: 'question',
+  title: 'Linear needs details',
+  detail: 'Which team should the issue use?',
+  status: 'pending',
+  server: 'linear',
+  questions: [
+    { id: 'title', question: 'Title', options: [], multi_select: false, allow_custom: true },
+    {
+      id: 'team',
+      question: 'Team',
+      options: [{ label: 'Desktop' }, { label: 'Engine' }],
+      multi_select: false,
+      allow_custom: false,
+    },
+  ],
+};
+
+const signIn: RuntimeRequest = {
+  id: 'q2',
+  kind: 'tool',
+  title: 'github asks you to open a link',
+  detail: 'Authorize the GitHub MCP server.',
+  status: 'pending',
+  server: 'github',
+  url: 'https://github.com/login/oauth/authorize?client=1',
+  options: [
+    { id: 'accept', label: 'Done', kind: 'allow_once' },
+    { id: 'decline', label: 'Decline', kind: 'deny' },
+    { id: 'cancel', label: 'Cancel', kind: 'cancel' },
+  ],
+};
+
+/** A chat waiting on `request` until it is answered. */
+function waiting(request: RuntimeRequest) {
+  let pending = true;
+  const current = (): Snapshot => ({
+    ...chat({ running: true }),
+    requests: pending ? [request] : [],
+  });
+  const fake = daemon(current, (sent) => {
+    if (sent.type === 'conversation_respond') pending = false;
+    return undefined;
+  });
+  return fake;
+}
+
+describe('MCP form questions', () => {
+  it('should show the server form and send typed and chosen answers, leaving a quiet line', async () => {
+    const fake = waiting(form);
+    renderChat(fake.client);
+    const card = await screen.findByRole('group', { name: 'Linear needs details' });
+    expect(within(card).getByText('linear')).toBeInTheDocument();
+    expect(within(card).getByText('Which team should the issue use?')).toBeInTheDocument();
+    const send = within(card).getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    fireEvent.change(within(card).getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Daemon restarts twice' },
+    });
+    fireEvent.click(within(card).getByRole('radio', { name: 'Engine' }));
+    fireEvent.click(send);
+    await waitFor(() => {
+      expect(fake.actions()).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'q1',
+        decision: { answers: { title: ['Daemon restarts twice'], team: ['Engine'] } },
+      });
+    });
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Sent to linear · Daemon restarts twice, Engine',
+    );
+    expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
+  });
+
+  it('should decline or cancel without answers', async () => {
+    const fake = waiting(form);
+    renderChat(fake.client);
+    const card = await screen.findByRole('group', { name: 'Linear needs details' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Decline' }));
+    await waitFor(() => {
+      expect(fake.actions()).toContainEqual(
+        expect.objectContaining({ decision: { option_id: 'decline' } }),
+      );
+    });
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Declined linear’s request',
+    );
+  });
+
+  it('should cancel with the cancel option', async () => {
+    const fake = waiting(form);
+    renderChat(fake.client);
+    const card = await screen.findByRole('group', { name: 'Linear needs details' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Cancelled linear’s request',
+    );
+  });
+
+  it('given an answer that does not reach the agent should leave no line', async () => {
+    const fake = daemon(
+      () => ({ ...chat({ running: true }), requests: [form] }),
+      (sent) =>
+        sent.type === 'conversation_respond'
+          ? { type: 'error', code: 'invalid', message: 'nope' }
+          : undefined,
+    );
+    renderChat(fake.client);
+    const card = await screen.findByRole('group', { name: 'Linear needs details' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Decline' }));
+    await waitFor(() => {
+      expect(within(card).getByRole('button', { name: 'Decline' })).toBeEnabled();
+    });
+    expect(screen.queryByTestId('agent-chat-answered')).not.toBeInTheDocument();
+  });
+});
+
+describe('MCP sign-in links', () => {
+  it('should open the page, wait for sign-in, then finish with Done', async () => {
+    const fake = waiting(signIn);
+    const openUrl = vi.fn();
+    renderChat(fake.client, { openUrl });
+    const card = await screen.findByRole('group', { name: 'github asks you to open a link' });
+    expect(within(card).getByText('github.com')).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Open sign-in page' }));
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?client=1');
+    expect(within(card).getByRole('status')).toHaveTextContent(
+      'Waiting for sign-in in your browser…',
+    );
+    fireEvent.click(within(card).getByRole('button', { name: 'Open again' }));
+    expect(openUrl).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(card).getByRole('button', { name: 'Done' }));
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Signed in to github',
+    );
+    expect(fake.actions()).toContainEqual(
+      expect.objectContaining({ request_id: 'q2', decision: { option_id: 'accept' } }),
+    );
+  });
+
+  it('should cancel the sign-in with a quiet line', async () => {
+    const fake = waiting(signIn);
+    renderChat(fake.client, { openUrl: vi.fn() });
+    const card = await screen.findByRole('group', { name: 'github asks you to open a link' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Sign-in cancelled · github',
+    );
+  });
+});
+
+describe('other questions', () => {
+  it('given an agent question should fold the answer into "Answered · …"', async () => {
+    const fake = waiting({
+      id: 'q3',
+      kind: 'question',
+      title: 'Which test command?',
+      status: 'pending',
+      questions: [
+        {
+          id: 'cmd',
+          question: 'Which test command?',
+          options: [{ label: 'cargo test -p pu-engine' }],
+          multi_select: false,
+          allow_custom: true,
+        },
+      ],
+    });
+    renderChat(fake.client);
+    fireEvent.click(await screen.findByRole('radio', { name: 'cargo test -p pu-engine' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
+      'Answered · cargo test -p pu-engine',
+    );
+  });
+});
