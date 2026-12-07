@@ -302,8 +302,9 @@ catalog-driven service-tier commands (`/fast`), inserted after `/model`
 (`codex-slash`), the driver runs these itself and never sends them as text: `/compact`,
 `/review [base <branch> | commit <sha> | instructions]`, `/goal`, `/plan [request]` (Plan mode,
 then the request as a Plan turn), `/rename <name>` (`thread/name/set`), `/model <model> [effort]`,
-and one command per service tier, named like the TUI's (`/fast` for `priority`, `/flex`), which
-toggles the Speed setting. `/new` and `/resume` are the host's. `NATIVE_EQUIVALENTS` refuses 19
+and one command per catalog service tier, named like the TUI's (`/fast` for `priority`), which
+toggles the Speed setting. Speed offers only the tiers `model/list` lists (round-2 decision 1,
+kit bff57ca): `flex` appears only if the catalog lists it, even though Codex would accept it. `/new` and `/resume` are the host's. `NATIVE_EQUIVALENTS` refuses 19
 other TUI commands and names the equivalent: `/fork`, `/side` and `/btw` → Fork; `/permissions` →
 mode picker + Sandbox; `/diff` → the turn diff; `/status`, `/usage` → session details; `/clear` →
 `/new`; and so on. Of the 87 notifications in the 0.173 schema, 26 are handled. That now includes
