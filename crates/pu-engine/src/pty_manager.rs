@@ -320,6 +320,40 @@ pub struct SpawnConfig {
     pub rows: u16,
 }
 
+/// Variables an agent never inherits from the daemon. A daemon started
+/// inside a Claude Code shell carries its `NO_COLOR=1`, which strips the dim
+/// placeholder the screen heuristics read, and its `CLAUDECODE` nesting
+/// marker. Windows also strips more (WINAPP-007).
+pub(crate) const AGENT_STRIPPED_ENV: [&str; 2] = ["NO_COLOR", "CLAUDECODE"];
+
+impl SpawnConfig {
+    /// A spawned session's PTY. The child forks from the daemon, so an
+    /// agent's inherited markers must be unset, not just left out of `env`;
+    /// a user terminal only drops the nesting marker.
+    pub(crate) fn for_launch(
+        launch_type: &str,
+        command: String,
+        args: Vec<String>,
+        cwd: String,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        let env_remove = if launch_type == "terminal" {
+            vec!["CLAUDECODE".into()]
+        } else {
+            AGENT_STRIPPED_ENV.map(String::from).to_vec()
+        };
+        Self {
+            command,
+            args,
+            cwd,
+            env,
+            env_remove,
+            cols: 120,
+            rows: 40,
+        }
+    }
+}
+
 pub struct AgentHandle {
     /// Owning initialized project, absent for standalone shells.
     pub project_root: Option<String>,
@@ -800,6 +834,44 @@ mod tests {
         assert!(handle.pid > 0);
         // Wait for process to complete
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    #[test]
+    fn given_an_agent_spawn_should_unset_the_markers_a_launching_claude_shell_leaks() {
+        // given / when
+        let spawn = |launch_type| {
+            SpawnConfig::for_launch(launch_type, "claude".into(), vec![], "/tmp".into(), vec![])
+                .env_remove
+        };
+
+        // then: agents lose both markers; a terminal keeps NO_COLOR
+        assert_eq!(spawn("claude"), vec!["NO_COLOR", "CLAUDECODE"]);
+        assert_eq!(spawn("terminal"), vec!["CLAUDECODE"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_env_remove_should_unset_a_variable_the_child_would_inherit() {
+        // given: HOME is inherited from this process, never set by the config
+        let host = NativePtyHost::new();
+
+        // when
+        let handle = host
+            .spawn(SpawnConfig {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo \"home=${HOME:-unset}\"".into()],
+                cwd: "/tmp".into(),
+                env: vec![],
+                env_remove: vec!["HOME".into()],
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        // then
+        let text = String::from_utf8_lossy(&handle.output_buffer.read_all()).into_owned();
+        assert!(text.contains("home=unset"), "got: {text}");
     }
 
     #[tokio::test(flavor = "current_thread")]

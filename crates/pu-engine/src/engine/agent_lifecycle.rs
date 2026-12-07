@@ -587,15 +587,7 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        let spawn_config = SpawnConfig {
-            command,
-            args,
-            cwd,
-            env,
-            env_remove: vec!["CLAUDECODE".into()],
-            cols: 120,
-            rows: 40,
-        };
+        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
