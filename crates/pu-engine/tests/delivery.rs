@@ -485,3 +485,19 @@ async fn given_busy_tui_that_pastes_large_reads_should_type_without_a_paste_plac
     assert_eq!(f.submits(), vec![text]);
     assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_prompt_taller_than_the_terminal_should_deliver_it_once() {
+    // given: the box grows past the 24-row terminal, scrolling its top
+    // border and first rows into the terminal's scrollback, as Claude Code's
+    // does with a 4KB prompt at 120x40
+    let f = spawn_fake(&[("DRAW_PER_READ", "1")]).await;
+    let text = long_prompt(2048);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+}

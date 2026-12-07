@@ -80,6 +80,11 @@ fn strip_sides(row: &str) -> &str {
 /// border. Echoed turns in the transcript also start with `>`, but are never
 /// enclosed by borders.
 pub fn find_input_box(rows: &[String]) -> Option<InputBox> {
+    find_input_box_ending(rows).map(|(found, _)| found)
+}
+
+/// [`find_input_box`], with the row of the box's bottom border.
+fn find_input_box_ending(rows: &[String]) -> Option<(InputBox, usize)> {
     for start in (0..rows.len()).rev() {
         let first = strip_sides(&rows[start]);
         if start == 0 || !is_top_border(&rows[start - 1]) {
@@ -105,11 +110,14 @@ pub fn find_input_box(rows: &[String]) -> Option<InputBox> {
         while lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
         }
-        return Some(InputBox {
-            text: lines.join("\n"),
-            hidden_rows,
-            width: rows[start].chars().count(),
-        });
+        return Some((
+            InputBox {
+                text: lines.join("\n"),
+                hidden_rows,
+                width: rows[start].chars().count(),
+            },
+            end,
+        ));
     }
     None
 }
@@ -120,17 +128,24 @@ pub struct ScreenTracker {
     offset: usize,
     rows: u16,
     cols: u16,
+    /// Scrollback then screen rows, dim cells blanked, as of the last sync.
+    history: Vec<String>,
 }
+
+/// Screens of scrollback kept, so an input box taller than the terminal
+/// (Claude Code's, holding a long prompt) can still be read whole.
+const SCROLLBACK_SCREENS: usize = 4;
 
 impl ScreenTracker {
     /// Replays everything currently in `buffer` onto a fresh `rows`×`cols`
     /// screen.
     pub fn new(buffer: &OutputBuffer, rows: u16, cols: u16) -> Self {
         let mut t = Self {
-            parser: vt100::Parser::new(rows, cols, 0),
+            parser: vt100::Parser::new(rows, cols, rows as usize * SCROLLBACK_SCREENS),
             offset: 0,
             rows,
             cols,
+            history: Vec::new(),
         };
         t.sync(buffer);
         t
@@ -144,21 +159,41 @@ impl ScreenTracker {
         }
         self.parser.process(&bytes);
         self.offset = next;
+        self.history = self.rows_with_scrollback();
     }
 
     pub fn rows(&self) -> Vec<String> {
         self.parser.screen().rows(0, self.cols).collect()
     }
 
-    /// Screen rows with dim cells blanked. Claude Code draws a dim
-    /// placeholder hint (`Try "..."`) in its empty input box, and that must
-    /// not read as typed text.
-    fn rows_without_dim(&self) -> Vec<String> {
-        let screen = self.parser.screen();
-        (0..self.rows)
+    /// The scrollback, oldest first, then the screen, read as by
+    /// [`Self::rows_without_dim`].
+    fn rows_with_scrollback(&mut self) -> Vec<String> {
+        let rows = self.rows as usize;
+        let screen = self.parser.screen_mut();
+        screen.set_scrollback(usize::MAX);
+        let mut above = screen.scrollback();
+        let mut lines = Vec::new();
+        while above > 0 {
+            // Viewed from `above` lines up, the first rows are scrollback.
+            screen.set_scrollback(above);
+            let take = above.min(rows);
+            lines.extend(Self::rows_without_dim(screen, self.cols, take as u16));
+            above -= take;
+        }
+        screen.set_scrollback(0);
+        lines.extend(Self::rows_without_dim(screen, self.cols, self.rows));
+        lines
+    }
+
+    /// The first `count` viewed rows with dim cells blanked. Claude Code
+    /// draws a dim placeholder hint (`Try "..."`) in its empty input box,
+    /// and that must not read as typed text.
+    fn rows_without_dim(screen: &vt100::Screen, cols: u16, count: u16) -> Vec<String> {
+        (0..count)
             .map(|r| {
                 let mut row = String::new();
-                for c in 0..self.cols {
+                for c in 0..cols {
                     match screen.cell(r, c) {
                         Some(cell) if cell.is_wide_continuation() => {}
                         Some(cell) if cell.has_contents() && !cell.dim() => {
@@ -172,8 +207,13 @@ impl ScreenTracker {
             .collect()
     }
 
+    /// The input box on screen. Its top may have scrolled into scrollback,
+    /// but a box that ends there is an old frame, not what is on screen.
     pub fn input_box(&self) -> Option<InputBox> {
-        find_input_box(&self.rows_without_dim())
+        let screen_top = self.history.len().saturating_sub(self.rows as usize);
+        find_input_box_ending(&self.history)
+            .filter(|(_, end)| *end >= screen_top)
+            .map(|(found, _)| found)
     }
 
     /// The input box is drawn and empty, so keystrokes will land in it.
@@ -330,6 +370,27 @@ mod tests {
         assert_eq!(b.hidden_rows, 0);
         assert!(b.shows("ipsumENDZ"));
         assert!(!b.shows("loremipsumENDZ"));
+    }
+
+    #[test]
+    fn given_box_taller_than_the_screen_should_read_it_from_scrollback() {
+        // A redraw taller than the terminal pushes the box's top border and
+        // first rows into scrollback.
+        let buf = OutputBuffer::new();
+        let mut frame = String::from("\x1b[2J\x1b[H────────\r\n❯ first\r\n");
+        for i in 0..8 {
+            frame.push_str(&format!("  row{i}\r\n"));
+        }
+        frame.push_str("────────\r\nfooter");
+        buf.write(frame.as_bytes());
+        let mut t = ScreenTracker::new(&buf, 6, 40);
+        let b = t.input_box().expect("box found through scrollback");
+        assert_eq!(squash(&b.text), "firstrow0row1row2row3row4row5row6row7");
+
+        // A screen without a box (mid-redraw) is not read from the old frame.
+        buf.write("\x1b[2J\x1b[Hredrawing...".as_bytes());
+        t.sync(&buf);
+        assert!(t.input_box().is_none());
     }
 
     #[test]
