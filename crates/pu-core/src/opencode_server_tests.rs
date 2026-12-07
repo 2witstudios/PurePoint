@@ -678,8 +678,18 @@ fn given_the_undo_option_should_say_exactly_what_opencode_restores() {
     let option = undo_option();
     assert_eq!(option.id, UNDO_OPTION);
     assert!(option.restores_files && option.rewinds_conversation);
-    assert!(option.description.contains("files"));
-    assert!(option.description.contains("redo"));
+    assert_eq!(option.label, "Undo from here");
+    assert_eq!(
+        option.description,
+        "Removes this message and everything after it from the OpenCode session, and puts back \
+         the files OpenCode's own edits changed since then. Changes made outside OpenCode are \
+         not touched. You can redo until you send the next message."
+    );
+    assert!(
+        option
+            .description
+            .contains("Changes made outside OpenCode are not touched.")
+    );
 }
 
 #[test]
@@ -1019,6 +1029,18 @@ fn given_the_daemon_live_run_should_have_passed_every_server_action_through_pu()
     assert_eq!(step("undo the last turn")["prompt_removed"], true);
     assert_eq!(step("redo restores")["b.txt"], "two");
     assert_eq!(step("redo restores")["all_items_back"], true);
+    // step 1: OpenCode's own generated title, read back by the sidecar re-read
+    assert_eq!(
+        lines[1]["step"].as_str().map(|s| s.starts_with("spawn")),
+        Some(true)
+    );
+    assert_eq!(lines[1]["title"], "Live sidecar check");
+    // and the undo option as the daemon offered it, with what it leaves alone
+    assert_eq!(lines[1]["rewind_options"][0]["id"], "undo");
+    assert_eq!(
+        lines[1]["rewind_options"][0]["description"],
+        undo_option().description.as_str()
+    );
     assert_eq!(step("rename")["title"], "Renamed through the daemon");
     // the saved rule is listed, revoked, and asked for again
     let saved = &step("saved_permissions lists")["saved_permissions"]["result"]["rules"];
