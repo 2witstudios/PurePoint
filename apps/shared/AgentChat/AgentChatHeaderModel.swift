@@ -8,6 +8,8 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
     case ready
     /// A turn is running; seconds since it started (the daemon's turn time, CHATUI-006).
     case working(seconds: Int)
+    /// A Codex review turn is running.
+    case reviewing(seconds: Int)
     /// A turn is waiting on an approval, question or plan sign-off.
     case waiting
     case failed
@@ -26,7 +28,8 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
     nonisolated enum Tone: Equatable, Sendable { case ready, accent, amber, failed }
 
     static func derive(
-        turn: ConversationTurn?, pendingRequests: Int, activity: ConversationActivity? = nil, nowMs: Int64
+        turn: ConversationTurn?, pendingRequests: Int, activity: ConversationActivity? = nil, nowMs: Int64,
+        reviewing: Bool = false
     ) -> AgentChatStatus {
         if turn?.status == "running", pendingRequests > 0 { return .waiting }
         if let activity, let status = Self.status(activity, nowMs: nowMs) { return status }
@@ -34,7 +37,8 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
         switch turn.status {
         case "running":
             let start = turn.startedAtMs > 0 ? turn.startedAtMs : nowMs
-            return .working(seconds: max(0, Int((nowMs - start) / 1000)))
+            let seconds = max(0, Int((nowMs - start) / 1000))
+            return reviewing ? .reviewing(seconds: seconds) : .working(seconds: seconds)
         case "failed": return .failed
         default: return .ready
         }
@@ -58,6 +62,7 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
         switch self {
         case .ready: return "Ready"
         case .working(let seconds): return "Working · \(AgentChatFormat.clock(seconds))"
+        case .reviewing(let seconds): return "Reviewing · \(AgentChatFormat.clock(seconds))"
         case .waiting: return "Waiting for you"
         case .failed: return "Failed"
         case .retrying(let attempt, let maxAttempts, let seconds):
@@ -75,6 +80,7 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
         switch self {
         case .ready: return "Status: Ready"
         case .working: return "Status: Working"
+        case .reviewing: return "Status: Reviewing"
         case .waiting: return "Status: Waiting for you"
         case .failed: return "Status: Failed"
         case .retrying(let attempt?, let maxAttempts?, _): return "Status: Retrying, attempt \(attempt) of \(maxAttempts)"
@@ -90,7 +96,7 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
     var tone: Tone {
         switch self {
         case .ready: return .ready
-        case .working, .waiting, .compacting: return .accent
+        case .working, .reviewing, .waiting, .compacting: return .accent
         case .retrying, .overloaded, .rateLimited: return .amber
         case .failed, .error: return .failed
         }
@@ -99,19 +105,24 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
     /// Whether the label changes every second.
     var ticks: Bool {
         switch self {
-        case .working, .retrying, .compacting: return true
+        case .working, .reviewing, .retrying, .compacting: return true
         case .overloaded(let retryIn), .rateLimited(let retryIn): return retryIn != nil
         case .ready, .waiting, .failed, .error: return false
         }
     }
 
-    var isWorking: Bool { if case .working = self { return true } else { return false } }
+    var isWorking: Bool {
+        switch self {
+        case .working, .reviewing: return true
+        default: return false
+        }
+    }
 
     /// A transient activity: the pill shows a spinner instead of its dot.
     var isActivity: Bool {
         switch self {
         case .retrying, .overloaded, .rateLimited, .compacting: return true
-        case .ready, .working, .waiting, .failed, .error: return false
+        case .ready, .working, .reviewing, .waiting, .failed, .error: return false
         }
     }
 }
@@ -556,6 +567,11 @@ nonisolated enum AgentChatMoreItem: String, Equatable, Sendable, CaseIterable, I
             case .savedPermissions: return capabilities.savedPermissions
             }
         }
+    }
+
+    /// Why the item waits: Codex refuses a review during a turn.
+    func disabledReason(running: Bool) -> String? {
+        self == .review ? AgentChatReviewPicker.waitReason(running: running) : nil
     }
 
     /// Items after the first three sit below a separator (the harness's own).

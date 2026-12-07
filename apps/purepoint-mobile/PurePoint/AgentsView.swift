@@ -1110,7 +1110,8 @@ struct AgentScreen: View {
                     AgentChatMorePanelView(
                         panel: panel, snapshot: snapshot, title: chatTitle(snapshot), agentName: chatAgentName,
                         project: target?.projectName, canAct: conversation.canAct,
-                        perform: { await conversation.perform($0) }, openAgent: openSpawnedAgent, isSheet: true,
+                        perform: { await conversation.perform($0) }, openAgent: openSpawnedAgent,
+                        reviewSource: { await conversation.reviewSource() }, isSheet: true,
                         dismiss: { chatPanel = nil })
                 }
                 .background(AgentChatTheme.raised)
@@ -1453,17 +1454,24 @@ struct AgentScreen: View {
     @ViewBuilder
     private func chatActions(_ snapshot: ConversationSnapshot, conversation: PhoneConversation) -> some View {
         let items = AgentChatMoreItem.items(
-            capabilities: snapshot.capabilities, canAct: conversation.canAct, canOpenAgent: true, canReview: false)
+            capabilities: snapshot.capabilities, canAct: conversation.canAct, canOpenAgent: true, canReview: true)
         if !items.isEmpty {
             Section {
                 ForEach(items) { item in
-                    Button(item.title) {
-                        if let panel = item.panel {
-                            chatPanel = panel
-                        } else if item == .fork {
-                            AgentChatMorePanelView.fork(
-                                title: chatTitle(snapshot), perform: { await conversation.perform($0) },
-                                open: openSpawnedAgent)
+                    if let reason = item.disabledReason(running: snapshot.isRunning) {
+                        // Codex refuses /review during a task: the item says when it can run.
+                        Button {} label: { Text(item.title); Text(reason) }
+                            .disabled(true)
+                            .accessibilityLabel("\(item.title) \(reason)")
+                    } else {
+                        Button(item.title) {
+                            if let panel = item.panel {
+                                chatPanel = panel
+                            } else if item == .fork {
+                                AgentChatMorePanelView.fork(
+                                    title: chatTitle(snapshot), perform: { await conversation.perform($0) },
+                                    open: openSpawnedAgent)
+                            }
                         }
                     }
                 }

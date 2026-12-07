@@ -53,7 +53,8 @@ struct AgentChatHeaderBar: View {
             HStack(spacing: AgentChatTheme.space8) {
                 AgentChatStatusPill(
                     turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0,
-                    activity: snapshot?.session.activity)
+                    activity: snapshot?.session.activity,
+                    reviewing: snapshot.map { AgentChatReviewResult.isReviewing(items: $0.items, turn: $0.turn) } ?? false)
                 if !isCompact, let plan { planButton(plan) }
                 if !phoneLayout, let snapshot {
                     AgentChatShellsChip(
@@ -158,6 +159,8 @@ struct AgentChatStatusPill: View {
     let turn: ConversationTurn?
     let pendingRequests: Int
     var activity: ConversationActivity? = nil
+    /// A Codex review turn: "Reviewing" instead of "Working".
+    var reviewing = false
 
     var body: some View {
         let ticking = AgentChatStatus.derive(
@@ -166,7 +169,7 @@ struct AgentChatStatusPill: View {
         TimelineView(.periodic(from: .now, by: ticking ? 1 : 3600)) { context in
             let status = AgentChatStatus.derive(
                 turn: turn, pendingRequests: pendingRequests, activity: activity,
-                nowMs: Int64(context.date.timeIntervalSince1970 * 1000))
+                nowMs: Int64(context.date.timeIntervalSince1970 * 1000), reviewing: reviewing)
             HStack(spacing: 6) {
                 if status.isActivity {
                     ProgressView().controlSize(.mini).tint(color(status)).frame(width: 9, height: 9)
