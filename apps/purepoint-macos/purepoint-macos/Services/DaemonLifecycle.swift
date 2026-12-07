@@ -219,24 +219,19 @@ private actor DaemonLauncher {
             try? stderrHandle.close()
         }
 
-        // Poll health with backoff: 100ms, 200ms, 400ms, 800ms, 1600ms (total ~3s).
-        // If another pu-engine already holds the daemon lock, ours exits at once
-        // and this attaches to the running one.
-        // Only claim ownership if the daemon answering is the one we spawned;
-        // otherwise a racing app instance's daemon would be shut down on quit.
-        for attempt in 0..<5 {
-            let delay = UInt64(100_000_000 * (1 << attempt))
-            try await Task.sleep(nanoseconds: delay)
-            switch await probe(timeout: 2.0) {
-            case .healthy(let pid, _):
-                launchedPid = pid == Int(process.processIdentifier) ? pid : nil
+        // Poll every 25ms until it answers or the startup budget is spent. If another
+        // pu-engine already holds the daemon lock, ours exits at once and this attaches to
+        // the running one.
+        let launched = Int(process.processIdentifier)
+        let clock = ContinuousClock()
+        let start = clock.now
+        while let delay = DaemonStartupPolicy.nextPoll(afterElapsed: clock.now - start) {
+            try await Task.sleep(for: delay)
+            switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
+            case .alive(let ownedPid):
+                launchedPid = ownedPid
                 return
-            case .busy:
-                // Alive but at its connection limit, so it cannot be ours: ours
-                // would be brand new. Attach without claiming ownership.
-                launchedPid = nil
-                return
-            case .unreachable:
+            case .keepPolling:
                 continue
             }
         }
@@ -244,27 +239,46 @@ private actor DaemonLauncher {
         throw DaemonLifecycleError.startupTimeout
     }
 
-    /// Probe the daemon, retrying a failed check so one slow answer from a busy
-    /// daemon is not mistaken for a dead one (which would kill its agents).
-    /// A daemon refusing connections as BUSY is alive.
+    /// Probe the daemon, retrying a check nobody answered so one slow answer from a busy
+    /// daemon is not mistaken for a dead one (which would kill its agents). A daemon refusing
+    /// connections as BUSY is alive. When nothing listens and no daemon process is alive,
+    /// this returns at once so the launch is not delayed (`DaemonStartupPolicy`).
     private func checkHealth(attempts: Int) async -> DaemonHealth {
+        var health = DaemonHealth.unreachable
         for attempt in 0..<attempts {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
-            let health = await probe(timeout: 2.0)
-            if case .unreachable = health { continue }
-            return health
+            if attempt > 0 { try? await Task.sleep(for: DaemonStartupPolicy.retryDelay) }
+            health = await probe(timeout: 2.0)
+            let again = DaemonStartupPolicy.shouldProbeAgain(
+                after: health, attempt: attempt, of: attempts,
+                daemonProcessAlive: health == .absent && pidFileNamesLiveDaemon())
+            if !again { return health }
         }
-        return .unreachable
+        return health
+    }
+
+    /// True if the PID file names a running pu-engine.
+    private func pidFileNamesLiveDaemon() -> Bool {
+        guard let text = try? String(contentsOfFile: pidPath, encoding: .utf8),
+            let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            pid > 0, kill(pid, 0) == 0
+        else { return false }
+        return Self.isDaemonProcess(pid)
     }
 
     private func probe(timeout: TimeInterval) async -> DaemonHealth {
         await withTaskGroup(of: DaemonHealth.self) { group in
             group.addTask {
-                switch try? await DaemonEndpoint.local.makeClient().send(.health) {
-                case .healthReport(let pid, _, let protocolVersion, _)?:
-                    return .healthy(pid: pid, protocolVersion: protocolVersion)
-                case .error(let code, _)? where code == "BUSY": return .busy
-                default: return .unreachable
+                do {
+                    switch try await DaemonEndpoint.local.makeClient().send(.health) {
+                    case .healthReport(let pid, _, let protocolVersion, _):
+                        return .healthy(pid: pid, protocolVersion: protocolVersion)
+                    case .error(let code, _) where code == "BUSY": return .busy
+                    default: return .unreachable
+                    }
+                } catch DaemonClientError.notRunning {
+                    return .absent
+                } catch {
+                    return .unreachable
                 }
             }
             group.addTask {
