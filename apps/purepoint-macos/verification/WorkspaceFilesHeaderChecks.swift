@@ -38,6 +38,8 @@ struct FileDiff: Identifiable {
     let added = 0
     let removed = 0
     let statusCode = ""
+    func hasSameContent(as other: FileDiff) -> Bool { filename == other.filename }
+    static func sameRows(_ lhs: [FileDiff], _ rhs: [FileDiff]) -> Bool { lhs.map(\.filename) == rhs.map(\.filename) }
 }
 
 struct Hunk { let header: String; let lines: [DiffLine] }
@@ -66,6 +68,7 @@ struct FileTreeState {
     }
     func load(worktreePath: String, host: any ProjectHost) {}
     func refresh() {}
+    func resume() {}
     func stopWatching() {}
     func collapseNode(_ node: FileTreeNode) {}
     func expandNode(_ node: FileTreeNode) {}

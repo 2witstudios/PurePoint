@@ -45,11 +45,16 @@ struct purepoint_macosApp: App {
                         return
                     }
                     #endif
-                    viewCache.agentStatus = { [weak appState] agentId in
-                        appState?.agent(byId: agentId)?.status
+                    viewCache.agentLookup = { [weak appState] agentId in
+                        appState?.agent(byId: agentId)
                     }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)
+                    }
+                    viewCache.agentIsUnreachable = { [weak appState] agentId in
+                        guard let appState, let project = appState.projectState(forAgentId: agentId) else { return true }
+                        return project.isUnavailable
+                            || MachineConnectivity.shared.shouldWait(forMachine: appState.client(forAgentId: agentId)?.machineId)
                     }
                     registry.onCloseAgent = { [viewCache] projectId, agentId in
                         viewCache.remove(agentId: agentId)

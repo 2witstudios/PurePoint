@@ -513,6 +513,8 @@ Subscribe to workspace status changes.
 
 Then streams: `{"type": "status_event", "worktrees": [...], "agents": [...]}`
 
+The first event is the status as of subscribing, then one follows each state change. The daemon builds each event once per project and sends the same bytes to every subscriber. The first change after a quiet spell is sent at once; further changes within 50ms of a build are folded into one more event. Status events carry `prompt: null` for every agent (root and worktree): use `status` for the prompt.
+
 ### SubscribeProjects
 
 Follow the registered projects. The full list of roots, in registry order, is sent once on subscribing and again after every `init` that adds a project, every removal and every `reorder_projects` that changes the order, so every client shows the same projects without polling. Any request line ends the stream.

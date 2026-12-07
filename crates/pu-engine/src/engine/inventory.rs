@@ -1,7 +1,7 @@
 use pu_core::canon::{CanonicalPath, normalize, same_path};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pu_core::manifest;
 use pu_core::protocol::*;
@@ -17,6 +17,65 @@ pub(super) struct ProjectRegistry {
     /// Observed legacy removals whose tombstones still need to be committed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     legacy_pending: Vec<String>,
+    /// The last order a client asked for, kept while it names projects not
+    /// registered yet. A client lists a project the moment it opens it, but
+    /// it registers only once `Init` finishes; a move made in between places
+    /// it on registration instead of being lost. Not saved and not pushed:
+    /// it only matters for the seconds an open takes (`REQUESTED_ORDER_TTL`).
+    #[serde(skip)]
+    requested_order: Option<RequestedOrder>,
+}
+
+/// A client's requested project order, and when it asked.
+#[derive(Clone, PartialEq)]
+struct RequestedOrder {
+    roots: Vec<String>,
+    at: Instant,
+}
+
+/// How long a requested order still places a project that registers late.
+/// An open takes seconds; one that never registers must not place the root
+/// when it is added again much later.
+const REQUESTED_ORDER_TTL: Duration = Duration::from_secs(30);
+
+/// What an update to the project registry changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegistryChange {
+    /// Nothing: drop the update.
+    None,
+    /// Only state that is neither saved nor shown to clients.
+    InMemory,
+    /// What clients see: save it and push it to every subscriber.
+    Saved,
+}
+
+impl ProjectRegistry {
+    /// Where `root` goes when it registers at `now`: before the first
+    /// registered project a live requested order puts after it, else at the
+    /// end.
+    fn registration_index(&self, root: &str, now: Instant) -> usize {
+        let Some(requested) = self
+            .requested_order
+            .as_ref()
+            .filter(|requested| now.saturating_duration_since(requested.at) < REQUESTED_ORDER_TTL)
+        else {
+            return self.registered.len();
+        };
+        let rank = |root: &str| {
+            let key = project_key(root);
+            requested
+                .roots
+                .iter()
+                .position(|requested| project_key(requested) == key)
+        };
+        let Some(own) = rank(root) else {
+            return self.registered.len();
+        };
+        self.registered
+            .iter()
+            .position(|registered| rank(registered).is_some_and(|other| other > own))
+            .unwrap_or(self.registered.len())
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -237,7 +296,9 @@ impl Engine {
     /// registry membership and order unchanged. Readers never wait on disk I/O.
     async fn update_project_registry<T: Send + 'static>(
         &self,
-        update: impl FnOnce(&mut ProjectRegistry) -> std::io::Result<(T, bool)> + Send + 'static,
+        update: impl FnOnce(&mut ProjectRegistry) -> std::io::Result<(T, RegistryChange)>
+        + Send
+        + 'static,
     ) -> std::io::Result<T> {
         let lock = self.project_registry_updates.clone().lock_owned().await;
         let registry = self.project_registry.clone();
@@ -247,13 +308,17 @@ impl Engine {
             // Keep serialization and publish even if the caller goes away.
             let _lock = lock;
             let mut next = registry.lock().unwrap().clone();
-            let (result, commit) = update(&mut next)?;
-            if commit {
-                if let Some(path) = path {
-                    write_registry(&path, &next)?;
+            let (result, change) = update(&mut next)?;
+            match change {
+                RegistryChange::None => {}
+                RegistryChange::InMemory => *registry.lock().unwrap() = next,
+                RegistryChange::Saved => {
+                    if let Some(path) = path {
+                        write_registry(&path, &next)?;
+                    }
+                    *registry.lock().unwrap() = next;
+                    let _ = changed.send(());
                 }
-                *registry.lock().unwrap() = next;
-                let _ = changed.send(());
             }
             Ok(result)
         })
@@ -272,7 +337,7 @@ impl Engine {
         self.update_project_registry(move |next| {
             let root = Path::new(&root).canonical()?;
             if is_too_broad_project_root(&root, home.as_deref()) {
-                return Ok((Ok(()), false));
+                return Ok((Ok(()), RegistryChange::None));
             }
             let root = root.to_string_lossy().into_owned();
             let key = project_key(&root);
@@ -286,19 +351,34 @@ impl Engine {
                         "PROJECT_REMOVAL_PENDING",
                         format!("Finish removing {root} before registering it again."),
                     )),
-                    false,
+                    RegistryChange::None,
                 ));
             }
             if !explicit && next.removed.iter().any(|root| project_key(root) == key) {
-                return Ok((Err(Self::removed_project_error(&root)), false));
+                return Ok((
+                    Err(Self::removed_project_error(&root)),
+                    RegistryChange::None,
+                ));
             }
             manifest::read_manifest(Path::new(&root)).map_err(std::io::Error::other)?;
             if next.registered.iter().any(|r| same_path(r, &root)) {
-                return Ok((Ok(()), false));
+                return Ok((Ok(()), RegistryChange::None));
             }
             next.removed.retain(|root| project_key(root) != key);
-            next.registered.push(root);
-            Ok((Ok(()), true))
+            let now = Instant::now();
+            let index = next.registration_index(&root, now);
+            next.registered.insert(index, root);
+            let settled = next.requested_order.as_ref().is_some_and(|requested| {
+                now.saturating_duration_since(requested.at) >= REQUESTED_ORDER_TTL
+                    || requested
+                        .roots
+                        .iter()
+                        .all(|root| next.registered.iter().any(|r| same_path(r, root)))
+            });
+            if settled {
+                next.requested_order = None;
+            }
+            Ok((Ok(()), RegistryChange::Saved))
         })
         .await
         .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?
@@ -312,24 +392,43 @@ impl Engine {
         self.update_project_registry(move |next| {
             let current = &next.registered;
             let mut ordered = Vec::with_capacity(current.len());
+            let mut requested = Vec::with_capacity(roots.len());
+            let mut names_unregistered = false;
             for root in roots {
                 let root = Path::new(&root)
                     .canonical()
                     .unwrap_or_else(|_| normalize(Path::new(&root)));
-                if let Some(registered) = current.iter().find(|r| same_path(r, &root))
-                    && !ordered.contains(registered)
-                {
-                    ordered.push(registered.clone());
+                match current.iter().find(|r| same_path(r, &root)) {
+                    Some(registered) if !ordered.contains(registered) => {
+                        ordered.push(registered.clone());
+                    }
+                    Some(_) => {}
+                    None => names_unregistered = true,
                 }
+                requested.push(root.to_string_lossy().into_owned());
             }
             for root in current {
                 if !ordered.contains(root) {
                     ordered.push(root.clone());
                 }
             }
-            let changed = &ordered != current;
+            // Only a project still opening needs the request kept; any later
+            // move replaces it.
+            let requested = names_unregistered.then(|| RequestedOrder {
+                roots: requested,
+                at: Instant::now(),
+            });
+            // Keeping the request changes nothing clients see: no save, no push.
+            let change = if &ordered != current {
+                RegistryChange::Saved
+            } else if requested.is_some() || next.requested_order.is_some() {
+                RegistryChange::InMemory
+            } else {
+                RegistryChange::None
+            };
             next.registered = ordered.clone();
-            Ok((ordered, changed))
+            next.requested_order = requested;
+            Ok((ordered, change))
         })
         .await
         .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))
@@ -352,9 +451,44 @@ impl Engine {
             next.legacy_pending
                 .retain(|root| !removed.iter().any(|r| project_key(r) == project_key(root)));
             next.removed.extend(removed.iter().cloned());
+            // A removed root, registered or still opening, keeps no requested place.
+            let mut forgot = false;
+            if let Some(requested) = next.requested_order.as_mut() {
+                let before = requested.roots.len();
+                requested
+                    .roots
+                    .retain(|root| !roots.iter().any(|r| project_key(r) == project_key(root)));
+                forgot = requested.roots.len() != before;
+            }
             // Commit the legacy conversion even if no project needed pruning.
-            let changed = !removed.is_empty() || mode == Unregister::LegacyMigration;
-            Ok((removed, changed))
+            let change = if !removed.is_empty() || mode == Unregister::LegacyMigration {
+                RegistryChange::Saved
+            } else if forgot {
+                RegistryChange::InMemory
+            } else {
+                RegistryChange::None
+            };
+            Ok((removed, change))
+        })
+        .await
+    }
+
+    /// Drop `root` from the requested order. In memory only: it never
+    /// touches what is registered, saved or pushed.
+    async fn forget_requested_place(&self, root: String) -> std::io::Result<()> {
+        self.update_project_registry(move |next| {
+            let key = project_key(&root);
+            let Some(requested) = next.requested_order.as_mut() else {
+                return Ok(((), RegistryChange::None));
+            };
+            let before = requested.roots.len();
+            requested.roots.retain(|r| project_key(r) != key);
+            let change = if requested.roots.len() == before {
+                RegistryChange::None
+            } else {
+                RegistryChange::InMemory
+            };
+            Ok(((), change))
         })
         .await
     }
@@ -375,6 +509,10 @@ impl Engine {
             .into_iter()
             .find(|r| same_path(r, &root))
         else {
+            // Removing a project that is still opening drops its requested
+            // place. Its `Init` may register it meanwhile, so this must not
+            // touch the registered list, as `unregister_projects` would.
+            let _ = self.forget_requested_place(root.clone()).await;
             return Response::ProjectRemoved {
                 removed: false,
                 project_root: root,
@@ -591,6 +729,18 @@ impl Engine {
         kind: InventoryKind,
         filter: Option<AgentQueryState>,
     ) -> InventoryReport {
+        self.scan_inventory(project_root, kind, filter, true).await
+    }
+
+    /// The inventory, with each screen-aware agent's input `phase` only when
+    /// `with_phase`: reading it scans the agent's whole terminal screen.
+    async fn scan_inventory(
+        &self,
+        project_root: Option<String>,
+        kind: InventoryKind,
+        filter: Option<AgentQueryState>,
+        with_phase: bool,
+    ) -> InventoryReport {
         let project_root = match project_root {
             Some(root) => {
                 let path = PathBuf::from(&root);
@@ -651,6 +801,9 @@ impl Engine {
         };
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
+        // Screens whose phase is read once the session lock is released, by
+        // index into `report.agents`.
+        let mut phase_screens = Vec::new();
         for (root, result) in manifests {
             let mut project = ProjectInventoryEntry {
                 name: Path::new(&root)
@@ -715,13 +868,14 @@ impl Engine {
                     AgentQueryState::Unknown => project.counts.unknown += 1,
                 }
                 if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
+                    if let Some(h) = handle.filter(|h| with_phase && h.screen_aware) {
+                        phase_screens.push((report.agents.len(), h.output_buffer.clone()));
+                    }
                     report.agents.push(AgentInventoryEntry {
                         mode: agent.mode,
                         signal: self.signal_snapshot(&agent.id, worktree_id.as_deref()),
                         screen_aware: handle.is_some_and(|h| h.screen_aware),
-                        phase: handle
-                            .filter(|h| h.screen_aware)
-                            .map(|h| h.output_buffer.input_phase().to_string()),
+                        phase: None,
                         project_root: Some(root.clone()),
                         cwd: cwd.to_string(),
                         worktree_id,
@@ -811,13 +965,14 @@ impl Engine {
                 counts.broken += 1;
             }
             if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
+                if with_phase && handle.screen_aware {
+                    phase_screens.push((report.agents.len(), handle.output_buffer.clone()));
+                }
                 report.agents.push(AgentInventoryEntry {
                     mode: Default::default(),
                     signal: self.signal_snapshot(id, handle.worktree_id.as_deref()),
                     screen_aware: handle.screen_aware,
-                    phase: handle
-                        .screen_aware
-                        .then(|| handle.output_buffer.input_phase().to_string()),
+                    phase: None,
                     project_root: handle.project_root.clone(),
                     cwd: handle.cwd.clone(),
                     worktree_id: handle.worktree_id.clone(),
@@ -833,6 +988,9 @@ impl Engine {
             }
         }
         drop(sessions);
+        for (index, screen) in phase_screens {
+            report.agents[index].phase = Some(screen.input_phase().to_string());
+        }
         report.summary = standalone;
         report.summary.projects = report.projects.len();
         for p in &report.projects {
@@ -959,27 +1117,30 @@ impl Engine {
         id: &str,
         project_root: Option<String>,
     ) -> Result<(Option<String>, Option<String>), Response> {
-        if let Some(scope) = &project_root {
-            let live = self
-                .sessions
-                .lock()
+        let _perf = crate::perf::span("resolve_agent");
+        // A live session is authoritative for ownership: route by it before
+        // reading any manifest. The inventory scan is for agents not running.
+        let live = self
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .filter(|handle| handle.exit_rx.borrow().is_none())
+            .map(|handle| (handle.project_root.clone(), handle.worktree_id.clone()));
+        if let Some((owner, worktree)) = live {
+            let Some(scope) = project_root.map(PathBuf::from) else {
+                return Ok((owner, worktree));
+            };
+            let scope = tokio::task::spawn_blocking(move || scope.canonical().unwrap_or(scope))
                 .await
-                .get(id)
-                .filter(|handle| handle.exit_rx.borrow().is_none())
-                .map(|handle| (handle.project_root.clone(), handle.worktree_id.clone()));
-            if let Some((owner, worktree)) = live {
-                let scope = PathBuf::from(scope);
-                let scope = tokio::task::spawn_blocking(move || scope.canonical().unwrap_or(scope))
-                    .await
-                    .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?;
-                if owner.as_ref().is_some_and(|root| same_path(root, &scope)) {
-                    return Ok((owner, worktree));
-                }
-                return Err(Self::inventory_error(
-                    "AGENT_OWNERSHIP_CONFLICT",
-                    format!("agent '{id}' has a live session owned by another scope"),
-                ));
+                .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?;
+            if owner.as_ref().is_some_and(|root| same_path(root, &scope)) {
+                return Ok((owner, worktree));
             }
+            return Err(Self::inventory_error(
+                "AGENT_OWNERSHIP_CONFLICT",
+                format!("agent '{id}' has a live session owned by another scope"),
+            ));
         }
         let project_root = if project_root.is_none() && id.starts_with("ag-home-") {
             self.restore_machine_home().await;
@@ -988,7 +1149,7 @@ impl Engine {
             project_root
         };
         let report = self
-            .inventory(project_root, InventoryKind::Agents, None)
+            .scan_inventory(project_root, InventoryKind::Agents, None, false)
             .await;
         let matches: Vec<_> = report.agents.iter().filter(|a| a.id == id).collect();
         if matches.len() > 1 {
@@ -996,17 +1157,6 @@ impl Engine {
                 "AMBIGUOUS_AGENT",
                 format!("agent '{id}' exists in multiple projects; specify a project"),
             ));
-        }
-        // The daemon's live ownership index can still route a known process
-        // when another project's durable inventory is unreadable.
-        if let Some(a) = matches.first() {
-            let sessions = self.sessions.lock().await;
-            if sessions
-                .get(id)
-                .is_some_and(|h| h.project_root == a.project_root && h.exit_rx.borrow().is_none())
-            {
-                return Ok((a.project_root.clone(), a.worktree_id.clone()));
-            }
         }
         if !report.complete {
             return Err(Self::inventory_error("INVENTORY_INCOMPLETE", "cannot resolve ownership while a project is unavailable; specify a readable project".into()));
@@ -1190,6 +1340,203 @@ mod tests {
             .map(|p| p.project_root)
             .collect();
         assert_eq!(names, vec![zeta, alpha]);
+    }
+
+    /// A client shows a project the moment it opens it, but the daemon only
+    /// registers it once `Init` finishes. A move made in between must hold:
+    /// the registration that follows may not append the project at the end
+    /// and push the order the user just changed.
+    #[tokio::test]
+    async fn given_a_reorder_naming_a_project_still_opening_it_registers_in_place() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        assert_eq!(
+            reorder(&engine, &[&opening_root, &first]).await,
+            vec![first.clone()]
+        );
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![opened, first]);
+    }
+
+    #[tokio::test]
+    async fn given_a_later_reorder_the_earlier_place_of_an_opening_project_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let second = init(&engine, &tmp.path().join("second")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        reorder(&engine, &[&opening_root, &first, &second]).await;
+        reorder(&engine, &[&second, &first]).await;
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![second, first, opened]);
+    }
+
+    #[tokio::test]
+    async fn given_a_reorder_naming_a_project_still_opening_it_lands_between_its_neighbours() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let last = init(&engine, &tmp.path().join("last")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        reorder(&engine, &[&first, &opening_root, &last]).await;
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened, last]);
+    }
+
+    fn opening_root(tmp: &tempfile::TempDir) -> (PathBuf, String) {
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let root = opening.canonical().unwrap().to_string_lossy().into_owned();
+        (opening, root)
+    }
+
+    /// An open that never registers must not place the root when it is
+    /// added again much later.
+    #[tokio::test]
+    async fn given_a_requested_place_older_than_its_ttl_a_late_registration_goes_last() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+
+        {
+            let mut registry = engine.project_registry.lock().unwrap();
+            let requested = registry.requested_order.as_mut().unwrap();
+            requested.at = std::time::Instant::now()
+                .checked_sub(REQUESTED_ORDER_TTL + Duration::from_secs(1))
+                .expect("the clock reaches back past the TTL");
+        }
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened]);
+        assert!(
+            engine
+                .project_registry
+                .lock()
+                .unwrap()
+                .requested_order
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_project_removed_while_opening_its_requested_place_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+
+        assert!(matches!(
+            engine
+                .handle_request(Request::RemoveProject {
+                    project_root: opening_root.clone(),
+                    suspend_agents: false,
+                })
+                .await,
+            Response::ProjectRemoved { removed: false, .. }
+        ));
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened]);
+    }
+
+    #[tokio::test]
+    async fn given_a_registered_project_removed_its_requested_place_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let second = init(&engine, &tmp.path().join("second")).await;
+        let (_, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&second, &opening_root, &first]).await;
+
+        engine
+            .unregister_projects(vec![second.clone()], Unregister::Always)
+            .await
+            .unwrap();
+
+        let requested = engine
+            .project_registry
+            .lock()
+            .unwrap()
+            .requested_order
+            .clone();
+        assert_eq!(
+            requested.map(|requested| requested.roots),
+            Some(vec![opening_root, first])
+        );
+    }
+
+    /// A removal that found the root unregistered may race its `Init`. Dropping
+    /// its requested place must leave a registration that landed meanwhile alone.
+    #[tokio::test]
+    async fn given_a_project_registered_meanwhile_forgetting_its_place_keeps_it_registered() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("registry.json");
+        let engine = Engine::with_project_registry(path.clone()).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+        // `Init` lands between the removal's registry check and its update.
+        let opened = init(&engine, &opening).await;
+        let saved = std::fs::read(&path).unwrap();
+        let mut pushes = engine.subscribe_projects();
+
+        engine.forget_requested_place(opened.clone()).await.unwrap();
+
+        assert_eq!(engine.registered_projects(), vec![opened.clone(), first]);
+        let registry = engine.project_registry.lock().unwrap().clone();
+        assert!(!registry.removed.iter().any(|r| same_path(r, &opened)));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert!(pushes.try_recv().is_err());
+    }
+
+    /// Keeping a requested place changes nothing clients see. A push, or a
+    /// save, would make a client re-sort to the unchanged order and briefly
+    /// drop the opening project to the bottom.
+    #[tokio::test]
+    async fn given_a_reorder_that_only_keeps_a_requested_place_nothing_is_saved_or_pushed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("registry.json");
+        let engine = Engine::with_project_registry(path.clone()).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (_, opening_root) = opening_root(&tmp);
+        let mut pushes = engine.subscribe_projects();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            reorder(&engine, &[&opening_root, &first]).await,
+            vec![first.clone()]
+        );
+
+        assert!(matches!(
+            pushes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(!path.exists(), "the registry was written");
+        assert!(
+            engine
+                .project_registry
+                .lock()
+                .unwrap()
+                .requested_order
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -1585,8 +1932,100 @@ mod tests {
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
+    /// Replace `root`'s manifest with a FIFO: any read of it blocks until a
+    /// writer appears, so a scan of that project shows up as a stall.
+    #[cfg(unix)]
+    fn block_manifest_reads(root: &Path) -> PathBuf {
+        let manifest = pu_core::paths::manifest_path(root);
+        std::fs::remove_file(&manifest).unwrap();
+        let path = std::ffi::CString::new(manifest.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        manifest
+    }
+
+    /// Unblock any reader stuck on a [`block_manifest_reads`] FIFO.
+    #[cfg(unix)]
+    async fn release_manifest_readers(fifo: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        for _ in 0..20 {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// PERF-AG-5: a targeted command for a live agent resolves its project from
+    /// the running sessions; it reads no other project's manifest.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_a_live_agent_and_20_projects_should_resolve_from_sessions_without_any_scan() {
+        let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
+        let owner = tmp
+            .path()
+            .join("project")
+            .canonical()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        for n in 0..18 {
+            init(&engine, &tmp.path().join(format!("other-{n}"))).await;
+        }
+        let blocked = init(&engine, &tmp.path().join("blocked")).await;
+        assert_eq!(engine.registered_projects().len(), 20);
+        let fifo = block_manifest_reads(Path::new(&blocked));
+
+        let started = std::time::Instant::now();
+        let resolved =
+            tokio::time::timeout(Duration::from_secs(5), engine.resolve_agent(&id, None)).await;
+        let resolve_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let status = tokio::time::timeout(
+            Duration::from_secs(5),
+            engine.handle_request(Request::Status {
+                project_root: String::new(),
+                agent_id: Some(id.clone()),
+            }),
+        )
+        .await;
+        let status_time = started.elapsed();
+        release_manifest_readers(&fifo).await;
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+
+        assert!(
+            matches!(&resolved, Ok(Ok((Some(root), None))) if *root == owner),
+            "{resolved:?}"
+        );
+        // A scan would wait out the 2s manifest read timeout of `blocked`.
+        assert!(resolve_time < Duration::from_secs(1), "{resolve_time:?}");
+        assert!(
+            matches!(&status, Ok(Response::AgentStatus(report)) if report.id == id),
+            "{status:?}"
+        );
+        assert!(status_time < Duration::from_secs(1), "{status_time:?}");
+    }
+
     #[tokio::test]
-    async fn given_duplicate_agent_ids_should_require_scope_and_count_only_the_owned_process() {
+    async fn given_a_screen_aware_agent_should_report_its_input_phase_in_the_inventory() {
+        let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
+        engine
+            .sessions
+            .lock()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .screen_aware = true;
+        let report = inventory(&engine, InventoryKind::Agents).await;
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+        let agent = report.agents.iter().find(|a| a.id == id).unwrap();
+        assert!(agent.screen_aware);
+        assert!(agent.phase.is_some(), "{agent:?}");
+    }
+
+    #[tokio::test]
+    async fn given_duplicate_agent_ids_should_route_the_live_process_to_its_owner_and_count_it_once()
+     {
         let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
         let first = tmp.path().join("project");
         let second = init(&engine, &tmp.path().join("duplicate")).await;
@@ -1594,8 +2033,10 @@ mod tests {
         let mut m = Manifest::new(second.clone());
         m.agents.insert(id.clone(), source);
         manifest::write_manifest(Path::new(&second), &m).unwrap();
+        // The live session decides which project owns the running process.
+        let owner = first.canonical().unwrap().to_string_lossy().into_owned();
         assert!(
-            matches!(engine.resolve_agent(&id, None).await, Err(Response::Error { code, .. }) if code == "AMBIGUOUS_AGENT")
+            matches!(engine.resolve_agent(&id, None).await, Ok((Some(root), None)) if root == owner)
         );
         assert_eq!(
             inventory(&engine, InventoryKind::Agents)
@@ -1620,6 +2061,10 @@ mod tests {
         );
         assert!(engine.sessions.lock().await.contains_key(&id));
         engine.kill_all_sessions(Duration::from_millis(10)).await;
+        // With no live process the durable inventory is ambiguous.
+        assert!(
+            matches!(engine.resolve_agent(&id, None).await, Err(Response::Error { code, .. }) if code == "AMBIGUOUS_AGENT")
+        );
     }
 
     #[tokio::test]

@@ -274,7 +274,7 @@ impl IpcServer {
         reader: &mut IpcReader,
         pending: &mut Vec<u8>,
         writer: &mut IpcWriter,
-        engine: &Engine,
+        engine: &Arc<Engine>,
         shutdown: &Notify,
     ) -> bool {
         let mut request: Request = match serde_json::from_str(line.trim()) {

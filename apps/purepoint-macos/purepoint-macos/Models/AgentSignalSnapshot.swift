@@ -83,3 +83,22 @@ nonisolated struct AgentSignalSnapshot: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// When the passing of time alone changes how signals present. A signal reads as current from
+/// `last_received_at_ms` until `expires_at_ms`; between those instants nothing about it changes
+/// with the clock, so a view that redraws on a timer only needs to when one is crossed.
+nonisolated enum AgentSignalClock {
+    /// Whether some signal becomes current or stale in `(previous, now]`.
+    static func crossesDeadline(
+        _ signals: some Sequence<AgentSignalSnapshot>, after previous: Date, upTo now: Date
+    ) -> Bool {
+        let from = previous.timeIntervalSince1970 * 1000
+        let to = now.timeIntervalSince1970 * 1000
+        return signals.contains { signal in
+            [signal.observation.last_received_at_ms, signal.observation.expires_at_ms].contains { deadline in
+                guard let deadline else { return false }
+                return from < Double(deadline) && Double(deadline) <= to
+            }
+        }
+    }
+}

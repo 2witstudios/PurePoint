@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use indexmap::IndexMap;
+use pu_core::canon::CanonicalPath;
 use pu_core::config;
 use pu_core::manifest;
 use pu_core::paths;
@@ -312,12 +313,42 @@ impl Engine {
         wait_for_agents_to_exit(&killed, AGENT_EXIT_WAIT).await;
         self.stop_chats(project_root, &agent_ids).await;
 
-        // 2. Remove git worktree directory
+        // 2. Remove git worktree directory: move it to the trash, so the reply
+        // does not wait for its files (a `target/` can be gigabytes), and let
+        // git forget it. The files are deleted in the background.
         let root_path = Path::new(project_root);
         let wt_path = paths::worktree_path(root_path, worktree_id);
         let mut directory_error: Option<String> = None;
 
-        if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
+        let removing = crate::perf::span("worktree_remove");
+        let trashed = match move_to_trash(root_path, worktree_id, &wt_path).await {
+            Ok(trashed) => Some(trashed),
+            Err(e) => {
+                tracing::debug!(
+                    worktree_id,
+                    "cannot move worktree to the trash ({e}); deleting it in place"
+                );
+                None
+            }
+        };
+        if let Some(trashed) = trashed {
+            // Unregister this worktree alone. A repo-wide `git worktree prune`
+            // would also drop the user's own worktrees that are missing for
+            // now (an unmounted disk), leaving their branches unprotected.
+            let (repo, original) = (root_path.to_path_buf(), wt_path.clone());
+            let unregistered = tokio::task::spawn_blocking(move || {
+                unregister_worktree(&repo, &trashed, &original)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(why) = unregistered {
+                tracing::warn!(
+                    worktree_id,
+                    "git still registers the worktree ({why}), so its branch is not deleted"
+                );
+            }
+            self.empty_trash_in_background(root_path);
+        } else if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
             tracing::warn!(worktree_id, "git worktree remove failed: {e}");
             if wt_path.exists() {
                 // Fallback: force-remove the directory directly (waiting out
@@ -342,6 +373,7 @@ impl Engine {
             }
             // else: directory is actually gone — transient git warning, not a real problem.
         }
+        drop(removing);
 
         // If the directory is still on disk, don't delete the branch or the manifest
         // entry — keep it visible and retryable via `pu status`/`pu clean` instead of
@@ -387,8 +419,9 @@ impl Engine {
         })
         .await
         .unwrap_or_else(|error| Err(std::io::Error::other(error).into()));
+        // The row goes now; branch cleanup below does not hold it up.
+        self.notify_status_change(project_root).await;
         if let Err(error) = manifest_result {
-            self.notify_status_change(project_root).await;
             return Response::DeleteWorktreeResult {
                 worktree_id: worktree_id.to_string(),
                 killed_agents: agent_ids,
@@ -407,8 +440,6 @@ impl Engine {
         // Only the explicit remote-removal operation may push.
         let remote_deleted =
             delete_remote && git::delete_remote_branch(root_path, &branch).await.is_ok();
-
-        self.notify_status_change(project_root).await;
 
         Response::DeleteWorktreeResult {
             worktree_id: worktree_id.to_string(),
@@ -434,6 +465,148 @@ impl Engine {
         }
         if let Some(b) = branch {
             git::delete_local_branch(root_path, b).await.ok();
+        }
+    }
+}
+
+impl Engine {
+    /// Delete everything in `project_root`'s trash, off the request path.
+    fn empty_trash_in_background(&self, project_root: &Path) {
+        let lock = self.trash_lock.clone();
+        let trash = paths::trash_dir(project_root);
+        tokio::task::spawn_blocking(move || empty_trash(&lock, &trash));
+    }
+
+    /// Finish deleting the worktrees in every registered project's trash: a
+    /// daemon that stopped mid-deletion leaves them there.
+    pub async fn sweep_worktree_trash(&self) {
+        let lock = self.trash_lock.clone();
+        let projects = self.registered_projects();
+        tokio::task::spawn_blocking(move || {
+            for project in projects {
+                empty_trash(&lock, &paths::trash_dir(Path::new(&project)));
+            }
+        })
+        .await
+        .ok();
+    }
+
+    /// Start [`Self::sweep_worktree_trash`] in the background at startup.
+    pub fn start_trash_sweeper(self: &std::sync::Arc<Self>) {
+        let engine = std::sync::Arc::clone(self);
+        tokio::spawn(async move { engine.sweep_worktree_trash().await });
+    }
+}
+
+/// Move a worktree directory into the project's trash (same volume, so a
+/// rename) under a unique name. The trash ignores itself in git. Fails
+/// (and the caller deletes in place) when the directory is missing or the
+/// rename is refused, e.g. a file in it is held open on Windows.
+async fn move_to_trash(
+    project_root: &Path,
+    worktree_id: &str,
+    worktree: &Path,
+) -> std::io::Result<std::path::PathBuf> {
+    let trash = paths::trash_dir(project_root);
+    let target = trash.join(format!(
+        "{worktree_id}-{}",
+        chrono::Utc::now().timestamp_millis()
+    ));
+    let worktree = worktree.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if !worktree.is_dir() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        }
+        std::fs::create_dir_all(&trash)?;
+        let ignore = trash.join(".gitignore");
+        if !ignore.exists() {
+            std::fs::write(&ignore, "*\n")?;
+        }
+        std::fs::rename(&worktree, &target)?;
+        Ok(target)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Unregister the worktree moved from `original` to `trashed`, as
+/// `git worktree prune` would for it alone: remove its admin dir
+/// `<repo>/.git/worktrees/<name>`. The admin dir comes from the worktree's
+/// own `.git` file and must point back at `original` and belong to `repo`;
+/// otherwise nothing is removed. A locked worktree stays registered, as git
+/// keeps it, so its branch stays protected.
+fn unregister_worktree(repo: &Path, trashed: &Path, original: &Path) -> Result<(), String> {
+    let canonical = |p: &Path| {
+        p.canonical()
+            .map_err(|e| format!("cannot resolve {}: {e}", p.display()))
+    };
+    let link = std::fs::read_to_string(trashed.join(".git"))
+        .map_err(|e| format!("cannot read the worktree's .git file: {e}"))?;
+    let admin = link
+        .trim()
+        .strip_prefix("gitdir:")
+        .map(|p| original.join(p.trim()))
+        .ok_or("the worktree's .git file names no gitdir")?;
+    let admin = canonical(&admin)?;
+    // It is a linked worktree's admin dir in this repository...
+    let worktrees = admin.parent().ok_or("admin dir has no parent")?;
+    let common = repo.join(".git");
+    if worktrees.file_name() != Some("worktrees".as_ref())
+        || (common.is_dir() && worktrees.parent() != Some(canonical(&common)?.as_path()))
+    {
+        return Err(format!(
+            "{} is not under {}/worktrees",
+            admin.display(),
+            common.display()
+        ));
+    }
+    // ...and it records this worktree's location.
+    let back = std::fs::read_to_string(admin.join("gitdir"))
+        .map_err(|e| format!("cannot read {}/gitdir: {e}", admin.display()))?;
+    let back = Path::new(back.trim());
+    let original_parent = original.parent().ok_or("worktree path has no parent")?;
+    let points_back = back.file_name() == Some(".git".as_ref())
+        && back.parent().and_then(Path::file_name) == original.file_name()
+        && back
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|dir| canonical(dir).ok() == canonical(original_parent).ok());
+    if !points_back {
+        return Err(format!(
+            "{} records {}, not this worktree",
+            admin.display(),
+            back.display()
+        ));
+    }
+    if admin.join("locked").exists() {
+        return Err("it is locked (git worktree unlock releases it)".into());
+    }
+    pu_core::fs_retry::remove_dir_all(&admin)
+        .map_err(|e| format!("cannot remove {}: {e}", admin.display()))
+}
+
+/// Delete every entry in `trash` but its `.gitignore`, one caller at a time.
+/// An entry that cannot be deleted now stays for the next sweep.
+fn empty_trash(lock: &std::sync::Mutex<()>, trash: &Path) {
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(entries) = std::fs::read_dir(trash) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == ".gitignore" {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            pu_core::fs_retry::remove_dir_all(&path)
+        } else {
+            pu_core::fs_retry::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => tracing::debug!(path = %path.display(), "deleted trashed worktree"),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "could not delete trashed worktree: {e}")
+            }
         }
     }
 }
@@ -918,6 +1091,279 @@ mod tests {
                 .worktrees
                 .contains_key(&worktree_id)
         );
+    }
+
+    /// A `target/`-like tree of `files` small files.
+    fn write_build_tree(dir: &Path, files: usize) {
+        for n in 0..files {
+            let sub = dir.join(format!("deps-{}", n / 100));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(format!("obj-{n}.o")), [0u8; 512]).unwrap();
+        }
+    }
+
+    fn trash_entries(root: &Path) -> Vec<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(paths::trash_dir(root)) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_name() != ".gitignore")
+            .map(|e| e.path())
+            .collect()
+    }
+
+    async fn wait_for_empty_trash(root: &Path) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !trash_entries(root).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the trash was emptied");
+    }
+
+    /// PERF-AG-7: the row goes and the command returns without waiting for
+    /// the worktree's files to be deleted; they are deleted afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_a_worktree_delete_should_drop_its_row_and_reply_before_deleting_its_files() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root).to_path_buf();
+        let wt_path = paths::worktree_path(&root_path, &worktree_id);
+        write_build_tree(&wt_path.join("target"), 2000);
+        let mut status = engine.subscribe_status(&root).await;
+        // Hold background deletion so the reply cannot have waited for it.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn({
+            let lock = engine.trash_lock.clone();
+            move || {
+                let _deleting = lock.lock().unwrap();
+                held.send(()).unwrap();
+                released.recv().ok();
+            }
+        });
+        holding.recv().unwrap();
+
+        // The feed lists the worktree before the delete.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let listed = status.borrow_and_update().as_ref().is_some_and(|frame| {
+                    String::from_utf8_lossy(&frame.line).contains(&worktree_id)
+                });
+                if listed {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a status frame listing the worktree");
+
+        let started = std::time::Instant::now();
+        let removal = tokio::spawn({
+            let engine = engine.clone();
+            let request = remove_local(&root, &worktree_id);
+            async move { engine.handle_request(request).await }
+        });
+        // The first status frame published without the worktree's row.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let gone = status.borrow_and_update().as_ref().is_some_and(|frame| {
+                    !String::from_utf8_lossy(&frame.line).contains(&worktree_id)
+                });
+                if gone {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a status frame without the row");
+        let row_gone = started.elapsed();
+        let result = removal.await.unwrap();
+        let replied = started.elapsed();
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    remote_deleted: false,
+                    error: None,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(!wt_path.exists());
+        let worktrees = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&root_path)
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&worktrees.stdout).contains(&worktree_id));
+        let trashed = trash_entries(&root_path);
+        assert_eq!(trashed.len(), 1, "{trashed:?}");
+        assert!(trashed[0].join("target").is_dir());
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q"])
+            .arg(&trashed[0])
+            .current_dir(&root_path)
+            .status()
+            .unwrap();
+        assert!(ignored.success(), "the trash is not ignored by git");
+
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        wait_for_empty_trash(&root_path).await;
+        // The budgets are the macOS daemon's; a Windows CI runner spends
+        // more than that starting the two git processes alone.
+        if cfg!(unix) {
+            assert!(row_gone < Duration::from_millis(100), "{row_gone:?}");
+            assert!(replied < Duration::from_millis(300), "{replied:?}");
+        }
+    }
+
+    fn registered_worktrees(root: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Deleting a pu worktree unregisters only that worktree: a user's own
+    /// worktree whose directory is missing for now (an unmounted disk) keeps
+    /// its registration, so git still protects its branch.
+    #[tokio::test]
+    async fn given_another_worktree_is_missing_should_keep_it_registered() {
+        let (engine, root, worktree_id, temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let external = temp.path().join("external-disk").join("feature");
+        std::fs::create_dir_all(external.parent().unwrap()).unwrap();
+        git(
+            root_path,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                external.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(external.parent().unwrap()).unwrap();
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    error: None,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        let registered = registered_worktrees(root_path);
+        assert!(!registered.contains(&worktree_id), "{registered}");
+        assert!(registered.contains("refs/heads/feature"), "{registered}");
+        // git still protects the missing worktree's branch.
+        let out = std::process::Command::new("git")
+            .args(["branch", "-D", "feature"])
+            .current_dir(root_path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+
+    /// A locked pu worktree keeps its lock and registration: its directory is
+    /// removed, but git refuses to delete its branch until it is unlocked.
+    #[tokio::test]
+    async fn given_a_locked_worktree_should_keep_its_registration_and_branch() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let wt_path = paths::worktree_path(root_path, &worktree_id);
+        git(root_path, &["worktree", "lock", wt_path.to_str().unwrap()]);
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(!wt_path.exists());
+        assert!(registered_worktrees(root_path).contains(&worktree_id));
+        git(root_path, &["show-ref", "--verify", "refs/heads/pu/locked"]);
+    }
+
+    #[tokio::test]
+    async fn given_the_trash_cannot_be_created_should_delete_the_worktree_inline() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let wt_path = paths::worktree_path(root_path, &worktree_id);
+        write_build_tree(&wt_path.join("target"), 50);
+        std::fs::write(paths::trash_dir(root_path), b"not a directory").unwrap();
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    error: None,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(!wt_path.exists());
+        assert!(paths::trash_dir(root_path).is_file());
+    }
+
+    /// A daemon that stopped mid-deletion left a worktree in the trash; the
+    /// next daemon finishes deleting it.
+    #[tokio::test]
+    async fn given_a_restart_mid_deletion_should_finish_deleting_the_leftover_directory() {
+        let (_engine, root, _worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let leftover = paths::trash_dir(root_path).join("wt-old-1700000000000");
+        write_build_tree(&leftover.join("target"), 50);
+
+        let restarted = Engine::new();
+        assert!(matches!(
+            restarted
+                .handle_request(Request::Init {
+                    project_root: root.clone()
+                })
+                .await,
+            Response::InitResult { .. }
+        ));
+        restarted.sweep_worktree_trash().await;
+
+        assert!(!leftover.exists());
+        assert!(trash_entries(root_path).is_empty());
     }
 
     #[tokio::test]

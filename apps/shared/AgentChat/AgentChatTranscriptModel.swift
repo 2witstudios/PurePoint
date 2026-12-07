@@ -428,6 +428,10 @@ nonisolated enum AgentChatTranscriptBuilder {
     /// The transcript for `items` (CHATUI-005: the client groups, the daemon sends one item per
     /// thing the agent did). Items done under a subagent appear only in its card (REQ-CHATUI-014).
     static func entries(_ items: [ConversationItem]) -> [AgentChatEntry] {
+        ChatPerf.measure("TranscriptBuilder.entries", count: items.count) { buildEntries(items) }
+    }
+
+    private static func buildEntries(_ items: [ConversationItem]) -> [AgentChatEntry] {
         let ids = Set(items.map(\.id))
         var children: [String: [ConversationItem]] = [:]
         var top: [ConversationItem] = []
@@ -554,12 +558,85 @@ nonisolated enum AgentChatTranscriptBuilder {
         return nil
     }
 
+    /// The snapshot's deliveries (keyed by request) indexed by the user message they deliver.
+    static func deliveriesByMessage(_ deliveries: [String: ConversationDelivery]) -> [String: ConversationDelivery] {
+        ChatPerf.measure("TranscriptBuilder.deliveriesByMessage", count: deliveries.count) {
+            Dictionary(deliveries.values.map { ($0.messageId, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
     /// Whether the newest item already shows the agent at work (a running line, "Thinking", a
     /// running subagent), so no separate working indicator is needed.
     static func showsLiveActivity(_ items: [ConversationItem]) -> Bool {
         guard let last = items.last(where: { $0.parentItemId == nil && !isHiddenThought($0) }) else { return false }
         if last.status == .running { return true }
         return items.contains { $0.parentItemId != nil && $0.status == .running }
+    }
+}
+
+/// One transcript entry and the revision its content last changed at. Rows compare by id and
+/// revision only, so SwiftUI's diff of a settled row is O(1) whatever its length; the content
+/// comparison happens once per items change, in `AgentChatTranscriptCache`.
+nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
+    let entry: AgentChatEntry
+    let revision: Int
+
+    var id: String { entry.id }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision && lhs.id == rhs.id
+    }
+}
+
+/// The transcript's grouping, kept between body evaluations: it regroups only when the items
+/// changed. Typing, focus and other evaluations that hand back the same items array cost one
+/// comparison, O(1) while the array is the same buffer (Array `==` checks identity first).
+///
+/// The key is the items themselves, not a structural key such as count and last id: the entries
+/// carry item values, so streamed text must reach them, and status changes (a running tool
+/// finishing joins its activity group) regroup without changing the count.
+///
+/// Each regroup keeps the revision of every entry whose content is unchanged and gives changed or
+/// new entries a fresh one.
+nonisolated final class AgentChatTranscriptCache {
+    /// How many times the items were grouped; read by tests and the signposts.
+    private(set) var builds = 0
+    private var items: [ConversationItem]?
+    private var rows: [AgentChatTranscriptRow] = []
+    private var lastRevision = 0
+
+    init() {}
+
+    func entries(for items: [ConversationItem]) -> [AgentChatEntry] {
+        rows(for: items).map(\.entry)
+    }
+
+    func rows(for items: [ConversationItem]) -> [AgentChatTranscriptRow] {
+        if let cached = self.items, cached == items { return rows }
+        builds += 1
+        self.items = items
+        let previous = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rows = AgentChatTranscriptBuilder.entries(items).map { entry in
+            if let old = previous[entry.id], old.entry == entry { return old }
+            lastRevision += 1
+            return AgentChatTranscriptRow(entry: entry, revision: lastRevision)
+        }
+        return rows
+    }
+}
+
+/// One derived value kept between body evaluations, recomputed only when its input changes.
+/// Hold it in `@State`: it is not observed, so filling it during `body` does not invalidate.
+nonisolated final class AgentChatMemo<Key: Equatable, Value> {
+    private var cached: (key: Key, value: Value)?
+
+    init() {}
+
+    func value(for key: Key, _ compute: (Key) -> Value) -> Value {
+        if let cached, cached.key == key { return cached.value }
+        let value = compute(key)
+        cached = (key, value)
+        return value
     }
 }
 

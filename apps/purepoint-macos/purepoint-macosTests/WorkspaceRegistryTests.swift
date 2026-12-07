@@ -60,6 +60,20 @@ struct WorkspaceRegistryTests {
         #expect(registry.workspaceId(forAgent: "ag-x") == "ws-ag-x")
     }
 
+    @Test func givenNoSnapshotYetReleasingAPlaceholderRemovesOnlyItsEmptyWorkspace() throws {
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let registry = WorkspaceRegistry()
+        defer { registry.forgetProject(root) }
+        let failed = try #require(registry.addReservedWorkspace(projectRoot: root, container: .projectRoot))
+        let waiting = try #require(registry.addReservedWorkspace(projectRoot: root, container: .projectRoot))
+
+        registry.releaseReservation(projectRoot: root, workspaceId: failed.workspace, surfaceId: failed.surface)
+
+        #expect(registry.workspaces(forProject: root).map(\.id) == [waiting.workspace])
+        #expect(registry.isReserved(workspaceId: waiting.workspace, surfaceId: waiting.surface))
+    }
+
     // MARK: - setAgent
 
     @Test func bindingAnAgentRemovesItsOtherTabClaims() {

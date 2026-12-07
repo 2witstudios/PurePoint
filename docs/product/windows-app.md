@@ -202,7 +202,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 - REQ-WINAPP-045: Given `rename`, `remove_file` or `remove_dir_all` anywhere in pu-core, pu-engine or pu-cli, should go through `fs_retry`. On `ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED` or `ERROR_LOCK_VIOLATION`, it retries at least 10 times over at least 2 s, clearing read-only attributes first. On Unix it is a passthrough.
 - REQ-WINAPP-046: Given a file inside the worktree held open by another process past the retry budget, should fail with an error whose message names the locked path. Given that file then closed, a retried request should succeed.
 
-The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), runs `git worktree remove --force`, and falls back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Both worktree removal choices use this flow. The worktree row's Delete key opens the local-only confirmation. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
+The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), then moves the directory into the project's `.pu/trash` and deletes it in the background. Windows refuses that rename while a file in the tree is held open, so the delete then runs in place: `git worktree remove --force`, falling back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Both worktree removal choices use this flow. The worktree row's Delete key opens the local-only confirmation. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
 
 ### Signals, hooks and introspection
 
@@ -321,7 +321,7 @@ Command line per launch form:
 | any other `.cmd`/`.bat` | `cmd.exe /d /s /c "<"shim"> <args>"`. An argument is quoted if it is empty or contains a space, tab or any of `"&|<>^()%!,;=`. Inside the quotes `"` becomes `""` and `%` becomes `%%cd:~,%`, backslash runs before a quote are doubled, and newline or NUL is rejected |
 | `shell` sentinel / `terminal` agent | first found of `pwsh.exe`, `powershell.exe`, `%COMSPEC%` |
 
-Stop sequence (`kill(grace)`, also used by `kill_all_sessions`, `Engine::drop` and `stop_process_group`):
+Stop sequence (`kill(grace)`, also used by `kill_all_sessions`, `Engine::drop` and `stop_process_group`). A batch (`kill_many`) takes one Toolhelp32 snapshot for all its agents and runs their sequences at once, sharing one grace deadline:
 
 | Step | Claude | Codex | Other agents and shells |
 |---|---|---|---|

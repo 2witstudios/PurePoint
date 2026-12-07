@@ -14,7 +14,7 @@ import UIKit
 // `AgentChatTheme`.
 
 /// What the transcript needs from its host besides the items.
-struct AgentChatTranscriptContext {
+nonisolated struct AgentChatTranscriptContext {
     /// The agent's display name: "Claude", "Codex".
     var agentName: String
     /// Paths inside it are shown relative to it.
@@ -36,21 +36,81 @@ struct AgentChatTranscriptContext {
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
     let context: AgentChatTranscriptContext
+    /// Not observed: refilling it during `body` does not invalidate the view.
+    @State private var cache = AgentChatTranscriptCache()
 
     var body: some View {
-        ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
-            switch entry {
-            case .user(let item):
-                AgentChatUserBubble(
-                    item: item, delivery: context.deliveriesByMessage[item.id],
-                    fetchAttachment: context.fetchAttachment)
-            case .agent(_, let blocks):
-                AgentChatAgentSection(blocks: blocks, context: context)
-            case .compaction:
-                AgentChatCompactionDivider()
-            }
+        ChatPerf.measure("AgentChatTranscriptItems.body", count: items.count) { rows }
+    }
+
+    private var rows: some View {
+        ForEach(cache.rows(for: items)) { row in
+            AgentChatTranscriptRowView(row: row, delivery: delivery(for: row.entry), context: context)
+                .equatable()
         }
         .environment(\.chatMarkdownStyle, .agentChat)
+    }
+
+    private func delivery(for entry: AgentChatEntry) -> ConversationDelivery? {
+        guard case .user(let item) = entry else { return nil }
+        return context.deliveriesByMessage[item.id]
+    }
+}
+
+/// One transcript row. Equal, and so skipped by SwiftUI, while its row revision and what it draws
+/// from the context are unchanged: O(1) in the length of the transcript and of the row's text.
+/// Closures compare by presence only; hosts pass stable actions (the conversation's methods) and
+/// the values the pane's closures capture (the project root) are compared themselves.
+struct AgentChatTranscriptRowView: View, Equatable {
+    let row: AgentChatTranscriptRow
+    /// The user message's delivery; nil for other rows.
+    let delivery: ConversationDelivery?
+    let context: AgentChatTranscriptContext
+    /// What the row draws from `context`, as a Sendable value `==` can read off the main actor.
+    let drawn: Drawn
+
+    nonisolated struct Drawn: Equatable, Sendable {
+        let agentName: String
+        let projectRoot: String?
+        let turn: ConversationTurn?
+        let agentNames: [String: String]
+        let fetchesAttachments: Bool
+        let opensFiles: Bool
+        let reportsDisclosure: Bool
+
+        init(_ context: AgentChatTranscriptContext) {
+            agentName = context.agentName
+            projectRoot = context.projectRoot
+            turn = context.turn
+            agentNames = context.agentNames
+            fetchesAttachments = context.fetchAttachment != nil
+            opensFiles = context.onOpenFile != nil
+            reportsDisclosure = context.onToolDisclosureChange != nil
+        }
+    }
+
+    init(row: AgentChatTranscriptRow, delivery: ConversationDelivery?, context: AgentChatTranscriptContext) {
+        self.row = row
+        self.delivery = delivery
+        self.context = context
+        self.drawn = Drawn(context)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        ChatPerf.measure("TranscriptRow.==") {
+            lhs.row == rhs.row && lhs.delivery == rhs.delivery && lhs.drawn == rhs.drawn
+        }
+    }
+
+    var body: some View {
+        switch row.entry {
+        case .user(let item):
+            AgentChatUserBubble(item: item, delivery: delivery, fetchAttachment: context.fetchAttachment)
+        case .agent(_, let blocks):
+            AgentChatAgentSection(blocks: blocks, context: context)
+        case .compaction:
+            AgentChatCompactionDivider()
+        }
     }
 }
 
@@ -94,6 +154,10 @@ struct AgentChatTranscript<Content: View>: View {
     private static var bottomID: String { "agent-chat-bottom" }
 
     var body: some View {
+        ChatPerf.measure("AgentChatTranscript.body") { column }
+    }
+
+    private var column: some View {
         ScrollViewReader { proxy in
             let tracking = AgentChatFollowTracking(
                 follow: $follow, scroller: scroller, requestScroll: { requestScroll(proxy) },
@@ -448,6 +512,7 @@ struct AgentChatUserBubble: View {
     }
 
     var body: some View {
+        let _ = ChatPerf.event("row.userBubble.body")
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
@@ -559,6 +624,7 @@ struct AgentChatAgentSection: View {
     @State private var disclosure = AgentChatToolDisclosure()
 
     var body: some View {
+        let _ = ChatPerf.event("row.agentSection.body")
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { block in
                 AgentChatBlockView(block: block, context: context)
@@ -650,6 +716,7 @@ struct AgentChatBlockView: View {
     let context: AgentChatTranscriptContext
 
     var body: some View {
+        let _ = ChatPerf.event("row.block.body")
         switch block {
         case .text(let item):
             if case .assistantMessage(let text) = item.body {

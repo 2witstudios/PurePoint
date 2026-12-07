@@ -6,17 +6,16 @@ struct WorkspaceFilesLayout<Content: View>: View {
     let host: any ProjectHost
     @ViewBuilder let content: () -> Content
     @AppStorage(SidebarVisibility.workspaceSidebarKey) private var showSidebar = true
-    @State private var filesState: WorkspaceFilesState
+    @Environment(AppState.self) private var appState
 
-    init(rootPath: String, host: any ProjectHost, @ViewBuilder content: @escaping () -> Content) {
-        self.rootPath = rootPath
-        self.host = host
-        self.content = content
-        _filesState = State(initialValue: WorkspaceFilesState(rootPath: rootPath, host: host))
-    }
+    /// Resolved from the app's cache while building this frame, so the first frame after a
+    /// switch already shows this root's rows, tab and expansion, never the previous root's.
+    /// Each root has its own state, so an in-flight read cannot populate another root's panel.
+    private var filesState: WorkspaceFilesState { appState.workspaceFiles.state(rootPath: rootPath, host: host) }
 
     var body: some View {
-        Group {
+        let filesState = filesState
+        return Group {
             #if os(macOS)
             // Each split child is its own hosting view, which takes the title-bar inset back from the
             // window; without ignoring it the tab strips start below a band of window background.
@@ -44,10 +43,6 @@ struct WorkspaceFilesLayout<Content: View>: View {
                     .id(filesState.identity)
             }
             #endif
-        }
-        // Keyed on host and path: a local and a remote root can share a path.
-        .onChange(of: WorkspaceFilesState.identity(rootPath: rootPath, host: host)) { _, _ in
-            filesState = WorkspaceFilesState(rootPath: rootPath, host: host)
         }
         // No `.toolbar` here: any toolbar gives the window a title-bar band above the pane tab strips.
         // The toggle lives in the top strip instead: the sidebar's header, or the pane tab bar while hidden.

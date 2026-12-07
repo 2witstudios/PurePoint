@@ -1,0 +1,68 @@
+name: Perf
+
+# Daemon performance budgets (crates/pu-engine/tests/perf.rs). Nightly and on
+# demand; never a required check. Pull requests that change the suite itself
+# run it too, so a budget flipped to enforced is proven before it merges.
+# Each run's numbers are kept as an artifact and in the run's summary.
+on:
+  schedule:
+    - cron: "17 6 * * *" # daily, 06:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/perf.yml"
+      - "crates/pu-engine/tests/perf.rs"
+      - "crates/pu-engine/tests/perf/**"
+      - "crates/pu-engine/tests/fixtures/fake_tui.py"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    name: Daemon perf budgets
+    # The daemon's main platform.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - name: Isolate Rust output
+        run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf
+      - name: Run perf suite
+        env:
+          PU_PERF_RESULTS: ${{ runner.temp }}/perf/perf-results.json
+        run: cargo test -p pu-engine --test perf -- --ignored --nocapture
+      - name: Write the results table to the summary
+        if: always()
+        run: |
+          table="$RUNNER_TEMP/perf/perf-results.md"
+          {
+            echo "## Daemon perf budgets"
+            echo
+            echo "Commit \`$GITHUB_SHA\` on \`$RUNNER_OS\` ($(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m))."
+            echo
+            if [ -f "$table" ]; then cat "$table"; else echo "The suite produced no results."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep this run's numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-results-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/perf/
+          if-no-files-found: warn
+          retention-days: 90
