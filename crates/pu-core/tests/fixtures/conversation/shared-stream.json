@@ -4,12 +4,18 @@
     "capabilities": {
       "approvals": true,
       "attachments": true,
+      "background_tasks": true,
       "compact": true,
+      "context_breakdown": true,
       "cost": true,
+      "fork": true,
       "interrupt": true,
+      "mcp_actions": true,
       "questions": false,
+      "rename": true,
       "resume": true,
-      "set_effort": false,
+      "rewind": true,
+      "set_effort": true,
       "set_mode": true,
       "set_model": true,
       "steer": true,
@@ -19,6 +25,11 @@
       {
         "ended_at_ms": 1010,
         "id": "user-p1",
+        "rewind": [
+          "files",
+          "conversation",
+          "files_and_conversation"
+        ],
         "started_at_ms": 1010,
         "status": "completed",
         "text": "Create the file note.txt containing the single word hello, then reply done.",
@@ -50,9 +61,14 @@
         "type": "assistant_message"
       },
       {
-        "ended_at_ms": 1160,
+        "ended_at_ms": 1170,
         "id": "user-p2",
-        "started_at_ms": 1160,
+        "rewind": [
+          "files",
+          "conversation",
+          "files_and_conversation"
+        ],
+        "started_at_ms": 1170,
         "status": "completed",
         "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
         "turn_id": "turn-p2",
@@ -60,39 +76,44 @@
       },
       {
         "category": "other",
-        "ended_at_ms": 1250,
+        "ended_at_ms": 1260,
         "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
         "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
         "name": "AskUserQuestion",
         "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
-        "started_at_ms": 1220,
+        "started_at_ms": 1230,
         "status": "completed",
         "title": "",
         "turn_id": "turn-p2",
         "type": "tool"
       },
       {
-        "ended_at_ms": 1280,
+        "ended_at_ms": 1290,
         "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
-        "started_at_ms": 1260,
+        "started_at_ms": 1270,
         "status": "completed",
         "text": "Spaces",
         "turn_id": "turn-p2",
         "type": "assistant_message"
       },
       {
-        "ended_at_ms": 1310,
+        "ended_at_ms": 1330,
         "id": "user-p3",
-        "started_at_ms": 1310,
+        "rewind": [
+          "files",
+          "conversation",
+          "files_and_conversation"
+        ],
+        "started_at_ms": 1330,
         "status": "completed",
         "text": "Write a 600 word essay about rivers.",
         "turn_id": "turn-p3",
         "type": "user_message"
       },
       {
-        "ended_at_ms": 1430,
+        "ended_at_ms": 1460,
         "id": "user-v17",
-        "started_at_ms": 1430,
+        "started_at_ms": 1460,
         "status": "completed",
         "text": "Clean up the parser.",
         "turn_id": "turn-v17",
@@ -100,9 +121,9 @@
       },
       {
         "agent": "Explore",
-        "ended_at_ms": 1570,
+        "ended_at_ms": 1600,
         "id": "v17:agent",
-        "started_at_ms": 1460,
+        "started_at_ms": 1490,
         "status": "completed",
         "title": "Explore the parser",
         "turn_id": "turn-v17",
@@ -110,20 +131,20 @@
       },
       {
         "category": "read",
-        "ended_at_ms": 1480,
+        "ended_at_ms": 1510,
         "id": "v17:read",
         "input": "{\"file_path\":\"src/parser.rs\"}",
         "name": "Read",
         "output": "",
         "parent_item_id": "v17:agent",
-        "started_at_ms": 1470,
+        "started_at_ms": 1500,
         "status": "completed",
         "title": "src/parser.rs",
         "turn_id": "turn-v17",
         "type": "tool"
       },
       {
-        "ended_at_ms": 1500,
+        "ended_at_ms": 1530,
         "id": "v17:search",
         "query": "tree-sitter incremental parsing",
         "results": [
@@ -136,7 +157,7 @@
             "url": "https://example.com/1"
           }
         ],
-        "started_at_ms": 1490,
+        "started_at_ms": 1520,
         "status": "completed",
         "turn_id": "turn-v17",
         "type": "web_search"
@@ -162,7 +183,7 @@
             "path": "/work/src/parser.rs"
           }
         ],
-        "ended_at_ms": 1510,
+        "ended_at_ms": 1540,
         "id": "v17:edit",
         "started_at_ms": 500,
         "status": "completed",
@@ -170,18 +191,18 @@
         "type": "file_change"
       },
       {
-        "ended_at_ms": 1550,
+        "ended_at_ms": 1580,
         "id": "v17:compact",
-        "started_at_ms": 1550,
+        "started_at_ms": 1580,
         "status": "completed",
         "summary": "Parser work so far",
         "turn_id": "turn-v17",
         "type": "compaction"
       },
       {
-        "ended_at_ms": 1570,
+        "ended_at_ms": 1600,
         "id": "v17:think",
-        "started_at_ms": 1560,
+        "started_at_ms": 1590,
         "status": "completed",
         "text": "Checking the tests",
         "turn_id": "turn-v17",
@@ -196,7 +217,7 @@
       }
     ],
     "requests": [],
-    "revision": 54,
+    "revision": 57,
     "schema_version": 1,
     "session": {
       "account": {
@@ -243,6 +264,11 @@
           "status": "needs_auth"
         }
       ],
+      "mode_cycle": [
+        "default",
+        "acceptEdits",
+        "plan"
+      ],
       "models": [
         {
           "description": "Most capable",
@@ -270,6 +296,29 @@
         "status": "warning",
         "utilization": 0.93
       },
+      "rewind_options": [
+        {
+          "description": "Put back the files Claude changed with its edit tools since before this message. Changes made by shell commands are not undone, and the conversation is kept.",
+          "id": "files",
+          "label": "Restore files",
+          "restores_files": true,
+          "rewinds_conversation": false
+        },
+        {
+          "description": "Claude forgets this message and everything after it. Files on disk are not changed.",
+          "id": "conversation",
+          "label": "Rewind conversation",
+          "restores_files": false,
+          "rewinds_conversation": true
+        },
+        {
+          "description": "Put back the files Claude's edit tools changed since before this message, and make Claude forget this message and everything after it. Changes made by shell commands are not undone.",
+          "id": "files_and_conversation",
+          "label": "Restore files and rewind conversation",
+          "restores_files": true,
+          "rewinds_conversation": true
+        }
+      ],
       "title": "Parser cleanup",
       "usage": {
         "context_used": 17200,
@@ -301,9 +350,9 @@
     },
     "turn": {
       "acknowledged": true,
-      "ended_at_ms": 1570,
+      "ended_at_ms": 1600,
       "id": "turn-v17",
-      "started_at_ms": 1420,
+      "started_at_ms": 1450,
       "status": "completed",
       "usage": {
         "context_used": 17200,
@@ -334,12 +383,18 @@
     "capabilities": {
       "approvals": true,
       "attachments": true,
+      "background_tasks": true,
       "compact": true,
+      "context_breakdown": true,
       "cost": true,
+      "fork": true,
       "interrupt": true,
+      "mcp_actions": true,
       "questions": true,
+      "rename": true,
       "resume": true,
-      "set_effort": false,
+      "rewind": true,
+      "set_effort": true,
       "set_mode": true,
       "set_model": true,
       "steer": false,
@@ -382,6 +437,11 @@
     {
       "event": {
         "session": {
+          "mode_cycle": [
+            "default",
+            "acceptEdits",
+            "plan"
+          ],
           "modes": [
             {
               "id": "default",
@@ -394,6 +454,29 @@
             {
               "id": "plan",
               "label": "Plan"
+            }
+          ],
+          "rewind_options": [
+            {
+              "description": "Put back the files Claude changed with its edit tools since before this message. Changes made by shell commands are not undone, and the conversation is kept.",
+              "id": "files",
+              "label": "Restore files",
+              "restores_files": true,
+              "rewinds_conversation": false
+            },
+            {
+              "description": "Claude forgets this message and everything after it. Files on disk are not changed.",
+              "id": "conversation",
+              "label": "Rewind conversation",
+              "restores_files": false,
+              "rewinds_conversation": true
+            },
+            {
+              "description": "Put back the files Claude's edit tools changed since before this message, and make Claude forget this message and everything after it. Changes made by shell commands are not undone.",
+              "id": "files_and_conversation",
+              "label": "Restore files and rewind conversation",
+              "restores_files": true,
+              "rewinds_conversation": true
             }
           ]
         },
@@ -594,20 +677,41 @@
     },
     {
       "event": {
-        "thread": {
-          "driver": "claude"
+        "item": {
+          "ended_at_ms": 1010,
+          "id": "user-p1",
+          "rewind": [
+            "files",
+            "conversation",
+            "files_and_conversation"
+          ],
+          "started_at_ms": 1010,
+          "status": "completed",
+          "text": "Create the file note.txt containing the single word hello, then reply done.",
+          "turn_id": "turn-p1",
+          "type": "user_message"
         },
-        "type": "thread"
+        "type": "item"
       },
       "now_ms": 1150,
       "revision": 15
     },
     {
       "event": {
+        "thread": {
+          "driver": "claude"
+        },
+        "type": "thread"
+      },
+      "now_ms": 1160,
+      "revision": 16
+    },
+    {
+      "event": {
         "item": {
-          "ended_at_ms": 1160,
+          "ended_at_ms": 1170,
           "id": "user-p2",
-          "started_at_ms": 1160,
+          "started_at_ms": 1170,
           "status": "completed",
           "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
           "turn_id": "turn-p2",
@@ -615,17 +719,17 @@
         },
         "type": "item"
       },
-      "now_ms": 1160,
-      "revision": 16
+      "now_ms": 1170,
+      "revision": 17
     },
     {
       "event": {
-        "started_at_ms": 1170,
+        "started_at_ms": 1180,
         "turn_id": "turn-p2",
         "type": "turn_started"
       },
-      "now_ms": 1170,
-      "revision": 17
+      "now_ms": 1180,
+      "revision": 18
     },
     {
       "event": {
@@ -636,16 +740,16 @@
         },
         "type": "thread"
       },
-      "now_ms": 1190,
-      "revision": 18
+      "now_ms": 1200,
+      "revision": 19
     },
     {
       "event": {
         "turn_id": "turn-p2",
         "type": "turn_acknowledged"
       },
-      "now_ms": 1210,
-      "revision": 19
+      "now_ms": 1220,
+      "revision": 20
     },
     {
       "event": {
@@ -655,7 +759,7 @@
           "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
           "name": "AskUserQuestion",
           "output": "",
-          "started_at_ms": 1220,
+          "started_at_ms": 1230,
           "status": "running",
           "title": "",
           "turn_id": "turn-p2",
@@ -663,8 +767,8 @@
         },
         "type": "item"
       },
-      "now_ms": 1220,
-      "revision": 20
+      "now_ms": 1230,
+      "revision": 21
     },
     {
       "event": {
@@ -697,8 +801,8 @@
         },
         "type": "request"
       },
-      "now_ms": 1230,
-      "revision": 21
+      "now_ms": 1240,
+      "revision": 22
     },
     {
       "event": {
@@ -731,38 +835,23 @@
         },
         "type": "request"
       },
-      "now_ms": 1240,
-      "revision": 22
-    },
-    {
-      "event": {
-        "item": {
-          "category": "other",
-          "ended_at_ms": 1250,
-          "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
-          "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
-          "name": "AskUserQuestion",
-          "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
-          "started_at_ms": 1220,
-          "status": "completed",
-          "title": "",
-          "turn_id": "turn-p2",
-          "type": "tool"
-        },
-        "type": "item"
-      },
       "now_ms": 1250,
       "revision": 23
     },
     {
       "event": {
         "item": {
-          "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
-          "started_at_ms": 1260,
-          "status": "running",
-          "text": "",
+          "category": "other",
+          "ended_at_ms": 1260,
+          "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+          "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
+          "name": "AskUserQuestion",
+          "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
+          "started_at_ms": 1230,
+          "status": "completed",
+          "title": "",
           "turn_id": "turn-p2",
-          "type": "assistant_message"
+          "type": "tool"
         },
         "type": "item"
       },
@@ -771,19 +860,34 @@
     },
     {
       "event": {
-        "item_id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
-        "text": "Spaces",
-        "type": "text_delta"
+        "item": {
+          "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+          "started_at_ms": 1270,
+          "status": "running",
+          "text": "",
+          "turn_id": "turn-p2",
+          "type": "assistant_message"
+        },
+        "type": "item"
       },
       "now_ms": 1270,
       "revision": 25
     },
     {
       "event": {
+        "item_id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+        "text": "Spaces",
+        "type": "text_delta"
+      },
+      "now_ms": 1280,
+      "revision": 26
+    },
+    {
+      "event": {
         "item": {
-          "ended_at_ms": 1280,
+          "ended_at_ms": 1290,
           "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
-          "started_at_ms": 1260,
+          "started_at_ms": 1270,
           "status": "completed",
           "text": "Spaces",
           "turn_id": "turn-p2",
@@ -791,25 +895,15 @@
         },
         "type": "item"
       },
-      "now_ms": 1280,
-      "revision": 26
-    },
-    {
-      "event": {
-        "ended_at_ms": 1290,
-        "status": "completed",
-        "turn_id": "turn-p2",
-        "type": "turn_ended"
-      },
       "now_ms": 1290,
       "revision": 27
     },
     {
       "event": {
-        "thread": {
-          "driver": "claude"
-        },
-        "type": "thread"
+        "ended_at_ms": 1300,
+        "status": "completed",
+        "turn_id": "turn-p2",
+        "type": "turn_ended"
       },
       "now_ms": 1300,
       "revision": 28
@@ -817,12 +911,17 @@
     {
       "event": {
         "item": {
-          "ended_at_ms": 1310,
-          "id": "user-p3",
-          "started_at_ms": 1310,
+          "ended_at_ms": 1170,
+          "id": "user-p2",
+          "rewind": [
+            "files",
+            "conversation",
+            "files_and_conversation"
+          ],
+          "started_at_ms": 1170,
           "status": "completed",
-          "text": "Write a 600 word essay about rivers.",
-          "turn_id": "turn-p3",
+          "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
+          "turn_id": "turn-p2",
           "type": "user_message"
         },
         "type": "item"
@@ -832,12 +931,38 @@
     },
     {
       "event": {
-        "started_at_ms": 1320,
-        "turn_id": "turn-p3",
-        "type": "turn_started"
+        "thread": {
+          "driver": "claude"
+        },
+        "type": "thread"
       },
       "now_ms": 1320,
       "revision": 30
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1330,
+          "id": "user-p3",
+          "started_at_ms": 1330,
+          "status": "completed",
+          "text": "Write a 600 word essay about rivers.",
+          "turn_id": "turn-p3",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "now_ms": 1330,
+      "revision": 31
+    },
+    {
+      "event": {
+        "started_at_ms": 1340,
+        "turn_id": "turn-p3",
+        "type": "turn_started"
+      },
+      "now_ms": 1340,
+      "revision": 32
     },
     {
       "event": {
@@ -848,32 +973,13 @@
         },
         "type": "thread"
       },
-      "now_ms": 1340,
-      "revision": 31
+      "now_ms": 1360,
+      "revision": 33
     },
     {
       "event": {
         "turn_id": "turn-p3",
         "type": "turn_acknowledged"
-      },
-      "now_ms": 1360,
-      "revision": 32
-    },
-    {
-      "event": {
-        "ended_at_ms": 1370,
-        "status": "interrupted",
-        "turn_id": "turn-p3",
-        "type": "turn_ended"
-      },
-      "now_ms": 1370,
-      "revision": 33
-    },
-    {
-      "event": {
-        "started_at_ms": 1380,
-        "turn_id": "turn-limit",
-        "type": "turn_started"
       },
       "now_ms": 1380,
       "revision": 34
@@ -881,6 +987,46 @@
     {
       "event": {
         "ended_at_ms": 1390,
+        "status": "interrupted",
+        "turn_id": "turn-p3",
+        "type": "turn_ended"
+      },
+      "now_ms": 1390,
+      "revision": 35
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1330,
+          "id": "user-p3",
+          "rewind": [
+            "files",
+            "conversation",
+            "files_and_conversation"
+          ],
+          "started_at_ms": 1330,
+          "status": "completed",
+          "text": "Write a 600 word essay about rivers.",
+          "turn_id": "turn-p3",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "now_ms": 1400,
+      "revision": 36
+    },
+    {
+      "event": {
+        "started_at_ms": 1410,
+        "turn_id": "turn-limit",
+        "type": "turn_started"
+      },
+      "now_ms": 1410,
+      "revision": 37
+    },
+    {
+      "event": {
+        "ended_at_ms": 1420,
         "error": "You've hit your limit",
         "failure": "usage_limit",
         "retry_at_ms": 1800000000000,
@@ -888,8 +1034,8 @@
         "turn_id": "turn-limit",
         "type": "turn_ended"
       },
-      "now_ms": 1390,
-      "revision": 35
+      "now_ms": 1420,
+      "revision": 38
     },
     {
       "event": {
@@ -989,8 +1135,8 @@
         },
         "type": "session_info"
       },
-      "now_ms": 1400,
-      "revision": 36
+      "now_ms": 1430,
+      "revision": 39
     },
     {
       "event": {
@@ -1001,24 +1147,24 @@
         },
         "type": "queued"
       },
-      "now_ms": 1410,
-      "revision": 37
+      "now_ms": 1440,
+      "revision": 40
     },
     {
       "event": {
-        "started_at_ms": 1420,
+        "started_at_ms": 1450,
         "turn_id": "turn-v17",
         "type": "turn_started"
       },
-      "now_ms": 1420,
-      "revision": 38
+      "now_ms": 1450,
+      "revision": 41
     },
     {
       "event": {
         "item": {
-          "ended_at_ms": 1430,
+          "ended_at_ms": 1460,
           "id": "user-v17",
-          "started_at_ms": 1430,
+          "started_at_ms": 1460,
           "status": "completed",
           "text": "Clean up the parser.",
           "turn_id": "turn-v17",
@@ -1026,16 +1172,16 @@
         },
         "type": "item"
       },
-      "now_ms": 1430,
-      "revision": 39
+      "now_ms": 1460,
+      "revision": 42
     },
     {
       "event": {
         "turn_id": "turn-v17",
         "type": "turn_acknowledged"
       },
-      "now_ms": 1440,
-      "revision": 40
+      "now_ms": 1470,
+      "revision": 43
     },
     {
       "event": {
@@ -1046,76 +1192,19 @@
         },
         "type": "queued"
       },
-      "now_ms": 1450,
-      "revision": 41
-    },
-    {
-      "event": {
-        "item": {
-          "agent": "Explore",
-          "id": "v17:agent",
-          "started_at_ms": 1460,
-          "status": "running",
-          "title": "Explore the parser",
-          "turn_id": "turn-v17",
-          "type": "subagent"
-        },
-        "type": "item"
-      },
-      "now_ms": 1460,
-      "revision": 42
-    },
-    {
-      "event": {
-        "item": {
-          "category": "read",
-          "id": "v17:read",
-          "input": "{\"file_path\":\"src/parser.rs\"}",
-          "name": "Read",
-          "output": "",
-          "parent_item_id": "v17:agent",
-          "started_at_ms": 1470,
-          "status": "running",
-          "title": "src/parser.rs",
-          "turn_id": "turn-v17",
-          "type": "tool"
-        },
-        "type": "item"
-      },
-      "now_ms": 1470,
-      "revision": 43
-    },
-    {
-      "event": {
-        "item": {
-          "category": "read",
-          "ended_at_ms": 1480,
-          "id": "v17:read",
-          "input": "{\"file_path\":\"src/parser.rs\"}",
-          "name": "Read",
-          "output": "",
-          "parent_item_id": "v17:agent",
-          "started_at_ms": 1470,
-          "status": "completed",
-          "title": "src/parser.rs",
-          "turn_id": "turn-v17",
-          "type": "tool"
-        },
-        "type": "item"
-      },
       "now_ms": 1480,
       "revision": 44
     },
     {
       "event": {
         "item": {
-          "id": "v17:search",
-          "query": "tree-sitter incremental parsing",
-          "results": [],
+          "agent": "Explore",
+          "id": "v17:agent",
           "started_at_ms": 1490,
           "status": "running",
+          "title": "Explore the parser",
           "turn_id": "turn-v17",
-          "type": "web_search"
+          "type": "subagent"
         },
         "type": "item"
       },
@@ -1125,7 +1214,64 @@
     {
       "event": {
         "item": {
-          "ended_at_ms": 1500,
+          "category": "read",
+          "id": "v17:read",
+          "input": "{\"file_path\":\"src/parser.rs\"}",
+          "name": "Read",
+          "output": "",
+          "parent_item_id": "v17:agent",
+          "started_at_ms": 1500,
+          "status": "running",
+          "title": "src/parser.rs",
+          "turn_id": "turn-v17",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "now_ms": 1500,
+      "revision": 46
+    },
+    {
+      "event": {
+        "item": {
+          "category": "read",
+          "ended_at_ms": 1510,
+          "id": "v17:read",
+          "input": "{\"file_path\":\"src/parser.rs\"}",
+          "name": "Read",
+          "output": "",
+          "parent_item_id": "v17:agent",
+          "started_at_ms": 1500,
+          "status": "completed",
+          "title": "src/parser.rs",
+          "turn_id": "turn-v17",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "now_ms": 1510,
+      "revision": 47
+    },
+    {
+      "event": {
+        "item": {
+          "id": "v17:search",
+          "query": "tree-sitter incremental parsing",
+          "results": [],
+          "started_at_ms": 1520,
+          "status": "running",
+          "turn_id": "turn-v17",
+          "type": "web_search"
+        },
+        "type": "item"
+      },
+      "now_ms": 1520,
+      "revision": 48
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1530,
           "id": "v17:search",
           "query": "tree-sitter incremental parsing",
           "results": [
@@ -1138,15 +1284,15 @@
               "url": "https://example.com/1"
             }
           ],
-          "started_at_ms": 1490,
+          "started_at_ms": 1520,
           "status": "completed",
           "turn_id": "turn-v17",
           "type": "web_search"
         },
         "type": "item"
       },
-      "now_ms": 1500,
-      "revision": 46
+      "now_ms": 1530,
+      "revision": 49
     },
     {
       "event": {
@@ -1171,7 +1317,7 @@
               "path": "/work/src/parser.rs"
             }
           ],
-          "ended_at_ms": 1510,
+          "ended_at_ms": 1540,
           "id": "v17:edit",
           "started_at_ms": 500,
           "status": "completed",
@@ -1180,8 +1326,8 @@
         },
         "type": "item"
       },
-      "now_ms": 1510,
-      "revision": 47
+      "now_ms": 1540,
+      "revision": 50
     },
     {
       "event": {
@@ -1217,8 +1363,8 @@
         },
         "type": "session_info"
       },
-      "now_ms": 1520,
-      "revision": 48
+      "now_ms": 1550,
+      "revision": 51
     },
     {
       "event": {
@@ -1229,23 +1375,23 @@
         },
         "type": "queued"
       },
-      "now_ms": 1530,
-      "revision": 49
+      "now_ms": 1560,
+      "revision": 52
     },
     {
       "event": {
         "id": "q1",
         "type": "unqueued"
       },
-      "now_ms": 1540,
-      "revision": 50
+      "now_ms": 1570,
+      "revision": 53
     },
     {
       "event": {
         "item": {
-          "ended_at_ms": 1550,
+          "ended_at_ms": 1580,
           "id": "v17:compact",
-          "started_at_ms": 1550,
+          "started_at_ms": 1580,
           "status": "completed",
           "summary": "Parser work so far",
           "turn_id": "turn-v17",
@@ -1253,14 +1399,14 @@
         },
         "type": "item"
       },
-      "now_ms": 1550,
-      "revision": 51
+      "now_ms": 1580,
+      "revision": 54
     },
     {
       "event": {
         "item": {
           "id": "v17:think",
-          "started_at_ms": 1560,
+          "started_at_ms": 1590,
           "status": "running",
           "text": "Checking the tests",
           "turn_id": "turn-v17",
@@ -1268,12 +1414,12 @@
         },
         "type": "item"
       },
-      "now_ms": 1560,
-      "revision": 52
+      "now_ms": 1590,
+      "revision": 55
     },
     {
       "event": {
-        "ended_at_ms": 1570,
+        "ended_at_ms": 1600,
         "status": "completed",
         "turn_id": "turn-v17",
         "type": "turn_ended",
@@ -1300,20 +1446,26 @@
           }
         }
       },
-      "now_ms": 1570,
-      "revision": 53
+      "now_ms": 1600,
+      "revision": 56
     },
     {
       "event": {
         "capabilities": {
           "approvals": true,
           "attachments": true,
+          "background_tasks": true,
           "compact": true,
+          "context_breakdown": true,
           "cost": true,
+          "fork": true,
           "interrupt": true,
+          "mcp_actions": true,
           "questions": false,
+          "rename": true,
           "resume": true,
-          "set_effort": false,
+          "rewind": true,
+          "set_effort": true,
           "set_mode": true,
           "set_model": true,
           "steer": true,
@@ -1321,8 +1473,8 @@
         },
         "type": "capabilities"
       },
-      "now_ms": 1580,
-      "revision": 54
+      "now_ms": 1610,
+      "revision": 57
     }
   ]
 }
