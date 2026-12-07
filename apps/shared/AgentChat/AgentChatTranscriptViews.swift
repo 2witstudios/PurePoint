@@ -38,6 +38,10 @@ struct AgentChatTranscriptItems: View {
     let context: AgentChatTranscriptContext
 
     var body: some View {
+        ChatPerf.measure("AgentChatTranscriptItems.body", count: items.count) { rows }
+    }
+
+    private var rows: some View {
         ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
             switch entry {
             case .user(let item):
@@ -94,6 +98,10 @@ struct AgentChatTranscript<Content: View>: View {
     private static var bottomID: String { "agent-chat-bottom" }
 
     var body: some View {
+        ChatPerf.measure("AgentChatTranscript.body") { column }
+    }
+
+    private var column: some View {
         ScrollViewReader { proxy in
             let tracking = AgentChatFollowTracking(
                 follow: $follow, scroller: scroller, requestScroll: { requestScroll(proxy) },
@@ -448,6 +456,7 @@ struct AgentChatUserBubble: View {
     }
 
     var body: some View {
+        let _ = ChatPerf.event("row.userBubble.body")
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
@@ -559,6 +568,7 @@ struct AgentChatAgentSection: View {
     @State private var disclosure = AgentChatToolDisclosure()
 
     var body: some View {
+        let _ = ChatPerf.event("row.agentSection.body")
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { block in
                 AgentChatBlockView(block: block, context: context)
@@ -650,6 +660,7 @@ struct AgentChatBlockView: View {
     let context: AgentChatTranscriptContext
 
     var body: some View {
+        let _ = ChatPerf.event("row.block.body")
         switch block {
         case .text(let item):
             if case .assistantMessage(let text) = item.body {

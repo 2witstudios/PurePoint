@@ -428,6 +428,10 @@ nonisolated enum AgentChatTranscriptBuilder {
     /// The transcript for `items` (CHATUI-005: the client groups, the daemon sends one item per
     /// thing the agent did). Items done under a subagent appear only in its card (REQ-CHATUI-014).
     static func entries(_ items: [ConversationItem]) -> [AgentChatEntry] {
+        ChatPerf.measure("TranscriptBuilder.entries", count: items.count) { buildEntries(items) }
+    }
+
+    private static func buildEntries(_ items: [ConversationItem]) -> [AgentChatEntry] {
         let ids = Set(items.map(\.id))
         var children: [String: [ConversationItem]] = [:]
         var top: [ConversationItem] = []

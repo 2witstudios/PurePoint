@@ -155,6 +155,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 
     var body: some View {
+        ChatPerf.measure("AgentChatScreenContent.body") { screen }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
         let plan = self.plan
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
