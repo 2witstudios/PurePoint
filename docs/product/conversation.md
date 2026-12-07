@@ -157,7 +157,7 @@ Events (CLI parity): `activity {activity?}` sets `session.activity`, or clears i
 - every item nested under them, following the `parent_item_id` chain;
 - requests whose `item_id` was removed.
 
-Unknown IDs are ignored. A redo restores items by sending them again as `item` events. Clients count the removed `user_message` items when they need to say how many messages were undone.
+Unknown IDs are ignored. A redo restores items by sending them again as `item` events. Clients count the removed top-level `user_message` and `assistant_message` items when they need to say how many messages were undone (one exchange reads "Undid 2 messages").
 
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).
 
@@ -337,14 +337,16 @@ Some OpenCode features have no ACP method: undo/redo, rename, stats, MCP sign-in
 
 | Action | Server call | Notes |
 |---|---|---|
-| `rewind {item_id, option_id: "undo"}` | `POST /api/session/{id}/revert/stage {messageID, files: true}` | Every prompt offers one option, **Undo from here**. It removes that message and everything after it, and puts back files OpenCode's own edits changed. Changes made outside OpenCode are left alone. The prompt is matched to OpenCode's message by text and occurrence, because ACP carries no OpenCode message IDs. A notice lists the restored files. The transcript keeps the undone items. |
-| `redo` | `POST …/revert/stage` on the next prompt, or `DELETE …/revert` after the last | Moves the boundary forward one prompt. The next message makes the undo permanent, as in OpenCode's own UI. |
+| `rewind {item_id, option_id: "undo"}` | `POST /api/session/{id}/revert/stage {messageID, files: true}` | Every prompt offers one option, **Undo from here**. It removes that message and everything after it, and puts back files OpenCode's own edits changed. Changes made outside OpenCode are left alone. The prompt is matched to OpenCode's message by text and occurrence, because ACP carries no OpenCode message IDs. A notice lists the restored files. The undone items leave the transcript (`items_removed`). |
+| `redo` | `POST …/revert/stage` on the next prompt, or `DELETE …/revert` after the last | Moves the boundary forward one prompt and puts that exchange back in the transcript (`item` events). The next message makes the undo permanent, as in OpenCode's own UI. |
 | `rename {title}` | `PATCH /api/session/{id} {title}` | Fills the session title (VIS-F). |
 | `stats` | `GET /api/experimental/session/stats?tools=detail&project=…` | Scoped to the session's project. An unscoped query takes about 60 s. |
 | `mcp_authenticate {server}` | `POST /api/integration/{id}/connect/oauth {methodID}` | Answers `auth_url`. The sign-in is followed in the background. On completion the server reconnects. Every outcome is reported as a notice. Auto mode completes through the sidecar's loopback callback, so the browser must be on the daemon host. |
 | `mcp_reconnect {server}` | `POST /api/experimental/mcp/{server}/connect` | |
 | `saved_permissions` | `GET /api/permission/saved?projectID=…` | OpenCode saves only "always allow" rules. |
 | `revoke_permission {id}` | `DELETE /api/permission/saved/{id}` | |
+
+The undone items are kept for redo in the chat's saved conversation (host state `opencode.undone`, tied to the OpenCode session), written together with the `items_removed` change. A redo after a daemon restart or a reopened chat therefore still restores them. The next turn drops them. Reopening the chat loads the OpenCode session without importing its replay, so undone messages OpenCode still holds do not return.
 
 Undo and redo are refused with `INVALID_STATE` while an ACP turn runs. The server cannot see that turn, and a revert sent mid-turn blocks until the turn ends. Share is not offered: OpenCode 2.1.3 removed session sharing (OC-H).
 
@@ -448,6 +450,7 @@ Chat redesign (protocol 17):
 - REQ-CONV-057: Given an OpenCode chat, should run one `opencode serve` per worktree, in its canonical path, on loopback, behind a per-process password, beside `opencode acp` on the same session; and stop it after the worktree's last chat and on daemon shutdown.
 - REQ-CONV-058: Given an OpenCode ACP turn end, a sidecar action or a sidecar event-stream reconnection, should re-read the session's title, token totals, cost and MCP status into session info, and offer `undo` on every prompt.
 - REQ-CONV-059: Given `rewind` with option `undo` on a prompt, should stage OpenCode's revert boundary on the matching OpenCode message with files restored, and report the restored files in a notice. Given `redo`, should move the boundary forward one prompt, or clear it after the last. Given a running ACP turn, should refuse both with `INVALID_STATE` without calling the server.
+- REQ-CONV-059a: Given an undo saved before a daemon restart, should still show the undone transcript after the restart, also once the reopened chat loads the OpenCode session again, and a redo should put the undone exchange back in the transcript.
 - REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
 - REQ-CONV-061: Given an `agent_health` request, should add one `companions` row per followed OpenCode chat in the project: running, pid, port, loopback, last re-read time and last error. A report with no rows should keep the old wire shape.
 

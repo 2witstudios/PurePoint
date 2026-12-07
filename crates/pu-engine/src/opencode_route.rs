@@ -84,8 +84,6 @@ fn launch_of(fixed: Option<&SidecarLaunch>, session: &ChatSession) -> SidecarLau
 struct RouteState {
     /// Attached chats.
     agents: StdMutex<HashMap<String, Followed>>,
-    /// The transcript items an undo took out, for redo.
-    undone: StdMutex<HashMap<String, Stash>>,
 }
 
 /// One attached chat, for `agent_health`.
@@ -124,6 +122,42 @@ struct Bound {
 /// the OpenCode message of the prompt that starts its exchange.
 pub(crate) type Stash = Vec<(Option<String>, Item)>;
 
+/// Where the chat keeps the stash: saved with the conversation, in the same
+/// write as the transcript change, so a redo after a daemon restart (or a
+/// closed and reopened chat) still puts the items back.
+const STASH_KEY: &str = "opencode.undone";
+
+/// The stash as saved, tied to the OpenCode session it was cut from.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedStash {
+    session: String,
+    items: Stash,
+}
+
+/// The chat's stash for `native`; empty when it holds none, or one from
+/// another session.
+async fn load_stash(session: &ChatSession, native: &str) -> Stash {
+    session
+        .host_state(STASH_KEY)
+        .await
+        .and_then(|value| serde_json::from_value::<SavedStash>(value).ok())
+        .filter(|saved| saved.session == native)
+        .map(|saved| saved.items)
+        .unwrap_or_default()
+}
+
+/// The saved form of `items` for `native`; `None` (dropped) when empty.
+fn saved_stash(native: &str, items: Stash) -> Option<serde_json::Value> {
+    if items.is_empty() {
+        return None;
+    }
+    serde_json::to_value(SavedStash {
+        session: native.to_owned(),
+        items,
+    })
+    .ok()
+}
+
 /// What an undo at `item_id` takes out: that prompt and everything after it,
 /// each tagged with the OpenCode message its exchange belongs to: the one
 /// the driver reported (`known`), else the one matched by prompt text.
@@ -160,7 +194,7 @@ pub(crate) fn undo_cut(
 
 /// What a redo puts back: everything before the exchange of the new
 /// boundary, or everything when the boundary is dropped. A boundary the
-/// stash does not hold (undone before a daemon restart) restores nothing.
+/// stash does not hold (undone outside PurePoint) restores nothing.
 pub(crate) fn redo_take(stash: &mut Stash, step: &RedoStep) -> Vec<Item> {
     let split = match step {
         RedoStep::Clear => stash.len(),
@@ -376,19 +410,18 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
     // earlier undo's items come after these.
     let cut = undo_cut(&snapshot.items, item_id, &native, &known);
     let item_ids = cut.iter().map(|(_, item)| item.id.clone()).collect();
-    {
-        let mut undone = bound.state.undone.lock().unwrap();
-        let stash = undone.entry(bound.agent_id.clone()).or_default();
-        let earlier = std::mem::take(stash);
-        *stash = cut;
-        stash.extend(earlier);
-    }
+    let mut stash = cut;
+    stash.extend(load_stash(&bound.session, &bound.native).await);
     bound
         .session
-        .apply_host_events(vec![
-            Event::ItemsRemoved { item_ids },
-            notice(api::revert_notice(&revert, true), NoticeLevel::Info),
-        ])
+        .apply_host_change(
+            vec![
+                Event::ItemsRemoved { item_ids },
+                notice(api::revert_notice(&revert, true), NoticeLevel::Info),
+            ],
+            STASH_KEY,
+            saved_stash(&bound.native, stash),
+        )
         .await;
     refresh(bound).await;
     Ok(ActionResult::Ok.into())
@@ -426,17 +459,17 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
         }
     };
     // Put the redone exchanges back in the transcript.
-    let restored = {
-        let mut undone = bound.state.undone.lock().unwrap();
-        let stash = undone.entry(bound.agent_id.clone()).or_default();
-        redo_take(stash, &step)
-    };
+    let mut stash = load_stash(&bound.session, &bound.native).await;
+    let restored = redo_take(&mut stash, &step);
     let mut events: Vec<Event> = restored
         .into_iter()
         .map(|item| Event::Item { item })
         .collect();
     events.push(notice(text, NoticeLevel::Info));
-    bound.session.apply_host_events(events).await;
+    bound
+        .session
+        .apply_host_change(events, STASH_KEY, saved_stash(&bound.native, stash))
+        .await;
     refresh(bound).await;
     Ok(ActionResult::Ok.into())
 }
@@ -724,7 +757,6 @@ impl ActionRoute for OpencodeRoute {
         tokio::spawn(async move {
             follow(&sidecars, &agent_id, &cwd, launch, &state, session).await;
             sidecars.release(Path::new(&cwd)).await;
-            state.undone.lock().unwrap().remove(&agent_id);
             state.agents.lock().unwrap().remove(&agent_id);
         });
     }
@@ -806,8 +838,10 @@ async fn follow(
             update = updates.recv() => match update {
                 Ok(update) => {
                     // The next prompt makes OpenCode's undo permanent.
-                    if matches!(update.event, Event::TurnStarted { .. }) {
-                        state.undone.lock().unwrap().remove(agent_id);
+                    if matches!(update.event, Event::TurnStarted { .. })
+                        && let Some(strong) = session.upgrade()
+                    {
+                        strong.apply_host_change(Vec::new(), STASH_KEY, None).await;
                     }
                     matches!(update.event, Event::TurnEnded { .. } | Event::Thread { .. })
                 }
