@@ -92,6 +92,11 @@ type EarlyChatStartProbe = (
     tokio::sync::oneshot::Sender<()>,
 );
 
+/// The longest the login shell may take to report its environment, and so
+/// the longest any background work that waits on it, like probe warm-up,
+/// may run.
+pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
@@ -378,7 +383,7 @@ impl Engine {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), probe).await {
+        match tokio::time::timeout(LOGIN_SHELL_TIMEOUT, probe).await {
             Ok(Ok(output)) if output.status.success() => output
                 .stdout
                 .split(|&b| b == 0)

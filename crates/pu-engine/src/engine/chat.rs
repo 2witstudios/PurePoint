@@ -1658,14 +1658,29 @@ impl Engine {
                     return;
                 }
             };
-            engine.warm_probes(agents).await;
+            engine.warm_probes(agents, super::LOGIN_SHELL_TIMEOUT).await;
         });
     }
 
     /// Fills the login environment, then probes every agent in `agents`
-    /// that can run as a chat, as a spawn of it would.
-    pub(crate) async fn warm_probes(&self, agents: indexmap::IndexMap<String, AgentConfig>) {
+    /// that can run as a chat, as a spawn of it would. Gives up after
+    /// `bound`, killing any probe still running; a spawn then probes for
+    /// itself.
+    pub(crate) async fn warm_probes(
+        &self,
+        agents: indexmap::IndexMap<String, AgentConfig>,
+        bound: std::time::Duration,
+    ) {
         let _perf = crate::perf::span("probe_warmup");
+        if tokio::time::timeout(bound, self.warm_probes_unbounded(agents))
+            .await
+            .is_err()
+        {
+            tracing::warn!("probe warm-up gave up after {bound:?}");
+        }
+    }
+
+    async fn warm_probes_unbounded(&self, agents: indexmap::IndexMap<String, AgentConfig>) {
         self.agent_env().await;
         let cwd = self
             .home
@@ -4111,7 +4126,7 @@ done
         std::fs::write(
             &claude,
             format!(
-                "#!/bin/sh\necho \"$1\" >> '{}'\nsleep {delay}\ncase \"$1\" in\n--version) echo '2.1.337 (Claude Code)';;\n--help) echo '--output-format stream-json';;\nesac\n",
+                "#!/bin/sh\necho \"$1\" >> '{}'\n/bin/sleep {delay}\ncase \"$1\" in\n--version) echo '2.1.337 (Claude Code)';;\n--help) echo '--output-format stream-json';;\nesac\n",
                 runs.display()
             ),
         )
@@ -4153,6 +4168,39 @@ done
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn given_probes_slower_than_the_warm_up_bound_should_give_up_and_leave_them_to_spawns() {
+        // given: an agent whose probes take 3s
+        let tmp = TempDir::new().unwrap();
+        let (bin, _log) = counted_claude(tmp.path(), "3");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let mut agents = pu_core::types::default_agents();
+        agents.retain(|name, _| name == "claude");
+
+        // when
+        let started = std::time::Instant::now();
+        engine.warm_probes(agents, Duration::from_millis(200)).await;
+
+        // then: it stops at the bound, and a spawn still gets an answer
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let health = engine
+            .agent_health(
+                "claude",
+                &pu_core::types::default_agents()["claude"],
+                &tmp.path().display().to_string(),
+            )
+            .await;
+        assert_eq!(health.version.as_deref(), Some("2.1.337"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn given_warmed_probes_should_answer_the_first_spawn_without_probing() {
         // given: the daemon warmed its probes at start
         let tmp = TempDir::new().unwrap();
@@ -4164,7 +4212,7 @@ done
             .unwrap();
         let mut agents = pu_core::types::default_agents();
         agents.retain(|name, _| name == "claude" || name == "terminal");
-        engine.warm_probes(agents).await;
+        engine.warm_probes(agents, Duration::from_secs(10)).await;
         let warmed = runs(&log);
         assert_eq!(warmed, 2);
 
