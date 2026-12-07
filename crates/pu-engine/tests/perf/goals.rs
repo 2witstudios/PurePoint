@@ -26,7 +26,7 @@ pub const SCENARIOS: &[(&str, &[&str])] = &[
     ("AG-5", &["AG-5 send", "AG-5 status", "AG-5 logs"]),
     ("AG-6", &["AG-6"]),
     ("AG-7", &["AG-7"]),
-    ("AG-8", &["AG-8", "AG-8 reads"]),
+    ("AG-8", &["AG-8", "AG-8 reads", "AG-8 builds", "AG-8 burst"]),
     ("LAUNCH-3", &["LAUNCH-3"]),
 ];
 
@@ -400,14 +400,22 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
 
 /// AG-8: an agent dies (SIGKILL from outside, so the engine learns of it the
 /// way it learns of any exit) until all three status subscribers have an
-/// event showing it stopped; and how many times the manifest was read in
-/// that window.
+/// event showing it stopped; how many times the manifest was read in that
+/// window, and how many status builds it took. Then a burst: ten renames sent
+/// within 50ms, each a state change, and the status builds they cost against
+/// what coalescing allows: one at the first change, plus one per 50ms window
+/// the changes took to land.
 async fn ag8(ctx: &Ctx) -> Result<Samples> {
     const SUBSCRIBERS: usize = 3;
+    const BURST: u32 = 10;
+    const BURST_SPACING: Duration = Duration::from_millis(5);
+    // The engine's status coalescing window (`engine::status_feed`).
+    const STATUS_COALESCE_MS: f64 = 50.0;
     let home = Home::new()?;
     let d = Daemon::start(&home.path, ctx.events.clone()).await?;
     let p = home.project(&d, "ag8").await?;
-    let (mut latency, mut reads) = (Vec::new(), Vec::new());
+    let (mut latency, mut reads, mut builds, mut burst_builds) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in 0..=ctx.runs {
         let (agent, _) = d.spawn(&p, None, "").await?;
         wait_ready(&p, &agent).await?;
@@ -450,15 +458,56 @@ async fn ag8(ctx: &Ctx) -> Result<Samples> {
         let to_us = from_us + (elapsed * 1000.0) as u64;
         // Stderr can trail the socket; wait for the window's events to land.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let read_count = d
-            .events()
+        let events = d.events();
+        let read_count = count_ended(&events, "manifest_read", from_us, to_us);
+        let build_count = count_started(&events, "status_fanout", from_us, to_us);
+
+        // The burst, while the same three subscribers listen.
+        let burst_from = pu_engine::perf::unix_micros();
+        let burst_start = tokio::time::Instant::now();
+        let renamed = futures_join_all((0..BURST).map(|n| {
+            let request = Request::Rename {
+                project_root: root(&p),
+                agent_id: agent.clone(),
+                name: format!("ag8-{i}-{n}"),
+            };
+            let d = &d;
+            async move {
+                tokio::time::sleep_until(burst_start + BURST_SPACING * n).await;
+                d.request(&request).await
+            }
+        }))
+        .await;
+        for reply in renamed {
+            reply?;
+        }
+        // Long enough for any trailing build to start and be logged.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let burst_to = pu_engine::perf::unix_micros();
+        let events = d.events();
+        let burst_count = count_started(&events, "status_fanout", burst_from, burst_to);
+        // Each rename is one fsync'd manifest write, so the ten changes land
+        // over however long the disk takes. The feed may build once at the
+        // first change and once per coalescing window after it.
+        let landed: Vec<u64> = events
             .iter()
-            .filter(|e| e.op == "manifest_read" && (from_us..=to_us).contains(&e.at_us))
-            .count();
+            .filter(|e| e.op == "manifest_write" && (burst_from..=burst_to).contains(&e.at_us))
+            .map(|e| e.at_us)
+            .collect();
+        if landed.len() != BURST as usize {
+            return Err(format!(
+                "burst: {} manifest writes, expected {BURST}",
+                landed.len()
+            ));
+        }
+        let span_ms = (landed.iter().max().unwrap() - landed.iter().min().unwrap()) as f64 / 1000.0;
+        let allowed = 1.0 + (span_ms / STATUS_COALESCE_MS).ceil();
         drop(subscribers);
         if i > 0 {
             latency.push(elapsed);
             reads.push(read_count as f64);
+            builds.push(build_count as f64);
+            burst_builds.push(burst_count as f64 / allowed);
         }
         d.request(&Request::Kill {
             project_root: root(&p),
@@ -468,7 +517,23 @@ async fn ag8(ctx: &Ctx) -> Result<Samples> {
         .await?;
     }
     d.shutdown().await?;
-    Ok(vec![latency, reads])
+    Ok(vec![latency, reads, builds, burst_builds])
+}
+
+/// Daemon events named `op` that ended within `from_us..=to_us`.
+fn count_ended(events: &[PerfEvent], op: &str, from_us: u64, to_us: u64) -> usize {
+    events
+        .iter()
+        .filter(|e| e.op == op && (from_us..=to_us).contains(&e.at_us))
+        .count()
+}
+
+/// Daemon spans named `op` that started within `from_us..=to_us`.
+fn count_started(events: &[PerfEvent], op: &str, from_us: u64, to_us: u64) -> usize {
+    events
+        .iter()
+        .filter(|e| e.op == op && (from_us..=to_us).contains(&e.at_us.saturating_sub(e.elapsed_us)))
+        .count()
 }
 
 /// Size of the Claude transcript each LAUNCH-3 agent resumes. The audit found
