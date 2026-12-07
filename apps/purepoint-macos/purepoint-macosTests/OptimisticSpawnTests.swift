@@ -21,6 +21,7 @@ private final class GatedDaemon: DaemonTransport, @unchecked Sendable {
     private var lines: [Data] = []
     private var replies: [String?] = []
     private var waiters: [CheckedContinuation<String?, Never>] = []
+    private var requestWaiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
 
     var requests: [[String: Any]] {
         lock.withLock { lines.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
@@ -40,8 +41,26 @@ private final class GatedDaemon: DaemonTransport, @unchecked Sendable {
         waiter?.resume(returning: line)
     }
 
+    /// Returns once `count` requests have been sent.
+    func received(_ count: Int) async {
+        await withCheckedContinuation { cont in
+            let met = lock.withLock {
+                guard lines.count < count else { return true }
+                requestWaiters.append((count, cont))
+                return false
+            }
+            if met { cont.resume() }
+        }
+    }
+
     fileprivate func record(_ data: Data) {
-        lock.withLock { lines.append(data.split(separator: 0x0A).first.map { Data($0) } ?? data) }
+        let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
+            lines.append(data.split(separator: 0x0A).first.map { Data($0) } ?? data)
+            let ready = requestWaiters.filter { $0.count <= lines.count }.map(\.cont)
+            requestWaiters.removeAll { $0.count <= lines.count }
+            return ready
+        }
+        for cont in ready { cont.resume() }
     }
 
     fileprivate func reply() async -> String? {
@@ -69,11 +88,10 @@ private final class GatedStream: DaemonByteStream, @unchecked Sendable {
     func close() {}
 }
 
-@MainActor private func waitUntil(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while !condition(), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(5))
-    }
+/// Returns once the observed state `condition` reads is true. No clock: a state that never comes
+/// hangs the test until its time limit fails it.
+@MainActor private func until(_ condition: @escaping @MainActor @Sendable () -> Bool) async {
+    for await met in Observations(condition) where met { return }
 }
 
 private func spawnResult(_ agentId: String) -> String {
@@ -156,12 +174,12 @@ struct OptimisticSpawnTests {
         #expect(shown < .milliseconds(100))
 
         // The request names the placeholder's tab: the token the snapshot is matched by.
-        await waitUntil { !fixture.daemon.requests.isEmpty }
+        await fixture.daemon.received(1)
         let placement = try #require(fixture.daemon.requests.first?["placement"] as? [String: Any])
         #expect(placement["workspace"] as? String == placeholder.id)
         #expect(placement["surface"] as? Int == tab.id)
         fixture.daemon.answer(refusal("done"))
-        await waitUntil { fixture.workspaces.isEmpty }
+        await until { fixture.workspaces.isEmpty }
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -173,7 +191,7 @@ struct OptimisticSpawnTests {
         let before = fixture.rows
 
         fixture.daemon.answer(spawnResult("ag-new"))
-        await waitUntil { fixture.registry.workspaceId(forAgent: "ag-new") != nil }
+        await until { fixture.registry.workspaceId(forAgent: "ag-new") != nil }
 
         // Bound to the agent the snapshot has not listed yet: same row, still the placeholder.
         #expect(fixture.workspaces.map(\.id) == [placeholder.id])
@@ -213,8 +231,7 @@ struct OptimisticSpawnTests {
         #expect(fixture.workspaces.only?.agentIds == ["ag-new"])
 
         fixture.daemon.answer(spawnResult("ag-new"))
-        await waitUntil { fixture.daemon.requests.count == 1 }
-        try? await Task.sleep(for: .milliseconds(50))
+        await until { fixture.project.answeredRequests == 1 }
         #expect(fixture.workspaces.map(\.id) == [placeholder.id])
         #expect(fixture.workspaces.only?.agentIds == ["ag-new"])
     }
@@ -227,7 +244,7 @@ struct OptimisticSpawnTests {
         #expect(fixture.workspaces.count == 1)
 
         fixture.daemon.answer(refusal("agent name already exists"))
-        await waitUntil { fixture.workspaces.isEmpty }
+        await until { fixture.workspaces.isEmpty }
 
         #expect(fixture.workspaces.isEmpty)
         #expect(fixture.project.optimistic.isEmpty)
@@ -243,17 +260,16 @@ struct OptimisticSpawnTests {
         let placeholder = try #require(fixture.workspaces.only)
         #expect(fixture.row(placeholder).process == .starting)
 
-        await waitUntil { fixture.project.optimistic.spawns.first?.isSlow == true }
+        await until { fixture.project.optimistic.spawns.first?.isSlow == true }
 
-        // Well past the threshold: still waiting, no error, same row.
-        try? await Task.sleep(for: .milliseconds(100))
+        // Past the threshold: still waiting, no error, same row.
         #expect(fixture.workspaces.map(\.id) == [placeholder.id])
         let waiting = try #require(fixture.workspaces.only)
         #expect(fixture.row(waiting).process == .stillStarting)
         #expect(fixture.app.toast == nil)
 
         fixture.daemon.answer(spawnResult("ag-new"))
-        await waitUntil { fixture.registry.workspaceId(forAgent: "ag-new") != nil }
+        await until { fixture.registry.workspaceId(forAgent: "ag-new") != nil }
 
         #expect(fixture.registry.workspaceId(forAgent: "ag-new") == placeholder.id)
         #expect(fixture.workspaces.count == 1)
@@ -269,7 +285,7 @@ struct OptimisticSpawnTests {
         fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
 
         fixture.daemon.answer(spawnResult("ag-gone"))
-        await waitUntil { fixture.workspaces.isEmpty }
+        await until { fixture.workspaces.isEmpty }
 
         #expect(fixture.workspaces.isEmpty)
         #expect(fixture.project.optimistic.isEmpty)
@@ -284,7 +300,7 @@ struct OptimisticSpawnTests {
 
         // Written, then dropped: the daemon may have run it, so it is not resent.
         fixture.daemon.answer(nil)
-        await waitUntil { fixture.workspaces.isEmpty }
+        await until { fixture.workspaces.isEmpty }
 
         #expect(fixture.workspaces.isEmpty)
         #expect(fixture.project.optimistic.isEmpty)
@@ -299,7 +315,7 @@ struct OptimisticSpawnTests {
         fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
         // The layout was written before the request went out.
-        await waitUntil { !fixture.daemon.requests.isEmpty }
+        await fixture.daemon.received(1)
         let token = SpawnPlacement(workspace: placeholder.id, surface: 0)
         let root = fixture.project.projectId
 
@@ -329,7 +345,7 @@ struct OptimisticSpawnTests {
         fixture.registry.closeWorkspace(placeholder.id)
         #expect(fixture.workspaces.isEmpty)
         fixture.daemon.answer(spawnResult("ag-new"))
-        await waitUntil { fixture.daemon.requests.count == 2 }
+        await fixture.daemon.received(2)
 
         let kill = try #require(fixture.daemon.requests.last)
         #expect(kill["type"] as? String == "kill")
@@ -356,7 +372,7 @@ struct OptimisticSpawnTests {
         #expect(fixture.row(try #require(fixture.workspaces.only)).title == "First")
 
         fixture.daemon.answer(spawnResult("ag-2"))
-        await waitUntil { fixture.registry.workspaceId(forAgent: "ag-2") == workspace.id }
+        await until { fixture.registry.workspaceId(forAgent: "ag-2") == workspace.id }
         fixture.project.applyStatusEvent(rootAgents: [agent("ag-1", name: "First"), agent("ag-2")], worktrees: [])
 
         #expect(fixture.project.optimistic.isEmpty)
@@ -382,7 +398,7 @@ struct OptimisticKillTests {
         #expect(fixture.project.agent(byId: "ag-1") == nil)
 
         fixture.daemon.answer(refusal("agent is protected"))
-        await waitUntil { fixture.project.agent(byId: "ag-1") != nil }
+        await until { fixture.project.agent(byId: "ag-1") != nil }
 
         #expect(fixture.registry.workspaceId(forAgent: "ag-1") != nil)
         #expect(fixture.app.toast?.text == "agent is protected")
@@ -399,7 +415,7 @@ struct OptimisticKillTests {
         // A kill is safe to resend, so it is retried once before it counts as failed.
         fixture.daemon.answer(nil)
         fixture.daemon.answer(nil)
-        await waitUntil { fixture.project.agent(byId: "ag-1") != nil }
+        await until { fixture.project.agent(byId: "ag-1") != nil }
 
         #expect(fixture.registry.workspaceId(forAgent: "ag-1") != nil)
         #expect(fixture.project.optimistic.isEmpty)
@@ -415,7 +431,7 @@ struct OptimisticKillTests {
 
         fixture.project.killAgent("ag-1")
         fixture.daemon.answer(#"{"type":"health_report","pid":42,"uptime_seconds":7,"protocol_version":1,"agent_count":2}"#)
-        await waitUntil { fixture.project.agent(byId: "ag-1") != nil }
+        await until { fixture.project.agent(byId: "ag-1") != nil }
 
         #expect(fixture.project.optimistic.isEmpty)
     }
@@ -446,7 +462,7 @@ struct OptimisticKillTests {
         fixture.daemon.answer(#"{"type":"kill_result","killed":["ag-1"],"exit_codes":{}}"#)
         // The daemon could not write the manifest: every snapshot still lists the agent.
         fixture.project.applyStatusEvent(rootAgents: [agent("ag-1")], worktrees: [])
-        await waitUntil { fixture.project.agent(byId: "ag-1") != nil }
+        await until { fixture.project.agent(byId: "ag-1") != nil }
 
         #expect(fixture.registry.workspaceId(forAgent: "ag-1") != nil)
         #expect(fixture.project.optimistic.isEmpty)
@@ -460,8 +476,7 @@ struct OptimisticKillTests {
 
         fixture.project.killAgent("ag-1")
         fixture.daemon.answer(#"{"type":"kill_result","killed":["ag-1"],"exit_codes":{}}"#)
-        await waitUntil { fixture.daemon.requests.count == 1 }
-        try? await Task.sleep(for: .milliseconds(50))
+        await until { fixture.project.answeredRequests == 1 }
 
         // A snapshot taken before the kill landed still lists the agent.
         fixture.project.applyStatusEvent(rootAgents: [agent("ag-1"), agent("ag-2")], worktrees: [])
@@ -488,7 +503,7 @@ struct OptimisticKillTests {
         #expect(fixture.project.allAgents.isEmpty)
 
         fixture.daemon.answer(#"{"type":"kill_result","killed":["ag-2"],"exit_codes":{},"skipped":["ag-1"]}"#)
-        await waitUntil { fixture.project.agent(byId: "ag-1") != nil }
+        await until { fixture.project.agent(byId: "ag-1") != nil }
 
         #expect(fixture.project.allAgents.map(\.id) == ["ag-1"])
         #expect(fixture.project.optimistic.kills == ["ag-2"])

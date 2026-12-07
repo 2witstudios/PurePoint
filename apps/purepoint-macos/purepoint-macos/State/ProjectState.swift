@@ -104,6 +104,10 @@ final class ProjectState: Identifiable {
     @ObservationIgnored var spawnSlowAfter: Duration = OptimisticAgents.slowAfter
     @ObservationIgnored var spawnSettleTimeout: Duration = OptimisticAgents.settleTimeout
     @ObservationIgnored var killSettleTimeout: Duration = OptimisticAgents.killSettleTimeout
+    /// How many `sendDaemonRequest` requests have been answered, failed or been cancelled, with
+    /// their handlers run. Nothing on screen reads it; tests await it for a reply that changes
+    /// nothing else.
+    private(set) var answeredRequests = 0
 
     /// How long to keep retrying daemon start + init before surfacing an error.
     private static let daemonConnectBudget: Duration = .seconds(20)
@@ -1021,6 +1025,7 @@ final class ProjectState: Identifiable {
         let client = self.client
         let retryDelay = self.retryDelay
         return Task {
+            defer { answeredRequests += 1 }
             do {
                 let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
                 if case .error(let code, let message) = response {

@@ -407,7 +407,20 @@ final class WorkspaceRegistry {
         dropReservation(projectRoot: projectRoot, workspaceId: workspaceId, surfaceId: surfaceId)
         if let live = liveByProject[projectRoot] {
             publish(projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live)
+            return
         }
+        // No snapshot yet, so nothing to reconcile against: reconciling with an empty list
+        // would prune the whole saved layout. Drop just this workspace, if it is a placeholder
+        // that now holds nothing and waits for nothing.
+        let isEmptyGhost = { (workspace: Workspace) in
+            workspace.id == workspaceId
+                && workspace.surfaces.allSatisfy { $0.surface.content == .empty }
+                && !self.reservedWorkspaceIds(projectRoot: projectRoot).contains(workspaceId)
+        }
+        guard let stored = workspacesByProject[projectRoot], stored.contains(where: isEmptyGhost) else { return }
+        workspacesByProject[projectRoot] = stored.filter { !isEmptyGhost($0) }
+        pruneActiveSelection()
+        if !isAwaitingRemoteLayout(projectRoot) { scheduleSave(projectRoot: projectRoot) }
     }
 
     private func dropReservation(projectRoot: String, workspaceId: String, surfaceId: Int) {
