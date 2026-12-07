@@ -12,6 +12,8 @@ Knobs (env):
                     loses keystrokes, so typing never matches)
   DROP_ONLY         drop only the Nth printable character, once (models a
                     keystroke lost at the head of a long prompt)
+  BOX_COLS          width of the box (default 60); a narrow pane
+  CLEAR_LOG         file that receives a line each time Ctrl-U arrives
   SPINNER_MS        once typing starts, repaint a status line below the box
                     this often (models Claude Code's spinner while it works:
                     output that is not an echo)
@@ -95,7 +97,8 @@ box_rows = int(os.environ.get("BOX_ROWS", "0"))
 draw_per_read = os.environ.get("DRAW_PER_READ") == "1"
 pastes = 0
 printable = 0
-COLS = 60
+COLS = int(os.environ.get("BOX_COLS", "60"))
+clear_log = os.environ.get("CLEAR_LOG")
 
 fd = sys.stdin.fileno()
 tty.setraw(fd)
@@ -243,6 +246,9 @@ while True:
                     continue
                 submit("".join(buf))
             elif ch == "\x15":
+                if clear_log:
+                    with open(clear_log, "a") as f:
+                        f.write("clear\n")
                 if ignore_ctrl_u:
                     continue
                 pending.clear()
