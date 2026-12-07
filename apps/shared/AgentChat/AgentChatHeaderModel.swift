@@ -775,6 +775,20 @@ enum AgentChatCommands {
         return AgentChatModeCycle.announcement(AgentChatComposerGating.label(current: mode, options: session.modes) ?? mode)
     }
 
+    /// The effort chip: sends the effort (`conversation_set_effort`); "Effort: High".
+    static func setEffort(_ effort: String, efforts: [ConversationOption], set: (String) -> Void) -> String {
+        set(effort)
+        return "Effort: \(AgentChatComposerGating.effortLabel(current: effort, options: efforts))"
+    }
+
+    /// An Options row (`conversation_set_setting`): sends a changed value and says it ("Sandbox:
+    /// Full access"); nil, sending nothing, when the value is already current.
+    static func setSetting(_ row: AgentChatOptionRow, value: String, set: (String, String) -> Void) -> String? {
+        guard value != row.current else { return nil }
+        set(row.id, value)
+        return row.announcement(value: value)
+    }
+
     /// Implement plan on the plan card.
     static func implementPlan(itemId: String, perform: Perform) async -> Bool {
         await perform(.implementPlan(itemId: itemId)) != nil

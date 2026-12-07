@@ -444,6 +444,33 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertFalse(AgentChatMenu.opensReview(resume, capabilities: caps))
     }
 
+    func testReviewSentAloneOpensThePickerAndOtherCommandsGoToTheAgent() {
+        var caps = ConversationCapabilities()
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review", capabilities: caps), "not offered: sent as typed")
+        caps.reviewTargets = true
+        XCTAssertTrue(AgentChatMenu.opensReview(sending: " /review\n", capabilities: caps))
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review look at errors", capabilities: caps), "the driver takes arguments")
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/permissions", capabilities: caps))
+    }
+
+    /// CX-I: a Codex terminal command goes to the agent as typed; its refusal ("/permissions is a
+    /// Codex terminal command. Choose what Codex may do with …") is the chat's error and the
+    /// draft stays, as Windows.
+    @MainActor
+    func testARefusedCodexTerminalCommandKeepsTheDraftForTheAgentsEquivalent() async {
+        let composer = AgentChatComposerDraft()
+        var draft = "/permissions"
+        let text = Binding(get: { draft }, set: { draft = $0 })
+        var sent: [String] = []
+        let accepted = await composer.submit(text: text, includesAttachments: false) { message, _, _ in
+            sent.append(message)
+            return false
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(sent, ["/permissions"], "sent to the driver, not handled here")
+        XCTAssertEqual(draft, "/permissions")
+    }
+
     func testInlineSlashMenuOnlyOffersSkills() {
         let groups = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts, skillsOnly: true)
         XCTAssertEqual(groups.map(\.title), ["Skills"])
@@ -1300,3 +1327,100 @@ final class AgentChatCommandTests: XCTestCase {
         XCTAssertNil(refused, "a refusal opens nothing; the chat's error says why")
     }
 }
+
+// MARK: - Effort and Options send the change (EFF-E, CL-F, CL-G, CX-E, CX-F)
+
+/// Records what the shared screen asks of the conversation.
+@MainActor
+private final class RecordingControls: AgentConversationControls {
+    var snapshot: ConversationSnapshot?
+    var error: String?
+    var steeringFeedback: String?
+    var draft = ""
+    var answering: Set<String> = []
+    var canAct = true
+    var calls: [String] = []
+    var acceptsMode = true
+
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        calls.append("send \(text)")
+        return true
+    }
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool { true }
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool { true }
+    func interrupt() {}
+    func respond(to request: ConversationRequest, decision: ConversationDecision) {}
+    func setModel(_ model: String) { calls.append("model \(model)") }
+    func setMode(_ mode: String) async -> Bool {
+        calls.append("mode \(mode)")
+        if !acceptsMode { error = "Codex can't change mode during a turn." }
+        return acceptsMode
+    }
+    func setEffort(_ effort: String) { calls.append("effort \(effort)") }
+    func setSetting(_ settingId: String, value: String) { calls.append("setting \(settingId)=\(value)") }
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? { nil }
+    func sendNow(queuedId: String) {}
+    func unqueue(queuedId: String) {}
+    func compact() {}
+    func retry() {}
+    func upload(name: String, mime: String, data: Data) async throws -> ConversationAttachment { throw CancellationError() }
+    func listFiles() async -> [ConversationFileEntry] { [] }
+    func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+}
+
+@MainActor
+final class AgentChatSettingSendTests: XCTestCase {
+    private let settings = snapshot(driver: "codex", session: """
+        {"efforts":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],"current_effort":"low",
+         "settings":[
+          {"id":"output_style","label":"Output style","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Default"},{"id":"proactive","label":"Proactive"},{"id":"concise","label":"Concise"},
+            {"id":"explanatory","label":"Explanatory"},{"id":"learning","label":"Learning"}]},
+          {"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"false"},
+          {"id":"sandbox","label":"Sandbox","kind":"choice","current":"workspace-write","choices":[
+            {"id":"read-only","label":"Read only"},{"id":"workspace-write","label":"Workspace write"},
+            {"id":"danger-full-access","label":"Full access"}]},
+          {"id":"service_tier","label":"Speed","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}
+        """)
+
+    func testChoosingAnEffortSendsItThroughTheConversation() {
+        let controls = RecordingControls()
+        let actions = AgentChatActions(controls: controls)
+        let said = AgentChatCommands.setEffort("high", efforts: settings.session.efforts, set: actions.setEffort!)
+        XCTAssertEqual(controls.calls, ["effort high"], "conversation_set_effort on macOS and iPhone")
+        XCTAssertEqual(said, "Effort: High")
+    }
+
+    func testEachOptionsRowSendsItsSetting() {
+        let controls = RecordingControls()
+        let set = AgentChatActions(controls: controls).setSetting!
+        let rows = Dictionary(uniqueKeysWithValues: AgentChatOptionRow.rows(settings.session.settings).map { ($0.id, $0) })
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["output_style"]!, value: "explanatory", set: set), "Output style: Explanatory")
+        XCTAssertEqual(
+            AgentChatCommands.setSetting(rows["fast_mode"]!, value: AgentChatOptionRow.toggleValue(true), set: set),
+            "Fast mode: On")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["sandbox"]!, value: "danger-full-access", set: set), "Sandbox: Full access")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["service_tier"]!, value: "fast", set: set), "Speed: Fast")
+        XCTAssertNil(AgentChatCommands.setSetting(rows["service_tier"]!, value: "default", set: set), "already Standard")
+        XCTAssertEqual(rows["service_tier"]!.choices.map(\.label), ["Standard", "Fast"])
+        XCTAssertEqual(controls.calls, [
+            "setting output_style=explanatory", "setting fast_mode=true", "setting sandbox=danger-full-access",
+            "setting service_tier=fast",
+        ])
+    }
+
+    func testAModeChangeReachesTheConversationAndItsRefusalIsTheError() async {
+        let controls = RecordingControls()
+        controls.acceptsMode = false
+        let session = decode(ConversationSessionInfo.self, #"{"modes":[{"id":"plan","label":"Plan"}]}"#)
+        let said = await AgentChatCommands.changeMode(
+            "plan", session: session, setMode: AgentChatActions(controls: controls).setMode!)
+        XCTAssertNil(said)
+        XCTAssertEqual(controls.calls, ["mode plan"])
+        XCTAssertEqual(controls.error, "Codex can't change mode during a turn.")
+    }
+}
+

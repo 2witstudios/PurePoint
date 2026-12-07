@@ -85,6 +85,12 @@ nonisolated enum AgentChatMenu {
         return true
     }
 
+    /// `/review` sent alone opens Review… too (as Windows); any other command, including the
+    /// Codex terminal commands, goes to the agent, whose refusal names the equivalent.
+    static func opensReview(sending text: String, capabilities: ConversationCapabilities) -> Bool {
+        capabilities.reviewTargets && text.trimmingCharacters(in: .whitespacesAndNewlines) == "/review"
+    }
+
     /// The `@` menu: project files ranked by name, then path.
     static func fileGroups(query: String, files: [ConversationFileEntry]) -> [AgentChatMenuGroup] {
         let rows = ChatFuzzyMatch.rank(files, query: query, limit: fileRows, name: \.name, text: \.relativePath).map {

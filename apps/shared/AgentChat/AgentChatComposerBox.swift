@@ -239,9 +239,7 @@ struct AgentChatComposerBox: View {
                 accessibilityLabel: "Effort: \(label)",
                 section: model.map { "Effort · \($0)" } ?? "Effort",
                 choose: { effort in
-                    setEffort(effort)
-                    let chosen = AgentChatComposerGating.effortLabel(current: effort, options: session.efforts)
-                    AgentChatAnnouncer.post("Effort: \(chosen)")
+                    AgentChatAnnouncer.post(AgentChatCommands.setEffort(effort, efforts: session.efforts, set: setEffort))
                 })
         }
         if gating.optionsChip, let setSetting = actions.setSetting, let session = snapshot?.session {
@@ -535,7 +533,17 @@ struct AgentChatComposerBox: View {
 
     // MARK: - Send
 
-    private func send() { submit(using: actions.send) }
+    private func send() {
+        if actions.perform != nil, composerDraft.attachments.isEmpty, let capabilities = snapshot?.capabilities,
+            AgentChatMenu.opensReview(sending: draft, capabilities: capabilities)
+        {
+            draft = ""
+            trigger = nil
+            showsReview = true
+            return
+        }
+        submit(using: actions.send)
+    }
 
     private func submit(
         using action: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool
@@ -774,9 +782,8 @@ struct AgentChatOptionsPopover: View {
     }
 
     private func choose(_ row: AgentChatOptionRow, _ value: String) {
-        guard value != row.current else { return }
-        set(row.id, value)
-        AgentChatAnnouncer.post(row.announcement(value: value))
+        guard let announcement = AgentChatCommands.setSetting(row, value: value, set: set) else { return }
+        AgentChatAnnouncer.post(announcement)
     }
 }
 
