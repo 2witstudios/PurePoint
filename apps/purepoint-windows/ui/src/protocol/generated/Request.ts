@@ -270,7 +270,7 @@ export type Request =
        */
       caller?: string | null;
       /**
-       * A workspace named explicitly (id or sidebar name); `None` means the caller's, or the
+       * A workspace named explicitly by id; `None` means the caller's, or the
        * one on screen when there is no caller.
        */
       workspace?: string | null;

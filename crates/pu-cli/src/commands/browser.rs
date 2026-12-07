@@ -201,7 +201,7 @@ fn page_address(url: &str, cwd: Option<&Path>) -> String {
         },
         None => cwd.join(url),
     };
-    match expanded.canonicalize() {
+    match pu_core::canon::canonicalize(&expanded) {
         Ok(path) if path.is_file() => file_url(&path),
         _ => url.to_string(),
     }

@@ -88,7 +88,7 @@ const itemStringBytes = 64 * 1024;
 const queuePreviewBytes = 256 * 1024;
 const queuePreviewRows = 64;
 const queueTextBytes = 512;
-export const conversationProtocolVersion = 19;
+export const conversationProtocolVersion = 20;
 const conversationCompatibleVersions = new Set([17, 18, conversationProtocolVersion]);
 const loginCommands = new Map([
   ["claude", "claude auth login"],

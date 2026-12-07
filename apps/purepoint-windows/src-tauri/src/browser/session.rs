@@ -347,11 +347,13 @@ impl Worker {
             live: false,
         };
         if self.tab_id.is_none() {
+            // The person's own pane: no opener, so it always gets a tab of its own.
             let open = self.request(BrowserOp::Open {
                 url: self.last_url.clone(),
+                opener: None,
             });
             match self.client.request(&open).await {
-                Ok(Response::BrowserTab { tab }) => self.adopt(tab),
+                Ok(Response::BrowserTab { tab, .. }) => self.adopt(tab),
                 Ok(Response::Error { code, message }) => return End::Daemon(code, message),
                 Ok(_) => return retry("Unexpected reply from the daemon".into()),
                 Err(error) => return retry(error.to_string()),
@@ -451,7 +453,7 @@ impl Worker {
                         Response::BrowserFrame { seq, data, width, height, .. } => {
                             self.sink.event(BrowserEvent::Frame { seq, data, width, height });
                         }
-                        Response::BrowserTabState { tab } | Response::BrowserTab { tab } => {
+                        Response::BrowserTabState { tab } | Response::BrowserTab { tab, .. } => {
                             self.adopt(tab);
                         }
                         Response::BrowserTabClosed { .. } => return End::TabClosed,
