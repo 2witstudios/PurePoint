@@ -736,6 +736,7 @@ impl NativePtyHost {
     /// Write data to a PTY in small chunks (simulating typing), without
     /// pressing Enter. Chunking avoids triggering TUI paste-mode detection.
     pub async fn write_chunked(&self, pty: &Pty, data: &[u8]) -> Result<(), std::io::Error> {
+        let _perf = crate::perf::span("pty_type");
         for chunk in data.chunks(CHUNK_SIZE) {
             self.write_to_pty(pty, chunk).await?;
             tokio::time::sleep(Duration::from_millis(CHUNK_DELAY_MS)).await;

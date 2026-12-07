@@ -365,7 +365,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
-    timeout-minutes: 30
+    # Compile alone takes ~21-26 min on macos-26 as of 2026-12; 30/25 timed out PRs at random.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -377,7 +378,7 @@ jobs:
       # The iPad target compiles the macOS sources and apps/shared (ChatMarkdown, AgentChat) for
       # iOS; building its test bundle also compiles the shared AgentChat tests for iOS.
       - name: Compile iPad app and test bundles
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/ipad-diagnostics/compile" \
             xcodebuild build-for-testing \
