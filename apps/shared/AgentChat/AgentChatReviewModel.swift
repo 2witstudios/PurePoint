@@ -253,13 +253,11 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         }
     }
 
-    /// A review request: the user message carries its target; daemons before the target was sent
-    /// are recognised by the driver's request text or `/review`.
+    /// A review request: a user message carrying its target (the driver sets it for `/review` and
+    /// the review action).
     static func isReviewRequest(_ item: ConversationItem) -> Bool {
-        guard case .userMessage(let text) = item.body else { return false }
-        if item.review != nil { return true }
-        let prefixes = ["Review the ", "Review commit ", "Review: ", "/review"]
-        return prefixes.contains { text.hasPrefix($0) }
+        guard case .userMessage = item.body else { return false }
+        return item.review != nil
     }
 
     /// Whether the running turn is a review: its message is a review request.
@@ -290,10 +288,8 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         }
     }
 
-    /// The line for a `reviewStart` item: the request's target, else Codex's notice.
+    /// The line for a review request.
     static func startLine(_ item: ConversationItem) -> String {
-        if let target = item.review { return startLine(target) }
-        if case .notice(_, let text) = item.body { return "Reviewing " + text }
-        return "Reviewing"
+        item.review.map(startLine) ?? "Reviewing"
     }
 }

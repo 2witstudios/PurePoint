@@ -425,8 +425,8 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case planProposal(ConversationItem)
     /// "Sent to pagespace · Docs": what became of a question, MCP form or sign-in page.
     case questionOutcome(ConversationItem)
-    /// "Reviewing changes against 'main'" while the review runs: from the request's target (the user
-    /// message), or Codex's review-mode notice from older daemons. `request` is the review request's ID.
+    /// "Reviewing changes against 'main'" while the review runs, from the request's target (the
+    /// user message). `request` is the review request's ID.
     case reviewStart(ConversationItem, request: String)
     /// "Review · 2 findings": a review's result, parsed into findings.
     case reviewResult(ConversationItem, AgentChatReviewResult)
@@ -486,9 +486,9 @@ nonisolated enum AgentChatTranscriptBuilder {
         func flush() {
             var blocks: [AgentChatBlock] = []
             if let review {
-                blocks = reviewBlocks(section, children: children, projectRoot: projectRoot, request: review)
-                // A target gives the line at once, before Codex sends anything.
-                if review.review != nil, !reviewLineShown {
+                blocks = reviewBlocks(section, children: children, projectRoot: projectRoot)
+                // The line shows at once, before Codex sends anything.
+                if !reviewLineShown {
                     blocks.insert(.reviewStart(review, request: review.id), at: 0)
                     reviewLineShown = true
                 }
@@ -582,27 +582,26 @@ nonisolated enum AgentChatTranscriptBuilder {
         return blocks
     }
 
-    /// A review turn's blocks. Codex's first review-mode notice is the target line when the request
-    /// has no target (older daemons), and dropped when it has one. The result (the closing notice,
-    /// repeated as the agent's message) is one card when findings parse.
+    /// A review turn's blocks. Codex's entering-review notice is dropped (the request's line says
+    /// it), and its result (the closing notice, repeated as the agent's message) is one card when
+    /// findings parse.
     static func reviewBlocks(
-        _ items: [ConversationItem], children: [String: [ConversationItem]], projectRoot: String?,
-        request: ConversationItem
+        _ items: [ConversationItem], children: [String: [ConversationItem]], projectRoot: String?
     ) -> [AgentChatBlock] {
         let said = Set(items.compactMap { item -> String? in
             if case .assistantMessage(let text) = item.body { return text }
             return nil
         })
-        var startId: String?
+        var enteredDropped = false
         var kept: [ConversationItem] = []
         var results: [String: AgentChatReviewResult] = [:]
         for item in items {
             switch item.body {
             case .notice("info", let text) where said.contains(text):
                 continue
-            case .notice("info", let text) where startId == nil && !text.isEmpty:
-                startId = item.id
-                if request.review != nil { continue }
+            case .notice("info", let text) where !enteredDropped && !text.isEmpty:
+                enteredDropped = true
+                continue
             case .notice("info", let text), .assistantMessage(let text):
                 if let result = AgentChatReviewResult.parse(text, projectRoot: projectRoot) { results[item.id] = result }
             default:
@@ -612,8 +611,6 @@ nonisolated enum AgentChatTranscriptBuilder {
         }
         return blocks(kept, children: children).map { block in
             switch block {
-            case .notice(let item) where item.id == startId:
-                return .reviewStart(item, request: request.id)
             case .notice(let item), .text(let item):
                 return results[item.id].map { .reviewResult(item, $0) } ?? block
             default:
