@@ -1,6 +1,6 @@
 # CLI parity: completion checklist
 
-Every row ships in the one `pu/opencode-features` PR. A row is done only when it works end to end:
+Every row ships in the one `pu/driver-gaps` → `main` PR. A row is done only when it works end to end:
 driver → conversation model → daemon IPC → macOS/iPad/iPhone shared chat (`apps/shared/AgentChat`)
 → Windows chat (`apps/purepoint-windows/ui`), with tests and, where marked **LIVE**, a live capture
 committed under `crates/pu-core/tests/fixtures/conversation/live/`.
