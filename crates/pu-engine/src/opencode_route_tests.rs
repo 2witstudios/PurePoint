@@ -73,6 +73,31 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with(crate::chat::FAKE_ACP_TURNS).await
+}
+
+/// OpenCode replays a loaded session's history, undone messages included.
+/// Each request is logged to `log`.
+fn replaying_agent(log: &std::path::Path) -> String {
+    crate::chat::FAKE_ACP_TURNS
+        .replace(
+            "while IFS= read -r line; do\n",
+            &format!(
+                "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n",
+                log.display()
+            ),
+        )
+        .replace(
+        r#"    *'"session/new"'*|*'"session/load"'*)"#,
+        r#"    *'"session/load"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_turns","update":{"sessionUpdate":"user_message_chunk","messageId":"msg_1","content":{"type":"text","text":"hello"}}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_turns","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_2","content":{"type":"text","text":"the undone reply"}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_turns\"}}" ;;
+    *'"session/new"'*)"#,
+        )
+}
+
+async fn world_with(agent: &str) -> World {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -84,7 +109,7 @@ async fn world() -> World {
         })
         .await;
     let script = tmp.path().join("agent.sh");
-    std::fs::write(&script, crate::chat::FAKE_ACP_TURNS).unwrap();
+    std::fs::write(&script, agent).unwrap();
     std::fs::write(
         root.join(".pu/config.yaml"),
         format!(
@@ -563,6 +588,157 @@ async fn given_an_undo_should_still_show_the_undone_transcript_after_a_daemon_re
         notices(&undone),
         "the undo notice is kept"
     );
+}
+
+#[tokio::test]
+async fn given_an_undo_should_stay_undone_when_the_reopened_chat_resumes_the_session() {
+    // given: an undone exchange, saved, in a session whose load replays it
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let agent = replaying_agent(log.path());
+    let world = world_with(&agent).await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let item_id = prompt_id(&snapshot);
+    let undo = world
+        .act(ConversationAction::Rewind {
+            item_id: item_id.clone(),
+            option_id: "undo".into(),
+        })
+        .await;
+    assert!(
+        matches!(undo, Response::ConversationActionResult { .. }),
+        "{undo:?}"
+    );
+    let chat = world.engine.chat(&world.agent_id).await.unwrap();
+    let undone = chat.snapshot().await;
+    chat.saved(undone.revision).await.unwrap();
+    drop(chat);
+    let World {
+        engine,
+        agent_id,
+        project,
+        _tmp,
+        ..
+    } = world;
+    drop(engine);
+
+    // when: the restarted daemon reopens the chat and the next message
+    // starts the agent, loading the session
+    let restarted = Engine::new();
+    restarted
+        .handle_request(Ipc::Init {
+            project_root: project,
+        })
+        .await;
+    let chat = restarted.chat(&agent_id).await.unwrap();
+    chat.send("again").await.unwrap();
+    let mut reopened = chat.snapshot().await;
+    for _ in 0..200 {
+        if reopened.turn.is_some() && !turn_running(&reopened) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reopened = chat.snapshot().await;
+    }
+
+    // then: the replayed history does not bring the undone exchange back
+    let prompts: Vec<&str> = reopened
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let requests = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        requests.contains(r#""session/load""#) && requests.contains("ses_turns"),
+        "the reopened chat loads the session: {requests}"
+    );
+    let replies: Vec<&str> = reopened
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::AssistantMessage { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, ["again"], "{:#?}", reopened.items);
+    assert_eq!(replies, ["ok"], "{:#?}", reopened.items);
+    assert!(!reopened.items.iter().any(|i| i.id == item_id));
+    assert_eq!(
+        notices(&reopened)[..notices(&undone).len()],
+        notices(&undone)[..],
+        "the undo notice is kept"
+    );
+}
+
+#[tokio::test]
+async fn given_an_undo_before_a_daemon_restart_should_redo_it_into_the_transcript() {
+    // given: an undone exchange, saved
+    let world = world().await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let exchange: Vec<String> = snapshot.items.iter().map(|i| i.id.clone()).collect();
+    world
+        .act(ConversationAction::Rewind {
+            item_id: prompt_id(&snapshot),
+            option_id: "undo".into(),
+        })
+        .await;
+    let chat = world.engine.chat(&world.agent_id).await.unwrap();
+    let undone = chat.snapshot().await;
+    chat.saved(undone.revision).await.unwrap();
+    drop(chat);
+
+    // when: the daemon restarts, then redoes
+    let World {
+        engine,
+        agent_id,
+        stub,
+        project,
+        _tmp,
+        ..
+    } = world;
+    drop(engine);
+    let restarted = Engine::new();
+    restarted
+        .handle_request(Ipc::Init {
+            project_root: project,
+        })
+        .await;
+    let state = _tmp.path().join("sidecar");
+    restarted.register_action_route(
+        "opencode",
+        Arc::new(OpencodeRoute::with_launch(fake_launch(
+            &state,
+            stub.port,
+            "127.0.0.1",
+        ))),
+    );
+    let redo = restarted
+        .handle_request(Ipc::ConversationAction {
+            agent_id: agent_id.clone(),
+            action: ConversationAction::Redo,
+        })
+        .await;
+
+    // then: the undone exchange is back, as before the undo
+    assert!(
+        matches!(
+            redo,
+            Response::ConversationActionResult {
+                result: ActionResult::Ok,
+                ..
+            }
+        ),
+        "{redo:?}"
+    );
+    let redone = restarted.chat(&agent_id).await.unwrap().snapshot().await;
+    let ids: Vec<&str> = redone.items.iter().map(|i| i.id.as_str()).collect();
+    for id in &exchange {
+        assert!(ids.contains(&id.as_str()), "{id} is back: {ids:?}");
+    }
 }
 
 #[test]
