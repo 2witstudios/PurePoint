@@ -2257,6 +2257,33 @@ impl ChatSession {
             .collect()
     }
 
+    /// Keep each image the agent sent inline (`data_base64`) as a private
+    /// copy and take the base64 out, so no snapshot, event or saved
+    /// conversation carries it. One that cannot be kept is shown without
+    /// its image.
+    fn keep_inline_images(&self, effects: &mut [Effect]) {
+        let mut keep = |item: &mut pu_core::conversation::Item| {
+            if let ItemBody::GeneratedImage { data_base64, .. } = &mut item.body
+                && let Some(data) = data_base64.take()
+                && let Err(error) =
+                    crate::chat_attachments::keep_inline_generated(&self.agent_id, &item.id, &data)
+            {
+                tracing::warn!(agent = %self.agent_id, item = %item.id, %error, "could not keep a generated image");
+            }
+        };
+        for effect in effects {
+            match effect {
+                Effect::Event(event) => {
+                    if let Event::Item { item } = event.as_mut() {
+                        keep(item);
+                    }
+                }
+                Effect::NativeHistory { items, .. } => items.iter_mut().for_each(&mut keep),
+                _ => {}
+            }
+        }
+    }
+
     pub async fn read_attachment(
         &self,
         item_id: &str,
@@ -2272,13 +2299,21 @@ impl ChatSession {
                 .iter()
                 .find(|item| item.id == item_id)
                 .and_then(|item| match &item.body {
-                    ItemBody::GeneratedImage {
-                        path: Some(path), ..
-                    } if index == 0 => Some(path.clone()),
+                    ItemBody::GeneratedImage { path, .. } if index == 0 => Some(path.clone()),
                     _ => None,
                 })
         };
-        if let Some(path) = generated {
+        if let Some(None) = generated {
+            // Sent inline: the private copy kept when it arrived.
+            let agent_id = self.agent_id.clone();
+            let item_id = item_id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                crate::chat_attachments::read_inline_generated(&agent_id, &item_id, offset)
+            })
+            .await
+            .map_err(|error| ChatError::InvalidState(error.to_string()))?;
+        }
+        if let Some(Some(path)) = generated {
             let agent_id = self.agent_id.clone();
             let item_id = item_id.to_owned();
             let roots = self.generated_image_roots();
@@ -3706,6 +3741,7 @@ impl ChatSession {
             return false;
         };
         let mut effects = process.driver.handle(&frame);
+        self.keep_inline_images(&mut effects);
         if process.start == Start::List {
             let ready = !process.driver.starting();
             let broken = process.driver.broken();
