@@ -38,6 +38,21 @@ export function RewindButton({
   );
 }
 
+/** "Fork from here" (SES-B): a new chat tab on a copy of the session, cut at this message. */
+export function ForkFromHereButton({ onFork }: { onFork: () => void }) {
+  return (
+    <button
+      type="button"
+      className="agent-chat-icon-button agent-chat-rewind-button"
+      aria-label="Fork from here"
+      title="Fork a new chat from this message"
+      onClick={onFork}
+    >
+      <ChatIcon name="fork" size={15} />
+    </button>
+  );
+}
+
 export function UndoRow({
   count,
   canRedo,
