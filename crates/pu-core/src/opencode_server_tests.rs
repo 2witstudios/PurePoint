@@ -794,3 +794,140 @@ fn given_a_driver_message_id_should_find_the_user_message_that_started_it() {
     );
     assert_eq!(user_message_for(&users, "msg_0"), None);
 }
+
+#[test]
+fn given_a_health_report_without_companions_should_keep_the_old_wire_shape() {
+    use crate::protocol::Response;
+    // given an older daemon's report
+    let old: Response =
+        serde_json::from_str(r#"{"type":"agent_health_report","agents":[]}"#).unwrap();
+
+    // then it reads with no companions, and writes back without the field
+    let Response::AgentHealthReport { companions, .. } = &old else {
+        panic!("{old:?}");
+    };
+    assert!(companions.is_empty());
+    assert_eq!(
+        serde_json::to_string(&old).unwrap(),
+        r#"{"type":"agent_health_report","agents":[]}"#
+    );
+}
+
+/// The daemon-level capture of a live MCP OAuth sign-in (OC-K).
+const MCP_OAUTH: &str =
+    include_str!("../tests/fixtures/conversation/live/opencode-server/mcp-oauth-sign-in.ndjson");
+
+fn oauth_lines() -> Vec<Value> {
+    MCP_OAUTH
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn given_the_live_mcp_sign_in_should_go_from_needs_auth_to_connected_through_the_daemon() {
+    use crate::conversation::{ActionResult, McpServer, McpServerStatus};
+    use crate::protocol::Response;
+    let lines = oauth_lines();
+    let notes: Vec<&Value> = lines.iter().filter_map(|l| l.get("note")).collect();
+    let servers = |note: &Value| -> Vec<McpServer> {
+        serde_json::from_value(note["mcp_servers"].clone()).unwrap()
+    };
+
+    // given: the re-read shows the server waiting for sign-in
+    let before = servers(
+        notes
+            .iter()
+            .find(|n| n.get("mcp_servers").is_some())
+            .unwrap(),
+    );
+    assert_eq!(before[0].name, "oauthdemo");
+    assert!(
+        matches!(before[0].status, McpServerStatus::NeedsAuth),
+        "{before:?}"
+    );
+
+    // when: mcp_authenticate answers with the authorization URL (every daemon
+    // reply in the capture reads as a protocol Response)
+    let replies: Vec<Response> = lines
+        .iter()
+        .filter(|l| l["dir"] == "in")
+        .map(|l| serde_json::from_value(l["ipc"].clone()).unwrap())
+        .collect();
+    let url = replies
+        .iter()
+        .find_map(|r| match r {
+            Response::ConversationActionResult {
+                result: ActionResult::AuthUrl { url },
+                ..
+            } => Some(url.clone()),
+            _ => None,
+        })
+        .expect("an auth URL");
+    assert!(
+        url.starts_with("http://127.0.0.1:18765/authorize?"),
+        "{url}"
+    );
+    assert!(url.contains("code_challenge_method=S256"), "{url}");
+    // and the browser lands on the sidecar's own loopback callback
+    let callback = notes
+        .iter()
+        .find_map(|n| n.get("authorize_redirects_to_loopback_callback"))
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(callback.starts_with("http://127.0.0.1:"), "{callback}");
+
+    // then: the authorization server issued a token the MCP server accepted
+    let saw: Vec<&str> = notes
+        .iter()
+        .find_map(|n| n.get("oauth_server_saw"))
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for step in [
+        "POST /mcp 401",
+        "POST /register 201",
+        "GET /authorize 302",
+        "POST /token 200",
+        "POST /mcp 200",
+    ] {
+        assert!(saw.contains(&step), "{step} missing from {saw:?}");
+    }
+
+    // and: the re-read shows it connected, with the route's notices
+    let after = servers(
+        notes
+            .iter()
+            .rfind(|n| n.get("mcp_servers").is_some())
+            .unwrap(),
+    );
+    assert!(
+        matches!(after[0].status, McpServerStatus::Connected),
+        "{after:?}"
+    );
+    let said: Vec<&str> = notes
+        .iter()
+        .find_map(|n| n.get("notices"))
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(said[0].starts_with("Signing in to oauthdemo:"), "{said:?}");
+    assert!(said.contains(&"Signed in to oauthdemo."), "{said:?}");
+
+    // and: agent_health reported the sidecar on loopback, re-read, no error
+    let companions = replies
+        .iter()
+        .find_map(|r| match r {
+            Response::AgentHealthReport { companions, .. } => Some(companions.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(companions.len(), 1);
+    assert!(companions[0].running && companions[0].loopback);
+    assert!(companions[0].last_refresh_ms.is_some());
+    assert_eq!(companions[0].last_error, None);
+}

@@ -9,6 +9,7 @@ import type { AgentStatusReport } from './AgentStatusReport';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ChannelMessage } from './ChannelMessage';
+import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
@@ -163,7 +164,14 @@ export type Response =
       revision: number;
       events: Array<Event>;
     }
-  | { type: 'agent_health_report'; agents: Array<AgentHealth> }
+  | {
+      type: 'agent_health_report';
+      agents: Array<AgentHealth>;
+      /**
+       * Processes running beside chat agents (the OpenCode server sidecar).
+       */
+      companions?: Array<CompanionHealth>;
+    }
   | { type: 'status_subscribed' }
   | { type: 'status_event'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | { type: 'rename_result'; agent_id: string; name: string }

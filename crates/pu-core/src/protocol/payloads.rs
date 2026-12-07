@@ -344,6 +344,36 @@ pub enum ChatSupport {
     None,
 }
 
+/// A process PurePoint runs beside one chat agent, such as the
+/// `opencode serve` sidecar behind OpenCode's undo, rename and MCP sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CompanionHealth {
+    pub agent_id: String,
+    /// The agent's key in the config.
+    pub agent: String,
+    /// What runs, e.g. `opencode serve`.
+    pub kind: String,
+    /// The worktree it serves.
+    pub directory: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub port: Option<u16>,
+    /// Whether it listens only on this machine's loopback address.
+    pub loopback: bool,
+    /// When the chat's session info was last re-read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub last_refresh_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_error: Option<String>,
+}
+
 /// What a quick, passive look at one agent's program found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

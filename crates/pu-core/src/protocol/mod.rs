@@ -1013,6 +1013,10 @@ pub enum Response {
     },
     AgentHealthReport {
         agents: Vec<AgentHealth>,
+        /// Processes running beside chat agents (the OpenCode server sidecar).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        companions: Vec<CompanionHealth>,
     },
     StatusSubscribed,
     StatusEvent {

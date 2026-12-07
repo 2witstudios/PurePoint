@@ -287,6 +287,8 @@ struct Inner {
     next_action: u64,
     /// Capabilities the host serves itself (an action route), on top of the driver's.
     extra_capabilities: Capabilities,
+    /// State a host route keeps with the conversation, by key.
+    host_state: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +369,10 @@ pub(crate) struct StoredConversation {
     fingerprints: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     explicit_selection: bool,
+    /// State a host route keeps with the conversation, by key (such as the
+    /// OpenCode route's undone items, for redo).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) host_state: BTreeMap<String, serde_json::Value>,
 }
 
 impl StoredConversation {
@@ -434,6 +440,7 @@ impl StoredConversation {
             pending_input: inner.queue.clone(),
             fingerprints: inner.fingerprints.clone(),
             explicit_selection: inner.explicit_selection,
+            host_state: inner.host_state.clone(),
         }
     }
 }
@@ -445,6 +452,7 @@ impl From<Snapshot> for StoredConversation {
             pending_input: VecDeque::new(),
             fingerprints: BTreeMap::new(),
             explicit_selection: false,
+            host_state: BTreeMap::new(),
         }
     }
 }
@@ -697,6 +705,7 @@ impl ChatSession {
         let had_snapshot = stored.is_some();
         let mut fingerprints = BTreeMap::new();
         let mut explicit_selection = false;
+        let mut host_state = BTreeMap::new();
         let mut conversation = match stored {
             Some(stored) => {
                 let mut restored = stored.snapshot.clone();
@@ -735,9 +744,11 @@ impl ChatSession {
                     pending_input,
                     fingerprints: stored_fingerprints,
                     explicit_selection: selected,
+                    host_state: stored_host_state,
                 } = stored;
                 fingerprints = stored_fingerprints;
                 explicit_selection = selected;
+                host_state = stored_host_state;
                 let mut conversation = Conversation::from_snapshot(restored);
                 let mut restored_capabilities = conversation.snapshot().capabilities;
                 restored_capabilities.native_follow_up = capabilities.native_follow_up;
@@ -805,6 +816,7 @@ impl ChatSession {
                 pending_input: queue.clone(),
                 fingerprints: fingerprints.clone(),
                 explicit_selection,
+                host_state: host_state.clone(),
             }));
             let (latest, mut rx) = watch::channel(initial);
             if restore_changed {
@@ -899,6 +911,7 @@ impl ChatSession {
                 pending_actions: BTreeMap::new(),
                 next_action: 0,
                 extra_capabilities: host_capabilities,
+                host_state,
             }),
             updates,
             on_change,
@@ -1592,11 +1605,10 @@ impl ChatSession {
         );
     }
 
-    /// Events the host learned outside the driver (such as the OpenCode
-    /// server connection's session info), applied as if the driver had sent
-    /// them.
-    /// The agent's own ID for a transcript item (an OpenCode message ID),
-    /// when the running driver knows it.
+    /// The agent's own ID anchoring a transcript item ([`Driver::native_id`]),
+    /// for an action route that acts through the agent's own API. Its meaning
+    /// is per agent (OpenCode: an assistant message ID). `None` when no
+    /// process runs or the driver keeps no link.
     pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
         let inner = self.inner.lock().await;
         inner.process.as_ref()?.driver.native_id(item_id)
@@ -1607,12 +1619,48 @@ impl ChatSession {
         &self.launch
     }
 
+    /// Events the host learned outside the driver (such as the OpenCode
+    /// server connection's session info), applied as if the driver had sent
+    /// them.
     pub async fn apply_host_events(&self, events: Vec<Event>) {
         if events.is_empty() {
             return;
         }
         let mut inner = self.inner.lock().await;
         self.run(&mut inner, events.into_iter().map(Effect::event).collect());
+    }
+
+    /// The state a host route keeps with this conversation at `key`.
+    pub async fn host_state(&self, key: &str) -> Option<serde_json::Value> {
+        self.inner.lock().await.host_state.get(key).cloned()
+    }
+
+    /// Apply `events` as [`Self::apply_host_events`] does and set the host
+    /// state at `key` (`None` drops it). Both are saved in the same write,
+    /// so a reopened chat never has one without the other.
+    pub async fn apply_host_change(
+        &self,
+        events: Vec<Event>,
+        key: &str,
+        value: Option<serde_json::Value>,
+    ) {
+        let mut inner = self.inner.lock().await;
+        let changed = match value {
+            Some(value) => inner.host_state.insert(key.to_owned(), value.clone()) != Some(value),
+            None => inner.host_state.remove(key).is_some(),
+        };
+        if !events.is_empty() {
+            self.run(&mut inner, events.into_iter().map(Effect::event).collect());
+        }
+        // `run` saves only for events that need it; the state always does.
+        if changed
+            && let Some(store) = &self.store
+            && !store.forgotten.load(Ordering::SeqCst)
+        {
+            let _ = store
+                .latest
+                .send(Some(Arc::new(StoredConversation::capture(&inner))));
+        }
     }
 
     /// Hand an action to the driver and wait, at most `within`, for its
@@ -2275,6 +2323,33 @@ impl ChatSession {
             .collect()
     }
 
+    /// Keep each image the agent sent inline (`data_base64`) as a private
+    /// copy and take the base64 out, so no snapshot, event or saved
+    /// conversation carries it. One that cannot be kept is shown without
+    /// its image.
+    fn keep_inline_images(&self, effects: &mut [Effect]) {
+        let mut keep = |item: &mut pu_core::conversation::Item| {
+            if let ItemBody::GeneratedImage { data_base64, .. } = &mut item.body
+                && let Some(data) = data_base64.take()
+                && let Err(error) =
+                    crate::chat_attachments::keep_inline_generated(&self.agent_id, &item.id, &data)
+            {
+                tracing::warn!(agent = %self.agent_id, item = %item.id, %error, "could not keep a generated image");
+            }
+        };
+        for effect in effects {
+            match effect {
+                Effect::Event(event) => {
+                    if let Event::Item { item } = event.as_mut() {
+                        keep(item);
+                    }
+                }
+                Effect::NativeHistory { items, .. } => items.iter_mut().for_each(&mut keep),
+                _ => {}
+            }
+        }
+    }
+
     pub async fn read_attachment(
         &self,
         item_id: &str,
@@ -2290,13 +2365,21 @@ impl ChatSession {
                 .iter()
                 .find(|item| item.id == item_id)
                 .and_then(|item| match &item.body {
-                    ItemBody::GeneratedImage {
-                        path: Some(path), ..
-                    } if index == 0 => Some(path.clone()),
+                    ItemBody::GeneratedImage { path, .. } if index == 0 => Some(path.clone()),
                     _ => None,
                 })
         };
-        if let Some(path) = generated {
+        if let Some(None) = generated {
+            // Sent inline: the private copy kept when it arrived.
+            let agent_id = self.agent_id.clone();
+            let item_id = item_id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                crate::chat_attachments::read_inline_generated(&agent_id, &item_id, offset)
+            })
+            .await
+            .map_err(|error| ChatError::InvalidState(error.to_string()))?;
+        }
+        if let Some(Some(path)) = generated {
             let agent_id = self.agent_id.clone();
             let item_id = item_id.to_owned();
             let roots = self.generated_image_roots();
@@ -3724,6 +3807,7 @@ impl ChatSession {
             return false;
         };
         let mut effects = process.driver.handle(&frame);
+        self.keep_inline_images(&mut effects);
         if process.start == Start::List {
             let ready = !process.driver.starting();
             let broken = process.driver.broken();
@@ -4769,7 +4853,7 @@ mod tests {
         }
     }
 
-    fn fake_launch(dir: &Path, script: &str) -> Launch {
+    pub(super) fn fake_launch(dir: &Path, script: &str) -> Launch {
         Launch {
             version: Default::default(),
             version_note: Default::default(),
@@ -4837,7 +4921,7 @@ mod tests {
         assert!(claude.generated_image_roots().is_empty());
     }
 
-    fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
+    pub(super) fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
         ChatSession::new(
             "ag-test",
             "/project",
@@ -8345,6 +8429,12 @@ rl.on('line', (line) => {
             started.iter().map(|p| p.pid).collect::<Vec<_>>()
         );
     }
+}
+
+#[cfg(all(test, unix))]
+mod action_tests {
+    use super::tests::{fake_launch, session};
+    use super::*;
 
     /// A driver standing in for an agent: answers `list_sessions` at once,
     /// `stats` only when the test says the agent replied, and nothing else.
@@ -8356,6 +8446,9 @@ rl.on('line', (line) => {
     impl Driver for ActionDriver {
         fn kind(&self) -> DriverKind {
             DriverKind::Acp
+        }
+        fn native_id(&self, item_id: &str) -> Option<String> {
+            (item_id == "user-1").then(|| "msg_native".to_owned())
         }
         fn capabilities(&self) -> Capabilities {
             Capabilities::default()
@@ -8459,6 +8552,24 @@ rl.on('line', (line) => {
             })
         );
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_running_driver_should_report_its_native_id_for_an_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+
+        assert_eq!(
+            chat.native_item_id("user-1").await.as_deref(),
+            Some("msg_native")
+        );
+        assert_eq!(chat.native_item_id("other").await, None);
+        chat.stop().await;
+        assert_eq!(
+            chat.native_item_id("user-1").await,
+            None,
+            "no process, no link"
+        );
     }
 
     #[tokio::test]
@@ -8638,5 +8749,69 @@ rl.on('line', (line) => {
         }
         let caps = chat.snapshot().await.capabilities;
         assert!(caps.share && caps.streaming, "{caps:?}");
+    }
+
+    #[tokio::test]
+    async fn given_host_state_set_with_host_events_should_be_saved_and_restored_with_them() {
+        // given: a host change that removes an item and keeps it aside
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), "");
+        chat.apply_host_events(vec![Event::Item {
+            item: pu_core::conversation::Item::new(
+                "user-1",
+                None,
+                ItemStatus::Completed,
+                ItemBody::AssistantMessage { text: "hi".into() },
+            ),
+        }])
+        .await;
+        let kept = serde_json::json!({"session": "ses_1", "items": ["user-1"]});
+        chat.apply_host_change(
+            vec![Event::ItemsRemoved {
+                item_ids: vec!["user-1".into()],
+            }],
+            "opencode.undone",
+            Some(kept.clone()),
+        )
+        .await;
+        assert_eq!(chat.host_state("opencode.undone").await, Some(kept.clone()));
+        chat.flush(Duration::from_secs(2)).await;
+
+        // when: the chat is reopened from its store
+        let store = dir.path().join("conversation.json");
+        let stored = StoredConversation::decode(&std::fs::read(&store).unwrap()).unwrap();
+        let reopened = ChatSession::from_store(
+            "ag-test",
+            "/project",
+            fake_launch(dir.path(), ""),
+            Some(stored),
+            Some(store.clone()),
+            Arc::new(|| {}),
+            None,
+        );
+
+        // then: the removal and the state come back together
+        assert!(reopened.snapshot().await.items.is_empty());
+        assert_eq!(reopened.host_state("opencode.undone").await, Some(kept));
+        assert_eq!(reopened.host_state("other").await, None);
+
+        // when: the state is dropped on its own
+        reopened
+            .apply_host_change(Vec::new(), "opencode.undone", None)
+            .await;
+
+        // then: the store soon no longer holds it (no revision marks a
+        // state-only write, so poll the file)
+        let mut gone = false;
+        for _ in 0..100 {
+            let stored = StoredConversation::decode(&std::fs::read(&store).unwrap()).unwrap();
+            if stored.host_state.is_empty() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the dropped state is saved");
+        assert_eq!(reopened.host_state("opencode.undone").await, None);
     }
 }

@@ -56,3 +56,30 @@ Claude Code, Codex, OpenCode.
 - iPhone adaptations: popovers become sheets, the ⋯ menu becomes an action sheet, and Shift+Tab works
   only with a hardware keyboard.
 - Light appearance, and the keyboard paths for every new control (REQ-CHATUI-051).
+
+## Round 2 decisions
+
+These are the recommended answers to the 20 questions in `docs/design/mockups/cli-parity/design-notes.md`,
+adopted so the build can proceed. The user can override any of them. The canvases CP01–CP05 show the
+drawn proposals.
+
+1. Codex Speed lists only the model's `serviceTiers` (Standard · Fast). No Flex.
+2. Claude fast mode the account can't use shows a one-word "Unavailable" state.
+3. Keep the ⇧⇥ hint in the Mode menu header.
+4. Drop the "→ control" column from the Codex `/` menu. It shows the name and description, like the other groups.
+5. The Codex limit chip warns at 80% or more of either window, the contract's shared rule.
+6. OpenCode MCP rows show Sign in and Reconnect. Update chat-ui.md accordingly.
+7. Stats cover this project over the last 30 days.
+8. Stopping a shell happens immediately, without a confirmation.
+9. Rewind (all three harnesses) is disabled while a turn runs.
+10. Claude gets a third rewind option, "Restore files and conversation".
+11. A declined or cancelled MCP question leaves a quiet line in the transcript.
+12. Hook rows with exit 0 are shown, folded.
+13. Diagnostics badges appear for errors only. Warnings are listed when the row is opened.
+14. After Implement, the plan card collapses to a "Plan" line that opens in place.
+15. The Review… commit list shows this branch's commits.
+16. The pill reads "Reviewing" during a review.
+17. Review… during a turn is a disabled item reading "After this turn".
+18. iPhone rewind: long-press and the context menu, plus the visible ↺ on focus.
+19. OpenCode undo during a turn on iPhone is a disabled item with its reason.
+20. The iPhone Usage sheet opens at medium height and can expand to large.

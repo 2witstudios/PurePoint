@@ -2,7 +2,7 @@
 // right, one full-width section per agent turn holding the "Thought" line, activity groups,
 // markdown text with highlighted code, diff cards, subagent cards and the live running line, and
 // the compaction divider and notices across the column. The grouping is model/agentChatTranscript.
-import { memo, useEffect, useRef, useState } from 'react';
+import { type ReactNode, memo, useEffect, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
 import {
   type ActivityLabel,
@@ -54,6 +54,8 @@ export interface TranscriptContext {
     mime: string,
     signal: AbortSignal,
   ) => Promise<string | null>;
+  /** Controls beside a user message, such as rewind (shown on hover or focus). */
+  readonly userActions?: ((item: Extract<Item, { type: 'user_message' }>) => ReactNode) | undefined;
 }
 
 // MARK: - Rows
@@ -435,6 +437,7 @@ const Section = memo(function Section({
         ) ?? [];
       return (
         <div className="agent-chat-user-row">
+          {context.userActions?.(item)}
           <div
             className="agent-chat-user"
             data-testid="agent-chat-user"
