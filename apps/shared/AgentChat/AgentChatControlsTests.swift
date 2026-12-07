@@ -241,7 +241,9 @@ final class AgentChatApprovalTests: XCTestCase {
             request: request(kind: "command", detail: "cargo test", options: "[]"))
         XCTAssertEqual(card.title, "Run this command?")
         XCTAssertNil(card.reason)
-        XCTAssertNil(AgentChatApproval(request: request(kind: "tool", title: "Read-only — ", options: "[]")).reason)
+        let empty = AgentChatApproval(request: request(kind: "tool", title: "Write — ", options: "[]"))
+        XCTAssertNil(empty.reason, "an empty reason is none")
+        XCTAssertEqual(empty.title, "Write?", "the subject still drops the dangling dash, as on Windows")
         XCTAssertEqual(AgentChatApproval.reason(in: "Bash-like").subject, "Bash-like", "a plain hyphen is not the separator")
         let question = decode(
             ConversationRequest.self,

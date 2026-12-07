@@ -107,8 +107,7 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
     static func reason(in title: String) -> (subject: String, reason: String?) {
         guard let dash = title.range(of: " — ") else { return (title, nil) }
         let reason = title[dash.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reason.isEmpty else { return (title, nil) }
-        return (String(title[..<dash.lowerBound]), reason)
+        return (String(title[..<dash.lowerBound]), reason.isEmpty ? nil : reason)
     }
 
     // MARK: - Buttons
