@@ -7,7 +7,6 @@ import {
   limitChip,
   limitRows,
   mcpRows,
-  modeChangeRefusal,
   modeLabel,
   modelChangeAnnouncement,
   moreMenu,
@@ -20,6 +19,7 @@ import {
   runningShells,
   sessionRows,
   canForkFromMessage,
+  forksFromMessage,
   settingAnnouncement,
   settingControl,
   shellName,
@@ -192,13 +192,6 @@ describe('mode cycle', () => {
   it('labels a mode by the agent’s name for it', () => {
     expect(modeLabel({ modes }, 'plan')).toBe('Plan');
     expect(modeLabel({ modes }, 'auto')).toBe('auto');
-  });
-
-  it('given Codex with a running turn should refuse; otherwise allow', () => {
-    const codex: Snapshot = { ...base, thread: { driver: 'codex' } };
-    expect(modeChangeRefusal(running(codex))).toBe('Mode can’t change while Codex is working');
-    expect(modeChangeRefusal(codex)).toBeNull();
-    expect(modeChangeRefusal(running(base))).toBeNull();
   });
 });
 
@@ -614,5 +607,26 @@ describe('canForkFromMessage', () => {
     expect(canForkFromMessage(with_('claude', false))).toBe(false);
     expect(canForkFromMessage(with_('codex'))).toBe(false);
     expect(canForkFromMessage(null)).toBe(false);
+  });
+});
+
+describe('forksFromMessage', () => {
+  it('should hide Fork from here on the first message unless earlier history was omitted', () => {
+    const message = (id: string): Snapshot['items'][number] => ({
+      id,
+      status: 'completed',
+      type: 'user_message',
+      text: id,
+    });
+    const snapshot: Snapshot = {
+      ...base,
+      thread: { driver: 'claude' },
+      capabilities: { ...base.capabilities, fork: true },
+      items: [message('u1'), message('u2')],
+    };
+    expect(forksFromMessage(snapshot, 'u1')).toBe(false);
+    expect(forksFromMessage(snapshot, 'u2')).toBe(true);
+    expect(forksFromMessage({ ...snapshot, omitted_items: 3 }, 'u1')).toBe(true);
+    expect(forksFromMessage({ ...snapshot, thread: { driver: 'acp' } }, 'u2')).toBe(false);
   });
 });

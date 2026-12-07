@@ -18,7 +18,7 @@ import type {
   SettingChoice,
   Snapshot,
 } from '../protocol';
-import { agentProductName, isConversationRunning, mostConstrained } from './conversation.ts';
+import { isConversationRunning, mostConstrained } from './conversation.ts';
 import { ageText, formatTokens } from './agentChatFormat.ts';
 
 // MARK: - Effort (REQ-CHATUI-061)
@@ -119,12 +119,6 @@ export function nextCycleMode(session: SessionInfo | undefined): string | null {
   const at = session?.current_mode === undefined ? -1 : cycle.indexOf(session.current_mode);
   const next = cycle[(at + 1) % cycle.length] ?? null;
   return next === session?.current_mode ? null : next;
-}
-
-/** Codex refuses a mode change while a turn runs (CP01 A). */
-export function modeChangeRefusal(snapshot: Snapshot | null): string | null {
-  if (snapshot?.thread.driver !== 'codex' || !isConversationRunning(snapshot)) return null;
-  return `Mode can’t change while ${agentProductName('codex')} is working`;
 }
 
 // MARK: - Limits and usage
@@ -386,6 +380,20 @@ export function sessionRows(
 export function canForkFromMessage(snapshot: Snapshot | null): boolean {
   if (snapshot?.capabilities.fork !== true) return false;
   return snapshot.thread.driver === 'claude' || snapshot.thread.driver === 'codex';
+}
+
+/**
+ * Whether "Fork from here" shows on this user message. The fork holds the conversation before
+ * the message, so there is nothing to fork before the first one; when earlier history was
+ * omitted, the first message shown is not the first.
+ */
+export function forksFromMessage(snapshot: Snapshot | null, itemId: string): boolean {
+  if (snapshot === null || !canForkFromMessage(snapshot)) return false;
+  if ((snapshot.omitted_items ?? 0) > 0) return true;
+  const first = snapshot.items.find(
+    (item) => item.type === 'user_message' && item.parent_item_id === undefined,
+  );
+  return first !== undefined && first.id !== itemId;
 }
 
 // MARK: - Background shells
