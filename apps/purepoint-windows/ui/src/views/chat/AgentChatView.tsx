@@ -66,6 +66,7 @@ import {
   parseNumstat,
   parseReview,
   reviewingText,
+  runningReview,
 } from '../../model/agentChatReview.ts';
 import type {
   AgentHealth,
@@ -395,18 +396,19 @@ export function AgentChatView({
 
   // Codex review (CX-D): the picker, the "Reviewing" pill and line, and the finish announcement.
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [review, setReview] = useState<{ target: ReviewTarget; before: string | undefined } | null>(
-    null,
-  );
-  const reviewTurn =
-    review !== null && snapshot?.turn?.id !== review.before ? snapshot?.turn : undefined;
-  const reviewing = reviewTurn?.status === 'running';
-  if (review !== null && reviewTurn !== undefined && reviewTurn.status !== 'running') {
-    setReview(null);
+  // Reviewing comes from the transcript: the running turn's message carries its review target.
+  const review = runningReview(snapshot);
+  const reviewing = review !== null;
+  // Announce a review that ends while the chat is open, with its findings.
+  const [reviewTurn, setReviewTurn] = useState<string | null>(null);
+  const turnId = snapshot?.turn?.id ?? null;
+  if (reviewing && reviewTurn !== turnId) setReviewTurn(turnId);
+  if (!reviewing && reviewTurn !== null) {
+    setReviewTurn(null);
     const reply = items.findLast(
       (item) =>
         item.type === 'assistant_message' &&
-        item.turn_id === reviewTurn.id &&
+        item.turn_id === reviewTurn &&
         item.parent_item_id === undefined,
     );
     const result = reply?.type === 'assistant_message' ? parseReview(reply.text) : null;
@@ -444,10 +446,8 @@ export function AgentChatView({
     };
   }, [git, recordedBase]);
   const startReview = async (target: ReviewTarget) => {
-    const before = snapshot?.turn?.id;
     const result = await conversation.runAction({ type: 'review', target });
     if (result === null) return false;
-    setReview({ target, before });
     announce(reviewingText(target));
     return true;
   };
@@ -937,13 +937,13 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
-                {reviewing && review !== null && (
+                {review !== null && (
                   <div
                     className="agent-chat-tool-line agent-chat-reviewing"
                     data-running="true"
                     data-testid="agent-chat-reviewing"
                   >
-                    {reviewingText(review.target)}
+                    {reviewingText(review)}
                   </div>
                 )}
                 {shownUndo !== null && (

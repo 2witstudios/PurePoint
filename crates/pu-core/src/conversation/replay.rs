@@ -1182,6 +1182,7 @@ fn protocol_17_turn() -> Vec<Event> {
                 attachments: None,
                 mentions: None,
                 rewind: None,
+                review: None,
             },
         ),
         Event::TurnAcknowledged {
