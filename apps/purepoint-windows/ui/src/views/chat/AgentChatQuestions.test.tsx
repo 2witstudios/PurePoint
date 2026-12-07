@@ -238,3 +238,50 @@ describe('question outcomes in the transcript', () => {
     expect(announced()).toBe('');
   });
 });
+
+describe('secret questions', () => {
+  const secret: RuntimeRequest = {
+    id: 'q5',
+    kind: 'question',
+    title: 'Linear API key',
+    status: 'pending',
+    questions: [
+      {
+        id: 'key',
+        question: 'Paste your Linear API key',
+        options: [],
+        multi_select: false,
+        allow_custom: true,
+        secret: true,
+      },
+    ],
+  };
+
+  it('given a secret Codex question should mask the answer and send what was typed', async () => {
+    const fake = waiting(secret);
+    renderChat(fake.client, undefined, 'codex');
+    const input = await screen.findByLabelText('Paste your Linear API key');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveAttribute('autocomplete', 'off');
+    fireEvent.change(input, { target: { value: 'lin_api_123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    await waitFor(() => {
+      expect(fake.actions()).toContainEqual(
+        expect.objectContaining({
+          request_id: 'q5',
+          decision: { answers: { key: ['lin_api_123'] } },
+        }),
+      );
+    });
+  });
+
+  it('given a question that is not secret should keep the answer visible', async () => {
+    const fake = waiting({
+      ...secret,
+      questions: secret.questions?.map((question) => ({ ...question, secret: false })) ?? [],
+    });
+    renderChat(fake.client, undefined, 'codex');
+    const input = await screen.findByRole('textbox');
+    expect(input).toHaveAttribute('type', 'text');
+  });
+});
