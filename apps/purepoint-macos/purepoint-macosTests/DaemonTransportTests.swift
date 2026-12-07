@@ -237,7 +237,10 @@ struct DaemonTransportTests {
         let request = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(request["type"] as? String == "spawn")
         #expect(request["worktree"] as? String == worktree.id)
-        #expect(request["placement"] == nil)
+        // The new agent gets a placeholder row of its own (PERF-AG-1), never a tab of the selection.
+        let placement = try #require(request["placement"] as? [String: Any])
+        let placeholderId = try #require(placement["workspace"] as? String)
+        #expect(placeholderId != id)
         let spawned = AgentModel(
             id: "ag-new", name: "New Codex", agentType: "codex", status: .running,
             prompt: "", startedAt: "")
@@ -245,8 +248,10 @@ struct DaemonTransportTests {
             id: worktree.id, name: worktree.name, path: worktree.path,
             branch: worktree.branch, status: worktree.status, agents: [agent, spawned])
         registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [updated])
-        let spawnedWorkspace = try #require(registry.workspaceId(forAgent: spawned.id))
-        #expect(spawnedWorkspace != id)
+        // The spawn reply binds the placeholder's tab asynchronously.
+        let placements = Observations { registry.workspaceId(forAgent: spawned.id) }
+        let spawnedWorkspace = await placements.compactMap { $0 }.first { _ in true }
+        #expect(spawnedWorkspace == placeholderId)
         #expect(registry.workspace(id: id) == original)
     }
 
