@@ -1120,6 +1120,23 @@ describe('AgentChatView: approvals', () => {
     expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('given a structured reason should show it under the heading', async () => {
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: snapshot.requests.map((request) => ({
+        ...request,
+        title: 'Bash',
+        reason: 'Dangerous rm operation',
+      })),
+    }));
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Dangerous rm operation')).toHaveClass(
+      'agent-chat-approval-reason',
+    );
+  });
+
   it('given a command approval without a reason should show no reason line', async () => {
     const { client } = daemon(() => snapshot);
     renderChat(client);

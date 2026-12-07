@@ -198,6 +198,22 @@ struct ConversationModelTests {
         #expect(!request.questions[1].secret)
     }
 
+    @Test func givenARequestWithAReasonShouldDecodeItApartFromThePlainTitle() throws {
+        let decode = { (json: String) in
+            try JSONDecoder().decode(ConversationRequest.self, from: Data(json.utf8))
+        }
+        let checked = try decode(
+            #"{"id":"r","kind":"command","title":"Run a command","detail":"rm -rf $(cat stale.txt)","reason":"Claude's safety check asks even in Bypass Permissions: Dangerous rm operation","status":"pending"}"#
+        )
+
+        #expect(checked.title == "Run a command")
+        #expect(checked.reason == "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation")
+        #expect(checked.detail == "rm -rf $(cat stale.txt)")
+        // A request with no reason, or from a daemon before the field, has none.
+        let plain = try decode(#"{"id":"r","kind":"command","title":"Run a command","status":"pending"}"#)
+        #expect(plain.reason == nil)
+    }
+
     @Test func givenADecisionShouldEncodeOnlyWhatWasChosen() throws {
         let allow = try JSONEncoder().encode(ConversationDecision(optionId: "allow"))
         let answer = try JSONEncoder().encode(ConversationDecision(answers: ["q0": ["Stay"]]))
