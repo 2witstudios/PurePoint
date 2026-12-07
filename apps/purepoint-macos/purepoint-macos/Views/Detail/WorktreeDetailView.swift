@@ -51,7 +51,7 @@ struct WorktreeDetailView: View {
             editorState = EditorState()
             editorState.host = host
             diffState.use(host: host)
-            diffState.loadForWorktree(worktree)
+            diffState.loadForWorktree(worktree, reviewInterval: AppPerf.begin(.navWorktreeReview))
             if showFileTree { fileTreeState.load(worktreePath: worktree.path, host: host) }
         }
         .onChange(of: showFileTree) { _, visible in

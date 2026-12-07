@@ -54,6 +54,8 @@ class TerminalPaneNSView: NSView {
     private var heartbeatTimer: Timer?
     private var spinner: NSProgressIndicator?
     private var spinnerShownAt = Date()
+    /// `nav.terminal.firstPaint`: from creating the terminal to its first output on screen.
+    private var firstPaint: PerfRecorder.Token?
 
     init(agent: AgentModel) {
         self.agent = agent
@@ -66,6 +68,7 @@ class TerminalPaneNSView: NSView {
 
     private func ensureTerminal() {
         guard terminal == nil else { return }
+        firstPaint = AppPerf.begin(.navTerminalFirstPaint)
 
         let tv = ScrollableTerminal(frame: bounds)
         tv.wantsLayer = true
@@ -163,7 +166,7 @@ class TerminalPaneNSView: NSView {
             // one lands in an empty terminal.
             resetBeforeReplay: oldSession != nil,
             localCols: tv.localGridSize.cols, localRows: tv.localGridSize.rows,
-            onFirstOutput: { [weak self] in self?.removeSpinner() },
+            onFirstOutput: { [weak self] in self?.firstOutputArrived() },
             onOutput: { [weak self] in self?.noteOutput() },
             client: client
         )
@@ -185,6 +188,14 @@ class TerminalPaneNSView: NSView {
         }
     }
 
+    private func firstOutputArrived() {
+        removeSpinner()
+        // The bytes are fed right after this; the frame that commits them is the first paint.
+        AppPerf.endAfterCommit(firstPaint)
+        firstPaint = nil
+        AppPerf.reachLaunchMilestoneAfterCommit(.launchFirstTerminal)
+    }
+
     /// Restart the attach session if it has died and the view has a valid frame.
     func reconnectIfNeeded() {
         guard !isAgentGone else { return }
@@ -203,6 +214,8 @@ class TerminalPaneNSView: NSView {
     func focusTerminal() {
         guard !InlineRenameFocus.isActive, let tv = terminal?.terminalView else { return }
         guard let window, window.makeFirstResponder(tv) else { return }
+        // A sidebar click on this agent's workspace lands once this frame is drawn.
+        AppPerf.endAfterCommit(AppPerf.claim(.navSwitch, key: agent.id))
         let session = terminal?.attachSession
         Task { await session?.claimSize() }
     }

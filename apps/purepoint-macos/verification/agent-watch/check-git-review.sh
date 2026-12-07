@@ -9,6 +9,6 @@ xcrun swiftc -D GIT_REVIEW_HARNESS -swift-version 5 -warnings-as-errors -default
   -enable-upcoming-feature NonisolatedNonsendingByDefault -parse-as-library \
   "$src/Models/DiffModel.swift" "$src/Models/PRModel.swift" "$src/Models/WorkspaceModel.swift" "$src/Models/AgentStatus.swift" "$src/Models/ManifestModel.swift" \
   "$src/Models/ChannelModel.swift" "$src/Services/DaemonProtocol.swift" "$src/Services/DaemonClient.swift" "$src/Services/DaemonConnection.swift" "$src/Services/FileTreeWatcher.swift" \
-  "$src/Services/ProjectHost.swift" "$src/Services/FileIOService.swift" "$src/Services/GitService.swift" "$src/Services/WorktreeWatcher.swift" "$src/State/DiffState.swift" \
+  "$src/Services/ProjectHost.swift" "$src/Services/FileIOService.swift" "$src/Services/GitService.swift" "$src/Services/WorktreeWatcher.swift" "$src/State/DiffState.swift" "$src/Utilities/AppPerf.swift" \
   "$repo/apps/purepoint-macos/purepoint-macosTests/GitReviewTests.swift" -o "$output/check"
 "$output/check"

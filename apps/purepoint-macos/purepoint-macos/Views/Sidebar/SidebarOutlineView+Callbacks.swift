@@ -14,6 +14,9 @@ extension SidebarOutlineView {
         }
 
         #if os(macOS)
+        vc.filesRoot = { [registry] workspaceId in
+            appState.fileRoot(forWorkspace: workspaceId, registry: registry)
+        }
         vc.onShowMachinePalette = { machine in
             MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
         }

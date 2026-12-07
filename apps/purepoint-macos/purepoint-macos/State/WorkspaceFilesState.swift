@@ -33,6 +33,10 @@ final class WorkspaceFilesState {
     var isLoading = true
     let fileTree = FileTreeState()
     private var treeLoaded = false
+    /// Set once the first refresh has published; until then a sidebar click's
+    /// `nav.files.content` interval is this root's to end.
+    @ObservationIgnored private var hasPublished = false
+    @ObservationIgnored private var contentInterval: PerfRecorder.Token?
 
     /// Which files this state shows: the host (this Mac or a machine) and the root on it.
     var identity: String { Self.identity(rootPath: rootPath, host: host) }
@@ -67,9 +71,12 @@ final class WorkspaceFilesState {
     }
 
     func refresh() async {
+        // A new root's first load is what a click waits for; a root already shown has nothing to wait on.
+        if !hasPublished, contentInterval == nil { contentInterval = AppPerf.claim(.navFilesContent, key: rootPath) }
         do {
             let updated = try await git.fetchWorkingTreeChanges(worktreePath: rootPath)
             guard !Task.isCancelled else { return }
+            hasPublished = true
             files = updated
             let paths = Set(updated.map(\.filename))
             expandedFiles.formIntersection(paths)
@@ -77,6 +84,8 @@ final class WorkspaceFilesState {
             fileErrors = fileErrors.filter { paths.contains($0.key) }
             error = nil
             isLoading = false
+            AppPerf.end(contentInterval)
+            contentInterval = nil
             for file in updated where expandedFiles.contains(file.filename) {
                 await loadDiff(file)
                 if Task.isCancelled { return }
@@ -85,6 +94,9 @@ final class WorkspaceFilesState {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
             isLoading = false
+            // An error shows no files: it is not the content the click waited for.
+            hasPublished = true
+            contentInterval = nil
         }
         if mode == .files {
             loadTreeIfNeeded()

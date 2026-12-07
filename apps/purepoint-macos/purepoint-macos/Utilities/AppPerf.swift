@@ -142,11 +142,50 @@ nonisolated enum AppPerf {
         recorder.reachLaunchMilestone(name)
     }
 
+    /// Gives up launch milestones not reached yet: once the user navigates, the time to them
+    /// measures the user, not the launch.
+    @inline(__always)
+    static func abandonLaunchMilestones(_ names: [Name]) {
+        guard isEnabled else { return }
+        recorder.abandonLaunchMilestones(names)
+    }
+
     /// Marks one occurrence of `name` that took `milliseconds`.
     @inline(__always)
     static func event(_ name: Name, milliseconds: Double) {
         guard isEnabled else { return }
         recorder.event(name, milliseconds: milliseconds)
+    }
+
+    /// Runs `work` and marks it as one `name` event with its cost.
+    @inline(__always)
+    static func measureEvent<T>(_ name: Name, _ work: () throws -> T) rethrows -> T {
+        guard isEnabled else { return try work() }
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer { recorder.event(name, milliseconds: Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000) }
+        return try work()
+    }
+
+    /// Ends `token` once the frame holding the current changes is committed for display: the
+    /// main run loop's Core Animation commit runs at `beforeWaiting`, order 2,000,000.
+    @MainActor
+    static func endAfterCommit(_ token: PerfRecorder.Token?) {
+        guard isEnabled, let token else { return }
+        afterNextCommit { recorder.end(token) }
+    }
+
+    /// `reachLaunchMilestone` once the frame holding the current changes is committed.
+    @MainActor
+    static func reachLaunchMilestoneAfterCommit(_ name: Name) {
+        guard isEnabled, recorder.isLaunchMilestonePending(name) else { return }
+        afterNextCommit { recorder.reachLaunchMilestone(name) }
+    }
+
+    @MainActor
+    private static func afterNextCommit(_ work: @escaping @Sendable () -> Void) {
+        let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
+        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, false, 2_000_001) { _, _ in work() }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
     /// The load each record is logged with.
@@ -309,6 +348,18 @@ nonisolated final class PerfRecorder: @unchecked Sendable {
         let milliseconds = wallClock().timeIntervalSince(processStart) * 1000
         signposter.endInterval(name.signpostName, token.state, "\(milliseconds, format: .fixed(precision: 1)) ms since process start")
         write(name, milliseconds: milliseconds)
+    }
+
+    func abandonLaunchMilestones(_ names: [AppPerf.Name]) {
+        lock.withLock {
+            for name in names where begun.insert(name).inserted {
+                launch[name] = nil
+            }
+        }
+    }
+
+    func isLaunchMilestonePending(_ name: AppPerf.Name) -> Bool {
+        lock.withLock { launch[name] != nil && !begun.contains(name) }
     }
 
     func event(_ name: AppPerf.Name, milliseconds: Double) {

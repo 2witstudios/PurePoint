@@ -17,6 +17,12 @@ struct purepoint_macosApp: App {
     @StateObject private var updaterViewModel = CheckForUpdatesViewModel()
     #endif
 
+    init() {
+        // The earliest app code: launch signposts open here; their logged times count from
+        // process start.
+        AppPerf.beginLaunch()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

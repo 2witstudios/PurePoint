@@ -18,6 +18,7 @@ subprocess.run(['swiftc', '-typecheck', '-strict-concurrency=complete', '-warnin
                 'Models/AgentSignalRouting.swift', 'Models/AgentSignalPendingTaps.swift',
                 'Services/AgentSignalNotifications.swift',
                 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift', 'Services/PointGuardApplicationDelegate.swift', 'Services/CLIInstaller.swift',
+                'Utilities/AppPerf.swift',
                 'Views/Chat/PointGuardSetupView.swift']]], check=True)
 
 with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as folder:
@@ -31,7 +32,8 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
 }
 ''')
     paths = ['Models/PiChatDomain.swift' , 'Models/PointGuardRuntime.swift', 'Services/PiPairingSecret.swift',
-             'Services/PointGuardTailnet.swift', 'Services/BundleSeal.swift', 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift']
+             'Services/PointGuardTailnet.swift', 'Services/BundleSeal.swift', 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift',
+             'Utilities/AppPerf.swift']
     subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
                     *[str(fixture_service) if path == 'State/PointGuardServiceModel.swift' else str(source / path) for path in paths], str(root / 'verification/PointGuardAuthChecks.swift'),
                     '-o', binary], check=True)

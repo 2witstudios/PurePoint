@@ -6,7 +6,10 @@ nonisolated enum DaemonLifecycle {
 
     /// Ensure the daemon is running. If not, start it and wait for readiness.
     static func ensureDaemon() async throws {
+        // The first call is the launch's: `launch.daemonHealthy` ends when it reports health OK.
+        let healthy = AppPerf.beginOnce(.launchDaemonHealthy)
         try await launcher.ensureDaemon()
+        AppPerf.end(healthy)
     }
 
     /// After `enginePath` changed on disk: restart the daemon unless it already runs

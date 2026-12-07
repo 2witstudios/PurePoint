@@ -119,6 +119,21 @@ final class AppPerfTests: XCTestCase {
         XCTAssertEqual(records.map(\.ms), [750, 850])
     }
 
+    func testGivenTheUserNavigatedFirstShouldNotLogTheAbandonedMilestones() throws {
+        let clock = ManualClock()
+        let (recorder, log) = makeRecorder(clock: clock)
+        recorder.beginLaunch()
+        recorder.reachLaunchMilestone(.launchSidebar)
+
+        recorder.abandonLaunchMilestones([.launchSidebar, .launchFirstTerminal])
+        XCTAssertFalse(recorder.isLaunchMilestonePending(.launchFirstTerminal))
+        XCTAssertTrue(recorder.isLaunchMilestonePending(.launchPointGuard))
+        clock.advance(milliseconds: 60_000)
+        recorder.reachLaunchMilestone(.launchFirstTerminal)
+
+        XCTAssertEqual(try read(log).map(\.name), ["launch.sidebar"])
+    }
+
     func testGivenNoLaunchShouldNotLogMilestones() throws {
         let (recorder, log) = makeRecorder(clock: ManualClock())
 

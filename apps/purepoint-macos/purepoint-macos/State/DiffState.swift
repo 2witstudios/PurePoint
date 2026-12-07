@@ -86,6 +86,7 @@ final class DiffState {
     private var initialPRSelectionMade = false
     private var hasSelectedPR = false
     private var lastPRRefresh = Date.distantPast
+    @ObservationIgnored private var reviewInterval: PerfRecorder.Token?
 
     /// Route git through a project's host. A remote host reaches git over its machine's daemon.
     func use(host: any ProjectHost) {
@@ -96,8 +97,11 @@ final class DiffState {
         previewGit = GitService(host: host)
     }
 
-    func loadForWorktree(_ worktree: WorktreeModel) {
+    /// `reviewInterval` (`nav.worktree.review`) ends when this worktree's branch or local
+    /// changes are first published.
+    func loadForWorktree(_ worktree: WorktreeModel, reviewInterval: PerfRecorder.Token? = nil) {
         load(path: worktree.path, branch: worktree.branch, base: worktree.baseBranch)
+        self.reviewInterval = reviewInterval
     }
     func loadForProject(root: String) { load(path: root, branch: nil, base: nil) }
     func loadForProject(projectRoot: String) { loadForProject(root: projectRoot) }
@@ -234,6 +238,9 @@ final class DiffState {
             if local.untrackedError == nil { untrackedDiff = local.untracked }
             hasLoadedBranch = true; hasLoadedLocal = true
             isLoadingBranch = false; isLoadingUnstaged = false; localTask = nil
+            // Errors on both sides show no review content: not what the click waited for.
+            if branchReview.error == nil || local.error == nil { AppPerf.end(reviewInterval) }
+            reviewInterval = nil
         }
     }
 
@@ -269,6 +276,7 @@ final class DiffState {
     func stopWatching() {
         generation = UUID()
         path = nil
+        reviewInterval = nil
         #if os(macOS)
         watcher?.stop(); watcher = nil
         #endif
