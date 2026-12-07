@@ -13,7 +13,7 @@
 //! So a replay fails if a driver sends anything the recorded client did not,
 //! leaves out anything it did, or sends it at a different point.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Value, json};
 
@@ -1701,4 +1701,194 @@ fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
             "{name} folds to no reply from the agent"
         );
     }
+}
+
+#[test]
+fn given_codexs_recorded_usage_limit_should_fail_the_turn_as_one_with_when_it_resets() {
+    // given: the real-account capture, where Codex refused the turn with
+    // `usageLimitExceeded` (VIS-E) after reporting when the window resets.
+    let text = include_str!("../../tests/fixtures/conversation/live/codex-usage-limit.ndjson");
+    let resets_at_s = text
+        .lines()
+        .find_map(|line| {
+            let at = line.find(r#""resetsAt":"#)? + r#""resetsAt":"#.len();
+            line[at..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<i64>()
+                .ok()
+        })
+        .expect("the capture reports a reset time");
+    let mut driver = open(DriverKind::Codex, options());
+    let thread = super::Thread {
+        agent_version: None,
+        driver: DriverKind::Codex,
+        native_session_id: None,
+        model: None,
+    };
+    let mut conversation = Conversation::new("ag-limit", thread, driver.capabilities());
+    // The driver's own requests carry its IDs; the recorded answers carry
+    // the scripted client's. Pair them by method, as the replay harness does.
+    let mut asked: HashMap<String, Value> = HashMap::new();
+    fn fold(
+        conversation: &mut Conversation,
+        asked: &mut HashMap<String, Value>,
+        effects: Vec<Effect>,
+    ) {
+        for effect in effects {
+            match effect {
+                Effect::Event(event) => {
+                    conversation.apply(&event, 1_000);
+                }
+                Effect::Write(frame) => {
+                    if let Some(method) = frame["method"].as_str() {
+                        asked.insert(method.to_owned(), frame["id"].clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let started = driver.start();
+    fold(&mut conversation, &mut asked, started);
+    let methods: HashMap<String, String> = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["dir"] == "out" && line["frame"]["id"].is_number())
+        .map(|line| {
+            (
+                line["frame"]["id"].to_string(),
+                line["frame"]["method"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+
+    // when
+    for line in text.lines() {
+        let value: Value = serde_json::from_str(line).unwrap();
+        if value["call"] == "send" {
+            let ids = SendIds {
+                message_id: "user-1".into(),
+                turn_id: "turn-1".into(),
+            };
+            let effects = driver.send(ids, value["text"].as_str().unwrap()).unwrap();
+            fold(&mut conversation, &mut asked, effects);
+        } else if value["dir"] == "in" {
+            let mut frame = value["frame"].clone();
+            if frame.get("method").is_none()
+                && let Some(method) = methods.get(&frame["id"].to_string())
+            {
+                let Some(id) = asked.get(method) else {
+                    continue; // the driver did not ask this
+                };
+                frame["id"] = id.clone();
+            }
+            let effects = driver.handle(&frame);
+            fold(&mut conversation, &mut asked, effects);
+        }
+    }
+
+    // then
+    let snapshot = conversation.snapshot();
+    let turn = snapshot.turn.as_ref().expect("the refused turn");
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.failure, Some(FailureKind::UsageLimit));
+    assert_eq!(turn.retry_at_ms, Some(resets_at_s * 1000));
+    assert!(snapshot.items.iter().any(|item| matches!(
+        &item.body,
+        ItemBody::Notice { level: super::NoticeLevel::Error, text }
+            if text.contains("hit your usage limit")
+    )));
+}
+
+#[test]
+fn given_the_codex_daemon_run_should_hold_every_step_passing_with_what_the_model_saw() {
+    // given: live_verify.py through a real daemon, pu CLI and codex
+    // app-server, against a scripted Responses API (MOCK PROVIDER).
+    let capture =
+        include_str!("../../tests/fixtures/conversation/live/codex-daemon-live-verify.ndjson");
+    let lines: Vec<Value> = capture
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let step = |name: &str| {
+        lines
+            .iter()
+            .find(|line| line["step"].as_str().is_some_and(|s| s.contains(name)))
+            .unwrap_or_else(|| panic!("no step {name}"))
+    };
+
+    // then: labelled, on the shipped kit, and every step passed
+    assert!(
+        lines[0]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("MOCK PROVIDER")
+    );
+    assert_eq!(lines[0]["codex"], "codex-cli 0.173.0");
+    assert!(lines[0]["build"].as_str().unwrap().contains("b6fa382"));
+    assert_eq!(lines.len(), 19);
+    for line in &lines[1..] {
+        assert_eq!(line["result"], "PASS", "{}", line["step"]);
+    }
+    // No typed slash command reached the model as text.
+    for line in &lines[1..] {
+        for seen in line["model_saw"].as_array().unwrap() {
+            let text = seen["last_user"].as_str().unwrap_or_default();
+            assert!(
+                !text.trim_start().starts_with('/'),
+                "{}: {text}",
+                line["step"]
+            );
+        }
+    }
+    // /model, /goal, /compact and /review typed as text ran natively.
+    let typed = &step("typed as text")["commands"];
+    assert_eq!(
+        typed["/model"]["added"][0][2],
+        "gpt-6.2-sol runs from the next turn."
+    );
+    assert_eq!(
+        typed["/goal"]["goal"]["current"]["objective"],
+        "Ship the add() test"
+    );
+    assert!(
+        typed["/compact"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a[0] == "compaction")
+    );
+    assert_eq!(
+        typed["/review"]["added"][1][2],
+        "Code review started: Check the error handling"
+    );
+    // Every inventory command the driver neither runs nor leaves to the host
+    // failed its receipt, with nothing sent to the model.
+    let refused = step("Codex TUI commands the driver neither runs");
+    let answers = refused["refused"].as_object().unwrap();
+    assert_eq!(answers.len(), 61);
+    for (name, answer) in answers {
+        assert_eq!(answer["state"], "failed", "/{name}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("/{name} is a Codex terminal command")),
+            "/{name}"
+        );
+    }
+    assert_eq!(
+        answers["ps"]["error"],
+        "/ps is a Codex terminal command, not available in PurePoint: PurePoint does not list Codex's background terminals."
+    );
+    assert!(refused["model_saw"].as_array().unwrap().is_empty());
+    // Fork and rewind (SES-B, SES-D) through the daemon.
+    assert_eq!(step("SES-D")["files_kept"], true);
+    assert_eq!(step("SES-D")["model_history_forgot_it"], true);
+    assert_eq!(step("SES-B")["fork_history_user_messages"][0], "Say hi");
+    // The usage limit fails the turn as one, with when it resets (VIS-E).
+    let limit = &step("VIS-E")["turn"];
+    assert_eq!(limit["failure"], "usage_limit");
+    assert!(limit["retry_at_ms"].as_i64().is_some());
 }

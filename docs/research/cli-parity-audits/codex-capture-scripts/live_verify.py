@@ -66,7 +66,15 @@ def last_user_text(body):
 # driver sees it (pu-engine `chat_sessions.rs`), as Codex's TUI starts a new chat.
 REFUSED = ["fork", "side", "btw", "permissions", "diff", "status", "usage", "init",
            "cd", "archive", "delete", "export", "copy", "mention", "quit", "exit", "approve",
-           "worktree"]
+           "worktree", "mcp", "skills", "agents", "subagents", "warnings", "recap"]
+# The rest of Codex 0.173's TUI commands: no PurePoint equivalent, so refused
+# as "not available in PurePoint" with the reason (kit `NOT_IN_PUREPOINT`).
+NOT_IN_PUREPOINT = ["presets", "daybreak", "ide", "keymap", "vim", "setup-default-sandbox",
+                    "experimental", "memories", "import", "hooks", "app", "config",
+                    "debug-config", "voice", "raw", "tui", "daemon", "rc", "remote", "pwd", "cwd",
+                    "title", "statusline", "theme", "pets", "pet", "apps", "plugins", "logout",
+                    "feedback", "ps", "stop", "clean", "rollout", "test-approval", "debug-m-drop",
+                    "debug-m-update"]
 QUESTION = {"questions": [{"id": "lang", "header": "Language",
                            "question": "Which language should the tests use?",
                            "options": [{"label": "pytest (Recommended)", "description": "Use pytest"},
@@ -236,7 +244,8 @@ def setting(snap, sid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin-dir", default=os.path.join(REPO_ROOT, "target", "debug"))
-    ap.add_argument("--out", default=os.path.join(HERE, "live-verify-evidence.ndjson"))
+    ap.add_argument("--out", default=os.path.join(REPO_ROOT, "crates", "pu-core", "tests", "fixtures",
+                                                    "conversation", "live", "codex-daemon-live-verify.ndjson"))
     ap.add_argument("--keep", action="store_true", help="keep the temp dir")
     ap.add_argument("--build", default="", help="what the binaries were built from, for the record")
     args = ap.parse_args()
@@ -246,7 +255,8 @@ def main():
     m.respond = respond
     m.search.append(SEARCH)
     codex_home = home(m, approval="on-request", retries=2, extra='web_search = "live"',
-                      provider_extra="supports_standalone_web_search = true")
+                      provider_extra="supports_standalone_web_search = true",
+                      features={"goals": True})
     repo = os.path.join(root, "repo")
     os.makedirs(os.path.join(repo, "src"))
     open(os.path.join(repo, "src", "app.py"), "w").write("def add(a, b):\n    return a + b\n")
@@ -328,6 +338,41 @@ def main():
             return ok, {"after_fast": off, "title": snap["session"].get("title"),
                         "commands": [c["name"] for c in snap["session"].get("commands", [])]}
         run.step("CX-I: /fast and /rename run as controls, never as model text", slash)
+
+        def typed():
+            since = len(run.m.requests)
+            seen = {}
+            # An active goal makes Codex keep working on it, turn after turn,
+            # so the step clears it again at once (`/goal clear`, typed too).
+            for text in ["/model gpt-6.2-sol", "/goal Ship the add() test", "/goal clear",
+                         "/compact", "/review Check the error handling"]:
+                before = len(run.snapshot()["items"])
+                code, out, err = d.cli("send", "--json", run.agent, text)
+                run.settle()
+                snap = run.snapshot()
+                try:
+                    receipt = json.loads(out)
+                except ValueError:
+                    receipt = {"raw": out, "stderr": err}
+                seen[" ".join(text.split()[:2]) if text.startswith("/goal clear") else text.split()[0]] = {
+                    "state": receipt.get("state"), "error": receipt.get("error"),
+                    "added": [(i.get("type"), i.get("level"), (i.get("text") or "")[:80])
+                              for i in snap["items"][before:]],
+                    "goal": snap["session"].get("goal"), "turn": (snap.get("turn") or {}).get("status")}
+            sent = [last_user_text(b) for b in run.model_requests(since)]
+            # Codex's own goal prompt is not the typed text.
+            sent = [t for t in sent if not t.startswith("<codex_internal_context")]
+            added = lambda k: [a[0] for a in seen[k]["added"]]
+            banners = [a[2] for a in seen["/review"]["added"] if a[0] == "notice"]
+            ok = (all(v["state"] != "failed" for v in seen.values())
+                  and not any(t.lstrip().startswith("/") for t in sent)
+                  and ((seen["/goal"]["goal"] or {}).get("current") or {}).get("objective")
+                  == "Ship the add() test"
+                  and not (seen["/goal clear"]["goal"] or {}).get("current")
+                  and "compaction" in added("/compact")
+                  and "Code review started: Check the error handling" in banners)
+            return ok, {"commands": seen, "model_got": [t[:80] for t in sent]}
+        run.step("CX-I: /model, /goal, /compact and /review typed as text run natively, never as model text", typed)
 
         def plan():
             a = d.ipc({"type": "conversation_set_mode", "agent_id": run.agent, "mode": "plan"})
@@ -424,7 +469,7 @@ def main():
             before_items = len(run.snapshot()["items"])
             since = len(run.m.requests)
             answers = {}
-            for name in REFUSED:
+            for name in REFUSED + NOT_IN_PUREPOINT:
                 # A receipt exits 0; its `state` is the outcome (REQ-CLI-008).
                 code, out, err = d.cli("send", "--json", run.agent, f"/{name}")
                 try:
@@ -437,8 +482,10 @@ def main():
             added = snap["items"][before_items:]
             # The chat keeps one warning per refusal, naming the equivalent.
             expected = [f"Not sent: \u201c/{n}\u201d. {a['error']}" for n, a in answers.items()]
+            prefix = lambda n: (f"/{n} is a Codex terminal command, not available in PurePoint: "
+                                if n in NOT_IN_PUREPOINT else f"/{n} is a Codex terminal command. ")
             ok = (all(a["exit"] == 0 and a["state"] == "failed"
-                      and (a["error"] or "").startswith(f"/{n} is a Codex terminal command. ")
+                      and (a["error"] or "").startswith(prefix(n))
                       for n, a in answers.items())
                   and not run.model_requests(since)
                   and [(i.get("type"), i.get("level"), i.get("text")) for i in added]
@@ -446,7 +493,7 @@ def main():
             return ok, {"refused": {n: {"state": a["state"], "error": a["error"]}
                                     for n, a in answers.items()},
                         "shown": [i.get("text") for i in added]}
-        run.step("CX-I: the 18 terminal-only commands that reach the driver are refused with their equivalent, nothing sent", refused)
+        run.step(f"CX-I: all {len(REFUSED + NOT_IN_PUREPOINT)} Codex TUI commands the driver neither runs nor leaves to the host are refused (equivalent, or not available in PurePoint with the reason), nothing sent", refused)
 
         def plan_slash():
             since = len(run.m.requests)

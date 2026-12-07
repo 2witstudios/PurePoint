@@ -56,13 +56,15 @@ python3 docs/research/cli-parity-audits/codex-capture-scripts/live_verify.py \
 ```
 
 The script prints PASS/FAIL per step and exits with the number of failures. Evidence goes to
-`codex-capture-scripts/live-verify-evidence.ndjson`: a header line, then one line per step, with
+`crates/pu-core/tests/fixtures/conversation/live/codex-daemon-live-verify.ndjson`, pinned by pu-core's
+`given_the_codex_daemon_run_should_hold_every_step_passing_with_what_the_model_saw`: a header line, then one line per step, with
 temp paths replaced by `$TMP` and `$CODEX_HOME`. A full run takes about a minute.
 
 ## Results (2026-12-07)
 
-Build: `pu/cli-codex` e22ead95, pinned to kit `cli-parity` 4a0d945 (it holds the kit's Codex gap tests, 887fad4). 17/17 pass.
-Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
+Build: `pu/cli-codex` b42b8fc3 with kit `cli/codex` c89193f (b6fa382 + the inventory refusals),
+through a temporary patch. 18/18 pass. Codex: `codex-cli 0.173.0`. Evidence:
+`live/codex-daemon-live-verify.ndjson` (MOCK PROVIDER).
 
 | Step | Rows | Result | What was observed |
 |---|---|---|---|
@@ -70,12 +72,13 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 | Usage windows | VIS-A, VIS-B | PASS | Two windows from the response headers: "5-hour limit" at 0.85 is `warning`, "Weekly limit" at 0.41 is `ok` |
 | Settings and effort | CX-A, CX-E, CX-F, EFF | PASS | The next model request carried `service_tier: "priority"`, `reasoning.summary: "detailed"` and `reasoning.effort: "high"`. Sandbox reads `workspace-write` |
 | `/fast` and `/rename` | CX-I, VIS-F | PASS | `/fast` toggled the tier off with a notice. `/rename` set the title "Live check". No slash text reached the model |
+| `/model`, `/goal`, `/compact`, `/review` typed | CX-I | PASS | Sent as text with `pu send`. `/model gpt-6.2-sol`: notice "gpt-6.2-sol runs from the next turn.". `/goal Ship the add() test`: the session goal is active, with the notice "Goal active: …"; `/goal clear` then clears it, because an active goal makes Codex keep working. `/compact`: a `compaction` item, and the model got Codex's compaction prompt. `/review Check the error handling`: the review banners, and the model got only "Check the error handling". No model request started with "/" |
 | Plan mode and implement | CX-C, CX-B, KEY-A | PASS | Plan-mode instructions were in the model input. A `plan_proposal` item appeared. `implement_plan` → `ok`; the mode went back to `accept_edits`; "Implement the plan." ran `apply_patch`. A `turn_diff` lists `tests/test_app.py` |
 | Review against `main` | CX-D | PASS | Review action → `ok`. The model got Codex's base-branch review prompt (merge base and `git diff`). The chat shows a "Code review started" banner, a "Code review finished" banner and the review as the reply |
 | Compact | VIS-D | PASS | `conversation_compact` → a `compaction` item, and the turn completed |
 | Rewind | SES-D, SES-F | PASS | Rewound to "Implement the plan.": the item was removed and `tests/test_app.py` stayed on disk. The next turn's model input no longer held the rewound turns. The option says files are not restored |
-| Fork | SES-B | PASS | The fork action → `spawned` a new chat on a real Codex fork (its rollout records `forked_from_id`). The new chat shows the source's history up to the rewind: "Say hi", "settings turn", the plan, "after the rewind". It has no daemon-side notes (`/fast`, `/rename`), which Codex does not store. See finding 3 |
-| Terminal-only commands | CX-I | PASS | Each of the 18 that reach the driver (`/fork` … `/worktree`; `/clear` is the host's `/new`): the receipt is `state: failed` with "/x is a Codex terminal command. <equivalent>", the chat keeps one warning "Not sent: “/x”. …", and the model got no request |
+| Fork | SES-B | PASS | The fork action → `spawned` a new chat on a real Codex fork (its rollout records `forked_from_id`). The new chat shows the source's history up to the rewind: "Say hi", "settings turn", "Check the error handling" (the typed `/review`), the plan, "after the rewind". It has no daemon-side notes (`/fast`, `/rename`), which Codex does not store. See finding 3 |
+| Terminal-only commands | CX-I | PASS | All 61 inventory commands that reach the driver and that it does not run (`/clear` is the host's `/new`). For the 24 with a PurePoint equivalent, the receipt is `state: failed` with "/x is a Codex terminal command. <equivalent>". The other 37 (kit `NOT_IN_PUREPOINT`, e.g. `/ps`, `/stop`, `/hooks`, `/logout`) get "/x is a Codex terminal command, not available in PurePoint: <reason>". The chat keeps one warning "Not sent: “/x”. …" each, and the model got no request |
 | `/plan <request>` | CX-I, CX-C | PASS | The chat entered Plan, and the one model request held only "sketch it" (plus PurePoint's sender context) with the Plan instructions |
 | Codex question | VIS-G | PASS | `request_user_input` showed one question card ("Language", two options, `allow_custom`). `conversation_respond` sent the answer; the model got `{"answers":{"lang":{"answers":["pytest (Recommended)"]}}}`; the card closed and the transcript keeps "answered · pytest (Recommended)" |
 | Web search | CX-G | PASS | A `web_search` item with the query "codex app-server docs" and both results (title and URL) |
