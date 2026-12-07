@@ -37,6 +37,14 @@ restarting gets `-32603 "OpenCode server is unavailable"` with `errorName: "Serv
 driver treats both as fatal (`open_failed`). **Driver work:** retry `session/new` and `session/load` with a backoff
 when `errorName` is `ServiceUnavailableError` or `ServerUnavailable`.
 
+**Retry timing:** the adapter waits 5 seconds for plugins to activate (`Ki = …timeout {duration: "5 seconds", orElse: ServiceUnavailableError("Location plugins did not finish activating")}`),
+so retrying straight away gives the plugins another 5 s each time. A bounded immediate retry needs no timer in the driver.
+The failure does not reproduce on demand: a warm service (and a fresh isolated XDG service) opened sessions on the
+first try in 0.4–0.7 s.
+
+**Canonical cwd** (cli-ocserver, live): pass the canonical cwd (`/private/tmp/…`, not the `/tmp` symlink). With
+the symlinked path, OpenCode stores a different location and records no file snapshots, so revert restores nothing.
+
 ## 1. Questions (VIS-G): `opencode-question.ndjson`
 
 OpenCode sends questions only when `elicitation.form` is declared (the adapter's `Zh()` returns nothing without it,
@@ -98,6 +106,15 @@ an empty answer for optional fields. Link the request to the `question` tool ite
 `initializationOptions`, no LSP server table and no `lsp` tool. The edit tool's final `rawOutput.metadata` is
 `{files: [{file, patch, status, additions, deletions}], truncated}`, with no `diagnostics` key (line 15), even in
 a TypeScript project with `typescript` installed. So no post-edit diagnostics can reach a 2.1.3 chat.
+
+**An explicitly configured server changes nothing** (`opencode-lsp-configured-edit.ndjson`, `-write.ndjson`).
+The project `opencode.json` set `"lsp": {"typescript": {"command": [".../typescript-language-server", "--stdio"], "extensions": [".ts", ".tsx"]}}`.
+`opencode debug config` shows the entry, but no language server was started for an `edit` or a `write` that put a
+type error into a `.ts` file. The `write` result is `rawOutput.metadata: {truncated:false}`. In the binary the `lsp`
+key has a schema (`Config.LSP.Server`) and a normalizer (`W7`), and nothing reads it afterwards. The 2.1.3 server
+API has no LSP or diagnostics endpoint either (cli-ocserver, `opencode-server-captures.md`). The bundled TUI still
+renders `metadata.diagnostics` under the write tool, which is left over from 1.x. **Conclusion: on 2.1.3, no transport
+can deliver post-edit diagnostics.**
 
 On OpenCode **1.19.6** (the version the driver's pin still names), LSP is off by default (`"all LSPs are disabled"`)
 and is turned on with `"lsp": true` in `opencode.json`. Its `edit`/`write` tools then return

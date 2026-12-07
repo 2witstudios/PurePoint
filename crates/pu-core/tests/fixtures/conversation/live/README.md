@@ -69,6 +69,7 @@ failure (`errorName: ServiceUnavailableError`) followed by a retry that works.
 | `opencode-subagent` | a `subagent` tool (13–14, 16, 23); `opencode/session/child_update` status `created`/`running`/`completed` (15, 17, 22) and child `update`s with prefixed tool ids (18–21) |
 | `opencode-subagent-no-opt-in` | the same without the opt-in: child updates as `session/update` on the parent with `_meta["opencode/child-session"]` (14–17) |
 | `opencode-edit-no-lsp` | an edit in a TypeScript project: `rawOutput.metadata.files`, no diagnostics on 2.1.3 (15) |
+| `opencode-lsp-configured-edit` / `-write` | the same project with an explicit `lsp.typescript` server in `opencode.json`: still no diagnostics, and no server process started; `write` metadata is `{truncated:false}` (15) |
 | `opencode-retry` | `session_info_update._meta["opencode/retry"]` set (13, 15) and cleared with `null` (14, 16); a provider 401 → `-32000 Authentication required` (22) |
 | `opencode-errors` | a context-length 400: automatic compaction `in_progress` → `compaction_summary_chunk` → `failed` with `error` (10–13), then `-32603` with `data.errorName: "provider.invalid-request"` (14) |
 | `opencode-retry-cancel` | `session/cancel` during a retry wait → `stopReason: cancelled` with `_meta["opencode/retry"]` (13–16) |
