@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use pu_core::conversation::opencode_server::{Request, ServerEvent};
+use pu_core::opencode_server::{Request, ServerEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -183,7 +183,7 @@ async fn given_a_started_sidecar_should_call_it_with_its_own_password_over_loopb
     assert_eq!(seen[0].path, "/api/info");
     assert_eq!(
         seen[0].auth.as_deref(),
-        Some(pu_core::conversation::opencode_server::basic_auth(&password).as_str())
+        Some(pu_core::opencode_server::basic_auth(&password).as_str())
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("args")).unwrap(),

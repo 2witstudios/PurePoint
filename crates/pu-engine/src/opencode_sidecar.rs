@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use pu_core::conversation::opencode_server::{
+use pu_core::opencode_server::{
     self as api, ApiError, Request, ServerEvent, SseDecoder,
 };
 use serde_json::Value;
