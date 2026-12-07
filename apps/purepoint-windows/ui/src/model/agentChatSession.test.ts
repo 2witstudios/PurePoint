@@ -486,6 +486,31 @@ describe('approvalCard', () => {
     expect(card.buttons.map((b) => b.label)).toEqual(['Allow for this site', 'Deny']);
   });
 
+  it('given a safety-check reason in the title should carry it as the card reason', () => {
+    const card = approvalCard(
+      request({
+        title: 'Bash — Dangerous rm operation on statically-unresolvable target',
+        detail: 'rm -rf "$(mktemp -d)"',
+      }),
+    );
+    expect(card.title).toBe('Run this command?');
+    expect(card.reason).toBe('Dangerous rm operation on statically-unresolvable target');
+  });
+
+  it('given a tool title with a reason should ask about the tool and carry the reason apart', () => {
+    const card = approvalCard(
+      request({ kind: 'tool', title: 'Write — Path is outside the working directory' }),
+    );
+    expect(card.title).toBe('Write?');
+    expect(card.reason).toBe('Path is outside the working directory');
+  });
+
+  it('given a title without a reason should have no reason', () => {
+    expect(approvalCard(request({ title: 'Bash' })).reason).toBeNull();
+    expect(approvalCard(request({ title: 'Bash — ' })).reason).toBeNull();
+    expect(approvalCard(request({ kind: 'tool', title: 'WebFetch' })).reason).toBeNull();
+  });
+
   it('given a plan should offer Start building and Keep planning', () => {
     const card = approvalCard(
       request({
