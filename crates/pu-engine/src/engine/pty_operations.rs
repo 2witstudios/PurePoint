@@ -497,12 +497,12 @@ impl Engine {
                     .to_string_lossy()
                     .into_owned();
         }
-        // A daemon started from a Claude Code shell inherits its NO_COLOR=1
-        // (which strips the dim placeholder the screen heuristics read) and
-        // its nesting marker. User terminals keep both; CLAUDE_CODE_* stays,
-        // as on Unix it is the user's own provider config.
+        // User terminals keep these; CLAUDE_CODE_* stays, as on Unix it is
+        // the user's own provider config.
         env.retain(|(key, _)| {
-            !key.eq_ignore_ascii_case("NO_COLOR") && !key.eq_ignore_ascii_case("CLAUDECODE")
+            !crate::pty_manager::AGENT_STRIPPED_ENV
+                .iter()
+                .any(|stripped| key.eq_ignore_ascii_case(stripped))
         });
         #[cfg(windows)]
         {
@@ -691,6 +691,8 @@ mod tests {
         }
     }
 
+    // Windows strips these from terminals too (WINAPP-007).
+    #[cfg(unix)]
     #[tokio::test]
     async fn given_a_daemon_started_from_a_claude_shell_should_keep_its_markers_out_of_agents_only()
     {
