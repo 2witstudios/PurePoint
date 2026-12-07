@@ -355,6 +355,8 @@ nonisolated enum DaemonRequest: Encodable {
         preferChat: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
+    /// What Review… can target in the agent's folder (protocol 20).
+    case conversationReviewSources(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -569,6 +571,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encodeIfPresent(limit, forKey: .key("limit"))
             try container.encodeIfPresent(beforeItemId, forKey: .key("before_item_id"))
+        case .conversationReviewSources(let agentId):
+            try container.encode("conversation_review_sources", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -966,6 +971,7 @@ nonisolated enum DaemonResponse: Decodable {
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(AgentChatAttachmentChunk)
+    case conversationReviewSources(AgentChatReviewSourcesReply)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
@@ -1137,6 +1143,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
             self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
+        case "conversation_review_sources":
+            self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
         case "conversation":
             self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
         case "conversation_subscribed":

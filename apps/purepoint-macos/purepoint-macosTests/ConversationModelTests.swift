@@ -244,11 +244,28 @@ struct ConversationModelTests {
              ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
             (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
             (.conversationRetry(agentId: "ag-1"), ["type": "conversation_retry", "agent_id": "ag-1"]),
+            (.conversationReviewSources(agentId: "ag-1"), ["type": "conversation_review_sources", "agent_id": "ag-1"]),
         ]
 
         for (request, expected) in cases {
             #expect(try wire(request) == expected)
         }
+    }
+
+    /// Review… on the Mac and iPad lists what the daemon reports (protocol 20), as the iPhone does.
+    @Test func givenTheDaemonsReviewSourcesShouldDecodeThemForThePicker() throws {
+        let json = #"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+             "base_branch":"main","branches":["main","origin/main"],
+             "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+            """#
+        guard case .conversationReviewSources(let reply) = try JSONDecoder().decode(DaemonResponse.self, from: Data(json.utf8))
+        else { Issue.record("not decoded as review sources"); return }
+        let source = reply.source(nowMs: 1_796_615_396_000)
+        #expect(source.recordedBase == "main")
+        #expect(source.branches == ["main", "origin/main"])
+        #expect(source.commits.map(\.sha) == ["fb71e83d218b0a365c059d9f7c0daa7dba2c685c"])
+        #expect(source.uncommitted == .init(files: 2, added: 10, removed: 3))
     }
 
     @MainActor
