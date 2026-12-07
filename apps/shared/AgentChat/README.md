@@ -39,11 +39,24 @@ the builds fails in CI.
   context ring and usage popover ("76k of 200k", Input/Cached/Output/Cost, Model, MCP, Account,
   Compact now), cost (only with `capabilities.cost`), and the plan panel (a header
   button that opens it in a popover, or a sheet on iPhone, when the window is narrow).
+- `AgentChatSessionViews.swift` (CLI parity, round 1, `docs/design/mockups/cli-parity/cp02`):
+  the header's ⋯ menu (Sessions…, Fork this chat, Rename…, Stats, Saved permissions; Review…
+  waits for the round-2 picker), the background shells chip, and the Usage popover's Limits,
+  context breakdown and MCP rows with Reconnect / Sign in. The header model also derives the
+  status pill's activity states ("Retrying 2/5 · 0:08", "Overloaded · retry in 8s",
+  "Compacting · 0:21") and the "Limit 86%" chip. Open and Fork call the host's `openAgent`
+  (macOS and iPad: a new tab after this one in the same pane); without it they are hidden.
 - `AgentChatComposerModel.swift` / `AgentChatComposerBox.swift` (CHAT-3.6): the `/` menu
   (Commands with `agent` kind folded in, Skills, Saved prompts; best 8 per group), the `@` file
   menu, mentions (sent only while their `@path` is still in the text), attachment chips that
-  upload at once, mode and model chips, queue chips (Send now, remove), Send/Stop, Escape to stop
-  when the composer is empty.
+  upload at once, mode, model and effort chips, the ⚙ Options popover (`session.settings`: a
+  menu, segmented choice or switch per setting), queue chips (Send now, remove), Send/Stop,
+  Escape to stop when the composer is empty. Shift+Tab steps the mode through
+  `session.mode_cycle` (refused while a Codex turn runs); Control+Shift+Tab leaves the composer.
+- Rewind (`AgentChatTranscriptModel.swift`, `AgentChatTranscriptViews.swift`): a ↺ on hover or
+  focus of a user message whose `rewind` IDs match `session.rewind_options`, and the "Undid N
+  messages · Redo" row after an undo the agent can redo. Hosts pass `AgentChatRewindActions` in
+  the transcript context.
 - `ChatFuzzyMatch.swift`: the command palette's ranking (name prefix, name, text, letters in
   order), shared by `CommandPalettePanel` and the composer menus.
 - `AgentConversationControls.swift`: what the shared views drive (CHAT-2.5's action names plus

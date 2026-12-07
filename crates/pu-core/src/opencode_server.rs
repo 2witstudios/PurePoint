@@ -139,10 +139,10 @@ impl Request {
             .with_body(json!({"title": title}))
     }
 
-    /// `experimental.session.stats` with tool reliability totals, scoped to
+    /// `experimental.session.stats` with per-tool reliability, scoped to
     /// a project when given (unscoped it walks every local session).
     pub fn stats(project_id: Option<&str>) -> Self {
-        let mut path = "/api/experimental/session/stats?tools=summary".to_owned();
+        let mut path = "/api/experimental/session/stats?tools=detail".to_owned();
         if let Some(project) = project_id {
             path.push_str(&format!("&project={}", query(project)));
         }
@@ -624,6 +624,14 @@ pub struct ToolTotals {
     pub unfinished: u64,
 }
 
+/// One tool's reliability (`tools=detail`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolStat {
+    pub name: String,
+    pub calls: u64,
+    pub failed: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelUsage {
     /// `provider/model`.
@@ -645,6 +653,8 @@ pub struct Stats {
     pub tokens: TokenUsage,
     pub cost: f64,
     pub tools: Option<ToolTotals>,
+    /// Per tool, most used first, when asked for in detail.
+    pub tool_usage: Vec<ToolStat>,
     pub active_days: u64,
     pub streak: u64,
     pub models: Vec<ModelUsage>,
@@ -663,6 +673,20 @@ impl Stats {
                 failed: number(t, "failed"),
                 unfinished: number(t, "unfinished"),
             });
+        let tool_usage = stats
+            .get("tools")
+            .and_then(|t| t.get("usage"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                Some(ToolStat {
+                    name: string(t, "name")?,
+                    calls: number(t, "calls"),
+                    failed: number(t, "failed"),
+                })
+            })
+            .collect();
         let models = stats
             .get("models")
             .and_then(Value::as_array)
@@ -696,6 +720,7 @@ impl Stats {
                 .unwrap_or_default(),
             cost: stats.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
             tools,
+            tool_usage,
             active_days: number(stats, "activeDays"),
             streak: number(stats, "streak"),
             models,
@@ -740,6 +765,215 @@ impl ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
+    }
+}
+
+// ---- contract mapping
+
+use crate::conversation as contract;
+
+/// The one rewind option OpenCode offers, as `SessionInfo::rewind_options`
+/// states it (SES-F): what `revert/stage {files: true}` does.
+pub const UNDO_OPTION: &str = "undo";
+
+pub fn undo_option() -> contract::RewindOption {
+    contract::RewindOption {
+        id: UNDO_OPTION.into(),
+        label: "Undo from here".into(),
+        description: "Removes this message and everything after it from the OpenCode session, \
+                      and puts back the files OpenCode's own edits changed since then. \
+                      Changes made outside OpenCode are not touched. You can redo until \
+                      you send the next message."
+            .into(),
+        restores_files: true,
+        rewinds_conversation: true,
+    }
+}
+
+/// OpenCode's user messages with their text, oldest first.
+pub fn user_message_texts(body: &Value) -> Vec<(String, String)> {
+    let mut users: Vec<(String, String)> = data(body)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("type").and_then(Value::as_str) == Some("user"))
+        .filter_map(|m| Some((string(m, "id")?, string(m, "text").unwrap_or_default())))
+        .collect();
+    users.sort();
+    users
+}
+
+/// The OpenCode message behind a transcript prompt. ACP does not carry
+/// OpenCode's message IDs, so prompts are matched by text: the transcript's
+/// n-th prompt with a text is OpenCode's n-th user message containing it
+/// (OpenCode's copy may carry text PurePoint added, such as the workspace
+/// note on the first prompt).
+pub fn match_user_message(
+    items: &[(String, String)],
+    item_id: &str,
+    native: &[(String, String)],
+) -> Option<String> {
+    let index = items.iter().position(|(id, _)| id == item_id)?;
+    let text = items[index].1.trim();
+    let occurrence = items[..index]
+        .iter()
+        .filter(|(_, t)| t.trim() == text)
+        .count();
+    native
+        .iter()
+        .filter(|(_, t)| t.trim() == text || (!text.is_empty() && t.contains(text)))
+        .nth(occurrence)
+        .map(|(id, _)| id.clone())
+}
+
+/// The OpenCode user message behind a driver's native message ID (ACP
+/// `messageId`): the ID itself when it is a user message, else the newest
+/// user message before it. OpenCode IDs sort by creation time, and 2.1.3's
+/// message list carries no `parentID`. A copied message in a forked session
+/// can carry a `_N` suffix on ACP; it is dropped when the ID is not known
+/// as sent.
+pub fn user_message_for(users: &[(String, String)], native_id: &str) -> Option<String> {
+    let known = |id: &str| users.iter().any(|(u, _)| u == id);
+    let id = match native_id.rsplit_once('_') {
+        Some((base, n))
+            if !known(native_id)
+                && base.starts_with("msg_")
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => native_id,
+    };
+    users
+        .iter()
+        .map(|(u, _)| u.as_str())
+        .filter(|u| *u <= id)
+        .max()
+        .map(str::to_owned)
+}
+
+fn token_counts(tokens: &TokenUsage) -> contract::TokenCounts {
+    contract::TokenCounts {
+        input_tokens: tokens.input,
+        output_tokens: tokens.output,
+        cache_read_tokens: tokens.cache_read,
+        cache_write_tokens: tokens.cache_write,
+        reasoning_tokens: tokens.reasoning,
+    }
+}
+
+fn usd(amount: f64) -> contract::Cost {
+    contract::Cost {
+        amount,
+        currency: "USD".into(),
+    }
+}
+
+fn day(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// `stats` for the contract.
+pub fn to_session_stats(stats: &Stats) -> contract::SessionStats {
+    let tools = if stats.tool_usage.is_empty() {
+        stats
+            .tools
+            .iter()
+            .map(|t| contract::ToolUsage {
+                name: "all tools".into(),
+                calls: t.calls,
+                failures: Some(t.failed),
+            })
+            .collect()
+    } else {
+        stats
+            .tool_usage
+            .iter()
+            .map(|t| contract::ToolUsage {
+                name: t.name.clone(),
+                calls: t.calls,
+                failures: Some(t.failed),
+            })
+            .collect()
+    };
+    contract::SessionStats {
+        period: Some(format!("{} to {}", day(stats.from_ms), day(stats.to_ms))),
+        sessions: Some(stats.sessions),
+        messages: Some(stats.prompts),
+        days: Some(stats.active_days),
+        tokens: Some(token_counts(&stats.tokens)),
+        cost: Some(usd(stats.cost)),
+        models: stats
+            .models
+            .iter()
+            .map(|m| contract::ModelUsage {
+                model: m.model.clone(),
+                messages: Some(m.steps),
+                tokens: Some(token_counts(&m.tokens)),
+                cost: Some(usd(m.cost)),
+            })
+            .collect(),
+        tools,
+    }
+}
+
+/// Saved rules for the contract. OpenCode saves only "always allow".
+pub fn to_saved_permissions(saved: &[SavedPermission]) -> Vec<contract::SavedPermission> {
+    saved
+        .iter()
+        .map(|p| contract::SavedPermission {
+            id: p.id.clone(),
+            permission: p.action.clone(),
+            pattern: p.resource.clone(),
+            action: contract::PermissionAction::Allow,
+        })
+        .collect()
+}
+
+/// MCP servers for `SessionInfo::mcp_servers`.
+pub fn to_mcp_servers(servers: &[McpServer]) -> Vec<contract::McpServer> {
+    servers
+        .iter()
+        .map(|s| contract::McpServer {
+            name: s.name.clone(),
+            status: match s.status {
+                McpStatus::Connected => contract::McpServerStatus::Connected,
+                McpStatus::Pending => contract::McpServerStatus::Pending,
+                McpStatus::Disabled => contract::McpServerStatus::Disabled,
+                McpStatus::Failed(_) => contract::McpServerStatus::Failed,
+                McpStatus::NeedsAuth(_) => contract::McpServerStatus::NeedsAuth,
+                McpStatus::Unknown(_) => contract::McpServerStatus::Other,
+            },
+        })
+        .collect()
+}
+
+/// The transcript notice after an undo (`undone`) or a redo.
+pub fn revert_notice(revert: &RevertState, undone: bool) -> String {
+    let files = if revert.files.is_empty() {
+        "No file changes to restore.".to_owned()
+    } else {
+        let list: Vec<String> = revert
+            .files
+            .iter()
+            .map(|f| {
+                let what = match f.status {
+                    FileRevertStatus::Added => "added",
+                    FileRevertStatus::Deleted => "deleted",
+                    FileRevertStatus::Modified => "modified",
+                };
+                format!("{} ({what})", f.file)
+            })
+            .collect();
+        format!("Files restored: {}.", list.join(", "))
+    };
+    if undone {
+        format!("Undone in OpenCode. {files} Redo brings them back until the next message.")
+    } else {
+        format!("Redone in OpenCode, up to the next undone message. {files}")
     }
 }
 

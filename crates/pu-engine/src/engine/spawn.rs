@@ -195,6 +195,8 @@ impl Engine {
                 return error;
             }
         };
+        self.attach_routes(&agent_entry.agent_type, &project_root, &cwd, &session)
+            .await;
 
         let undo_unregistered = async |message: String| {
             self.remove_chats(&project_root, std::slice::from_ref(&agent_id))

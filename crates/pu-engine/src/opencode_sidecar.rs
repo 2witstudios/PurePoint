@@ -494,4 +494,4 @@ impl Sidecars {
 
 #[cfg(all(test, unix))]
 #[path = "opencode_sidecar_tests.rs"]
-mod tests;
+pub(crate) mod tests;

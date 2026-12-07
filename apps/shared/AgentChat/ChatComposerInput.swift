@@ -28,6 +28,12 @@ nonisolated enum ChatComposerKeyAction: Equatable, Sendable {
     case acceptCompletion
     /// Close the completion menu, keeping the text.
     case dismissCompletion
+    /// Shift+Tab with no menu open: step to the next mode in the agent's order (KEY-A).
+    case cycleMode
+    /// Control+Shift+Tab: move focus back out of the composer.
+    case focusPrevious
+    /// Swallow the key: Shift+Tab while a menu is open does nothing.
+    case ignore
     /// Not the composer's key: the text view handles it as usual.
     case passThrough
 }
@@ -40,11 +46,18 @@ nonisolated enum ChatComposerKeyHandling {
     ///   through it and Escape closes it.
     /// - While an input method is composing (`hasMarkedText`), every key belongs to the input
     ///   method, so Return confirms the composition instead of sending a half-typed word.
+    /// - Shift+Tab steps the mode, even with text typed, and does nothing while a menu is open.
+    ///   Control+Shift+Tab leaves the composer (Apple's reverse focus escape).
     static func action(
         for key: ChatComposerKey, modifiers: ChatComposerModifiers, hasMarkedText: Bool, completionOpen: Bool
     ) -> ChatComposerKeyAction {
         if hasMarkedText { return .passThrough }
         let newlineModifiers: ChatComposerModifiers = [.shift, .option]
+        if key == .tab, modifiers.contains(.shift) {
+            if modifiers.contains(.control) { return .focusPrevious }
+            guard modifiers.isDisjoint(with: [.command, .option]) else { return .passThrough }
+            return completionOpen ? .ignore : .cycleMode
+        }
         if completionOpen {
             switch key {
             case .returnKey where !modifiers.isDisjoint(with: newlineModifiers): return .insertNewline

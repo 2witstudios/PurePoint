@@ -46,6 +46,17 @@ final class AgentChatComposerKeyTests: XCTestCase {
             XCTAssertEqual(action(key), .passThrough)
         }
     }
+
+    // KEY-A: Shift+Tab steps the mode with no menu open, even with text typed; does nothing while
+    // a menu is open; Control+Shift+Tab leaves the composer either way.
+    func testGivenShiftTabShouldCycleTheModeOnlyWithoutAMenu() {
+        XCTAssertEqual(action(.tab, .shift), .cycleMode)
+        XCTAssertEqual(action(.tab, .shift, menu: true), .ignore)
+        XCTAssertEqual(action(.tab, [.shift, .control]), .focusPrevious)
+        XCTAssertEqual(action(.tab, [.shift, .control], menu: true), .focusPrevious)
+        XCTAssertEqual(action(.tab, [.shift, .command]), .passThrough)
+        XCTAssertEqual(action(.tab, .shift, marked: true), .passThrough, "an input method still owns the key")
+    }
 }
 
 final class AgentChatTriggerTests: XCTestCase {

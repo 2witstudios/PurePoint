@@ -413,7 +413,8 @@ impl Engine {
         let _ = tokio::time::timeout(budget, async {
             tokio::join!(
                 self.stop_all_chats(budget),
-                self.kill_all_sessions(pty_grace)
+                self.kill_all_sessions(pty_grace),
+                self.shutdown_routes()
             )
         })
         .await;

@@ -28,6 +28,8 @@ struct AgentChatTranscriptContext {
     var onOpenFile: ((String) -> Void)? = nil
     var agentNames: [String: String] = [:]
     var onToolDisclosureChange: (() -> Void)? = nil
+    /// Rewind and redo (`capabilities.rewind`, `redo`); nil hides the ↺ button.
+    var rewind: AgentChatRewindActions? = nil
 }
 
 // MARK: - Transcript
@@ -36,21 +38,73 @@ struct AgentChatTranscriptContext {
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
     let context: AgentChatTranscriptContext
+    /// The last undo the agent can still redo.
+    @State private var undo: AgentChatUndo?
+    @State private var redoing = false
 
     var body: some View {
-        ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
-            switch entry {
-            case .user(let item):
-                AgentChatUserBubble(
-                    item: item, delivery: context.deliveriesByMessage[item.id],
-                    fetchAttachment: context.fetchAttachment)
-            case .agent(_, let blocks):
-                AgentChatAgentSection(blocks: blocks, context: context)
-            case .compaction:
-                AgentChatCompactionDivider()
+        Group {
+            ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
+                switch entry {
+                case .user(let item):
+                    AgentChatUserBubble(
+                        item: item, delivery: context.deliveriesByMessage[item.id],
+                        fetchAttachment: context.fetchAttachment,
+                        rewind: context.rewind.flatMap {
+                            AgentChatRewindMenu(item: item, snapshot: $0.snapshot, agentName: context.agentName)
+                        },
+                        onRewind: { rewind(item, $0) })
+                case .agent(_, let blocks):
+                    AgentChatAgentSection(blocks: blocks, context: context)
+                case .compaction:
+                    AgentChatCompactionDivider()
+                }
+            }
+            if let undo, undo.isCurrent(in: context.rewind?.snapshot) {
+                undoRow(undo)
             }
         }
         .environment(\.chatMarkdownStyle, .agentChat)
+    }
+
+    /// "Undid 3 messages · Redo"; Redo waits for a running turn.
+    private func undoRow(_ undo: AgentChatUndo) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.uturn.backward").font(.system(size: 12)).accessibilityHidden(true)
+            Text(undo.label)
+            Text("·").accessibilityHidden(true)
+            Button("Redo", action: redo)
+                .buttonStyle(.plain)
+                .foregroundStyle(AgentChatTheme.accentText)
+                .disabled(redoing || context.rewind?.snapshot?.isRunning == true)
+        }
+        .font(AgentChatTheme.smallFont)
+        .foregroundStyle(AgentChatTheme.textTertiary)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func rewind(_ item: ConversationItem, _ option: AgentChatRewindMenu.Option) {
+        guard let actions = context.rewind, let snapshot = actions.snapshot else { return }
+        let text: String
+        if case .userMessage(let message) = item.body { text = message } else { text = "" }
+        let undone = AgentChatUndo.after(undoing: item.id, with: option, snapshot: snapshot)
+        Task {
+            guard await actions.perform(.rewind(itemId: item.id, optionId: option.id)) != nil else { return }
+            if undone != nil { undo = undone }
+            if AgentChatRewindMenu.restoresDraft(option), undone == nil { actions.restoreDraft(text) }
+            AgentChatAnnouncer.post(AgentChatRewindMenu.announcement(option, undo: undone))
+        }
+    }
+
+    private func redo() {
+        guard let actions = context.rewind else { return }
+        redoing = true
+        Task {
+            defer { redoing = false }
+            guard await actions.perform(.redo) != nil else { return }
+            undo = nil
+            AgentChatAnnouncer.post(AgentChatUndo.redoneAnnouncement)
+        }
     }
 }
 
@@ -434,6 +488,12 @@ struct AgentChatUserBubble: View {
     let item: ConversationItem
     var delivery: ConversationDelivery? = nil
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
+    /// The ↺ menu's options; nil hides it.
+    var rewind: AgentChatRewindMenu? = nil
+    var onRewind: (AgentChatRewindMenu.Option) -> Void = { _ in }
+
+    @State private var hovering = false
+    @FocusState private var rewindFocused: Bool
 
     private var text: String {
         if case .userMessage(let text) = item.body { return text }
@@ -479,9 +539,54 @@ struct AgentChatUserBubble: View {
                 .padding(.horizontal, AgentChatTheme.space16)
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
+                .overlay(alignment: .topLeading) {
+                    if let rewind { rewindButton(rewind).offset(x: -36, y: 4) }
+                }
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if let rewind {
+                Section(AgentChatRewindMenu.title) { rewindItems(rewind) }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(item.sender?.label ?? "You")
+    }
+
+    /// ↺ on hover or keyboard focus: "Rewind to before this message" and the agent's options.
+    @ViewBuilder
+    private func rewindButton(_ rewind: AgentChatRewindMenu) -> some View {
+        let shown = hovering || rewindFocused
+        Menu {
+            Section(AgentChatRewindMenu.title) { rewindItems(rewind) }
+        } label: {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AgentChatTheme.textMuted)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .focused($rewindFocused)
+        .opacity(shown ? 1 : 0)
+        .help(AgentChatRewindMenu.buttonLabel)
+        .accessibilityLabel(AgentChatRewindMenu.buttonLabel)
+    }
+
+    @ViewBuilder
+    private func rewindItems(_ rewind: AgentChatRewindMenu) -> some View {
+        ForEach(rewind.options) { option in
+            Button {
+                onRewind(option)
+            } label: {
+                Text(option.label)
+                Text(option.description)
+            }
+            .disabled(option.isDisabled)
+        }
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.
