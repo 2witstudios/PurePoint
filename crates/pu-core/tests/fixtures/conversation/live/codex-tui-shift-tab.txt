@@ -1,0 +1,26 @@
+# KEY-A: Codex TUI Shift+Tab, codex-cli 0.173.0, 2026-12-07. MOCK PROVIDER home; no model turn sent.
+# Each block: the key pressed, then the text the TUI drew in response (control sequences removed).
+
+## key: n (new chat)
+>_ OpenAI Codex (v0.173.0) /work › Ask Codex to do anything [0 q n >_ OpenAI Codex (v0.173.0) /work › n GPT-6.2-Sol default · /work [0 q MMMMM
+>_ OpenAI Codex (v0.173.0)
+/work
+Tip: Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost. › n GPT-6.2-Sol default · /work [0 q
+
+## key: x
+x
+
+## key: Shift+Tab
+MM
+• Model changed to gpt-6.2-sol medium for Plan mode. m di m · /work Plan mode ( ⇧tab to cycle) [0 q
+
+## key: Shift+Tab
+MM
+• Model changed to gpt-6.2-sol default for Default mode. d fa lt · /work [0 q
+
+## key: Shift+Tab
+MM
+• Model changed to gpt-6.2-sol medium for Plan mode. m di m · /work Plan mode ( ⇧tab to cycle) [0 q
+
+## key: y
+y
