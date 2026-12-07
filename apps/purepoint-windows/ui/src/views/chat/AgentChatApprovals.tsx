@@ -2,8 +2,9 @@
 // command, "Edit" with the diff preview, "{Tool}?", a question with its choices and "Something
 // else…", and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { collectAnswers } from '../../model/conversation.ts';
+import { type McpQuestion, mcpQuestion, webResultDomain } from '../../model/agentChatItems.ts';
 import {
   type ApprovalButton,
   approvalCard,
@@ -14,6 +15,7 @@ import { diffRowCounts, diffRows, relativeToRoot } from '../../model/agentChatTr
 import type { Decision, Item, RuntimeRequest } from '../../protocol';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
+import { ChatIcon } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
@@ -51,17 +53,34 @@ function Buttons({
   );
 }
 
+function McpHeader({ id, mcp }: { id: string; mcp: McpQuestion }) {
+  return (
+    <>
+      <div className="agent-chat-approval-title">
+        <PurePointLogo size={22} />
+        <span id={id}>{mcp.title}</span>
+        <span className="agent-chat-server-chip">{mcp.server}</span>
+      </div>
+      {mcp.message !== null && <p className="agent-chat-approval-message">{mcp.message}</p>}
+    </>
+  );
+}
+
 function QuestionCard({
   request,
   title,
+  mcp,
   disabled,
   onDecide,
 }: {
   request: RuntimeRequest;
   title: string;
+  /** An MCP server's form: its header, and Send / Decline / Cancel. */
+  mcp: McpQuestion | null;
   disabled: boolean;
   onDecide: (decision: Decision) => void;
 }) {
+  const titleId = useId();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [typed, setTyped] = useState<Record<string, string>>({});
   const questions = request.questions ?? [];
@@ -81,14 +100,26 @@ function QuestionCard({
   };
 
   return (
-    <div className="agent-chat-approval" data-testid="agent-chat-request">
+    <div
+      className="agent-chat-approval"
+      data-testid="agent-chat-request"
+      role={mcp === null ? undefined : 'group'}
+      aria-labelledby={mcp === null ? undefined : titleId}
+    >
+      {mcp !== null && <McpHeader id={titleId} mcp={mcp} />}
       {questions.map((question, index) => (
         <fieldset key={question.id} className="agent-chat-question">
           <legend className="agent-chat-sr-only">{question.question}</legend>
-          <div className="agent-chat-approval-title" aria-hidden="true">
-            {index === 0 && <PurePointLogo size={22} />}
-            <span>{index === 0 ? title : question.question}</span>
-          </div>
+          {mcp === null ? (
+            <div className="agent-chat-approval-title" aria-hidden="true">
+              {index === 0 && <PurePointLogo size={22} />}
+              <span>{index === 0 ? title : question.question}</span>
+            </div>
+          ) : (
+            <div className="agent-chat-field-label" aria-hidden="true">
+              {question.header ?? question.question}
+            </div>
+          )}
           {question.options.map((option) => {
             const isPicked = (picked[question.id] ?? []).includes(option.label);
             return (
@@ -115,8 +146,14 @@ function QuestionCard({
             <input
               className="agent-chat-something-else"
               type="text"
-              aria-label="Something else"
-              placeholder="Something else…"
+              aria-label={
+                mcp !== null && question.options.length === 0
+                  ? (question.header ?? question.question)
+                  : 'Something else'
+              }
+              placeholder={
+                mcp !== null && question.options.length === 0 ? undefined : 'Something else…'
+              }
               value={typed[question.id] ?? ''}
               disabled={disabled}
               onChange={(event) => {
@@ -136,8 +173,138 @@ function QuestionCard({
             onDecide({ answers });
           }}
         >
-          Answer
+          {mcp === null ? 'Answer' : 'Send'}
         </button>
+        {mcp !== null && (
+          <>
+            <button
+              type="button"
+              className="agent-chat-approval-button"
+              disabled={disabled}
+              onClick={() => {
+                onDecide({ option_id: 'decline' });
+              }}
+            >
+              Decline
+            </button>
+            <span className="agent-chat-spacer" />
+            <button
+              type="button"
+              className="agent-chat-approval-button"
+              data-role="quiet"
+              disabled={disabled}
+              onClick={() => {
+                onDecide({ option_id: 'cancel' });
+              }}
+            >
+              Cancel
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An MCP server's page to open (URL elicitation): "Open sign-in page", then "Waiting for sign-in
+ * in your browser…" with "Open again", and the agent's own Done / Decline / Cancel.
+ */
+function SignInCard({
+  request,
+  mcp,
+  disabled,
+  onDecide,
+  openUrl,
+}: {
+  request: RuntimeRequest;
+  mcp: McpQuestion;
+  disabled: boolean;
+  onDecide: (decision: Decision) => void;
+  openUrl: (url: string) => void;
+}) {
+  const titleId = useId();
+  const [opened, setOpened] = useState(false);
+  const url = request.url ?? '';
+  const options = request.options ?? [];
+  const done = options.find((option) => option.id === 'accept');
+  const decline = options.find((option) => option.id === 'decline');
+  const cancel = options.find((option) => option.id === 'cancel');
+  const open = () => {
+    openUrl(url);
+    setOpened(true);
+  };
+  const choose = (id: string) => {
+    onDecide({ option_id: id });
+  };
+  return (
+    <div
+      className="agent-chat-approval"
+      data-testid="agent-chat-request"
+      role="group"
+      aria-labelledby={titleId}
+    >
+      <McpHeader id={titleId} mcp={mcp} />
+      {opened ? (
+        <div className="agent-chat-sign-in-wait" role="status">
+          <span className="agent-chat-status-spinner" aria-hidden="true" />
+          Waiting for sign-in in your browser…
+        </div>
+      ) : (
+        <div className="agent-chat-url-box" title={url}>
+          <ChatIcon name="globe" size={14} />
+          <span>{webResultDomain(url)}</span>
+        </div>
+      )}
+      <div className="agent-chat-approval-buttons">
+        {opened && done !== undefined && (
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            data-role="primary"
+            disabled={disabled}
+            onClick={() => {
+              choose(done.id);
+            }}
+          >
+            {done.label}
+          </button>
+        )}
+        <button
+          type="button"
+          className="agent-chat-approval-button"
+          data-role={opened ? undefined : 'primary'}
+          disabled={disabled}
+          onClick={open}
+        >
+          {opened ? 'Open again' : 'Open sign-in page'}
+        </button>
+        {decline !== undefined && (
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            disabled={disabled}
+            onClick={() => {
+              choose(decline.id);
+            }}
+          >
+            {decline.label}
+          </button>
+        )}
+        <span className="agent-chat-spacer" />
+        {cancel !== undefined && (
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            data-role="quiet"
+            disabled={disabled}
+            onClick={() => {
+              choose(cancel.id);
+            }}
+          >
+            {cancel.label}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -150,19 +317,35 @@ export function AgentChatRequestCard({
   root,
   isAnswering,
   onDecide,
+  openUrl,
 }: {
   request: RuntimeRequest;
   items: readonly Item[];
   root: string | null;
   isAnswering: boolean;
   onDecide: (decision: Decision) => void;
+  /** Open an MCP server's sign-in page in the browser. */
+  openUrl: (url: string) => void;
 }) {
+  const mcp = mcpQuestion(request);
+  if (mcp?.kind === 'url') {
+    return (
+      <SignInCard
+        request={request}
+        mcp={mcp}
+        disabled={isAnswering}
+        onDecide={onDecide}
+        openUrl={openUrl}
+      />
+    );
+  }
   const card = approvalCard(request);
   if (card.kind === 'question') {
     return (
       <QuestionCard
         request={request}
         title={card.title}
+        mcp={mcp}
         disabled={isAnswering}
         onDecide={onDecide}
       />
