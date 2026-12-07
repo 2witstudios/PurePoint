@@ -215,6 +215,7 @@ export type Request =
   | { type: 'conversation_set_effort'; agent_id: string; effort: string }
   | { type: 'conversation_set_setting'; agent_id: string; setting_id: string; value: string }
   | { type: 'conversation_action'; agent_id: string; action: ConversationAction }
+  | { type: 'conversation_review_sources'; agent_id: string }
   | { type: 'conversation_steer'; agent_id: string; queued_id: string }
   | {
       type: 'conversation_steer_tracked';

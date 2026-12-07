@@ -649,6 +649,145 @@ pub async fn diff_worktree(
     })
 }
 
+/// The empty tree: what a branch with no commits yet is compared against.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// What a review of `worktree_path` can target: its uncommitted changes, its
+/// recorded `base` branch (when it still exists), the other local branches,
+/// and this branch's own commits since `base` (the latest ones without it).
+pub async fn review_sources(
+    worktree_path: &Path,
+    base: Option<&str>,
+) -> Result<pu_core::protocol::ReviewSources, std::io::Error> {
+    use pu_core::protocol::{
+        REVIEW_BRANCHES, REVIEW_COMMITS, ReviewCommit, ReviewSources, UncommittedChanges,
+    };
+    let born = git_succeeds(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        worktree_path,
+    )
+    .await?
+    .is_some();
+    // `HEAD` (a worktree made from wherever the checkout was) names no branch.
+    let base = match base.filter(|b| !b.is_empty() && !b.starts_with('-') && *b != "HEAD") {
+        Some(branch) => {
+            let spec = format!("{branch}^{{commit}}");
+            git_succeeds(&["rev-parse", "--verify", "--quiet", &spec], worktree_path)
+                .await?
+                .map(|_| branch)
+        }
+        None => None,
+    };
+
+    // Tracked changes against HEAD (staged and unstaged), then untracked files.
+    let against = if born { "HEAD" } else { EMPTY_TREE };
+    let numstat = run_git_allow_empty(
+        &[GUARD, &["diff", "--numstat", "-z", against]].concat(),
+        worktree_path,
+    )
+    .await?;
+    let mut uncommitted = UncommittedChanges::default();
+    for record in numstat.split('\0').filter(|r| !r.is_empty()) {
+        let mut fields = record.split('\t');
+        let (Some(added), Some(removed)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        uncommitted.files += 1;
+        uncommitted.added += added.parse::<u64>().unwrap_or(0);
+        uncommitted.removed += removed.parse::<u64>().unwrap_or(0);
+    }
+    let untracked = run_git_allow_empty(
+        &[GUARD, &["ls-files", "-z", "--others", "--exclude-standard"]].concat(),
+        worktree_path,
+    )
+    .await?;
+    uncommitted.files += untracked.split('\0').filter(|p| !p.is_empty()).count() as u64;
+
+    let current = git_succeeds(&["symbolic-ref", "--short", "-q", "HEAD"], worktree_path)
+        .await?
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_default();
+    // Local branches, then the remotes' (a remote's `HEAD` alias left out),
+    // each most recently committed first.
+    let mut branches: Vec<String> = Vec::new();
+    for (refs, prefix) in [
+        ("refs/heads", "refs/heads/"),
+        ("refs/remotes", "refs/remotes/"),
+    ] {
+        let listed = run_git_allow_empty(
+            &[
+                GUARD,
+                &[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)",
+                    refs,
+                ],
+            ]
+            .concat(),
+            worktree_path,
+        )
+        .await?;
+        branches.extend(
+            listed
+                .lines()
+                .filter_map(|name| name.trim().strip_prefix(prefix))
+                .filter(|name| !name.is_empty() && *name != current && !name.ends_with("/HEAD"))
+                .map(str::to_owned),
+        );
+    }
+    branches.truncate(REVIEW_BRANCHES);
+
+    let mut commits = Vec::new();
+    if born {
+        let range = base.map_or_else(|| "HEAD".to_owned(), |b| format!("{b}..HEAD"));
+        let limit = format!("--max-count={REVIEW_COMMITS}");
+        let log = run_git_allow_empty(
+            &[
+                GUARD,
+                &[
+                    "log",
+                    &limit,
+                    "--format=%H%x1f%s%x1f%an%x1f%ct%x1e",
+                    &range,
+                    "--",
+                ],
+            ]
+            .concat(),
+            worktree_path,
+        )
+        .await?;
+        for record in log.split('\x1e').map(str::trim).filter(|r| !r.is_empty()) {
+            let fields: Vec<&str> = record.split('\x1f').collect();
+            if let [sha, title, author, at] = fields[..] {
+                commits.push(ReviewCommit {
+                    sha: sha.to_owned(),
+                    title: title.to_owned(),
+                    author: author.to_owned(),
+                    at_ms: at.parse::<i64>().unwrap_or(0).saturating_mul(1000),
+                });
+            }
+        }
+    }
+
+    Ok(ReviewSources {
+        uncommitted,
+        base_branch: base.map(str::to_owned),
+        branches,
+        commits,
+    })
+}
+
+/// Git's output when it succeeds, `None` when it exits with an error (a
+/// missing ref, a detached HEAD).
+async fn git_succeeds(args: &[&str], cwd: &Path) -> Result<Option<String>, std::io::Error> {
+    let output = git_output(&[GUARD, args].concat(), cwd).await?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
 /// Like run_git but treats empty output as success (no changes = no error).
 async fn run_git_allow_empty(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
     let output = git_output(args, cwd).await?;
@@ -1100,6 +1239,120 @@ mod tests {
         assert!(output.diff.contains("hello"));
         assert_eq!(output.files_changed, 1);
         assert!(output.insertions > 0);
+    }
+
+    fn commit_as(dir: &std::path::Path, author: &str, message: &str, at: &str) {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                &format!("user.name={author}"),
+                "-c",
+                "user.email=test@test.com",
+                "commit",
+                "-am",
+                message,
+            ])
+            .env("GIT_AUTHOR_DATE", at)
+            .env("GIT_COMMITTER_DATE", at)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_worktree_should_list_what_a_review_can_target() {
+        // given: a branch with two commits of its own, a sibling branch, and
+        // uncommitted changes (one edit, one new file)
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let base = run_git(&["symbolic-ref", "--short", "HEAD"], tmp.path())
+            .await
+            .unwrap();
+        run_git(&["branch", "pu/other"], tmp.path()).await.unwrap();
+        // A remote's branch, and the remote's HEAD alias, which is no branch.
+        run_git(
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            tmp.path(),
+        )
+        .await
+        .unwrap();
+        run_git(
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            tmp.path(),
+        )
+        .await
+        .unwrap();
+        let wt = tmp.path().join("wt-review");
+        create_worktree(tmp.path(), &wt, "pu/review-me", "HEAD")
+            .await
+            .unwrap();
+        std::fs::write(wt.join("a.txt"), "one\n").unwrap();
+        run_git(&["add", "a.txt"], &wt).await.unwrap();
+        commit_as(&wt, "Ada", "Add a", "2026-12-01T10:00:00Z");
+        std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        commit_as(&wt, "Grace", "Grow a", "2026-12-02T10:00:00Z");
+        std::fs::write(wt.join("a.txt"), "uno\ntwo\nthree\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "fresh\n").unwrap();
+
+        // when
+        let sources = review_sources(&wt, Some(&base)).await.unwrap();
+
+        // then
+        assert_eq!(
+            sources.uncommitted,
+            pu_core::protocol::UncommittedChanges {
+                files: 2,
+                added: 2,
+                removed: 1,
+            }
+        );
+        assert_eq!(sources.base_branch.as_deref(), Some(base.as_str()));
+        assert!(sources.branches.contains(&base));
+        assert!(sources.branches.contains(&"pu/other".to_owned()));
+        assert!(!sources.branches.contains(&"pu/review-me".to_owned()));
+        // Remote branches come after the local ones.
+        assert_eq!(
+            sources.branches.last().map(String::as_str),
+            Some("origin/main")
+        );
+        assert!(
+            !sources
+                .branches
+                .iter()
+                .any(|b| b == "origin" || b == "origin/HEAD")
+        );
+        let commits: Vec<(&str, &str)> = sources
+            .commits
+            .iter()
+            .map(|c| (c.title.as_str(), c.author.as_str()))
+            .collect();
+        assert_eq!(commits, [("Grow a", "Grace"), ("Add a", "Ada")]);
+        assert_eq!(sources.commits[0].sha.len(), 40);
+        assert_eq!(sources.commits[0].at_ms, 1_796_205_600_000);
+    }
+
+    #[tokio::test]
+    async fn given_a_base_that_no_longer_exists_should_offer_the_latest_commits_without_it() {
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+
+        let sources = review_sources(tmp.path(), Some("pu/gone")).await.unwrap();
+        let from_head = review_sources(tmp.path(), Some("HEAD")).await.unwrap();
+
+        assert_eq!(sources.base_branch, None);
+        assert_eq!(from_head, sources);
+        assert_eq!(sources.uncommitted.files, 0);
+        let titles: Vec<&str> = sources.commits.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["init"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
