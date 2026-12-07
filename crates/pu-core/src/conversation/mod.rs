@@ -3,6 +3,8 @@
 //! The protocol drivers and shared conversation contract come from BYO Agent Kit.
 //! PurePoint hosts the processes and owns persistence.
 
+#[cfg(test)]
+mod claude_live_tests;
 pub mod driver;
 pub mod input;
 #[cfg(test)]
