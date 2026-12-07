@@ -97,7 +97,106 @@ describe('chatStatus', () => {
         },
         49_500,
       ),
-    ).toEqual({ kind: 'working', label: 'Working · 0:48' });
+    ).toEqual({
+      kind: 'working',
+      label: 'Working · 0:48',
+      accessibleLabel: 'Status: Working',
+      spinner: false,
+    });
+  });
+
+  const paused = (activity: NonNullable<NonNullable<Snapshot['session']>['activity']>) =>
+    chatStatus(
+      {
+        ...base,
+        turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 },
+        session: { activity },
+      },
+      10_000,
+    );
+
+  it('given a retry should show the attempt and the time since it began, in amber', () => {
+    expect(
+      paused({
+        kind: 'retrying',
+        message: 'api_retry',
+        attempt: 2,
+        max_attempts: 5,
+        since_ms: 2_000,
+      }),
+    ).toEqual({
+      kind: 'warning',
+      label: 'Retrying 2/5 · 0:08',
+      accessibleLabel: 'Status: Retrying, attempt 2 of 5',
+      spinner: true,
+    });
+    expect(paused({ kind: 'retrying', message: 'x', since_ms: 9_000 }).label).toBe(
+      'Retrying · 0:01',
+    );
+    expect(paused({ kind: 'retrying', message: 'x', attempt: 3, since_ms: 9_000 })).toMatchObject({
+      label: 'Retrying 3 · 0:01',
+      accessibleLabel: 'Status: Retrying, attempt 3',
+    });
+  });
+
+  it('given an overload should count down to the next attempt', () => {
+    const status = paused({
+      kind: 'overloaded',
+      message: '529',
+      next_retry_at_ms: 17_500,
+      since_ms: 9_000,
+    });
+    expect(status.label).toBe('Overloaded · retry in 8s');
+    expect(status.accessibleLabel).toBe('Status: Overloaded, retrying');
+    expect(paused({ kind: 'overloaded', message: '529', since_ms: 0 }).label).toBe('Overloaded');
+  });
+
+  it('given compaction, a rate limit or an error should say so', () => {
+    expect(paused({ kind: 'compacting', message: '', since_ms: -11_000 })).toEqual({
+      kind: 'compacting',
+      label: 'Compacting · 0:21',
+      accessibleLabel: 'Status: Compacting',
+      spinner: true,
+    });
+    expect(
+      paused({ kind: 'rate_limited', message: '', next_retry_at_ms: 13_000, since_ms: 0 }).label,
+    ).toBe('Rate limited · retry in 3s');
+    expect(paused({ kind: 'rate_limited', message: '', since_ms: 0 }).label).toBe('Rate limited');
+    expect(paused({ kind: 'error', message: 'boom', since_ms: 0 })).toMatchObject({
+      kind: 'failed',
+      label: 'Error',
+    });
+  });
+
+  it('given a pending request should wait for the person, ahead of any pause', () => {
+    const waiting = chatStatus(
+      {
+        ...base,
+        turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 },
+        session: { activity: { kind: 'compacting', message: '', since_ms: 0 } },
+        requests: [{ id: 'r', kind: 'command', title: 'Run', options: [], status: 'pending' }],
+      },
+      0,
+    );
+    expect(waiting).toEqual({
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    });
+  });
+
+  it('given a failed turn should say Failed', () => {
+    expect(
+      chatStatus(
+        { ...base, turn: { id: 't', status: 'failed', acknowledged: true, started_at_ms: 0 } },
+        0,
+      ),
+    ).toMatchObject({ kind: 'failed', label: 'Failed', accessibleLabel: 'Status: Failed' });
+  });
+
+  it('given another kind of pause should keep Working', () => {
+    expect(paused({ kind: 'other', message: '', since_ms: 0 }).label).toBe('Working · 0:10');
   });
 });
 
@@ -137,6 +236,29 @@ describe('usage', () => {
       ],
     });
     expect(chatCost(snapshot)).toBe('$0.42');
+  });
+
+  it('given reasoning tokens counted apart should add a Reasoning row after Output', () => {
+    const summary = usageSummary({
+      ...base,
+      session: {
+        usage: usage({
+          total: {
+            input_tokens: 91_400,
+            output_tokens: 7_900,
+            cache_read_tokens: 58_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 4_200,
+          },
+        }),
+      },
+    });
+    expect(summary?.rows.map((row) => `${row.label} ${row.value}`)).toEqual([
+      'Input 91.4k',
+      'Cached 58k',
+      'Output 7.9k',
+      'Reasoning 4.2k',
+    ]);
   });
 
   it('given no cost capability should show no cost anywhere', () => {

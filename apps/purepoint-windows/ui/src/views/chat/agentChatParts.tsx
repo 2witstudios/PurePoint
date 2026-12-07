@@ -4,7 +4,9 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -42,7 +44,11 @@ type IconName =
   | 'image'
   | 'globe'
   | 'terminal'
-  | 'list';
+  | 'list'
+  | 'gauge'
+  | 'sliders'
+  | 'dots'
+  | 'rewind';
 
 const PATHS: Record<IconName, ReactNode> = {
   bulb: (
@@ -109,6 +115,32 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   terminal: <path d="M5 7l5 5-5 5M12 17h7" />,
   list: <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />,
+  gauge: (
+    <>
+      <path d="M4 18a8 8 0 1 1 16 0" />
+      <path d="M12 18l4-6" />
+    </>
+  ),
+  sliders: (
+    <>
+      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+      <circle cx="16" cy="7" r="2" />
+      <circle cx="10" cy="17" r="2" />
+    </>
+  ),
+  dots: (
+    <>
+      <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
+    </>
+  ),
+  rewind: (
+    <>
+      <path d="M4 12a8 8 0 1 0 2.4-5.7" />
+      <path d="M4 4v4h4" />
+    </>
+  ),
 };
 
 /** One of the design's line icons, decorative (the control it sits in carries the label). */
@@ -273,6 +305,10 @@ export interface ChatMenuItem {
   readonly label: string;
   readonly detail?: string;
   readonly selected?: boolean;
+  /** Shown dimmed with its detail; choosing it does nothing. */
+  readonly disabled?: boolean;
+  /** Draw the detail on its own line under the label (rewind options). */
+  readonly stacked?: boolean;
   readonly onSelect: () => void;
 }
 
@@ -282,23 +318,34 @@ export interface ChatMenuItem {
  */
 export function ChatMenuButton({
   label,
+  title,
   className,
   children,
   items,
   placement = 'below',
   align = 'start',
+  buttonRef,
+  buttonData,
 }: {
   /** The accessibility label; the visible content is `children`. */
-  label?: string;
+  label?: string | undefined;
+  /** A heading at the top of the menu, which also names it: "Effort · Opus 5.5". */
+  title?: string | undefined;
   className: string;
   children: ReactNode;
   items: readonly ChatMenuItem[];
   placement?: 'above' | 'below';
   align?: 'start' | 'end';
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  /** `data-*` and `aria-disabled` for the button (the mode chip's flash and refusal). */
+  buttonData?: Readonly<Record<`data-${string}`, string | boolean | undefined>> & {
+    readonly 'aria-disabled'?: boolean | undefined;
+  };
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const button = useRef<HTMLButtonElement>(null);
+  const ownButton = useRef<HTMLButtonElement>(null);
+  const button = buttonRef ?? ownButton;
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
 
@@ -313,10 +360,10 @@ export function ChatMenuButton({
     return () => {
       document.removeEventListener('mousedown', close);
     };
-  }, [open]);
+  }, [open, button]);
 
   const choose = (item: ChatMenuItem | undefined) => {
-    if (item === undefined) return;
+    if (item === undefined || item.disabled === true) return;
     setOpen(false);
     button.current?.focus();
     item.onSelect();
@@ -331,6 +378,14 @@ export function ChatMenuButton({
       case 'ArrowUp':
         event.preventDefault();
         setActive((index) => Math.max(0, index - 1));
+        break;
+      case 'Home':
+        event.preventDefault();
+        setActive(0);
+        break;
+      case 'End':
+        event.preventDefault();
+        setActive(Math.max(0, items.length - 1));
         break;
       case 'Enter':
       case ' ':
@@ -358,6 +413,18 @@ export function ChatMenuButton({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        {...buttonData}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' || open) return;
+          event.preventDefault();
+          setActive(
+            Math.max(
+              0,
+              items.findIndex((item) => item.selected === true),
+            ),
+          );
+          setOpen(true);
+        }}
         onClick={() => {
           setActive(
             Math.max(
@@ -379,18 +446,26 @@ export function ChatMenuButton({
           className="agent-chat-menu"
           data-placement={placement}
           data-align={align}
+          aria-label={title ?? label}
           aria-activedescendant={`${id}-${String(active)}`}
           onKeyDown={onKeyDown}
         >
           <QuietScrollLayer axis="y" />
+          {title !== undefined && (
+            <div className="agent-chat-menu-title" aria-hidden="true">
+              {title}
+            </div>
+          )}
           {items.map((item, index) => (
             <div
               key={item.id}
               id={`${id}-${String(index)}`}
               role={item.selected === undefined ? 'menuitem' : 'menuitemradio'}
               aria-checked={item.selected}
+              aria-disabled={item.disabled === true ? true : undefined}
               className="agent-chat-menu-row"
               data-active={index === active}
+              data-stacked={item.stacked === true ? true : undefined}
               onMouseEnter={() => {
                 setActive(index);
               }}
@@ -414,4 +489,109 @@ export function ChatMenuButton({
       )}
     </span>
   );
+}
+
+// MARK: - Popovers
+
+/**
+ * A dialog anchored under (or above) its trigger: the first control inside takes focus, Esc or a
+ * click outside closes it, and Esc returns focus to the trigger (`onClose(true)`).
+ */
+export function ChatPopover({
+  label,
+  className,
+  onClose,
+  children,
+  placement = 'below',
+  align = 'end',
+  initialFocus,
+  testId,
+}: {
+  label: string;
+  className?: string;
+  onClose: (returnFocus: boolean) => void;
+  children: ReactNode;
+  placement?: 'above' | 'below';
+  align?: 'start' | 'end';
+  /** A selector for the control to focus first; the first focusable one otherwise. */
+  initialFocus?: string;
+  testId?: string;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const closeFromOutside = useEffectEvent(() => {
+    onClose(false);
+  });
+  useEffect(() => {
+    const element = panel.current;
+    if (element === null) return;
+    const target =
+      (initialFocus === undefined ? null : element.querySelector<HTMLElement>(initialFocus)) ??
+      element.querySelector<HTMLElement>(
+        'input, select, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ) ??
+      element;
+    target.focus();
+    const outside = (event: MouseEvent) => {
+      const anchor = element.parentElement;
+      if (!(anchor ?? element).contains(event.target as Node)) closeFromOutside();
+    };
+    document.addEventListener('mousedown', outside);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+    };
+  }, [initialFocus]);
+  return (
+    <div
+      ref={panel}
+      className={className === undefined ? 'agent-chat-popover' : `agent-chat-popover ${className}`}
+      role="dialog"
+      aria-label={label}
+      tabIndex={-1}
+      data-placement={placement}
+      data-align={align}
+      data-testid={testId}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose(true);
+        }
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+// MARK: - Announcements
+
+/**
+ * A polite live region for what a control did ("Mode: Plan", "Stopped cargo watch"): screen
+ * readers read each announcement, the same text twice included.
+ */
+export function useAnnouncer(): {
+  readonly announce: (text: string) => void;
+  readonly region: ReactNode;
+} {
+  const [message, setMessage] = useState<{ text: string; serial: number }>({
+    text: '',
+    serial: 0,
+  });
+  const announce = useMemo(
+    () => (text: string) => {
+      setMessage((previous) => ({ text, serial: previous.serial + 1 }));
+    },
+    [],
+  );
+  const region = (
+    <div
+      className="agent-chat-sr-only"
+      role="status"
+      aria-live="polite"
+      data-testid="agent-chat-announcement"
+    >
+      <span key={message.serial}>{message.text}</span>
+    </div>
+  );
+  return { announce, region };
 }
