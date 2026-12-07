@@ -1245,6 +1245,292 @@ describe('AgentChatView: approvals', () => {
     });
   });
 
+  it('given a single question should show no page counter and keep Answer grey until a pick', async () => {
+    const question: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r2',
+          kind: 'question',
+          title: 'Question',
+          status: 'pending',
+          questions: [
+            {
+              id: 'q0',
+              header: 'Focus',
+              question: 'Where should focus go?',
+              options: [{ label: 'Stay' }, { label: 'Move' }],
+              multi_select: false,
+              allow_custom: false,
+            },
+          ],
+        },
+      ],
+    };
+    const { client } = daemon(() => question);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Focus')).toBeInTheDocument();
+    expect(within(card).queryByText(/of 1/)).not.toBeInTheDocument();
+    expect(within(card).queryByPlaceholderText('Something else…')).not.toBeInTheDocument();
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Skip', 'Answer']);
+    expect(within(card).getByRole('button', { name: 'Answer' })).toBeDisabled();
+  });
+
+  it('given several questions should page through them and send every answer', async () => {
+    const questions: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r3',
+          kind: 'question',
+          title: 'Questions',
+          status: 'pending',
+          questions: [
+            {
+              id: 'platform',
+              header: 'Platform',
+              question: 'Which apps first?',
+              options: [{ label: 'macOS', description: 'Shared SwiftUI' }, { label: 'Windows' }],
+              multi_select: false,
+              allow_custom: false,
+            },
+            {
+              id: 'checks',
+              header: 'Checks',
+              question: 'Which checks should I run?',
+              options: [{ label: 'Unit tests' }, { label: 'Clippy' }],
+              multi_select: true,
+              allow_custom: true,
+            },
+          ],
+        },
+      ],
+    };
+    const { client, sent } = daemon(() => questions);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Platform')).toBeInTheDocument();
+    expect(within(card).getByText('1 of 2')).toBeInTheDocument();
+    expect(within(card).queryByText('Which checks should I run?')).not.toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(within(card).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('radio', { name: /Windows/ }));
+    expect(await within(card).findByText('Which checks should I run?')).toBeInTheDocument();
+    expect(within(card).getByText('2 of 2')).toBeInTheDocument();
+    expect(within(card).getByText('Pick any that apply.')).toBeInTheDocument();
+    const answer = within(card).getByRole('button', { name: 'Answer' });
+    expect(answer).toBeDisabled();
+
+    fireEvent.keyDown(card, { key: '2' });
+    expect(within(card).getByRole('checkbox', { name: /Clippy/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    fireEvent.change(within(card).getByPlaceholderText('Something else…'), {
+      target: { value: 'Lint' },
+    });
+
+    fireEvent.keyDown(card, { key: 'Escape' });
+    expect(within(card).getByRole('radio', { name: /Windows/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    fireEvent.keyDown(card, { key: 'Enter' });
+    fireEvent.click(await within(card).findByRole('button', { name: 'Answer' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r3',
+        decision: { answers: { platform: ['Windows'], checks: ['Clippy', 'Lint'] } },
+      });
+    });
+  });
+
+  const stepper = (
+    questions: NonNullable<Snapshot['requests'][number]['questions']>,
+    id = 'rs',
+  ): Snapshot => ({
+    ...snapshot,
+    requests: [{ id, kind: 'question', title: 'A few choices', status: 'pending', questions }],
+  });
+  const single = (id: string, labels: string[], allowCustom = false) => ({
+    id,
+    header: id,
+    question: `${id}?`,
+    options: labels.map((label) => ({ label })),
+    multi_select: false,
+    allow_custom: allowCustom,
+  });
+  const settle = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 260);
+    });
+
+  it('given several questions should label the card with the request title', async () => {
+    const { client } = daemon(() => stepper([single('a', ['A']), single('b', ['B'])]));
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(card).toHaveAccessibleName('A few choices');
+  });
+
+  it('given a number or Escape typed in Something else should type it, not pick or go back', async () => {
+    const { client } = daemon(() =>
+      stepper([single('a', ['A']), single('b', ['One', 'Two'], true)]),
+    );
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('radio', { name: 'A' }));
+    const field = await within(card).findByPlaceholderText('Something else…');
+
+    fireEvent.keyDown(field, { key: '1' });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(within(card).getByRole('radio', { name: 'One' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    expect(within(card).getByText('b?')).toBeInTheDocument();
+  });
+
+  it('given Back or Escape before the move on should stay where the person went', async () => {
+    const { client } = daemon(() =>
+      stepper([single('a', ['A']), single('b', ['B']), single('c', ['C'])]),
+    );
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('radio', { name: 'A' }));
+    await within(card).findByText('b?');
+    await settle();
+
+    fireEvent.click(within(card).getByRole('radio', { name: 'B' }));
+    fireEvent.keyDown(card, { key: 'Escape' });
+    expect(within(card).getByText('a?')).toBeInTheDocument();
+    await settle();
+    expect(within(card).getByText('a?')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Next' }));
+    expect(within(card).getByText('b?')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Back' }));
+    expect(within(card).getByText('a?')).toBeInTheDocument();
+    expect(card).toHaveFocus();
+  });
+
+  it('given typing into Something else before the move on should stay on the page', async () => {
+    const { client } = daemon(() => stepper([single('a', ['A'], true), single('b', ['B'])]));
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('radio', { name: 'A' }));
+    fireEvent.focus(within(card).getByPlaceholderText('Something else…'));
+    await settle();
+    expect(within(card).getByText('a?')).toBeInTheDocument();
+  });
+
+  it('given a pick on the last page should neither move nor send', async () => {
+    const { client, sent } = daemon(() => stepper([single('a', ['A']), single('b', ['B'])]));
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('radio', { name: 'A' }));
+    fireEvent.click(await within(card).findByRole('radio', { name: 'B' }));
+    await settle();
+    expect(within(card).getByText('b?')).toBeInTheDocument();
+    expect(sent.some((request) => request.type === 'conversation_respond')).toBe(false);
+  });
+
+  it('given a double-click on a single choice should not pick on the next page too', async () => {
+    const { client } = daemon(() => stepper([single('a', ['A']), single('b', ['B'])]));
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('radio', { name: 'A' }));
+    fireEvent.click(await within(card).findByRole('radio', { name: 'B' }));
+    expect(within(card).getByRole('radio', { name: 'B' })).toHaveAttribute('aria-checked', 'false');
+    await settle();
+    fireEvent.click(within(card).getByRole('radio', { name: 'B' }));
+    expect(within(card).getByRole('radio', { name: 'B' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('given more than nine options should number the first nine and leave Ctrl+1 to the app', async () => {
+    const labels = Array.from({ length: 10 }, (_, index) => `Option ${String(index + 1)}`);
+    const { client } = daemon(() => stepper([single('a', labels)]));
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    const keys = [...card.querySelectorAll('.agent-chat-choice-key')].map((key) => key.textContent);
+    expect(keys).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '']);
+
+    fireEvent.keyDown(card, { key: '1', ctrlKey: true });
+    expect(within(card).getByRole('radio', { name: 'Option 1' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    fireEvent.keyDown(card, { key: '1' });
+    expect(within(card).getByRole('radio', { name: 'Option 1' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+  });
+
+  it('given Enter while an input method is composing should not send', async () => {
+    const { client, sent } = daemon(() => stepper([single('a', [], true)]));
+    renderChat(client);
+    const card = await screen.findByTestId('agent-chat-request');
+    const field = within(card).getByRole('textbox');
+    fireEvent.change(field, { target: { value: 'にほん' } });
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+    expect(sent.some((request) => request.type === 'conversation_respond')).toBe(false);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => {
+      expect(sent).toContainEqual(
+        expect.objectContaining({ decision: { answers: { a: ['にほん'] } } }),
+      );
+    });
+  });
+
+  it('given a question to skip should send no answers', async () => {
+    const question: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r4',
+          kind: 'question',
+          title: 'Question',
+          status: 'pending',
+          questions: [
+            {
+              id: 'q0',
+              question: 'Why?',
+              options: [],
+              multi_select: false,
+              allow_custom: false,
+            },
+          ],
+        },
+      ],
+    };
+    const { client, sent } = daemon(() => question);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r4',
+        decision: {},
+      });
+    });
+  });
+
   it('given a plan to sign off should list its steps with Start building and Keep planning', async () => {
     const { client } = daemon(() => ({
       ...snapshot,

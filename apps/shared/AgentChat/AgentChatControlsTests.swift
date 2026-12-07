@@ -315,6 +315,130 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(AgentChatApproval.toggle("B", in: check, current: ["A"]), ["A", "B"])
     }
 
+    func testGivenTypedTextWhereTheAgentTakesNoCustomAnswerShouldLeaveTheQuestionUnanswered() {
+        let closed = decode(
+            ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"multi_select":true}"#)
+        let open = decode(ConversationQuestion.self, #"{"id":"o","question":"Why?"}"#)
+        XCTAssertEqual(AgentChatApproval.answer(for: closed, picked: [], typed: "C"), [])
+        XCTAssertEqual(AgentChatApproval.answer(for: open, picked: [], typed: " because "), ["because"])
+    }
+
+    func testGivenTheSecondPageWithTheFirstAnsweredShouldMarkAnsweredCurrentAndOpenSteps() {
+        let questions = ["a", "b", "c"].map {
+            decode(ConversationQuestion.self, #"{"id":"\#($0)","question":"?","options":[{"label":"A"}]}"#)
+        }
+        XCTAssertEqual(
+            AgentChatApproval.steps(for: questions, page: 1, picked: ["a": ["A"], "c": []], typed: [:]),
+            [.answered, .current, .open])
+    }
+
+    func testGivenSeveralQuestionsShouldCountThePageAndGivenOneShouldShowNoCounter() {
+        XCTAssertEqual(AgentChatApproval.counter(page: 1, count: 3), "2 of 3")
+        XCTAssertNil(AgentChatApproval.counter(page: 0, count: 1))
+    }
+
+    func testGivenASingleChoicePickBeforeTheLastPageShouldMoveOnAndOtherwiseStay() {
+        let radio = decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}]}"#)
+        let check = decode(
+            ConversationQuestion.self, #"{"id":"m","question":"?","options":[{"label":"A"}],"multi_select":true}"#)
+        XCTAssertTrue(AgentChatApproval.advancesOnPick(radio, page: 0, count: 3))
+        XCTAssertFalse(AgentChatApproval.advancesOnPick(radio, page: 1, count: 2), "the last page waits for Answer")
+        XCTAssertFalse(AgentChatApproval.advancesOnPick(check, page: 0, count: 3), "multi-select waits for Next")
+    }
+
+    func testGivenANumberKeyShouldPickTheMatchingOptionAndIgnoreKeysPastTheList() {
+        XCTAssertEqual(AgentChatApproval.shortcut("1", optionCount: 2), 0)
+        XCTAssertEqual(AgentChatApproval.shortcut("2", optionCount: 2), 1)
+        XCTAssertNil(AgentChatApproval.shortcut("3", optionCount: 2))
+        XCTAssertNil(AgentChatApproval.shortcut("0", optionCount: 9))
+        XCTAssertNil(AgentChatApproval.shortcut("a", optionCount: 9))
+    }
+
+    func testGivenQuestionKeysShouldPickGoOnAndGoBack() {
+        func action(_ key: AgentChatQuestionKey, page: Int = 1, canGoOn: Bool = true) -> AgentChatQuestionKeyAction? {
+            AgentChatApproval.keyAction(key, modified: false, typing: false, enabled: true, canGoOn: canGoOn, page: page, optionCount: 3)
+        }
+        XCTAssertEqual(action(.character("2")), .pick(1))
+        XCTAssertEqual(action(.enter), .goOn)
+        XCTAssertEqual(action(.escape), .back)
+        XCTAssertNil(action(.escape, page: 0), "nothing before the first page")
+        XCTAssertNil(action(.enter, canGoOn: false), "an unanswered page waits")
+    }
+
+    func testGivenAModifierHeldShouldLeaveTheKeyToTheApp() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: true, typing: false, enabled: true, canGoOn: true, page: 0, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .enter, modified: true, typing: false, enabled: true, canGoOn: true, page: 0, optionCount: 3))
+    }
+
+    func testGivenTypingInSomethingElseShouldTreatNumbersAndEscapeAsText() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: false, typing: true, enabled: true, canGoOn: true, page: 1, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .escape, modified: false, typing: true, enabled: true, canGoOn: true, page: 1, optionCount: 3))
+    }
+
+    func testGivenACardThatIsSendingShouldIgnoreEveryKey() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .escape, modified: false, typing: false, enabled: false, canGoOn: true, page: 1, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: false, typing: false, enabled: false, canGoOn: true, page: 1, optionCount: 3))
+    }
+
+    func testGivenMoreThanNineOptionsShouldNumberOnlyTheFirstNine() {
+        XCTAssertEqual(AgentChatApproval.keyLabel(0), "1")
+        XCTAssertEqual(AgentChatApproval.keyLabel(8), "9")
+        XCTAssertNil(AgentChatApproval.keyLabel(9))
+    }
+
+    private var radio: ConversationQuestion {
+        decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"allow_custom":true}"#)
+    }
+
+    func testGivenASingleChoicePickShouldMoveOnOnceTheDelayPasses() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        XCTAssertTrue(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 1)
+    }
+
+    func testGivenBackBeforeTheDelayPassesShouldCancelTheMove() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.go(to: 1)
+        pager.picked(radio)
+        pager.go(to: 0)
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 0)
+    }
+
+    func testGivenTypingBeforeTheDelayPassesShouldStayOnThePage() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        pager.cancelAdvance()
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 0)
+    }
+
+    func testGivenAPickOnTheLastPageShouldNotMoveOn() {
+        var pager = AgentChatQuestionPager(count: 2)
+        pager.go(to: 1)
+        pager.picked(radio)
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 1)
+    }
+
+    func testGivenATapJustAfterAPickMovedOnShouldIgnoreItAsADoubleClick() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        _ = pager.advance(at: 10)
+        XCTAssertFalse(pager.acceptsTap(at: 10.1))
+        XCTAssertTrue(pager.acceptsTap(at: 10.3))
+        var manual = AgentChatQuestionPager(count: 3)
+        manual.go(to: 1)
+        XCTAssertTrue(manual.acceptsTap(at: 0), "Next and Back take the next click at once")
+    }
+
     func testQuestionCardTitleIsTheQuestion() {
         let r = decode(
             ConversationRequest.self,

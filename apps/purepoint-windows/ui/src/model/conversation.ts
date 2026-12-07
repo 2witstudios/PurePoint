@@ -1,12 +1,13 @@
 // The chat agent conversation model (crates/pu-core/src/conversation). The wire types are
 // generated; this is the pure logic the views share with the macOS app
-// (Models/Conversation.swift): the event fold, diff counts and the answers a request collects.
+// (Models/Conversation.swift): the event fold, diff counts, and a question card's answers and pages.
 import type {
   AgentHealth,
   Decision,
   Delivery,
   Event,
   Item,
+  Question,
   RateLimit,
   RateLimitStatus,
   RateLimitWindow,
@@ -471,9 +472,23 @@ export function diffCounts(diff: string): { added: number; removed: number } {
 }
 
 /**
- * The answers to send for a question request: per question, the chosen labels in the order the
- * agent listed them, then any typed text. A question with neither is left out.
+ * One question's answer: the chosen labels in the order the agent listed them. Typed text
+ * replaces a single choice and joins multiple ones, and counts only where the agent takes a
+ * custom answer (or offers no options). Empty until the question is answered.
  */
+export function questionAnswer(
+  question: Question,
+  picked: readonly string[],
+  typed: string,
+): string[] {
+  const chosen = new Set(picked);
+  const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
+  const custom = typed.trim();
+  if (custom === '' || !(question.allow_custom || question.options.length === 0)) return values;
+  return question.multi_select ? [...values, custom] : [custom];
+}
+
+/** The answers to send for a question request; a question without an answer is left out. */
 export function collectAnswers(
   request: RuntimeRequest,
   picked: Readonly<Record<string, readonly string[]>>,
@@ -481,13 +496,151 @@ export function collectAnswers(
 ): NonNullable<Decision['answers']> {
   const answers: Record<string, string[]> = {};
   for (const question of request.questions ?? []) {
-    const chosen = new Set(picked[question.id] ?? []);
-    const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
-    const custom = (typed[question.id] ?? '').trim();
-    if (custom !== '') values.push(custom);
+    const values = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
     if (values.length > 0) answers[question.id] = values;
   }
   return answers;
+}
+
+/** Picking a row: a single-choice row replaces the pick, a multi-select row toggles. */
+export function pickChoice(
+  question: Question,
+  current: readonly string[],
+  label: string,
+): string[] {
+  if (!question.multi_select) return [label];
+  return current.includes(label) ? current.filter((value) => value !== label) : [...current, label];
+}
+
+/** A question card's progress bar per question. */
+export type QuestionStep = 'current' | 'answered' | 'open';
+
+export function questionSteps(
+  questions: readonly Question[],
+  page: number,
+  picked: Readonly<Record<string, readonly string[]>>,
+  typed: Readonly<Record<string, string>>,
+): QuestionStep[] {
+  return questions.map((question, index) => {
+    if (index === page) return 'current';
+    const answer = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
+    return answer.length > 0 ? 'answered' : 'open';
+  });
+}
+
+/** "2 of 3" on a card with several questions; a single question shows no counter. */
+export function questionCounter(page: number, count: number): string | null {
+  return count > 1 ? `${String(page + 1)} of ${String(count)}` : null;
+}
+
+/** A single-choice pick moves on to the next page, except on the last page. */
+export function advancesOnPick(question: Question, page: number, count: number): boolean {
+  return !question.multi_select && page < count - 1;
+}
+
+/** The option a number key (1–9) picks, or null for any other key or one past the list. */
+export function questionShortcut(key: string, optionCount: number): number | null {
+  if (!/^[1-9]$/.test(key)) return null;
+  const index = Number(key) - 1;
+  return index < optionCount ? index : null;
+}
+
+/** A row's number key ("1"–"9"); rows past the ninth have none. */
+export function questionKeyLabel(index: number): string | null {
+  return index < 9 ? String(index + 1) : null;
+}
+
+/** What a key does on a question card. */
+export type QuestionKey = { kind: 'pick'; index: number } | { kind: 'go-on' } | { kind: 'back' };
+
+/**
+ * A key on a question card: 1–9 picks, Enter goes on, Escape goes back. Keys with Ctrl, Meta or
+ * Alt belong to the app; while the text field has focus only Enter counts, and not during an
+ * input method's composition; a card that is sending takes none.
+ */
+export function questionKeyAction(input: {
+  key: string;
+  modified: boolean;
+  composing: boolean;
+  inField: boolean;
+  enabled: boolean;
+  canGoOn: boolean;
+  page: number;
+  optionCount: number;
+}): QuestionKey | null {
+  if (!input.enabled || input.modified || input.composing) return null;
+  if (input.key === 'Enter') return input.canGoOn ? { kind: 'go-on' } : null;
+  if (input.inField) return null;
+  if (input.key === 'Escape') return input.page > 0 ? { kind: 'back' } : null;
+  const index = questionShortcut(input.key, input.optionCount);
+  return index === null ? null : { kind: 'pick', index };
+}
+
+/** How long a single-choice pick shows before the next page slides in. */
+export const QUESTION_ADVANCE_DELAY_MS = 200;
+/** Clicks this soon after a page change are the rest of a double-click, not a pick. */
+export const QUESTION_SETTLE_MS = 220;
+
+/** Which page a question card shows, and a pending move on after a single-choice pick. */
+export interface QuestionPager {
+  readonly page: number;
+  readonly forward: boolean;
+  /** Whether the page has changed (the first page shows without sliding in). */
+  readonly moved: boolean;
+  /** The page a single-choice pick will move on to once the delay passes. */
+  readonly pending: number | null;
+  /** When a pick last moved the card on (ms), for ignoring the second click of a double-click. */
+  readonly advancedAt: number;
+}
+
+export function startPager(): QuestionPager {
+  return {
+    page: 0,
+    forward: true,
+    moved: false,
+    pending: null,
+    advancedAt: Number.NEGATIVE_INFINITY,
+  };
+}
+
+/** To another page; any pending move on is dropped. */
+export function pagerGo(pager: QuestionPager, target: number, count: number): QuestionPager {
+  if (target < 0 || target >= count || target === pager.page) return pagerCancelAdvance(pager);
+  return {
+    page: target,
+    forward: target > pager.page,
+    moved: true,
+    pending: null,
+    advancedAt: Number.NEGATIVE_INFINITY,
+  };
+}
+
+/** A pick: a single-choice question before the last page moves on after the delay. */
+export function pagerPicked(
+  pager: QuestionPager,
+  question: Question,
+  count: number,
+): QuestionPager {
+  return {
+    ...pager,
+    pending: advancesOnPick(question, pager.page, count) ? pager.page + 1 : null,
+  };
+}
+
+/** The person carried on (typed, or went elsewhere): stay on this page. */
+export function pagerCancelAdvance(pager: QuestionPager): QuestionPager {
+  return pager.pending === null ? pager : { ...pager, pending: null };
+}
+
+/** The delay passed: move on, if the move is still pending. */
+export function pagerAdvance(pager: QuestionPager, count: number, now: number): QuestionPager {
+  if (pager.pending !== pager.page + 1) return pager;
+  return { ...pagerGo(pager, pager.pending, count), advancedAt: now };
+}
+
+/** False for a click that lands just after a pick moved the card on: a double-click's second. */
+export function pagerAcceptsTap(pager: QuestionPager, now: number): boolean {
+  return now - pager.advancedAt >= QUESTION_SETTLE_MS;
 }
 
 /** The agent's product name, for labels. */

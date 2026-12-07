@@ -38,6 +38,8 @@
   --ac-remove-line: #7a2a24;
   --ac-on-accent: #ffffff;
   --ac-accent-text: var(--pp-agent-chat-accent);
+  /* AgentChatControlsStyle.lightAccent: answered question bars. */
+  --ac-light-accent: #9e4500;
   --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 12%, transparent);
   --ac-mention-text: #1f5fae;
   --ac-mention-bg: rgba(31, 95, 174, 0.12);
@@ -84,6 +86,7 @@
   --ac-remove-line: #e4c6c3;
   --ac-on-accent: #1a0e05;
   --ac-accent-text: #ffb07a;
+  --ac-light-accent: #ffb07a;
   --ac-mention-text: #a9ceff;
   --ac-mention-bg: rgba(124, 183, 255, 0.14);
   --ac-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
@@ -106,6 +109,7 @@
     --ac-remove-line: #e4c6c3;
     --ac-on-accent: #1a0e05;
     --ac-accent-text: #ffb07a;
+    --ac-light-accent: #ffb07a;
     --ac-mention-text: #a9ceff;
     --ac-mention-bg: rgba(124, 183, 255, 0.14);
     --ac-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
@@ -1085,39 +1089,196 @@ button.agent-chat-tool-line:focus-visible {
   opacity: 0.5;
 }
 
-.agent-chat-question {
+/* A disabled primary turns neutral grey rather than a dimmed accent. */
+.agent-chat-approval-button[data-role='primary']:disabled {
+  opacity: 1;
+  background: var(--ac-border);
+  color: var(--ac-text-3);
+}
+
+/* The question card: one question per page (question-card-paginated, direction A). */
+
+.agent-chat-question-card {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.agent-chat-question-card:focus {
+  outline: none;
+}
+
+.agent-chat-question-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 14px 16px 0;
+}
+
+.agent-chat-question-topic {
+  overflow: hidden;
+  color: var(--ac-text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-question-count {
+  color: var(--ac-text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-chat-question-progress {
+  display: flex;
+  gap: 4px;
+}
+
+.agent-chat-question-progress i {
+  display: block;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ac-border);
+  transition: background 0.2s;
+}
+
+.agent-chat-question-progress i[data-step='answered'] {
+  background: var(--ac-light-accent);
+  opacity: 0.55;
+}
+
+.agent-chat-question-progress i[data-step='current'] {
+  background: var(--ac-accent);
+}
+
+.agent-chat-question-message {
+  margin: 0;
+  padding: 6px 16px 0;
+  color: var(--ac-text-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.agent-chat-question-page {
+  padding: 10px 16px 6px;
+}
+
+.agent-chat-question-page[data-direction='forward'] {
+  animation: agent-chat-question-in-forward 0.22s ease-out;
+}
+
+.agent-chat-question-page[data-direction='back'] {
+  animation: agent-chat-question-in-back 0.22s ease-out;
+}
+
+@keyframes agent-chat-question-in-forward {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@keyframes agent-chat-question-in-back {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-question-page[data-direction] {
+    animation: none;
+  }
+
+  .agent-chat-question-progress i {
+    transition: none;
+  }
+}
+
+.agent-chat-question-text {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.agent-chat-question-hint {
+  margin: 0 0 10px;
+  color: var(--ac-text-3);
+  font-size: 12.5px;
+}
+
+.agent-chat-question-options {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  gap: 2px;
+  margin: 6px -8px 0;
 }
 
 .agent-chat-choice {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--ac-border-strong);
-  border-radius: 12px;
-  cursor: pointer;
+  width: 100%;
+  padding: 9px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
 }
 
-.agent-chat-choice[data-picked='true'] {
-  border-color: color-mix(in srgb, var(--ac-accent) 40%, transparent);
-  background: color-mix(in srgb, var(--ac-accent) 7%, transparent);
+.agent-chat-choice:hover:not(:disabled),
+.agent-chat-something-else:focus-within {
+  background: color-mix(in srgb, var(--ac-highlight) 60%, transparent);
 }
 
-.agent-chat-choice input {
-  margin: 3px 0 0;
-  accent-color: var(--ac-accent);
+.agent-chat-choice:focus-visible {
+  outline-offset: -2px;
+}
+
+.agent-chat-choice[aria-checked='true'],
+.agent-chat-something-else[data-filled='true'] {
+  background: color-mix(in srgb, var(--ac-accent) 8%, transparent);
+}
+
+.agent-chat-choice-key {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--ac-border);
+  color: var(--ac-text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.agent-chat-choice[data-multi='true'] .agent-chat-choice-key {
+  border-radius: 5px;
+}
+
+.agent-chat-choice[aria-checked='true'] .agent-chat-choice-key {
+  background: var(--ac-accent);
+  box-shadow: none;
+  color: var(--ac-on-accent);
+}
+
+.agent-chat-choice[data-multi='true'][aria-checked='true'] .agent-chat-choice-key {
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .agent-chat-choice-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-width: 0;
 }
 
 .agent-chat-choice-label {
@@ -1130,14 +1291,54 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-something-else {
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--ac-border-strong);
-  border-radius: 12px;
-  background: var(--ac-card-body);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+  border-radius: 10px;
+}
+
+.agent-chat-something-else .agent-chat-choice-key {
+  margin-top: 0;
+  font-size: 13px;
+}
+
+.agent-chat-something-else input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
   color: var(--ac-text);
   font: inherit;
   font-size: 14px;
+}
+
+.agent-chat-something-else input::placeholder {
+  color: var(--ac-text-3);
+}
+
+.agent-chat-question-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 14px;
+}
+
+.agent-chat-question-foot .agent-chat-approval-button {
+  height: 32px;
+  padding: 0 12px;
+}
+
+.agent-chat-question-foot .agent-chat-approval-button[data-role='primary'] {
+  padding: 0 14px;
+}
+
+.agent-chat-question-foot .agent-chat-approval-button[data-role='deny']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ac-highlight) 60%, transparent);
+  color: var(--ac-text);
 }
 
 /* MARK: Plan */
@@ -2448,13 +2649,6 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-text-2);
   font-size: 13.5px;
   line-height: 1.55;
-}
-
-.agent-chat-field-label {
-  margin-bottom: 4px;
-  color: var(--ac-text-2);
-  font-size: 12.5px;
-  font-weight: 600;
 }
 
 .agent-chat-url-box,

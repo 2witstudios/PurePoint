@@ -36,8 +36,6 @@ struct AgentChatRequestCard: View {
     var canAct = true
     let onDecide: (ConversationDecision) -> Void
 
-    @State private var picked: [String: Set<String>] = [:]
-    @State private var typed: [String: String] = [:]
     @State private var showsAllLines = false
     /// The sign-in page was opened: the card waits for the browser.
     @State private var openedSignIn = false
@@ -64,22 +62,7 @@ struct AgentChatRequestCard: View {
             case .edit(let path, let added, let removed, let lines):
                 editBody(title: model.title, reason: model.reason, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
             case .questions(let questions):
-                heading(model)
-                ForEach(questions) { question in
-                    questionBlock(question, showsQuestion: questions.count > 1)
-                }
-                if canAct {
-                    let answers = AgentChatApproval.answers(for: questions, picked: picked, typed: typed)
-                    HStack(spacing: 8) {
-                        Button("Answer") { if let answers { onDecide(ConversationDecision(answers: answers)) } }
-                            .buttonStyle(AgentChatButtonStyle(role: .primary))
-                            .disabled(!enabled || answers == nil)
-                        Spacer(minLength: 0)
-                        Button("Deny") { onDecide(ConversationDecision()) }
-                            .buttonStyle(AgentChatButtonStyle(role: .deny))
-                            .disabled(!enabled)
-                    }
-                }
+                AgentChatQuestionCard(questions: questions, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
             case .plan(let steps):
                 heading(model)
                 VStack(alignment: .leading, spacing: 4) {
@@ -104,24 +87,14 @@ struct AgentChatRequestCard: View {
                 }
                 if canAct { buttonRow(model.buttons) }
             case .mcpForm(let mcp, let fields):
-                mcpTitle(mcp)
-                ForEach(fields) { field in
-                    questionBlock(field, showsQuestion: true, label: AgentChatMcpQuestion.fieldLabel(field))
-                }
-                if canAct {
-                    let answers = AgentChatApproval.answers(for: fields, picked: picked, typed: typed)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { mcpFormButtons(answers: answers, fields: fields) }
-                        VStack(alignment: .leading, spacing: 8) { mcpFormButtons(answers: answers, fields: fields) }
-                    }
-                }
+                AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
             case .signIn(let mcp, let url):
                 mcpTitle(mcp)
                 signInBody(url: url)
                 if canAct { signInButtons(model.buttons, url: url) }
             }
         }
-        .padding(isEdit(model) ? 0 : 16)
+        .padding(drawsOwnPadding(model) ? 0 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AgentChatTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
@@ -130,9 +103,11 @@ struct AgentChatRequestCard: View {
         .accessibilityLabel(model.title)
     }
 
-    private func isEdit(_ model: AgentChatApproval) -> Bool {
-        if case .edit = model.body { return true }
-        return false
+    private func drawsOwnPadding(_ model: AgentChatApproval) -> Bool {
+        switch model.body {
+        case .edit, .questions, .mcpForm: return true
+        case .command, .plan, .other, .signIn: return false
+        }
     }
 
     /// The card's heading, and the agent's reason for asking under it when it gives one.
@@ -272,21 +247,6 @@ struct AgentChatRequestCard: View {
     }
 
     @ViewBuilder
-    private func mcpFormButtons(answers: [String: [String]]?, fields: [ConversationQuestion]) -> some View {
-        Button("Send") { if let answers { onDecide(ConversationDecision(answers: answers)) } }
-            .buttonStyle(AgentChatButtonStyle(role: .primary))
-            .disabled(!enabled || answers == nil)
-            .keyboardShortcut(.defaultAction)
-        Button("Decline") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.declineOptionId)) }
-            .buttonStyle(AgentChatButtonStyle(role: .secondary))
-            .disabled(!enabled)
-        Spacer(minLength: 0)
-        Button("Cancel") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.cancelOptionId)) }
-            .buttonStyle(AgentChatButtonStyle(role: .deny))
-            .disabled(!enabled)
-    }
-
-    @ViewBuilder
     private func signInBody(url: URL?) -> some View {
         if openedSignIn {
             HStack(spacing: 8) {
@@ -335,92 +295,384 @@ struct AgentChatRequestCard: View {
         Spacer(minLength: 0)
         if let cancel { button(cancel) }
     }
+}
 
-    // MARK: Questions
+/// The agent's questions, one per page (question-card-paginated, direction A): the question's
+/// short header with "n of m" and a bar per question, the question and its options as plain
+/// numbered rows, and Skip, Back and Next or Answer. A single-choice pick moves on by itself;
+/// 1–9 picks, Return goes on and Escape goes back. On a device that may only read, the bars
+/// page through the questions and there are no controls. An MCP server's form pages through its
+/// fields the same way under the server's header, with Decline, Cancel and Send. A secret
+/// question (a password or key) masks what is typed.
+struct AgentChatQuestionCard: View {
+    let questions: [ConversationQuestion]
+    /// An MCP server's form: its title, server and message, and Decline / Cancel / Send.
+    var mcp: AgentChatMcpQuestion? = nil
+    var isAnswering = false
+    var canAct = true
+    let onDecide: (ConversationDecision) -> Void
 
-    private func questionBlock(_ question: ConversationQuestion, showsQuestion: Bool, label: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if showsQuestion {
-                Text(label ?? question.question).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
+    @State private var pager: AgentChatQuestionPager
+    @State private var picked: [String: Set<String>] = [:]
+    @State private var typed: [String: String] = [:]
+    @State private var hovered: String?
+    @State private var advance: Task<Void, Never>?
+    @FocusState private var focused: Bool
+    @FocusState private var typing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        questions: [ConversationQuestion], mcp: AgentChatMcpQuestion? = nil, isAnswering: Bool = false,
+        canAct: Bool = true, onDecide: @escaping (ConversationDecision) -> Void
+    ) {
+        self.questions = questions
+        self.mcp = mcp
+        self.isAnswering = isAnswering
+        self.canAct = canAct
+        self.onDecide = onDecide
+        _pager = State(initialValue: AgentChatQuestionPager(count: questions.count))
+    }
+
+    private var page: Int { pager.page }
+
+    private var enabled: Bool { canAct && !isAnswering }
+    private var question: ConversationQuestion? { questions.indices.contains(page) ? questions[page] : nil }
+    private var isLast: Bool { page >= questions.count - 1 }
+    private var answers: [String: [String]]? { AgentChatApproval.answers(for: questions, picked: picked, typed: typed) }
+
+    private func answer(_ question: ConversationQuestion) -> [String] {
+        AgentChatApproval.answer(for: question, picked: picked[question.id, default: []], typed: typed[question.id, default: ""])
+    }
+
+    private var canGoOn: Bool {
+        guard enabled, let question else { return false }
+        return isLast ? answers != nil : !answer(question).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 16).padding(.top, 14)
+            if let question {
+                pageBody(question)
+                    .id(page)
+                    .transition(pageTransition)
+                    .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, canAct ? 6 : 14)
             }
-            ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
-                if canAct {
-                    questionChoice(option, in: question)
-                } else {
-                    questionChoiceLabel(option)
+            if canAct {
+                footer
+                    .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 14)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .focusable(canAct)
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(phases: .down) { press in
+            // "Something else…" keeps its own keys; Return there goes on through onSubmit.
+            guard !typing else { return .ignored }
+            let key: AgentChatQuestionKey
+            switch press.key {
+            case .return: key = .enter
+            case .escape: key = .escape
+            default:
+                guard let character = press.characters.first else { return .ignored }
+                key = .character(character)
+            }
+            guard
+                let action = AgentChatApproval.keyAction(
+                    key, modified: !press.modifiers.subtracting([.shift, .capsLock, .numericPad]).isEmpty,
+                    typing: typing, enabled: enabled, canGoOn: canGoOn, page: page,
+                    optionCount: question?.options.count ?? 0)
+            else { return .ignored }
+            switch action {
+            case .pick(let index):
+                if let question { pick(question.options[index], in: question) }
+            case .goOn: goOn()
+            case .back: go(to: page - 1)
+            }
+            return .handled
+        }
+        .onChange(of: typing) { _, isTyping in if isTyping { stopAdvance() } }
+        .onDisappear { advance?.cancel() }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                AgentChatCardLogo(size: 20)
+                if let mcp {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(mcp.title).font(AgentChatTheme.titleFont).textSelection(.enabled)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(mcp.server).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
+                    }
+                } else if let question {
+                    Text(question.header.isEmpty ? "Question" : question.header)
+                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(AgentChatTheme.textSecondary)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Spacer(minLength: 0)
+                if let counter = AgentChatApproval.counter(page: page, count: questions.count) {
+                    Text(counter)
+                        .font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary).monospacedDigit()
+                    progressBars
                 }
             }
-            if canAct, question.allowCustom || question.options.isEmpty {
-                typedAnswerField(question, AgentChatApproval.TypedAnswer(question, label: label))
+            .frame(minHeight: 22)
+            if let message = mcp?.message {
+                Text(message).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    @ViewBuilder
-    private func typedAnswerField(_ question: ConversationQuestion, _ field: AgentChatApproval.TypedAnswer) -> some View {
+    /// A form field's label, else the agent's question.
+    private func label(_ question: ConversationQuestion) -> String {
+        mcp == nil ? question.question : AgentChatMcpQuestion.fieldLabel(question)
+    }
+
+    private var progressBars: some View {
+        let steps = AgentChatApproval.steps(for: questions, page: page, picked: picked, typed: typed)
+        return HStack(spacing: 4) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                let bar = Capsule().fill(color(for: step)).frame(width: 18, height: 3)
+                if canAct {
+                    bar
+                } else {
+                    Button { go(to: index) } label: {
+                        bar.padding(.vertical, 8).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Question \(index + 1)")
+                    .accessibilityAddTraits(index == page ? .isSelected : [])
+                }
+            }
+        }
+        .accessibilityHidden(canAct)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: steps)
+    }
+
+    private func color(for step: AgentChatApproval.Step) -> Color {
+        switch step {
+        case .current: return AgentChatTheme.accent
+        case .answered: return AgentChatControlsStyle.lightAccent.opacity(0.55)
+        case .open: return AgentChatControlsStyle.track
+        }
+    }
+
+    // MARK: Page
+
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        return .asymmetric(
+            insertion: .offset(x: pager.forward ? 14 : -14).combined(with: .opacity), removal: .identity)
+    }
+
+    private func pageBody(_ question: ConversationQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label(question))
+                .font(.system(size: 15.5, weight: .semibold)).lineSpacing(2)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
+            if question.multiSelect {
+                Text("Pick any that apply.")
+                    .font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary)
+                    .padding(.bottom, 6)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
+                    optionRow(option, index: index, in: question)
+                }
+                if canAct, question.allowCustom || question.options.isEmpty {
+                    somethingElse(question)
+                }
+            }
+            .padding(.horizontal, -8)
+            .padding(.top, 6)
+        }
+    }
+
+    private func optionRow(_ option: ConversationQuestionOption, index: Int, in question: ConversationQuestion) -> some View {
+        let isPicked = picked[question.id, default: []].contains(option.label)
+        let rowId = "\(question.id)\u{1F}\(option.label)"
+        let content = HStack(alignment: .top, spacing: 12) {
+            numberKey(index: index, isPicked: isPicked, multiSelect: question.multiSelect)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(option.label).font(.system(size: 14))
+                if !option.description.isEmpty {
+                    Text(option.description).font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            rowBackground(picked: isPicked, hovered: enabled && hovered == rowId),
+            in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+        .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+        return Group {
+            if canAct {
+                Button {
+                    // The second click of a double-click lands on the next page: not a pick.
+                    if pager.acceptsTap(at: Self.now) { pick(option, in: question) }
+                } label: { content }
+                    .buttonStyle(.plain)
+                    .disabled(!enabled)
+                    .onHover { hovered = $0 ? rowId : (hovered == rowId ? nil : hovered) }
+                    .accessibilityAddTraits(isPicked ? .isSelected : [])
+            } else {
+                content.accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func rowBackground(picked: Bool, hovered: Bool) -> Color {
+        if picked { return AgentChatTheme.accent.opacity(0.08) }
+        return hovered ? AgentChatControlsStyle.menuHighlight.opacity(0.6) : .clear
+    }
+
+    /// The row's 1–9 shortcut in place of a radio or checkbox: filled accent once picked, with a
+    /// check on a multi-select row.
+    private func numberKey(index: Int, isPicked: Bool, multiSelect: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: multiSelect ? 5 : 6)
+        return ZStack {
+            if isPicked {
+                shape.fill(AgentChatTheme.accent)
+            } else {
+                shape.strokeBorder(AgentChatControlsStyle.track)
+            }
+            if isPicked, multiSelect {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+            } else if let label = AgentChatApproval.keyLabel(index) {
+                Text(label).font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+            }
+        }
+        .foregroundStyle(isPicked ? AgentChatControlsStyle.onAccent : AgentChatTheme.textTertiary)
+        .frame(width: 20, height: 20)
+        .padding(.top, 1)
+        .accessibilityHidden(true)
+    }
+
+    /// "Something else…" as the list's last row: typed text replaces a single choice and joins
+    /// multiple ones (`AgentChatApproval.answer`). A form field or secret with no options is
+    /// labelled by its own question, and a secret is masked.
+    private func somethingElse(_ question: ConversationQuestion) -> some View {
+        let field = AgentChatApproval.TypedAnswer(
+            question, label: mcp != nil || question.secret ? label(question) : nil)
         let text = Binding(get: { typed[question.id, default: ""] }, set: {
+            stopAdvance()
             typed[question.id] = $0
             if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 picked[question.id] = []
             }
         })
-        Group {
-            if field.masked {
-                SecureField(field.placeholder, text: text)
+        let filled = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: 12) {
+            Image(systemName: field.masked ? "key" : "pencil")
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(AgentChatTheme.textTertiary)
+                .frame(width: 20, height: 20)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AgentChatControlsStyle.track))
+                .accessibilityHidden(true)
+            Group {
+                if field.masked {
+                    SecureField(field.placeholder, text: text)
+                } else {
+                    TextField(field.placeholder, text: text)
+                }
+            }
+            .textFieldStyle(.plain)
+            .font(.system(size: 14))
+            .frame(minHeight: 26)
+            .focused($typing)
+            .onSubmit { if canGoOn { goOn() } }
+            .disabled(!enabled)
+            .accessibilityLabel(field.accessibilityLabel)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background(
+            rowBackground(picked: filled, hovered: typing),
+            in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if mcp == nil {
+                Button("Skip") { onDecide(ConversationDecision()) }
+                    .buttonStyle(AgentChatButtonStyle(role: .deny, height: 32))
+                    .disabled(!enabled)
             } else {
-                TextField(field.placeholder, text: text)
+                Button("Decline") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.declineOptionId)) }
+                    .buttonStyle(AgentChatButtonStyle(role: .deny, height: 32))
+                    .disabled(!enabled)
+                Button("Cancel") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.cancelOptionId)) }
+                    .buttonStyle(AgentChatButtonStyle(role: .deny, height: 32))
+                    .disabled(!enabled)
             }
-        }
-        .textFieldStyle(.plain)
-        .font(.system(size: 14))
-        .padding(.horizontal, 12).frame(minHeight: 40)
-        .background(AgentChatControlsStyle.cardBody, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(AgentChatTheme.borderStrong))
-        .disabled(!enabled)
-        .accessibilityLabel(field.accessibilityLabel)
-    }
-
-    private func questionChoice(_ option: ConversationQuestionOption, in question: ConversationQuestion) -> some View {
-        let isPicked = picked[question.id, default: []].contains(option.label)
-        return Button {
-            picked[question.id] = AgentChatApproval.toggle(
-                option.label, in: question, current: picked[question.id, default: []])
-            if !question.multiSelect { typed[question.id] = "" }
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: symbol(isPicked: isPicked, multiSelect: question.multiSelect))
-                    .foregroundStyle(isPicked ? AgentChatTheme.accent : AgentChatTheme.textTertiary)
-                    .padding(.top, 2)
-                questionChoiceLabel(option)
-                Spacer(minLength: 0)
+            Spacer(minLength: 0)
+            if page > 0 {
+                Button("Back") { go(to: page - 1) }
+                    .buttonStyle(AgentChatButtonStyle(role: .deny, height: 32))
+                    .disabled(!enabled)
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isPicked ? AgentChatTheme.accent.opacity(0.07) : Color.clear,
-                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
-            .overlay(
-                RoundedRectangle(cornerRadius: AgentChatTheme.radius12)
-                    .strokeBorder(isPicked ? AgentChatTheme.accent.opacity(0.4) : AgentChatTheme.borderStrong))
-            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityAddTraits(isPicked ? .isSelected : [])
-    }
-
-    private func questionChoiceLabel(_ option: ConversationQuestionOption) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(option.label).font(.system(size: 14))
-            if !option.description.isEmpty {
-                Text(option.description).font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary)
-            }
+            Button(isLast ? (mcp == nil ? "Answer" : "Send") : "Next") { goOn() }
+                .buttonStyle(AgentChatButtonStyle(role: .primary, height: 32))
+                .disabled(!canGoOn)
         }
     }
 
-    private func symbol(isPicked: Bool, multiSelect: Bool) -> String {
-        if multiSelect { return isPicked ? "checkmark.square.fill" : "square" }
-        return isPicked ? "largecircle.fill.circle" : "circle"
+    // MARK: Actions
+
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    private func pick(_ option: ConversationQuestionOption, in question: ConversationQuestion) {
+        picked[question.id] = AgentChatApproval.toggle(option.label, in: question, current: picked[question.id, default: []])
+        if !question.multiSelect { typed[question.id] = "" }
+        typing = false
+        focused = true
+        advance?.cancel()
+        pager.picked(question)
+        guard pager.pending != nil else { return }
+        advance = Task { @MainActor in
+            try? await Task.sleep(for: AgentChatQuestionPager.advanceDelay)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { _ = pager.advance(at: Self.now) }
+        }
+    }
+
+    /// The person carried on (Back, or "Something else…"): stay where they are.
+    private func stopAdvance() {
+        advance?.cancel()
+        advance = nil
+        if pager.pending != nil { pager.cancelAdvance() }
+    }
+
+    /// Next, or Answer on the last page.
+    private func goOn() {
+        guard canGoOn else { return }
+        if isLast {
+            if let answers { onDecide(ConversationDecision(answers: answers)) }
+        } else {
+            go(to: page + 1)
+        }
+    }
+
+    private func go(to target: Int) {
+        stopAdvance()
+        guard questions.indices.contains(target), target != page else { return }
+        typing = false
+        focused = canAct
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { pager.go(to: target) }
     }
 }
 
@@ -443,7 +695,7 @@ struct AgentChatRequestList: View {
     }
 }
 
-/// The card buttons: the accent primary, outlined secondary, and plain Deny.
+/// The card buttons: the accent primary (grey while disabled), outlined secondary, and plain Deny.
 struct AgentChatButtonStyle: ButtonStyle {
     var role: AgentChatApproval.Role
     var height: CGFloat = 36
@@ -463,10 +715,12 @@ struct AgentChatButtonStyle: ButtonStyle {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .opacity(isEnabled ? 1 : 0.5)
+            .opacity(isEnabled || role == .primary ? 1 : 0.5)
     }
 
+    /// A disabled primary turns neutral grey rather than a dimmed accent.
     private var foreground: Color {
+        if role == .primary, !isEnabled { return AgentChatTheme.textTertiary }
         switch role {
         case .primary: return AgentChatControlsStyle.onAccent
         case .secondary: return AgentChatControlsStyle.codeText
@@ -475,6 +729,7 @@ struct AgentChatButtonStyle: ButtonStyle {
     }
 
     private func background(pressed: Bool) -> Color {
+        if role == .primary, !isEnabled { return AgentChatControlsStyle.track }
         switch role {
         case .primary: return AgentChatTheme.accent.opacity(pressed ? 0.8 : 1)
         case .secondary, .deny: return pressed ? AgentChatTheme.chip : .clear

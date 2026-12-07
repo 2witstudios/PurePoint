@@ -81,17 +81,21 @@ function waiting(request: RuntimeRequest) {
 const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 10_000 });
 
 describe('MCP form questions', () => {
-  it('should show the server form and send typed and chosen answers, leaving a quiet line', async () => {
+  it('should page through the server form and send typed and chosen answers, leaving a quiet line', async () => {
     const fake = waiting(form);
     renderChat(fake.client);
     const card = await screen.findByRole('group', { name: 'Linear needs details' });
     expect(within(card).getByText('linear')).toBeInTheDocument();
     expect(within(card).getByText('Which team should the issue use?')).toBeInTheDocument();
-    const send = within(card).getByRole('button', { name: 'Send' });
-    expect(send).toBeDisabled();
+    expect(within(card).getByText('1 of 2')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(within(card).queryByRole('radio', { name: 'Engine' })).not.toBeInTheDocument();
     fireEvent.change(within(card).getByRole('textbox', { name: 'Title' }), {
       target: { value: 'Daemon restarts twice' },
     });
+    fireEvent.click(within(card).getByRole('button', { name: 'Next' }));
+    const send = within(card).getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
     fireEvent.click(within(card).getByRole('radio', { name: 'Engine' }));
     fireEvent.click(send);
     await waitFor(() => {
@@ -260,7 +264,7 @@ describe('secret questions', () => {
   it('given a secret Codex question should mask the answer and send what was typed', async () => {
     const fake = waiting(secret);
     renderChat(fake.client, undefined, 'codex');
-    const input = await screen.findByLabelText('Paste your Linear API key');
+    const input = await screen.findByLabelText('Paste your Linear API key', { selector: 'input' });
     expect(input).toHaveAttribute('type', 'password');
     expect(input).toHaveAttribute('autocomplete', 'off');
     fireEvent.change(input, { target: { value: 'lin_api_123' } });

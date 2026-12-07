@@ -19,13 +19,16 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
-| `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 364 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
-| `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 241 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerBox.swift` | 426 | `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerModel.swift` | 277 | `ui/src/model/agentChatComposer.ts`, `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatHeaderBar.swift` | 311 | `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatHeaderModel.swift` | 225 | `ui/src/model/agentChatSession.ts`, `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatReviewModel.swift` | 339 | `ui/src/model/agentChatReview.ts` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatReviewViews.swift` | 278 | `ui/src/views/chat/AgentChatReview.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatScreen.swift` | 182 | `ui/src/views/chat/AgentChatView.tsx`, `ui/src/views/chat/AgentChatPlan.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatSessionViews.swift` | 732 | `ui/src/views/chat/AgentChatMore.tsx`, `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTheme.swift` | 144 | `ui/src/theme/tokens.css`, `ui/src/views/chat/agentChat.css` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptModel.swift` | 720 | `ui/src/model/agentChatTranscript.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` | 1493 | `ui/src/views/chat/AgentChatTranscript.tsx`, `ui/src/views/chat/AgentChatCards.tsx` | WIN-8.16 | ported | — |
@@ -426,6 +429,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `arrow.up` | `arrow-up` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
 | `arrow.up.circle` | `circle-arrow-up` | `Models/TriggerItem.swift` |
 | `arrow.up.right.square` | `square-arrow-up-right-exit` | `Views/Detail/ReviewChangesView.swift` |
+| `arrow.uturn.backward` | `undo-2` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `bolt` | `zap` | `Views/Triggers/TriggerDetailView.swift` |
 | `bubble.left` | `message-circle` | `Views/Channel/ChannelHoverRow.swift` |
 | `bubble.left.and.bubble.right` | `messages-square` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PointGuardConversationLayout.swift`, `Views/Detail/DetailView.swift` (+2) |
@@ -471,6 +475,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `folder.badge.questionmark` | `folder-search` | `Views/Settings/SettingsAgentsView.swift` |
 | `folder.fill` | `folder` | `Views/Detail/DetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Editor/FileTreeOutlineViewController+iOSCells.swift` (+4) |
 | `function` | `square-function` | `Models/EditorTab.swift` |
+| `gauge.with.dots.needle.33percent` | `gauge` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `gear` | `settings` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/SidebarFooter.swift` |
 | `gearshape` | `settings` | `Views/Chat/PiPointGuardChatView.swift` |
 | `gearshape.2` | `cog` | `Models/EditorTab.swift` |
@@ -480,8 +485,10 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |
 | `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |
+| `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
 | `largecircle.fill.circle` | `circle-dot` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
+| `list.bullet.clipboard` | `clipboard-list` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `lock.fill` | `lock` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `magnifyingglass` | `search` | `Views/Channel/ProjectChannelView.swift`, `Views/PaneGrid/PaneTabBar.swift` |
@@ -493,6 +500,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `paintbrush` | `paintbrush` | `Models/EditorTab.swift`, `Views/Settings/SettingsSection.swift` |
 | `paperclip` | `paperclip` | `Views/Terminal/TerminalPaneView+iOS.swift` |
 | `pause.fill` | `pause` | `Views/Sidebar/SidebarOutlineModel.swift` |
+| `pencil` | `pencil` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `person` | `user` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/PRRowView.swift` |
 | `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
@@ -530,4 +538,5 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/ErrorViews.swift` (+2) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |
 | `xmark.circle.fill` | `circle-x` | `Views/Detail/PRRowView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
+| `xmark.octagon` | `octagon-x` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `xmark.rectangle` | `square-x` | `Views/PaneGrid/PaneTabBar.swift` |
