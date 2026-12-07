@@ -308,6 +308,7 @@ async fn refresh(bound: &Bound) {
             attachments,
             mentions,
             rewind: None,
+            review,
         } = &item.body
         {
             let mut marked = item.clone();
@@ -316,6 +317,7 @@ async fn refresh(bound: &Bound) {
                 attachments: attachments.clone(),
                 mentions: mentions.clone(),
                 rewind: Some(vec![api::UNDO_OPTION.to_owned()]),
+                review: review.clone(),
             };
             events.push(Event::Item { item: marked });
         }

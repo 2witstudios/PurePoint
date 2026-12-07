@@ -367,6 +367,7 @@ fn prompt(id: &str, text: &str) -> Item {
             attachments: None,
             mentions: None,
             rewind: None,
+            review: None,
         },
     )
 }

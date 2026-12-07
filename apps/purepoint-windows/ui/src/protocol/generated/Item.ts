@@ -7,6 +7,7 @@ import type { Mention } from './Mention';
 import type { NoticeLevel } from './NoticeLevel';
 import type { PlanEntry } from './PlanEntry';
 import type { QuestionOutcome } from './QuestionOutcome';
+import type { ReviewTarget } from './ReviewTarget';
 import type { Sender } from './Sender';
 import type { SubagentProgress } from './SubagentProgress';
 import type { ToolCategory } from './ToolCategory';
@@ -44,6 +45,11 @@ export type Item = {
        * message. Absent or empty: it cannot be rewound to.
        */
       rewind?: Array<string>;
+      /**
+       * The review this message asked for (Codex `/review`): its turn is
+       * a code review of this target. Absent for an ordinary message.
+       */
+      review?: ReviewTarget;
     }
   | { type: 'assistant_message'; text: string }
   | {

@@ -733,6 +733,7 @@ impl ChatSession {
                                 mentions: (!message.mentions.is_empty())
                                     .then(|| message.mentions.clone()),
                                 rewind: None,
+                                review: None,
                             },
                         );
                         item.sender.clone_from(&message.sender);
