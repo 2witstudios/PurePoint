@@ -4,6 +4,12 @@ use pu_core::conversation::{
     ActionResult, PermissionAction, SessionInfo, SessionSetting, SettingKind,
 };
 
+/// When a listed session last changed, in local time.
+fn updated_at(ms: i64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(&chrono::Local);
+    Some(at.format("%Y-%m-%d %H:%M").to_string())
+}
+
 /// `pu effort <agent>`: the efforts offered, the current one marked.
 pub fn format_efforts(session: &SessionInfo) -> String {
     if session.efforts.is_empty() {
@@ -62,7 +68,10 @@ pub fn format_action_result(agent_id: &str, result: &ActionResult) -> String {
         }
         ActionResult::Sessions { sessions } => sessions
             .iter()
-            .map(|session| format!("{}  {}", session.id, session.label))
+            .map(|session| match session.updated_at_ms.and_then(updated_at) {
+                Some(at) => format!("{}  {at}  {}", session.id, session.label),
+                None => format!("{}  {}", session.id, session.label),
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         ActionResult::Spawned { agent_id: spawned } => format!("Started {spawned}"),
@@ -201,16 +210,34 @@ mod tests {
 
     #[test]
     fn given_action_results_should_describe_each() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-07T04:46:21Z")
+            .unwrap()
+            .timestamp_millis();
         let sessions = ActionResult::Sessions {
-            sessions: vec![NativeSession {
-                id: "s1".into(),
-                cwd: "/work".into(),
-                label: "Fix the parser".into(),
-            }],
+            sessions: vec![
+                NativeSession {
+                    id: "s1".into(),
+                    cwd: "/work".into(),
+                    label: "Fix the parser".into(),
+                    updated_at_ms: Some(at),
+                    created_at_ms: None,
+                },
+                NativeSession {
+                    id: "s2".into(),
+                    cwd: "/work".into(),
+                    label: "Older".into(),
+                    updated_at_ms: None,
+                    created_at_ms: None,
+                },
+            ],
         };
+        let local = chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M");
         assert_eq!(
             format_action_result("ag-1", &sessions),
-            "s1  Fix the parser"
+            format!("s1  {local}  Fix the parser\ns2  Older")
         );
         assert_eq!(
             format_action_result(

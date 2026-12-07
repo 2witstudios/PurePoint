@@ -765,11 +765,11 @@ nonisolated struct ConversationRateLimit: Decodable, Equatable, Sendable {
 
 extension ConversationRateLimit {
     /// Utilization at or above which a window warns when the agent gives no status.
-    static let warningAt = 0.8
+    nonisolated static let warningAt = 0.8
 
     /// The status to show: the agent's own, else derived from utilization
     /// (`RateLimitStatus::derive` in the daemon).
-    static func status(reported: String?, utilization: Double?) -> String {
+    nonisolated static func status(reported: String?, utilization: Double?) -> String {
         let derived: String
         switch utilization {
         case let used? where used >= 1: derived = "limited"
@@ -781,7 +781,7 @@ extension ConversationRateLimit {
     }
 
     /// The single limit older views show: the most constrained window.
-    static func mostConstrained(_ windows: [ConversationRateLimitWindow]) -> ConversationRateLimit? {
+    nonisolated static func mostConstrained(_ windows: [ConversationRateLimitWindow]) -> ConversationRateLimit? {
         func severity(_ status: String) -> Int { status == "limited" ? 2 : status == "warning" ? 1 : 0 }
         let worst = windows.max { a, b in
             if severity(a.status) != severity(b.status) { return severity(a.status) < severity(b.status) }
@@ -1511,14 +1511,19 @@ nonisolated enum ConversationAction: Encodable, Equatable, Sendable {
 
 /// One of the agent's own sessions in this worktree. `label` is its title,
 /// or its first message when it has none. Compare `id` with the thread's
-/// native session ID to find the current one.
+/// native session ID to find the current one. The times are Unix
+/// milliseconds, present when the agent reports them.
 nonisolated struct ConversationNativeSession: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     var cwd = ""
     var label = ""
+    var updatedAtMs: Int64?
+    var createdAtMs: Int64?
 
     private enum CodingKeys: String, CodingKey {
         case id, cwd, label
+        case updatedAtMs = "updated_at_ms"
+        case createdAtMs = "created_at_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -1526,6 +1531,8 @@ nonisolated struct ConversationNativeSession: Decodable, Equatable, Identifiable
         id = try c.decode(String.self, forKey: .id)
         cwd = (try? c.decodeIfPresent(String.self, forKey: .cwd)) ?? ""
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        updatedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .updatedAtMs)
+        createdAtMs = try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)
     }
 }
 
