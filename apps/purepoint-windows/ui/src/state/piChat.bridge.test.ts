@@ -519,9 +519,15 @@ describe('PiChatModel against the bridge fixture', { timeout: TEST_MS }, () => {
     const epoch = chat.snapshot?.epoch;
     cleanups.splice(cleanups.indexOf(bridge.shutdown), 1);
     await bridge.shutdown();
-    await until(chat, () => !chat.connected, 'the loss');
-    expect(chat.connectionStatus).toBe('Connection lost · Point Guard continues on this PC');
-    expect(chat.error).toContain('Check Point Guard on this PC');
+    // Retries keep running, so wait for the loss and its status and error together.
+    await until(
+      chat,
+      () =>
+        !chat.connected &&
+        chat.connectionStatus === 'Connection lost · Point Guard continues on this PC' &&
+        chat.error?.includes('Check Point Guard on this PC') === true,
+      'the loss',
+    );
     // The same listener returns with a fresh controller: a new epoch is accepted.
     await startBridge(Number(new URL(bridge.endpoint).port), bridge);
     await until(chat, () => chat.connected, 'the reconnection');

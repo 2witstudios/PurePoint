@@ -12,6 +12,7 @@ import {
   reviewHeading,
   reviewingText,
   runningReview,
+  sourcesFromDaemon,
   uncommittedText,
 } from './agentChatReview.ts';
 import { ageText } from './agentChatFormat.ts';
@@ -65,6 +66,45 @@ describe('review sources', () => {
     expect(ageText(now - 26 * 3_600_000, now)).toBe('Yesterday');
     expect(ageText(now - 3 * 86_400_000, now)).toBe('3 days ago');
     expect(ageText(Date.UTC(2026, 10, 20, 12), now)).toMatch(/Nov/);
+  });
+});
+
+describe('sourcesFromDaemon', () => {
+  it('should map the daemon’s review sources onto the picker’s, the recorded base first', () => {
+    const sources = sourcesFromDaemon({
+      uncommitted: { files: 3, added: 42, removed: 9 },
+      base_branch: 'pu/driver-gaps',
+      branches: ['main', 'pu/driver-gaps', 'origin/main'],
+      commits: [
+        {
+          sha: 'abc1234def5678',
+          title: 'fix(cli): defer to the app',
+          author: 'Ada',
+          at_ms: 1_700_000_000_000,
+        },
+      ],
+    });
+    expect(sources).toEqual({
+      uncommitted: { files: 3, added: 42, removed: 9 },
+      base: 'pu/driver-gaps',
+      branches: ['main', 'pu/driver-gaps', 'origin/main'],
+      commits: [
+        {
+          sha: 'abc1234def5678',
+          short: 'abc1234',
+          title: 'fix(cli): defer to the app',
+          author: 'Ada',
+          at: 1_700_000_000_000,
+        },
+      ],
+    });
+    expect(
+      sourcesFromDaemon({
+        uncommitted: { files: 0, added: 0, removed: 0 },
+        branches: [],
+        commits: [],
+      }).base,
+    ).toBeNull();
   });
 });
 

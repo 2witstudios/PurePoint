@@ -60,6 +60,9 @@ export default defineConfig(({ mode }) => ({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    // Above the 5 s waits in setup.ts, so a slow machine fails a wait (with its message) before
+    // the test; a hang still ends.
+    testTimeout: 20_000,
     // Keep tokens.css real so tokens.test.ts can read it with ?raw (Vitest empties CSS by default).
     css: { include: [/tokens.css/] },
     alias: [{ find: /^ws$/, replacement: wsPackage }],

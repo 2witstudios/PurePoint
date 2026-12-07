@@ -78,7 +78,7 @@ function waiting(request: RuntimeRequest) {
   return fake;
 }
 
-const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 3000 });
+const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 10_000 });
 
 describe('MCP form questions', () => {
   it('should show the server form and send typed and chosen answers, leaving a quiet line', async () => {
