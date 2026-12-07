@@ -152,8 +152,17 @@ impl Replay {
                     line["frame"]
                 )
             });
+            let mut expected = line["frame"].clone();
+            if expected["method"] == "initialize"
+                && let Some(capabilities) = expected.pointer_mut("/params/clientCapabilities")
+                && capabilities.get("terminal").is_some()
+            {
+                // ACP client capabilities declared since these captures: form
+                // questions (OpenCode asks none without it).
+                capabilities["elicitation"] = serde_json::json!({"form": {}});
+            }
             assert_eq!(
-                written, line["frame"],
+                written, expected,
                 "the driver sent a different frame than the recorded client"
             );
         } else {
@@ -1335,7 +1344,7 @@ const LIVE: [(&str, DriverKind, &str); 27] = [
 /// (`docs/research/cli-parity-audits/opencode-acp-captures.md`). Most open
 /// with the cold-service `session/new` failure that the driver does not retry
 /// yet, so they are checked for shape and scrubbing only until it does.
-const LIVE_PARITY: [(&str, DriverKind, &str); 10] = [
+const LIVE_PARITY: [(&str, DriverKind, &str); 14] = [
     (
         "opencode-question",
         DriverKind::Acp,
@@ -1385,6 +1394,26 @@ const LIVE_PARITY: [(&str, DriverKind, &str); 10] = [
         "opencode-sessions",
         DriverKind::Acp,
         include_str!("../../tests/fixtures/conversation/live/opencode-sessions.ndjson"),
+    ),
+    (
+        "opencode-title",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title.ndjson"),
+    ),
+    (
+        "opencode-title-id",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title-id.ndjson"),
+    ),
+    (
+        "opencode-fork",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-fork.ndjson"),
+    ),
+    (
+        "opencode-skills",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-skills.ndjson"),
     ),
 ];
 
