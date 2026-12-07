@@ -124,7 +124,9 @@ struct AgentChatComposerBox: View {
                     actions.interrupt()
                     return true
                 },
-                onCycleMode: canCycleMode ? cycleMode : nil,
+                // A closure, not `cycleMode`: with InferSendableFromCaptures (the iPad target) a
+                // method reference in this ternary crashes the type checker.
+                onCycleMode: canCycleMode ? { cycleMode() } : nil,
                 onLeave: { AgentChatAnnouncer.post("Left the message box") }
             )
             .overlay(alignment: .topLeading) { placeholder }
