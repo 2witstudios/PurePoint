@@ -207,10 +207,12 @@ def main():
                      "request_id": request["id"], "decision": {"option_id": "deny"}})
             chat.settle(approve=False)
             ok = (request.get("kind") == "command" and bool(why)
-                  and request["title"] == "Run a command — " + why[-1]
+                  and request["title"] == "Run a command"
+                  and request.get("reason") == why[-1]
                   and os.path.isdir(os.path.join(repo, "build-cache"))
                   and chat.snapshot()["session"].get("current_mode") == "bypassPermissions")
-            return ok, {"title": request.get("title"), "detail": request.get("detail"),
+            return ok, {"title": request.get("title"), "reason": request.get("reason"),
+                        "detail": request.get("detail"),
                         "why": why, "kept_build_cache": os.path.isdir(
                             os.path.join(repo, "build-cache"))}
 

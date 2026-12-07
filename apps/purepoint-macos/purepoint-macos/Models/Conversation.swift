@@ -451,8 +451,12 @@ nonisolated struct ConversationRequest: Decodable, Equatable, Identifiable, Send
     let itemId: String?
     /// `command`, `file_change`, `tool`, `question` or `plan`.
     let kind: String
+    /// What is asked, such as "Run a command".
     let title: String
     let detail: String
+    /// Why the agent asks, when it says: Claude's reason (a safety check says
+    /// so) or Codex's. Show it with the title; never parse it out of the title.
+    var reason: String?
     let options: [ConversationRequestOption]
     let questions: [ConversationQuestion]
     /// `pending`, `resolved` or `cancelled`.
@@ -463,7 +467,7 @@ nonisolated struct ConversationRequest: Decodable, Equatable, Identifiable, Send
     var url: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, title, detail, options, questions, status, server, url
+        case id, kind, title, detail, reason, options, questions, status, server, url
         case turnId = "turn_id"
         case itemId = "item_id"
     }
@@ -476,6 +480,7 @@ nonisolated struct ConversationRequest: Decodable, Equatable, Identifiable, Send
         kind = try c.decode(String.self, forKey: .kind)
         title = try c.decode(String.self, forKey: .title)
         detail = (try? c.decodeIfPresent(String.self, forKey: .detail)) ?? ""
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
         options = (try? c.decodeIfPresent([ConversationRequestOption].self, forKey: .options)) ?? []
         questions = (try? c.decodeIfPresent([ConversationQuestion].self, forKey: .questions)) ?? []
         status = try c.decode(String.self, forKey: .status)

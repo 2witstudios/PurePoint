@@ -880,6 +880,35 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         usage: None,
     });
     events.extend(protocol_17_turn());
+    // An approval saying why the agent asks (Claude's safety check), apart
+    // from its plain title, then answered.
+    let checked = RuntimeRequest {
+        id: "req-why".into(),
+        turn_id: None,
+        item_id: None,
+        kind: RequestKind::Command,
+        title: "Run a command".into(),
+        detail: "rm -rf $(cat stale.txt)".into(),
+        reason: Some(
+            "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation on \
+             statically-unresolvable target: command substitution output"
+                .into(),
+        ),
+        options: Vec::new(),
+        questions: Vec::new(),
+        status: super::RequestStatus::Pending,
+        server: None,
+        url: None,
+    };
+    events.push(Event::Request {
+        request: checked.clone(),
+    });
+    events.push(Event::Request {
+        request: RuntimeRequest {
+            status: super::RequestStatus::Resolved,
+            ..checked
+        },
+    });
     let mut capabilities = open(DriverKind::Claude, options()).capabilities();
     capabilities.questions = false;
     capabilities.set_model = true;

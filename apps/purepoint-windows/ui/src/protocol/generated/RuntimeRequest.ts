@@ -17,6 +17,12 @@ export type RuntimeRequest = {
   kind: RequestKind;
   title: string;
   detail?: string;
+  /**
+   * Why the agent asks, in its own words when it gives them: Claude's
+   * `decision_reason` (a safety check says so), Codex's approval `reason`.
+   * Shown beside the title, which says only what is asked.
+   */
+  reason?: string;
   options?: Array<RequestOption>;
   questions?: Array<Question>;
   status: RequestStatus;
