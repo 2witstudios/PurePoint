@@ -175,8 +175,11 @@ async fn ag3(ctx: &Ctx) -> Result<Samples> {
     let mut samples = Vec::new();
     for i in 0..=ctx.runs {
         let text = prompt(i, 4096);
-        // The box is empty and idle: the previous submit has been redrawn.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Start from a ready box as the engine defines it: drawn, empty and
+        // quiet for its settle time since the previous submit's redraw, so
+        // the interval is typing and submitting, not the readiness wait.
+        let settle = pu_engine::delivery::DeliveryOptions::default().ready_settle;
+        tokio::time::sleep(settle + Duration::from_millis(50)).await;
         let t = Instant::now();
         d.request(&Request::Input {
             agent_id: agent.clone(),
