@@ -581,7 +581,8 @@ extension SidebarOutlineViewController: NSMenuDelegate {
 
     /// Turns a workspace row's name into an inline rename field.
     func beginRename(_ node: SidebarNode) {
-        guard case .workspace(let workspace) = node.kind else { return }
+        // Renaming renames the agent through the daemon, which has not confirmed it yet.
+        guard case .workspace(let workspace) = node.kind, node.owner?.isProvisional != true else { return }
         let clickedRow = outlineView.row(forItem: node)
         guard clickedRow >= 0,
             let cellView = outlineView.view(atColumn: 0, row: clickedRow, makeIfNecessary: false),
@@ -690,7 +691,7 @@ extension SidebarOutlineViewController: NSTextFieldDelegate {
         // Renaming a workspace renames the agent it is named after.
         if !newName.isEmpty, newName != editingOriginalName,
             let agentId = findWorkspace(id: workspaceId)?.primaryAgentId,
-            let project = findProject(forWorkspaceId: workspaceId)
+            let project = findProject(forWorkspaceId: workspaceId), !project.isProvisional
         {
             onRenameAgent?(project, agentId, newName)
         } else if let original = editingOriginalName {

@@ -90,6 +90,9 @@ struct purepoint_macosApp: App {
                     hotkeyMonitor.start()
                     openProjectFromArguments()
                     appState.loadMachines()
+                    appState.pointGuardService.launchRestored = { [weak appState] in
+                        await appState?.untilLastSessionShown()
+                    }
                     appState.pointGuardService.start(chat: appState.pointGuardChat)
                     applicationDelegate.pointGuardService = appState.pointGuardService
                 }

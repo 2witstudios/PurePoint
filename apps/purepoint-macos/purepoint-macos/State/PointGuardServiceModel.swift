@@ -53,6 +53,11 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private weak var chat: PiChatModel?
     private let stateDirectory: URL
     private let session = URLSession(configuration: .ephemeral, delegate: PointGuardHTTPDelegate(), delegateQueue: nil)
+    /// Waits until the launch has drawn the last workspace; a bundle that needs verifying is
+    /// verified after that (PERF-LAUNCH-4). Set by the app; nil waits for nothing.
+    var launchRestored: (@MainActor @Sendable () async -> Void)?
+    /// The longest a seal check waits for the launch to restore before going ahead.
+    private static let launchRestoreWait: Duration = .seconds(5)
 
     init(stateDirectory: URL? = nil,
          requestOverride: (@MainActor (String, [String: PiJSONValue]) async throws -> PiJSONValue)? = nil,
@@ -72,14 +77,32 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         startTask = Task { [weak self] in
             guard let self else { return }
             defer { self.startTask = nil }
+            // The tailnet lookup (up to 3s) runs alongside the rest of startup, not after it.
+            let tailnet = Task.detached(priority: .utility) { PointGuardTailnet.address() }
+            defer { tailnet.cancel() }
             do {
                 guard let resources = Bundle.main.resourceURL else { throw PiChatError("PurePoint bundle resources are unavailable.") }
-                // The bridge runs JavaScript from the bundle, so refuse to start it unless the
-                // bundle still matches the signature the app was launched with.
-                try await Task.detached(priority: .userInitiated) { try BundleSeal.verifyMainBundle() }.value
-                guard !Task.isCancelled else { return }
                 let manifestURL = resources.appendingPathComponent("PointGuard/runtime-manifest.json")
-                let runtime = try await Task.detached(priority: .userInitiated) { try PointGuardRuntime.load(manifestURL: manifestURL) }.value
+                let runtimeLoad = Task.detached(priority: .userInitiated) { try PointGuardRuntime.load(manifestURL: manifestURL) }
+                // The bridge runs JavaScript from the bundle, so refuse to start it unless the
+                // bundle still matches the signature the app was launched with. A bundle this
+                // version already verified and this user cannot change is recognised from its
+                // file metadata (`BundleFingerprint`); otherwise its
+                // Point Guard code is verified once the last workspace is on screen, at utility
+                // priority so it does not compete with the launch (PERF-LAUNCH-4).
+                let checked: BundleFingerprint.Snapshot?
+                switch await BundleSeal.cachedState() {
+                case .verified(let snapshot):
+                    checked = snapshot
+                case .needsVerification(let snapshot):
+                    guard !Task.isCancelled else { return }
+                    await self.untilLaunchRestored()
+                    guard !Task.isCancelled else { return }
+                    try await Task.detached(priority: .utility) { try BundleSeal.verifyPointGuard(snapshot: snapshot) }.value
+                    checked = snapshot
+                }
+                guard !Task.isCancelled else { return }
+                let runtime = try await runtimeLoad.value
                 guard !Task.isCancelled else { return }
                 let child = Process()
                 self.instanceId = UUID().uuidString
@@ -95,7 +118,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 if let launchCwd = self.launchCwd { environment["PI_MOBILE_CWD"] = launchCwd.path }
                 environment["PATH"] = runtime.pu.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
                 // The app discovers the explicit tailnet IP without requiring an external CLI.
-                let tailnetAddress = await Task.detached(priority: .utility) { PointGuardTailnet.address() }.value
+                let tailnetAddress = await tailnet.value
                 guard !Task.isCancelled else { return }
                 if let address = tailnetAddress { environment["PI_MOBILE_HOST"] = address }
                 else { environment.removeValue(forKey: "PI_MOBILE_HOST") }
@@ -106,6 +129,10 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 child.standardInput = lifetime
                 child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
                 let launchId = self.instanceId
+                // Last: what is about to run is what was checked (a stat of each entry; a
+                // change since runs the full check).
+                try await Task.detached(priority: .userInitiated) { try BundleSeal.confirmUnchanged(since: checked) }.value
+                guard !Task.isCancelled else { return }
                 child.terminationHandler = { [weak self] child in
                     let status = child.terminationStatus
                     Task { @MainActor in
@@ -130,6 +157,16 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 self.expectedStop = true
                 self.process?.terminate() // Only this exact app-owned child; never descriptor PID.
             }
+        }
+    }
+    /// Wait for `launchRestored`, at most `launchRestoreWait`.
+    private func untilLaunchRestored() async {
+        guard let launchRestored else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await launchRestored() }
+            group.addTask { try? await Task.sleep(for: Self.launchRestoreWait) }
+            await group.next()
+            group.cancelAll()
         }
     }
     private func startupFailure(pid: Int32, launchId: String) -> String? {
