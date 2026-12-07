@@ -319,8 +319,9 @@ jobs:
             DEVELOPMENT_TEAM=""
 
       - name: Execute compiled tests
-        # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks).
-        timeout-minutes: 12
+        # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks;
+        # NavPerfUITests: the NAV budgets, two more scripted fixture runs).
+        timeout-minutes: 15
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \

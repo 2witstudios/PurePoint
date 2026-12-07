@@ -452,6 +452,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         guard case .workspace(let workspace) = node.kind else { return }
         if let agentId = workspace.focusedAgentId {
             AppPerf.beginPending(.navSwitch, key: agentId)
+            AppPerf.beginPending(.navTerminalContent, key: agentId)
         }
         if let root = filesRoot?(workspace.id) {
             AppPerf.beginPending(.navFilesContent, key: root)

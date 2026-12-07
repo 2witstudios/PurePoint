@@ -16,6 +16,10 @@ nonisolated enum AppPerf {
     enum Name: String, CaseIterable, Sendable {
         case navSwitch = "nav.switch"
         case navTerminalFirstPaint = "nav.terminal.firstPaint"
+        /// From a click on a workspace to its terminal showing output, first visit or not.
+        case navTerminalContent = "nav.terminal.content"
+        /// A loading spinner shown over a terminal; its value is the wait before it showed.
+        case navTerminalSpinner = "nav.terminal.spinner"
         case navFilesContent = "nav.files.content"
         case navWorktreeReview = "nav.worktree.review"
         case sidebarReload = "sidebar.reload"
@@ -29,6 +33,8 @@ nonisolated enum AppPerf {
             switch self {
             case .navSwitch: "nav.switch"
             case .navTerminalFirstPaint: "nav.terminal.firstPaint"
+            case .navTerminalContent: "nav.terminal.content"
+            case .navTerminalSpinner: "nav.terminal.spinner"
             case .navFilesContent: "nav.files.content"
             case .navWorktreeReview: "nav.worktree.review"
             case .sidebarReload: "sidebar.reload"
