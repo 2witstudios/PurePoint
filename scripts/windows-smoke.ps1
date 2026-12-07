@@ -599,7 +599,7 @@ function Invoke-Scenario {
     foreach ($w in @(
             @{ Name = 'pu workspace'; Args = @('workspace') },
             @{ Name = 'pu pane split'; Args = @('pane', 'split', '--below') },
-            @{ Name = 'pu pane focus'; Args = @('pane', 'focus', '--right') },
+            @{ Name = 'pu pane focus'; Args = @('pane', 'focus', '--direction', 'right') },
             @{ Name = 'pu tab open'; Args = @('tab', 'open', '--agent', 'AGENT') },
             @{ Name = 'pu tab close'; Args = @('tab', 'close', 't1') })) {
         Step $w.Name {
