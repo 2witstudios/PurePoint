@@ -627,6 +627,23 @@ fn given_the_message_list_should_return_user_ids_with_text_oldest_first() {
 }
 
 #[test]
+fn given_a_short_prompt_inside_an_earlier_one_should_match_its_own_message() {
+    // given: "yes" is contained in the earlier "fix the yes button".
+    let items = pairs(&[("i1", "fix the yes button"), ("i2", "yes")]);
+    let native = pairs(&[("m1", "fix the yes button"), ("m2", "yes")]);
+
+    // then: undoing "yes" reverts only to "yes".
+    assert_eq!(
+        match_user_message(&items, "i2", &native).as_deref(),
+        Some("m2")
+    );
+    assert_eq!(
+        match_user_message(&items, "i1", &native).as_deref(),
+        Some("m1")
+    );
+}
+
+#[test]
 fn given_transcript_prompts_should_find_the_same_prompt_in_opencode() {
     // given: the transcript's prompts and OpenCode's, where OpenCode's first
     // one carries the workspace note PurePoint prepends

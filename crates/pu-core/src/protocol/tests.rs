@@ -3065,7 +3065,7 @@ fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_
 
 #[test]
 fn given_an_action_result_should_round_trip_as_a_response() {
-    let json = r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser"}]}}"#;
+    let json = r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000},{"id":"s2","cwd":"/work","label":"Older"}]}}"#;
     let response: Response = serde_json::from_str(json).unwrap();
     assert!(matches!(
         response,

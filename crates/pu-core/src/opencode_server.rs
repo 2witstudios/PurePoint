@@ -803,27 +803,33 @@ pub fn user_message_texts(body: &Value) -> Vec<(String, String)> {
     users
 }
 
-/// The OpenCode message behind a transcript prompt. ACP does not carry
-/// OpenCode's message IDs, so prompts are matched by text: the transcript's
-/// n-th prompt with a text is OpenCode's n-th user message containing it
-/// (OpenCode's copy may carry text PurePoint added, such as the workspace
-/// note on the first prompt).
+/// The OpenCode message behind a transcript prompt. When the driver gives
+/// no native ID, prompts are matched by text, in order: each transcript
+/// prompt takes the next OpenCode user message that is it (or contains it:
+/// OpenCode's copy may carry text PurePoint added, such as the workspace
+/// note on the first prompt). Walking both lists together keeps a short
+/// prompt ("yes") from matching an earlier, longer one that contains it.
 pub fn match_user_message(
     items: &[(String, String)],
     item_id: &str,
     native: &[(String, String)],
 ) -> Option<String> {
     let index = items.iter().position(|(id, _)| id == item_id)?;
-    let text = items[index].1.trim();
-    let occurrence = items[..index]
-        .iter()
-        .filter(|(_, t)| t.trim() == text)
-        .count();
-    native
-        .iter()
-        .filter(|(_, t)| t.trim() == text || (!text.is_empty() && t.contains(text)))
-        .nth(occurrence)
-        .map(|(id, _)| id.clone())
+    let mut next = 0;
+    for (at, (_, text)) in items[..=index].iter().enumerate() {
+        let text = text.trim();
+        let found = native[next..]
+            .iter()
+            .position(|(_, t)| t.trim() == text || (!text.is_empty() && t.contains(text)));
+        match found {
+            Some(offset) if at == index => return Some(native[next + offset].0.clone()),
+            Some(offset) => next += offset + 1,
+            // A prompt OpenCode no longer has: it takes nothing.
+            None if at == index => return None,
+            None => {}
+        }
+    }
+    None
 }
 
 /// The OpenCode user message behind a driver's native message ID (ACP

@@ -250,7 +250,7 @@ A `generated_image` the agent sent inline (`data_base64`, Codex when it saved no
 
 | Action | Capability | Result |
 |---|---|---|
-| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, cwd, label}]}`: this worktree's sessions, the same list `/resume` offers |
+| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, cwd, label, updated_at_ms?, created_at_ms?}]}`: this worktree's sessions, the same list `/resume` offers. The times are Unix milliseconds, present when the agent reports them (ACP `updatedAt`; Codex thread times; Claude Code's transcript modification time and first message) |
 | `open_session {session_id}` | `list_sessions` | `spawned {agent_id}`: a new chat agent of the same type, in the same worktree, that resumes that native session |
 | `fork {at_item_id?}` | `fork` | `spawned {agent_id}`: a new chat agent on a copy of this session |
 | `rewind {item_id, option_id}` | `rewind` | `ok` |
