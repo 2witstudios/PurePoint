@@ -242,6 +242,7 @@ pub(super) async fn handle_grid_stream(
 
 /// Computes and sends a full status snapshot. Returns `false` if the write failed.
 async fn send_status(writer: &mut IpcWriter, engine: &Engine, project_root: &str) -> bool {
+    let _perf = crate::perf::span("status_fanout");
     if let Ok((worktrees, agents)) = engine.compute_full_status(project_root).await {
         let resp = Response::StatusEvent { worktrees, agents };
         write_response(writer, &resp).await.is_ok()
