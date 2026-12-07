@@ -3,4 +3,11 @@
 /**
  * One page a web search found.
  */
-export type WebResult = { title: string; url: string };
+export type WebResult = {
+  title: string;
+  url: string;
+  /**
+   * A short excerpt of the page, when the agent gave one.
+   */
+  snippet?: string;
+};

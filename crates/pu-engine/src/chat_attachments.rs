@@ -197,7 +197,6 @@ pub(crate) fn read_cached(
     read_cached_at(
         &root,
         project_root,
-        &[],
         agent_id,
         item_id,
         index,
@@ -206,36 +205,96 @@ pub(crate) fn read_cached(
     )
 }
 
-/// [`read_cached`] for an image the agent generated (a `generated_image`
-/// item): the same private copy and path checks, with the file also allowed
-/// under `extra_roots` (the agent's working directory, and any directory the
-/// agent is known to save generated images in).
+/// The image file types a generated image may be, by extension, with the
+/// bytes each must start with.
+fn generated_kind(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some(("image/png", b"\x89PNG\r\n\x1a\n")),
+        "gif" => Some(("image/gif", b"GIF8")),
+        _ => None,
+    }
+}
+
+/// Serve an image the agent generated (a `generated_image` item, index 0).
+/// The file must be a PNG or GIF, with matching bytes, inside one of
+/// `generated_roots` (such as `$CODEX_HOME/generated_images`). The first
+/// read keeps a private copy, so the image outlives the agent's file.
 pub(crate) fn read_generated(
-    project_root: &Path,
-    extra_roots: &[PathBuf],
+    generated_roots: &[PathBuf],
     agent_id: &str,
     item_id: &str,
-    attachment: &Attachment,
+    path: &str,
     offset: u64,
 ) -> Result<(Vec<u8>, bool), ChatError> {
     let root = cache_root().map_err(|_| ChatError::AttachmentNotFound(item_id.to_owned(), 0))?;
-    read_cached_at(
-        &root,
-        project_root,
-        extra_roots,
-        agent_id,
-        item_id,
-        0,
-        attachment,
-        offset,
-    )
+    read_generated_at(&root, generated_roots, agent_id, item_id, path, offset)
+}
+
+fn read_generated_at(
+    root: &Path,
+    generated_roots: &[PathBuf],
+    agent_id: &str,
+    item_id: &str,
+    path: &str,
+    offset: u64,
+) -> Result<(Vec<u8>, bool), ChatError> {
+    let missing = || ChatError::AttachmentNotFound(item_id.to_owned(), 0);
+    let (mime, magic) = generated_kind(path).ok_or_else(missing)?;
+    let attachment = Attachment {
+        path: path.to_owned(),
+        mime: mime.to_owned(),
+    };
+    let mut file = match open_cached(root, agent_id, item_id, 0, &attachment) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            copy_generated(root, generated_roots, agent_id, item_id, &attachment, magic)
+                .map_err(|_| missing())?
+        }
+        Err(_) => return Err(missing()),
+    };
+    read_chunk(&mut file, offset).map_err(|error| ChatError::InvalidState(error.to_string()))
+}
+
+fn copy_generated(
+    root: &Path,
+    generated_roots: &[PathBuf],
+    agent_id: &str,
+    item_id: &str,
+    attachment: &Attachment,
+    magic: &[u8],
+) -> io::Result<File> {
+    let requested = Path::new(&attachment.path);
+    if !requested.is_absolute() {
+        return Err(io::Error::other("a generated image needs an absolute path"));
+    }
+    let roots: Vec<_> = generated_roots
+        .iter()
+        .filter_map(|allowed| allowed.canonical().ok())
+        .collect();
+    let (_, source) = open_checked(requested, &roots)?;
+    let bytes = read_bytes(source, MAX_BYTES)?;
+    if !bytes.starts_with(magic) {
+        return Err(io::Error::other(
+            "the generated file is not the image it names",
+        ));
+    }
+    let base = root
+        .parent()
+        .and_then(Path::parent)
+        .expect("PurePoint directory");
+    std::fs::create_dir_all(base)?;
+    let root = canonical_uploads(root)?.join(CACHE_DIR);
+    let item = create_cache_item(&root, agent_id, item_id)?;
+    let destination = item.join(copy_name(0, &attachment.path));
+    publish_legacy_copy(&item, &destination, &bytes)?;
+    open_cached(&root, agent_id, item_id, 0, attachment)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn read_cached_at(
     root: &Path,
     project_root: &Path,
-    extra_roots: &[PathBuf],
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -248,16 +307,8 @@ fn read_cached_at(
         Err(error)
             if error.kind() == io::ErrorKind::NotFound && attachment.mime.starts_with("image/") =>
         {
-            recover_legacy_image(
-                root,
-                project_root,
-                extra_roots,
-                agent_id,
-                item_id,
-                index,
-                attachment,
-            )
-            .map_err(|_| missing())?
+            recover_legacy_image(root, project_root, agent_id, item_id, index, attachment)
+                .map_err(|_| missing())?
         }
         Err(_) => return Err(missing()),
     };
@@ -267,7 +318,6 @@ fn read_cached_at(
 fn recover_legacy_image(
     root: &Path,
     project_root: &Path,
-    extra_roots: &[PathBuf],
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -282,15 +332,7 @@ fn recover_legacy_image(
 
     let project = project_root.canonical().ok();
     let uploads = canonical_uploads(root).ok();
-    let roots: Vec<_> = project
-        .into_iter()
-        .chain(uploads.iter().cloned())
-        .chain(
-            extra_roots
-                .iter()
-                .filter_map(|extra| extra.canonical().ok()),
-        )
-        .collect();
+    let roots: Vec<_> = project.into_iter().chain(uploads.iter().cloned()).collect();
     let (real, source) = open_checked(requested, &roots)?;
     if let Some(uploads) = uploads.as_deref()
         && let Ok(relative) = real.strip_prefix(uploads)
@@ -482,23 +524,13 @@ mod tests {
             mime: "image/png".into(),
         };
 
-        let first = read_cached_at(
-            &root,
-            &project,
-            &[],
-            "ag-test",
-            "user-legacy",
-            0,
-            &attachment,
-            0,
-        )
-        .unwrap();
+        let first =
+            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0).unwrap();
         assert_eq!(first, (vec![b'b'; CHUNK_BYTES as usize], false));
         std::fs::remove_file(&original).unwrap();
         let last = read_cached_at(
             &root,
             &project,
-            &[],
             "ag-test",
             "user-legacy",
             0,
@@ -528,16 +560,7 @@ mod tests {
             mime: "image/png".into(),
         };
         assert!(matches!(
-            read_cached_at(
-                &root,
-                &project,
-                &[],
-                "ag-test",
-                "user-legacy",
-                0,
-                &attachment,
-                0
-            ),
+            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0),
             Err(ChatError::AttachmentNotFound(..))
         ));
         assert!(!root.exists());
@@ -563,7 +586,6 @@ mod tests {
         let first = read_cached_at(
             &root,
             &dir.path().join("project"),
-            &[],
             "ag-test",
             "user-legacy",
             2,
@@ -577,7 +599,6 @@ mod tests {
         let last = read_cached_at(
             &root,
             &dir.path().join("project"),
-            &[],
             "ag-test",
             "user-legacy",
             2,
@@ -609,7 +630,6 @@ mod tests {
             read_cached_at(
                 &root,
                 &dir.path().join("project"),
-                &[],
                 "ag-test",
                 "user-legacy",
                 0,
@@ -671,5 +691,103 @@ mod tests {
             std::os::unix::fs::symlink(target, path).unwrap();
             assert!(open_cached(&root, "ag-test", "user-test", 0, &attachment).is_err());
         }
+    }
+
+    fn generated_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("codex").join("generated_images");
+        std::fs::create_dir_all(images.join("thread-1")).unwrap();
+        let root = dir
+            .path()
+            .join("daemon")
+            .join("attachments")
+            .join(CACHE_DIR);
+        (dir, images, root)
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage bytes";
+
+    #[test]
+    fn given_a_generated_png_under_an_allowed_root_should_serve_a_copy_that_outlives_it() {
+        // given
+        let (_dir, images, root) = generated_fixture();
+        let file = images.join("thread-1").join("exec-1.png");
+        std::fs::write(&file, PNG).unwrap();
+        let path = file.to_string_lossy().into_owned();
+
+        // when
+        let first = read_generated_at(
+            &root,
+            std::slice::from_ref(&images),
+            "ag-1",
+            "img-1",
+            &path,
+            0,
+        );
+        std::fs::remove_file(&file).unwrap();
+        let again = read_generated_at(&root, &[images], "ag-1", "img-1", &path, 0);
+
+        // then
+        assert_eq!(first.unwrap(), (PNG.to_vec(), true));
+        assert_eq!(again.unwrap(), (PNG.to_vec(), true));
+    }
+
+    #[test]
+    fn given_a_generated_path_outside_the_allowed_roots_should_refuse_it() {
+        let (dir, images, root) = generated_fixture();
+        let outside = dir.path().join("secret.png");
+        std::fs::write(&outside, PNG).unwrap();
+        let read = read_generated_at(
+            &root,
+            &[images],
+            "ag-1",
+            "img-1",
+            &outside.to_string_lossy(),
+            0,
+        );
+        assert!(matches!(read, Err(ChatError::AttachmentNotFound(..))));
+    }
+
+    #[test]
+    fn given_a_generated_file_that_is_not_the_image_it_names_should_refuse_it() {
+        let (_dir, images, root) = generated_fixture();
+        let fake = images.join("thread-1").join("exec-2.png");
+        std::fs::write(&fake, b"not an image").unwrap();
+        let text = images.join("thread-1").join("notes.txt");
+        std::fs::write(&text, PNG).unwrap();
+        for path in [fake, text] {
+            let read = read_generated_at(
+                &root,
+                std::slice::from_ref(&images),
+                "ag-1",
+                "img-2",
+                &path.to_string_lossy(),
+                0,
+            );
+            assert!(
+                matches!(read, Err(ChatError::AttachmentNotFound(..))),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_generated_path_linked_out_of_the_root_should_refuse_it() {
+        let (dir, images, root) = generated_fixture();
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("exec-3.png"), PNG).unwrap();
+        std::os::unix::fs::symlink(&outside, images.join("linked")).unwrap();
+        let path = images.join("linked").join("exec-3.png");
+        let read = read_generated_at(
+            &root,
+            &[images],
+            "ag-1",
+            "img-3",
+            &path.to_string_lossy(),
+            0,
+        );
+        assert!(matches!(read, Err(ChatError::AttachmentNotFound(..))));
     }
 }

@@ -20,4 +20,13 @@ export type RuntimeRequest = {
   options?: Array<RequestOption>;
   questions?: Array<Question>;
   status: RequestStatus;
+  /**
+   * The MCP server asking, for an MCP elicitation.
+   */
+  server?: string;
+  /**
+   * A page to open to answer (an MCP URL elicitation). Answered with the
+   * request's options once the person has finished there.
+   */
+  url?: string;
 };
