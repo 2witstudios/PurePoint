@@ -1000,6 +1000,7 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
 async fn given_cancellable_request_and_eof_already_buffered_should_never_start_typing() {
     let (engine, id, _tmp) =
         crate::test_helpers::init_and_spawn_command(Some(crate::test_helpers::ECHO_COMMAND)).await;
+    let engine = std::sync::Arc::new(engine);
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     // Startup output (a ConPTY's first paint) is in before the baseline, and
     // an echoing terminal would show any byte that was typed.
