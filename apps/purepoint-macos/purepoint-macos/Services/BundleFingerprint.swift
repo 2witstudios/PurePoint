@@ -16,7 +16,11 @@ import Security
 /// change (`Snapshot.isProtected`): every entry Point Guard runs from is owned by root (an
 /// owner can always make a file writable again, and only root can give a root-owned file an
 /// access control list) and not writable by this user, as the kernel decides it from the
-/// permissions, groups and any ACL. Such a bundle changes only through root, and then:
+/// permissions, groups and any ACL — and it is on a volume whose ownership the kernel keeps
+/// (`Volume.isTrusted`): the system's own APFS/HFS volume, mounted by root. On a volume the
+/// user mounted (macFUSE, an NFS automount, a disk image attached with `-owners on`) owner,
+/// mode, inode and times are whatever the volume reports, so nothing there is protected.
+/// Such a bundle changes only through root, and then:
 /// - Every file and directory Point Guard runs from is listed with its inode, size, mode,
 ///   owner, modification time and status-change time (`ctime`). Editing a file in place
 ///   changes its `ctime`; replacing, renaming or adding one changes an inode or a directory's
@@ -89,6 +93,71 @@ nonisolated enum BundleFingerprint {
         !entries.isEmpty && !entries.contains { $0.isChangeable(by: user) }
     }
 
+    /// A mounted volume as `statfs` describes it.
+    struct Volume: Equatable, Sendable {
+        let fileSystem: String
+        let flags: UInt32
+        let owner: UInt32
+        let id: [Int32]
+
+        init(fileSystem: String, flags: UInt32, owner: UInt32, id: [Int32]) {
+            self.fileSystem = fileSystem
+            self.flags = flags
+            self.owner = owner
+            self.id = id
+        }
+
+        /// The volume holding `path`, nil when it cannot be read.
+        init?(path: String) {
+            var info = statfs()
+            guard statfs(path, &info) == 0 else { return nil }
+            fileSystem = withUnsafeBytes(of: info.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            flags = info.f_flags
+            owner = info.f_owner
+            id = [info.f_fsid.val.0, info.f_fsid.val.1]
+        }
+
+        /// A volume whose ownership only root controls: one of `systemVolumes` (the boot
+        /// volume or its data volume), local APFS or HFS, mounted by root, ownership kept.
+        func isTrusted(systemVolumes: [Volume]) -> Bool {
+            ["apfs", "hfs"].contains(fileSystem)
+                && flags & UInt32(MNT_LOCAL) != 0
+                && flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0
+                && owner == 0
+                && systemVolumes.contains { $0.id == id }
+        }
+
+        /// The boot volume and its data volume.
+        static func system() -> [Volume] {
+            systemPaths.compactMap { Volume(path: $0) }
+        }
+
+        static let systemPaths = ["/", "/System/Volumes/Data"]
+
+        /// The devices entries on the system volumes report: their volume ids, and the `st_dev`
+        /// of their roots (files of the APFS volume group report the data volume's device).
+        static func systemDevices(_ volumes: [Volume]) -> Set<Int32> {
+            var devices = Set(volumes.map { $0.id[0] })
+            for path in systemPaths {
+                var info = stat()
+                if lstat(path, &info) == 0 { devices.insert(info.st_dev) }
+            }
+            return devices
+        }
+    }
+
+    /// Whether `entries`, scanned from a bundle on `volume`, can be changed only by root:
+    /// every entry is root's and not writable by `user`, the volume is trusted, and every
+    /// entry reports one system device (nothing mounted inside the bundle).
+    static func isProtected(
+        _ entries: [Entry], on volume: Volume?, systemVolumes: [Volume], systemDevices: Set<Int32>, from user: UInt32
+    ) -> Bool {
+        guard let volume, volume.isTrusted(systemVolumes: systemVolumes),
+            let device = entries.first?.device, systemDevices.contains(device)
+        else { return false }
+        return isProtected(entries, from: user) && !entries.contains { $0.device != device }
+    }
+
     /// What Point Guard runs from, relative to the bundle: entries listed alone, and trees
     /// listed with everything under them.
     static let singleEntries = [".", "Contents", "Contents/Info.plist", "Contents/Resources"]
@@ -139,10 +208,13 @@ nonisolated enum BundleFingerprint {
     /// The bundle at `bundleURL` now, nil when any part of it cannot be read (then the bundle
     /// is verified in full).
     static func current(bundleURL: URL, cdhash: Data) -> Snapshot? {
+        let volume = Volume(path: bundleURL.path)
+        let system = Volume.system()
         guard let entries = scan(bundleURL: bundleURL) else { return nil }
         return Snapshot(
             digest: digest(cdhash: cdhash, bundlePath: bundleURL.path, entries: entries),
-            isProtected: isProtected(entries, from: geteuid()))
+            isProtected: isProtected(
+                entries, on: volume, systemVolumes: system, systemDevices: Volume.systemDevices(system), from: geteuid()))
     }
 
     /// Every entry `singleEntries` and `trees` name, in a fixed order; nil if one cannot be

@@ -128,8 +128,19 @@ import Security
 
         // The scan reads ownership and access from the filesystem: a system tree is protected,
         // the user's own bundle is not, even with every write bit removed.
-        let system = try XCTUnwrap(BundleFingerprint.walk(root: "/System/Applications/Calculator.app", relative: "Contents"))
+        let calculator = "/System/Applications/Calculator.app"
+        let system = try XCTUnwrap(BundleFingerprint.walk(root: calculator, relative: "Contents"))
         precondition(!system.isEmpty && BundleFingerprint.isProtected(system, from: me), "a root-owned system app must scan as protected")
+        let systemVolumes = BundleFingerprint.Volume.system()
+        let systemDevices = BundleFingerprint.Volume.systemDevices(systemVolumes)
+        precondition(
+            BundleFingerprint.isProtected(
+                system, on: BundleFingerprint.Volume(path: calculator), systemVolumes: systemVolumes,
+                systemDevices: systemDevices, from: me),
+            "a root-owned app on the system volume must be protected")
+        precondition(
+            BundleFingerprint.Volume(path: "/Applications")?.isTrusted(systemVolumes: systemVolumes) == true,
+            "/Applications is on the trusted data volume")
         // /usr/bin holds tools owned by `_uucp`: another user's files are not protected.
         let mixed = try XCTUnwrap(BundleFingerprint.walk(root: "/usr", relative: "bin"))
         precondition(mixed.contains { $0.owner != 0 } && !BundleFingerprint.isProtected(mixed, from: me), "a tree with another user's files must scan as unprotected")
@@ -139,6 +150,8 @@ import Security
         try run("/bin/chmod", ["-R", "u+w", bundle.path])
         precondition(readOnly == false, "a read-only bundle the user owns must scan as unprotected")
         print("ok: system tree scans as protected, the user's bundle (even read-only) as unprotected")
+
+        try checkVolumeTrust(folder, cdhash: cdhash, system: system, systemVolumes: systemVolumes, systemDevices: systemDevices)
 
         // An ACL granting this user write is seen as writable, on a directory listed alone
         // and on a file inside a tree.
@@ -233,6 +246,66 @@ import Security
             return moved
         }
         print("ok: Info.plist, _CodeSignature, MacOS and path changes need verification")
+    }
+
+    /// Review B1c-1: owner, mode, inode and times are only the kernel's on a volume it owns.
+    /// On one the user mounted they are whatever the volume reports.
+    static func checkVolumeTrust(
+        _ folder: URL, cdhash: Data, system: [BundleFingerprint.Entry], systemVolumes: [BundleFingerprint.Volume],
+        systemDevices: Set<Int32>
+    ) throws {
+        let me = geteuid()
+        let good = try XCTUnwrap(systemVolumes.first)
+        func volume(_ fs: String = good.fileSystem, flags: UInt32 = good.flags, owner: UInt32 = 0, id: [Int32] = good.id) -> BundleFingerprint.Volume {
+            BundleFingerprint.Volume(fileSystem: fs, flags: flags, owner: owner, id: id)
+        }
+        precondition(volume().isTrusted(systemVolumes: systemVolumes), "the boot volume is trusted")
+        precondition(!volume("macfuse").isTrusted(systemVolumes: systemVolumes), "a FUSE volume is not trusted")
+        precondition(!volume("nfs", flags: good.flags & ~UInt32(MNT_LOCAL)).isTrusted(systemVolumes: systemVolumes), "a network volume is not trusted")
+        precondition(!volume(flags: good.flags | UInt32(MNT_IGNORE_OWNERSHIP)).isTrusted(systemVolumes: systemVolumes), "a volume ignoring ownership is not trusted")
+        precondition(!volume(owner: 501).isTrusted(systemVolumes: systemVolumes), "a volume the user mounted is not trusted")
+        precondition(!volume(id: [good.id[0] &+ 7777, good.id[1]]).isTrusted(systemVolumes: systemVolumes), "another local volume is not trusted")
+        let calculatorVolume = BundleFingerprint.Volume(path: "/System/Applications")
+        precondition(
+            !BundleFingerprint.isProtected(system, on: nil, systemVolumes: systemVolumes, systemDevices: systemDevices, from: me),
+            "an unreadable volume is not trusted")
+        func moved(_ entry: BundleFingerprint.Entry, to device: Int32) -> BundleFingerprint.Entry {
+            BundleFingerprint.Entry(
+                path: entry.path, mode: entry.mode, device: device, inode: entry.inode, size: entry.size,
+                modified: entry.modified, changed: entry.changed, owner: entry.owner, userWritable: entry.userWritable)
+        }
+        let foreign = Int32.max - 3
+        precondition(
+            !BundleFingerprint.isProtected(
+                system.map { moved($0, to: foreign) }, on: calculatorVolume, systemVolumes: systemVolumes,
+                systemDevices: systemDevices, from: me),
+            "entries on a device that is not a system volume are not protected")
+        var mixed = system
+        mixed[mixed.count - 1] = moved(mixed[mixed.count - 1], to: foreign)
+        precondition(
+            !BundleFingerprint.isProtected(mixed, on: calculatorVolume, systemVolumes: systemVolumes, systemDevices: systemDevices, from: me),
+            "a volume mounted inside the bundle is not protected")
+        print("ok: only a root-mounted local APFS/HFS system volume keeping ownership is trusted")
+
+        // A disk image the user attaches with ownership honoured: an unprivileged user can do
+        // this on current macOS, and the volume reports apfs, local, ownership kept. Only its
+        // owner (the user) and id (not a system volume) keep it untrusted.
+        let staging = folder.appendingPathComponent("image-source", isDirectory: true)
+        let bundle = try makeBundle(in: staging)
+        let image = folder.appendingPathComponent("bundle.dmg")
+        try run("/usr/bin/hdiutil", ["create", "-quiet", "-fs", "APFS", "-volname", "SealCheck", "-srcfolder", staging.path, image.path])
+        let mounts = folder.appendingPathComponent("mounts", isDirectory: true)
+        try FileManager.default.createDirectory(at: mounts, withIntermediateDirectories: true)
+        try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-owners", "on", "-mountrandom", mounts.path, image.path])
+        let mountPoint = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: mounts, includingPropertiesForKeys: nil).first)
+        defer { _ = try? run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mountPoint.path]) }
+        let attached = mountPoint.appendingPathComponent(bundle.lastPathComponent)
+        let imageVolume = try XCTUnwrap(BundleFingerprint.Volume(path: attached.path))
+        precondition(imageVolume.flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0 && imageVolume.flags & UInt32(MNT_LOCAL) != 0, "the image keeps ownership and is local")
+        precondition(imageVolume.owner == me, "the user mounted the image")
+        precondition(!imageVolume.isTrusted(systemVolumes: systemVolumes), "a user-attached image is not trusted")
+        precondition(BundleFingerprint.current(bundleURL: attached, cdhash: cdhash)?.isProtected == false, "a bundle on a user-attached image is unprotected")
+        print("ok: a bundle on a user-attached disk image (owners on) is unprotected")
     }
 
     static func run(_ tool: String, _ arguments: [String]) throws {
