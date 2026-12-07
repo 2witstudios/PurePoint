@@ -113,10 +113,13 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 4. **Codex's own Shift+Tab (KEY-A), seen live.** `m13_tui_shift_tab.py` runs the Codex 0.173 TUI in a
    pseudo-terminal (mock-provider home, no model turn) and records `codex-tui-shift-tab.txt` in the
    PurePoint live fixtures. Shift+Tab steps Default → Plan → Default → Plan, so the cycle is the two
-   modes, as the driver's `mode_cycle` is. **Open question:** entering Plan, the TUI also says
-   "Model changed to gpt-6.2-sol medium for Plan mode". Codex's Plan preset sets medium effort, but
-   the driver's Plan turns keep the chat's chosen effort (`high` in this run). That is a product
-   choice, not fixed here.
+   modes, as the driver's `mode_cycle` is. Entering Plan, the TUI also says "Model changed to
+   gpt-6.2-sol medium for Plan mode": Plan runs at Codex's plan-mode effort
+   (`plan_mode_reasoning_effort`, medium by default). **Decided and done** (kit `cli/codex` ee218d5,
+   `given_plan_mode_should_run_at_codexs_plan_effort_and_restore_the_chats_on_leaving`): Plan turns
+   send Plan's effort, the effort chip shows it while in Plan, and leaving Plan brings back the chat's
+   chosen effort (`high` in this run). The driver does not read a configured
+   `plan_mode_reasoning_effort`; it uses medium, or an effort chosen while in Plan.
 5. **`/clear` is the host's.** Codex's TUI clears and starts a new chat. PurePoint runs `/clear` as
    `/new` before the driver sees it (`chat_sessions.rs`), so the kit's refusal for `/clear` ("Use /new")
    never reaches a PurePoint chat. The script checks the other 18.
