@@ -306,6 +306,8 @@ export function accountPlan(snapshot: Snapshot | null): string | null {
 export type ChatBanner =
   | { readonly kind: 'usageLimit'; readonly resetsAtMs: number | null }
   | { readonly kind: 'lostConnection' }
+  /** The agent's own reason the turn failed (OpenCode provider errors arrive only this way). */
+  | { readonly kind: 'turnError'; readonly message: string }
   | { readonly kind: 'retryAfterSignIn' }
   | { readonly kind: 'signIn' };
 
@@ -342,7 +344,13 @@ export function chatBanners(
   } else if (authFailure) {
     banners.push({ kind: 'retryAfterSignIn' });
   } else if (failed && turn.failure !== 'usage_limit') {
-    banners.push({ kind: 'lostConnection' });
+    const message = turn.error?.trim() ?? '';
+    const noticed = (snapshot?.items ?? []).some(
+      (item) => item.type === 'notice' && item.level === 'error' && item.turn_id === turn.id,
+    );
+    banners.push(
+      message !== '' && !noticed ? { kind: 'turnError', message } : { kind: 'lostConnection' },
+    );
   }
   return banners;
 }

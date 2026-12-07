@@ -19,6 +19,7 @@ import {
   rewindRestoresDraft,
   runningShells,
   sessionRows,
+  canForkFromMessage,
   settingAnnouncement,
   settingControl,
   shellName,
@@ -597,5 +598,21 @@ describe('rewind', () => {
     expect(rewindAnnouncement(both, null, true)).toBe('Rewound to before this message');
     expect(rewindAnnouncement(both, { count: 3, turnId: 't' })).toBe('Undid 3 messages');
     expect(undidText(1)).toBe('Undid 1 message');
+  });
+});
+
+describe('canForkFromMessage', () => {
+  it('should offer a fork at a message only for Claude and Codex with the fork capability', () => {
+    const with_ = (driver: Snapshot['thread']['driver'], fork?: boolean): Snapshot => ({
+      ...base,
+      thread: { driver },
+      capabilities: { ...base.capabilities, ...(fork === undefined ? {} : { fork }) },
+    });
+    expect(canForkFromMessage(with_('claude', true))).toBe(true);
+    expect(canForkFromMessage(with_('codex', true))).toBe(true);
+    expect(canForkFromMessage(with_('acp', true))).toBe(false);
+    expect(canForkFromMessage(with_('claude', false))).toBe(false);
+    expect(canForkFromMessage(with_('codex'))).toBe(false);
+    expect(canForkFromMessage(null)).toBe(false);
   });
 });
