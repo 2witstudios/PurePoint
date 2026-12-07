@@ -339,6 +339,7 @@ impl Engine {
         context.write().await;
         crate::build_cache::apply_cargo_target_env(&mut env, worktree_id.map(|_| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
+        driver_env(kind, &mut env);
         Ok(Launch {
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
@@ -1440,6 +1441,20 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
 /// taken out and turned on through Claude's `remote_control` request.
 /// `--chrome` adds no browser tools there, so it is taken out with a
 /// warning for the chat. `--no-chrome` already holds and stays.
+/// What a chat driver needs in its environment beyond the person's own.
+///
+/// Claude Code turns Artifacts off in `-p` stream-json mode (its gate answers
+/// `sdk_default_off`) unless `CLAUDE_CODE_ARTIFACT` is set, so `/design` would only
+/// offer consent and no `mcp__claude-artifacts__*` tools would load. The variable
+/// is undocumented and a later Claude Code may change it. A value the person set
+/// themselves, `0` included, is left as it is.
+fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
+    const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
+    if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {
+        env.push((ARTIFACT.into(), "1".into()));
+    }
+}
+
 fn claude_print_mode_flags(args: &mut Vec<String>, session: &mut ConfiguredSession) {
     const CHROME_NOTE: &str = "Claude Code ignores --chrome in chat mode, so Claude in Chrome is \
                                off for this agent. Spawn it with --terminal to use it.";
@@ -1993,6 +2008,66 @@ mod tests {
         );
         std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
         (engine, pr, tmp)
+    }
+
+    /// Claude Code's artifact gate is off in `-p` stream-json mode unless
+    /// `CLAUDE_CODE_ARTIFACT` is set, so a Claude chat starts with Artifacts on.
+    /// Only Claude: Codex and OpenCode are not told. A value the person set in
+    /// their own environment, `0` included, is theirs.
+    #[tokio::test]
+    async fn given_a_claude_chat_agent_should_start_with_claude_code_artifacts_on() {
+        async fn launch_env(
+            agent_type: &str,
+            user: Option<&str>,
+        ) -> (Vec<(String, String)>, DriverKind) {
+            let tmp = TempDir::new().unwrap();
+            let pr = tmp.path().to_string_lossy().into_owned();
+            let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+            let mut env: Vec<(String, String)> = vec![("PATH".into(), "/usr/bin:/bin".into())];
+            if let Some(value) = user {
+                env.push(("CLAUDE_CODE_ARTIFACT".into(), value.into()));
+            }
+            engine.login_env.set(env).unwrap();
+            engine
+                .handle_request(Request::Init {
+                    project_root: pr.clone(),
+                })
+                .await;
+            let cfg = pu_core::types::default_agents()
+                .shift_remove(agent_type)
+                .unwrap();
+            let entry: pu_core::types::AgentEntry = serde_json::from_value(serde_json::json!({
+                "id": "ag-art", "name": "art", "agentType": agent_type, "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z", "suspended": false,
+            }))
+            .unwrap();
+            let launch = engine
+                .chat_launch(&pr, &cfg, &entry, &pr, None, &[])
+                .await
+                .unwrap_or_else(|_| panic!("{agent_type} launches"));
+            (launch.env, launch.kind)
+        }
+        fn artifact(env: &[(String, String)]) -> Vec<&str> {
+            env.iter()
+                .filter(|(key, _)| key == "CLAUDE_CODE_ARTIFACT")
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+
+        let (env, kind) = launch_env("claude", None).await;
+        assert_eq!(kind, DriverKind::Claude);
+        assert_eq!(artifact(&env), ["1"]);
+
+        for agent_type in ["codex", "opencode"] {
+            let (env, kind) = launch_env(agent_type, None).await;
+            assert_ne!(kind, DriverKind::Claude);
+            assert!(artifact(&env).is_empty(), "{agent_type}: {env:?}");
+        }
+
+        for value in ["0", "1", ""] {
+            let (env, _) = launch_env("claude", Some(value)).await;
+            assert_eq!(artifact(&env), [value], "the person's {value:?} wins");
+        }
     }
 
     fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {

@@ -53,6 +53,8 @@ python3 docs/research/cli-parity-audits/claude-capture-scripts/live_verify.py --
 python3 docs/research/cli-parity-audits/claude-capture-scripts/tui_shift_tab.py [-- <claude flags>]
 # Modes and launch flags (Claude with this account's own login, for Remote Control):
 python3 docs/research/cli-parity-audits/claude-capture-scripts/live_modes.py --real-login [--kit <kit checkout>]
+# Claude Code Artifacts in a chat (two short Haiku turns per case, nothing published):
+python3 docs/research/cli-parity-audits/claude-capture-scripts/live_artifacts.py
 ```
 
 ## Results (2026-12-07, Claude Code 2.1.337)
@@ -149,3 +151,14 @@ Findings:
 | `claude-daemon-modes` | `claude_live_tests.rs` `given_launch_args_with_chrome_and_rc_should_launch_claude_in_bypass_and_ask_it_for_remote_control`; kit `claude-modes`: `given_the_live_bypass_launch_should_show_the_real_mode_why_claude_asked_and_the_remote_control_link` |
 
 `replay.rs` (`LIVE_DAEMON`) checks all six for scrubbing and shape, and folds the five daemon captures through the Claude driver.
+
+## Claude Code Artifacts in a chat (2026-12-07, Claude Code 2.1.337)
+
+`live_artifacts.py` spawns a Claude chat agent through the daemon with a temp HOME and runs two one-word Haiku turns. It passed 2 of 2 (`live-artifacts-evidence.ndjson`). Nothing was published.
+
+| Case | Result | What Claude was given and reported |
+|---|---|---|
+| default | PASS | Launched with `CLAUDE_CODE_ARTIFACT=1`. The first turn's `system/init` lists `claude-artifacts` as `pending` (source `dynamic`). The second lists it as `connected` with 41 `mcp__claude-artifacts__*` tools |
+| the person's `CLAUDE_CODE_ARTIFACT=0` in the daemon's login environment | PASS | Launched with `0`. Neither init lists the server, and no artifact tools load |
+
+A direct `claude -p` run with `CLAUDE_CODE_ARTIFACT=1` in the environment and `--settings '{"env":{"CLAUDE_CODE_ARTIFACT":"0"}}'` also lists no `claude-artifacts` server. Claude applies its settings `env` over the process environment, so a `settings.json` value wins too.
