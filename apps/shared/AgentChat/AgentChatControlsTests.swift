@@ -244,7 +244,26 @@ final class AgentChatApprovalTests: XCTestCase {
             "text is ignored where the agent takes no custom answer")
     }
 
-    func testRadioReplacesAndCheckboxToggles() {
+    func testASecretQuestionMasksItsTypedAnswer() {
+        let secret = decode(
+            ConversationQuestion.self,
+            #"{"id":"key","question":"API key?","options":[],"allow_custom":true,"secret":true}"#)
+        let plain = decode(
+            ConversationQuestion.self,
+            #"{"id":"q","question":"Which apps first?","options":[{"label":"macOS"}],"allow_custom":true}"#)
+        XCTAssertEqual(
+            AgentChatApproval.TypedAnswer(secret, label: "API key"),
+            .init(placeholder: "API key", accessibilityLabel: "API key", masked: true))
+        XCTAssertEqual(
+            AgentChatApproval.TypedAnswer(plain, label: "Apps"),
+            .init(placeholder: "Something else…", accessibilityLabel: "Something else", masked: false),
+            "a question with choices offers Something else, unmasked")
+        XCTAssertEqual(
+            AgentChatApproval.answers(for: [secret], picked: [:], typed: ["key": " sk-123 "]), ["key": ["sk-123"]],
+            "the masked text is still the answer")
+    }
+
+        func testRadioReplacesAndCheckboxToggles() {
         let radio = decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"},{"label":"B"}]}"#)
         let check = decode(
             ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"multi_select":true}"#)

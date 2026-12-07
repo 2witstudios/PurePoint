@@ -333,24 +333,33 @@ struct AgentChatRequestCard: View {
                 }
             }
             if canAct, question.allowCustom || question.options.isEmpty {
-                TextField(
-                    label != nil && question.options.isEmpty ? (label ?? "") : "Something else…",
-                    text: Binding(get: { typed[question.id, default: ""] }, set: {
-                        typed[question.id] = $0
-                        if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            picked[question.id] = []
-                        }
-                    })
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .padding(.horizontal, 12).frame(minHeight: 40)
-                .background(AgentChatControlsStyle.cardBody, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
-                .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(AgentChatTheme.borderStrong))
-                .disabled(!enabled)
-                .accessibilityLabel(label != nil && question.options.isEmpty ? (label ?? "") : "Something else")
+                typedAnswerField(question, AgentChatApproval.TypedAnswer(question, label: label))
             }
         }
+    }
+
+    @ViewBuilder
+    private func typedAnswerField(_ question: ConversationQuestion, _ field: AgentChatApproval.TypedAnswer) -> some View {
+        let text = Binding(get: { typed[question.id, default: ""] }, set: {
+            typed[question.id] = $0
+            if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                picked[question.id] = []
+            }
+        })
+        Group {
+            if field.masked {
+                SecureField(field.placeholder, text: text)
+            } else {
+                TextField(field.placeholder, text: text)
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(.system(size: 14))
+        .padding(.horizontal, 12).frame(minHeight: 40)
+        .background(AgentChatControlsStyle.cardBody, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
+        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(AgentChatTheme.borderStrong))
+        .disabled(!enabled)
+        .accessibilityLabel(field.accessibilityLabel)
     }
 
     private func questionChoice(_ option: ConversationQuestionOption, in question: ConversationQuestion) -> some View {
