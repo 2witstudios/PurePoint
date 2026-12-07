@@ -270,6 +270,15 @@ A `generated_image` the agent sent inline (`data_base64`, Codex when it saved no
 | `saved_permissions` | `saved_permissions` | `saved_permissions {rules: [{id, permission, pattern, action: allow\|deny\|ask\|other}]}` |
 | `revoke_permission {id}` | `saved_permissions` | `ok` |
 
+`conversation_review_sources {agent_id}` (protocol 20) answers `conversation_review_sources {agent_id, sources}` with what a review of the agent's folder can target, read from its git by the daemon, for clients that have no git of their own (the phone, Windows on a remote machine). `sources` is `{uncommitted: {files, added, removed}, base_branch?, branches, commits}`:
+
+- `uncommitted`: changed files against `HEAD`, untracked ones included, and the lines added and removed in tracked files.
+- `base_branch`: the branch the worktree was made from, when recorded and still present.
+- `branches`: local branches (the checked-out one left out), then remote ones such as `origin/main`, each newest first; at most 100.
+- `commits`: `[{sha, title, author, at_ms}]`, this branch's commits since `base_branch`, newest first, or the latest ones without a base; at most 50.
+
+Each list feeds one `ReviewTarget`: `uncommitted`, `base_branch {branch}`, `commit {sha, title}`; `custom` needs nothing. The mobile bridge relays it under act access and refuses it on a daemon before protocol 20.
+
 The daemon routes each action in this order:
 
 1. `open_session` is the engine's own job. It needs no driver.

@@ -83,8 +83,7 @@ impl Engine {
     /// What a review of the agent's folder can target, read from its git
     /// (`conversation_review_sources`), for clients with no git of their own.
     pub(super) async fn handle_conversation_review_sources(&self, agent_id: &str) -> Response {
-        let Some((project_root, _, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
-        else {
+        let Some((project_root, _, cwd, worktree_id)) = self.find_chat_entry(agent_id).await else {
             return Self::agent_not_found(agent_id);
         };
         let base = match &worktree_id {

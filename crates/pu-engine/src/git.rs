@@ -662,9 +662,12 @@ pub async fn review_sources(
     use pu_core::protocol::{
         REVIEW_BRANCHES, REVIEW_COMMITS, ReviewCommit, ReviewSources, UncommittedChanges,
     };
-    let born = git_succeeds(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], worktree_path)
-        .await?
-        .is_some();
+    let born = git_succeeds(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        worktree_path,
+    )
+    .await?
+    .is_some();
     // `HEAD` (a worktree made from wherever the checkout was) names no branch.
     let base = match base.filter(|b| !b.is_empty() && !b.starts_with('-') && *b != "HEAD") {
         Some(branch) => {
@@ -707,11 +710,19 @@ pub async fn review_sources(
     // Local branches, then the remotes' (a remote's `HEAD` alias left out),
     // each most recently committed first.
     let mut branches: Vec<String> = Vec::new();
-    for (refs, prefix) in [("refs/heads", "refs/heads/"), ("refs/remotes", "refs/remotes/")] {
+    for (refs, prefix) in [
+        ("refs/heads", "refs/heads/"),
+        ("refs/remotes", "refs/remotes/"),
+    ] {
         let listed = run_git_allow_empty(
             &[
                 GUARD,
-                &["for-each-ref", "--sort=-committerdate", "--format=%(refname)", refs],
+                &[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)",
+                    refs,
+                ],
             ]
             .concat(),
             worktree_path,
@@ -734,7 +745,13 @@ pub async fn review_sources(
         let log = run_git_allow_empty(
             &[
                 GUARD,
-                &["log", &limit, "--format=%H%x1f%s%x1f%an%x1f%ct%x1e", &range, "--"],
+                &[
+                    "log",
+                    &limit,
+                    "--format=%H%x1f%s%x1f%an%x1f%ct%x1e",
+                    &range,
+                    "--",
+                ],
             ]
             .concat(),
             worktree_path,
@@ -1258,11 +1275,18 @@ mod tests {
             .unwrap();
         run_git(&["branch", "pu/other"], tmp.path()).await.unwrap();
         // A remote's branch, and the remote's HEAD alias, which is no branch.
-        run_git(&["update-ref", "refs/remotes/origin/main", "HEAD"], tmp.path())
-            .await
-            .unwrap();
         run_git(
-            &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            tmp.path(),
+        )
+        .await
+        .unwrap();
+        run_git(
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
             tmp.path(),
         )
         .await
@@ -1296,8 +1320,16 @@ mod tests {
         assert!(sources.branches.contains(&"pu/other".to_owned()));
         assert!(!sources.branches.contains(&"pu/review-me".to_owned()));
         // Remote branches come after the local ones.
-        assert_eq!(sources.branches.last().map(String::as_str), Some("origin/main"));
-        assert!(!sources.branches.iter().any(|b| b == "origin" || b == "origin/HEAD"));
+        assert_eq!(
+            sources.branches.last().map(String::as_str),
+            Some("origin/main")
+        );
+        assert!(
+            !sources
+                .branches
+                .iter()
+                .any(|b| b == "origin" || b == "origin/HEAD")
+        );
         let commits: Vec<(&str, &str)> = sources
             .commits
             .iter()

@@ -2789,7 +2789,11 @@ mod tests {
                 .current_dir(&pr)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
         git(&["init"]);
@@ -2839,7 +2843,10 @@ mod tests {
         assert_eq!(sources.uncommitted.files, 1);
         assert!(sources.branches.contains(&base));
         assert!(!sources.branches.contains(&worktree.branch));
-        assert!(sources.commits.is_empty(), "nothing committed on the branch yet");
+        assert!(
+            sources.commits.is_empty(),
+            "nothing committed on the branch yet"
+        );
 
         // and an unknown agent is refused
         let missing = engine
