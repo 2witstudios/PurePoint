@@ -1592,11 +1592,10 @@ impl ChatSession {
         );
     }
 
-    /// Events the host learned outside the driver (such as the OpenCode
-    /// server connection's session info), applied as if the driver had sent
-    /// them.
-    /// The agent's own ID for a transcript item (an OpenCode message ID),
-    /// when the running driver knows it.
+    /// The agent's own ID anchoring a transcript item ([`Driver::native_id`]),
+    /// for an action route that acts through the agent's own API. Its meaning
+    /// is per agent (OpenCode: an assistant message ID). `None` when no
+    /// process runs or the driver keeps no link.
     pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
         let inner = self.inner.lock().await;
         inner.process.as_ref()?.driver.native_id(item_id)
@@ -1607,6 +1606,9 @@ impl ChatSession {
         &self.launch
     }
 
+    /// Events the host learned outside the driver (such as the OpenCode
+    /// server connection's session info), applied as if the driver had sent
+    /// them.
     pub async fn apply_host_events(&self, events: Vec<Event>) {
         if events.is_empty() {
             return;
@@ -1658,19 +1660,6 @@ impl ChatSession {
 
     /// The working directory and native session this chat runs in, for
     /// host routes and spawning a sibling.
-    /// The agent's own ID anchoring transcript item `item_id`, from the
-    /// running driver ([`Driver::native_id`]): for an action route that acts
-    /// through the agent's own API. Its meaning is per agent. `None` when no
-    /// process runs or the driver keeps no link.
-    pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
-        self.inner
-            .lock()
-            .await
-            .process
-            .as_ref()
-            .and_then(|process| process.driver.native_id(item_id))
-    }
-
     pub async fn native_session_id(&self) -> Option<String> {
         self.inner
             .lock()
