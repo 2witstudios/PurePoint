@@ -22,4 +22,8 @@ pub enum CliError {
 
     #[error("{0}")]
     Other(String),
+
+    /// The command failed and has already said why on stdout; exit 1 without another line.
+    #[error("")]
+    Reported,
 }

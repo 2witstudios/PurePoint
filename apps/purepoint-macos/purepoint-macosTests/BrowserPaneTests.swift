@@ -112,14 +112,13 @@ struct BrowserPaneTests {
         #expect(tabId == "T")
     }
 
-    @Test func openBrowserGridCommandRoundTrips() throws {
-        let payload = GridCommandPayload(.openBrowser(leafId: nil, browserTab: "T9"))
-        let data = try JSONEncoder().encode(payload)
+    @Test func showPageCommandRoundTrips() throws {
+        let command = WorkspaceCommand.showPage(browserTab: "T9")
+        let data = try JSONEncoder().encode(command)
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(object["action"] as? String == "open_browser")
+        #expect(object["action"] as? String == "show_page")
         #expect(object["browser_tab"] as? String == "T9")
-        let decoded = try JSONDecoder().decode(GridCommandPayload.self, from: data)
-        #expect(decoded.action == .openBrowser(leafId: nil, browserTab: "T9"))
+        #expect(try JSONDecoder().decode(WorkspaceCommand.self, from: data) == command)
     }
 
     @Test func browserTabsPersistTheirTabAndPage() throws {
@@ -132,6 +131,34 @@ struct BrowserPaneTests {
         let old = try JSONDecoder().decode(
             PersistedSurface.self, from: Data(#"{"id":1,"kind":"file","path":"/a"}"#.utf8))
         #expect(old.surface == Surface(id: 1, content: .file(path: "/a")))
+    }
+
+    @Test func tabsPersistWhoOpenedThem() throws {
+        let surface = Surface(
+            id: 3, content: .browser(tabId: "T1", url: nil), openedBy: "ag-a", openedAtMs: 1_700_000_000_000)
+        let data = try JSONEncoder().encode(PersistedSurface(surface))
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        // camelCase like the rest of `.pu/workspaces.json`, which Windows reads and writes too.
+        #expect(object["openedBy"] as? String == "ag-a")
+        #expect((object["openedAtMs"] as? NSNumber)?.int64Value == 1_700_000_000_000)
+        #expect(try JSONDecoder().decode(PersistedSurface.self, from: data).surface == surface)
+
+        // A tab the person opened has neither key.
+        let plain = try JSONEncoder().encode(PersistedSurface(Surface(id: 1, content: .empty)))
+        let plainObject = try #require(JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        #expect(plainObject["openedBy"] == nil && plainObject["openedAtMs"] == nil)
+    }
+
+    @Test func workspaceDocumentRoundTripsTheOpener() throws {
+        var workspace = Workspace.adopting(agentId: "ag-a", container: .projectRoot)
+        let opened = workspace.newTab(leafId: 0, content: .browser(tabId: "T1", url: nil))
+        let page = try #require(opened)
+        workspace.markOpened(page, by: "ag-a", at: 42)
+        let data = try #require(WorkspacePersistence.documentData([workspace], activeWorkspaceId: nil))
+        let restored = WorkspacePersistence.workspaces(from: data, projectId: "/p")
+        #expect(restored.first?.surface(id: page)?.openedBy == "ag-a")
+        #expect(restored.first?.surface(id: page)?.openedAtMs == 42)
+        #expect(restored == [workspace])
     }
 
     @Test func onlyLoopbackWebLinksCountAsTheMachines() throws {

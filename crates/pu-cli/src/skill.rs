@@ -6,11 +6,6 @@ const SKILL_CONTENT: &str = include_str!("../assets/plugin/skills/pu/SKILL.md");
 const COMMAND_PU: &str = include_str!("../assets/plugin/commands/pu.md");
 const COMMAND_ORCHESTRATE: &str = include_str!("../assets/plugin/commands/orchestrate.md");
 
-/// Returns the skill content (used for .pu/agent-context.md for non-Claude tools).
-pub fn skill_content() -> &'static str {
-    SKILL_CONTENT
-}
-
 fn plugin_hash() -> String {
     let mut h = DefaultHasher::new();
     PLUGIN_JSON.hash(&mut h);
@@ -87,5 +82,14 @@ pub fn ensure_plugin_current() {
         && old_dir.exists()
     {
         let _ = pu_core::fs_retry::remove_dir_all(&old_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The skill and the workspace context note teach the same workspace habits.
+    #[test]
+    fn given_the_pu_skill_should_carry_the_shared_workspace_guidance() {
+        assert!(super::SKILL_CONTENT.contains(pu_core::guidance::WORKSPACE));
     }
 }

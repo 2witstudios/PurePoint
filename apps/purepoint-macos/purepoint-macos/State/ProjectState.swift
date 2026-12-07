@@ -110,7 +110,7 @@ final class ProjectState: Identifiable {
     /// Watches this project's `.pu/workspaces.json`, which a Mac working on it over SSH writes too.
     @ObservationIgnored private var layoutWatcher: ManifestWatcher?
     #endif
-    @ObservationIgnored private var gridSubscription: DaemonGridSubscription?
+    @ObservationIgnored private var workspaceSubscription: DaemonWorkspaceSubscription?
     @ObservationIgnored private var statusSubscription: DaemonStatusSubscription?
     @ObservationIgnored private var statusSubscriptionTask: Task<Void, Never>?
     /// Whether the status stream has delivered an event and is still open. While it is, every
@@ -128,7 +128,7 @@ final class ProjectState: Identifiable {
     /// A refresh was asked for while `refreshTask` ran; one more load follows it.
     @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private var openTask: Task<Void, Never>?
-    @ObservationIgnored private var gridSubscriptionTask: Task<Void, Never>?
+    @ObservationIgnored private var workspaceSubscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var remoteLayoutTask: Task<Void, Never>?
     /// The delayed resubscribe after a remote daemon was lost.
     @ObservationIgnored private var resubscribeTask: Task<Void, Never>?
@@ -312,7 +312,7 @@ final class ProjectState: Identifiable {
             }
 
             self.channel.startBackground()
-            self.startGridSubscription()
+            self.startWorkspaceSubscription()
             let firstStatus = self.startStatusSubscription()
             // Resume from the snapshot taken after init, not after a fixed delay: a
             // slow first load would otherwise resume against the agents from before
@@ -334,7 +334,7 @@ final class ProjectState: Identifiable {
 
     /// A remote daemon is never started or initialized from here (MACH-003): the machine's
     /// connection owns reachability, and the project is already registered there. Load the
-    /// layout through the host, then follow status and grid like a local project.
+    /// layout through the host, then follow status and workspace commands like a local project.
     private func startWatchingRemote() {
         let projectId = self.projectId
         openTask?.cancel()
@@ -353,7 +353,7 @@ final class ProjectState: Identifiable {
         openTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             if !self.isMachineHome { self.channel.startBackground() }
-            self.startGridSubscription()
+            self.startWorkspaceSubscription()
             let firstStatus = self.startStatusSubscription()
             // The machine row reports reachability; the status stream retries on its own.
             _ = await self.loadFirstStatus(firstStatus, context: "loading remote project \(projectId)")
@@ -431,16 +431,16 @@ final class ProjectState: Identifiable {
         resubscribeTask?.cancel()
         resubscribeTask = nil
         cancelRefresh()
-        gridSubscriptionTask?.cancel()
+        workspaceSubscriptionTask?.cancel()
         statusSubscriptionTask?.cancel()
         provisionalTimeout?.cancel()
         provisionalTimeout = nil
-        let currentGrid = gridSubscription
+        let currentWorkspace = workspaceSubscription
         let currentStatus = statusSubscription
-        gridSubscription = nil
+        workspaceSubscription = nil
         statusSubscription = nil
         isStatusStreamLive = false
-        Task { await currentGrid?.stop() }
+        Task { await currentWorkspace?.stop() }
         Task { await currentStatus?.stop() }
         #if os(macOS)
         manifestWatcher?.stop()
@@ -455,10 +455,10 @@ final class ProjectState: Identifiable {
     /// where iOS suspends it and its SSH streams drop or stall. Nothing to do for a project
     /// that is not being watched.
     func resumeStreams() {
-        guard !isUnavailable, statusSubscription != nil || gridSubscription != nil else { return }
+        guard !isUnavailable, statusSubscription != nil || workspaceSubscription != nil else { return }
         resubscribeTask?.cancel()
         resubscribeTask = nil
-        startGridSubscription()
+        startWorkspaceSubscription()
         startStatusSubscription()
         refresh()
     }
@@ -1256,17 +1256,17 @@ final class ProjectState: Identifiable {
         return firstStatus
     }
 
-    private func startGridSubscription() {
-        gridSubscriptionTask?.cancel()
+    private func startWorkspaceSubscription() {
+        workspaceSubscriptionTask?.cancel()
         // Capture before reassigning: the Task runs later and would otherwise stop
         // the new subscription and leak the old one.
-        let previousGrid = gridSubscription
-        gridSubscription = nil
-        Task { await previousGrid?.stop() }
+        let previousWorkspace = workspaceSubscription
+        workspaceSubscription = nil
+        Task { await previousWorkspace?.stop() }
         guard let registry else { return }
-        let sub = DaemonGridSubscription(projectRoot: projectRoot, projectId: projectId, registry: registry, client: client)
-        gridSubscription = sub
-        gridSubscriptionTask = Task { await sub.start() }
+        let sub = DaemonWorkspaceSubscription(projectRoot: projectRoot, projectId: projectId, registry: registry, client: client)
+        workspaceSubscription = sub
+        workspaceSubscriptionTask = Task { await sub.start() }
     }
 }
 

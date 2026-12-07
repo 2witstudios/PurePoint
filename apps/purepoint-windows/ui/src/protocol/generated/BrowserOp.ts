@@ -8,7 +8,14 @@ import type { BrowserInputEvent } from './BrowserInputEvent';
  * opened or used tab.
  */
 export type BrowserOp =
-  | { action: 'open'; url?: string | null }
+  | {
+      action: 'open';
+      url?: string | null;
+      /**
+       * The agent opening it (`PU_AGENT_ID`); `None` for the person.
+       */
+      opener?: string | null;
+    }
   | { action: 'list' }
   | { action: 'close'; tab_id?: string | null }
   | { action: 'navigate'; tab_id?: string | null; url: string }

@@ -7,7 +7,7 @@ use tokio::sync::{Notify, Semaphore};
 use pu_transport::{Endpoint, Listener, PeerIdentity, Stream};
 
 const MAX_MESSAGE_SIZE: u64 = 1024 * 1024; // 1MB
-/// The app holds a status and a grid stream per open project plus one attach
+/// The app holds a status and a workspace stream per open project plus one attach
 /// stream per terminal pane, all for as long as they are open, so this must sit
 /// well above what a busy session uses.
 const MAX_CONNECTIONS: usize = 1024;
@@ -41,7 +41,7 @@ fn operation_disconnected(reader: &IpcReader) -> bool {
 enum StreamMode {
     None,
     Attach(String, Option<pu_core::protocol::Replay>, Option<String>),
-    Grid(String),
+    Workspace(String),
     Status(String),
     Conversation(String, Option<usize>),
     Projects,
@@ -57,7 +57,7 @@ impl StreamMode {
                 replay,
                 client_id,
             } => Self::Attach(agent_id.clone(), *replay, client_id.clone()),
-            Request::SubscribeGrid { project_root } => Self::Grid(project_root.clone()),
+            Request::SubscribeWorkspace { project_root } => Self::Workspace(project_root.clone()),
             Request::SubscribeStatus { project_root } => Self::Status(project_root.clone()),
             Request::ConversationSubscribe { agent_id, limit } => {
                 Self::Conversation(agent_id.clone(), *limit)
@@ -322,6 +322,13 @@ impl IpcServer {
         } else {
             engine.handle_prepared_request(request).await
         };
+        // Listen before acknowledging, so a command sent right after the ack reaches this app.
+        let workspace_rx = match (&stream_mode, &response) {
+            (StreamMode::Workspace(root), Response::WorkspaceSubscribed) => {
+                Some(engine.subscribe_workspace(root).await)
+            }
+            _ => None,
+        };
         // A tab this request opened belongs to whoever reads the reply. A client that
         // stops reading must not hold it open: its write is bounded, and on failure
         // or timeout the tab is closed again. This is best effort: a reply written in
@@ -342,7 +349,10 @@ impl IpcServer {
             write_response(writer, &response).await.map_err(|_| ())
         };
         if written.is_err() {
-            if let (Some(root), Response::BrowserTab { tab }) = (&opened_browser_in, &response) {
+            // A reused tab was open before this request; it stays.
+            if let (Some(root), Response::BrowserTab { tab, reused: false }) =
+                (&opened_browser_in, &response)
+            {
                 let close = pu_core::protocol::BrowserOp::Close {
                     tab_id: Some(tab.tab_id.clone()),
                 };
@@ -373,14 +383,15 @@ impl IpcServer {
                 )
                 .await;
             }
-            StreamMode::Grid(project_root) => {
-                if matches!(response, Response::GridSubscribed) {
-                    return streams::handle_grid_stream(
+            StreamMode::Workspace(project_root) => {
+                if let Some(rx) = workspace_rx {
+                    return streams::handle_workspace_stream(
                         reader,
                         pending,
                         writer,
                         engine,
                         &project_root,
+                        rx,
                     )
                     .await;
                 }

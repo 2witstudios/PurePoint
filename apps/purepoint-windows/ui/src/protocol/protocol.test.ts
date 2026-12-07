@@ -1,4 +1,4 @@
-import type { GridCommand, KillTarget, Request, Response } from '.';
+import type { KillTarget, Request, Response, WorkspaceCommand } from '.';
 import { PROTOCOL_VERSION } from '.';
 import { requestInputs, requestOutputs, responseOutputs } from './generated/samples';
 
@@ -35,12 +35,12 @@ const removedWithoutKilled: Response = {
 };
 
 const killTargets: KillTarget[] = ['all', 'all_worktrees', { agent: 'ag-1' }, { worktree: 'wt-1' }];
-// @ts-expect-error a GridCommand is tagged by `action`, not `type`.
-const wrongTag: GridCommand = { type: 'get_layout' };
+// @ts-expect-error a WorkspaceCommand is tagged by `action`, not `type`.
+const wrongTag: WorkspaceCommand = { type: 'snapshot' };
 
 describe('generated protocol types', () => {
   it('match the pu-core protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(20);
+    expect(PROTOCOL_VERSION).toBe(21);
   });
 
   it('carry samples for every direction', () => {

@@ -141,7 +141,7 @@ Code's `settings.json`. Codex and OpenCode chats are not affected.
 Links to private artifacts open on claude.ai. To open them signed in from
 PurePoint's browser, sign in there once for each project:
 
-1. Run `pu browser open https://claude.ai --show` from the project.
+1. Run `pu browser show https://claude.ai` from the project.
 2. In the browser pane, pass Cloudflare's "Performing security verification"
    check and sign in to your Claude account.
 

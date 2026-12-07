@@ -8,8 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentContent,
+  browserContent,
   fileContent,
-  focusedAgentId,
   focusedSurface,
   locationOfAgent,
   paneCount,
@@ -415,88 +415,6 @@ describe('WorkspaceRegistryTests', () => {
     expect(paneCount(ws(registry, 'ws-ag-a'))).toBe(2);
   });
 
-  // MARK: - Remote commands
-
-  it('remoteSplitAndCloseIgnoreUnknownLeaves', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    const before = registry.workspace('ws-ag-a');
-
-    registry.handleRemoteCommand({ action: 'split', leaf_id: 99, axis: 'v' }, root);
-    registry.handleRemoteCommand({ action: 'close', leaf_id: 99 }, root);
-
-    expect(registry.workspace('ws-ag-a')).toEqual(before);
-  });
-
-  it('remoteSplitWithoutLeafUsesFocusedLeaf', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-
-    registry.handleRemoteCommand({ action: 'split', leaf_id: null, axis: 'v' }, root);
-
-    expect(paneCount(ws(registry, 'ws-ag-a'))).toBe(2);
-  });
-
-  it('remoteNewTabWithAgentOpensItBesideTheActiveTab', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-
-    registry.handleRemoteCommand({ action: 'new_tab', leaf_id: null, agent_id: 'ag-b' }, root);
-
-    const workspace = ws(registry, 'ws-ag-a');
-    expect(workspace.panes[0]?.tabs.map((tab) => tab.content)).toEqual([
-      agentContent('ag-a'),
-      agentContent('ag-b'),
-    ]);
-    expect(focusedAgentId(workspace)).toBe('ag-b');
-    expect(registry.workspace('ws-ag-b')).toBeNull();
-  });
-
-  it('remoteSelectTabUsesOneBasedPositionsAndCycles', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    registry.newTab('ws-ag-a', 0);
-
-    registry.handleRemoteCommand({ action: 'select_tab', leaf_id: null, index: 1 }, root);
-    expect(focusedAgentId(ws(registry, 'ws-ag-a'))).toBe('ag-a');
-
-    registry.handleRemoteCommand({ action: 'select_tab', leaf_id: null, direction: 'prev' }, root);
-    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual({ kind: 'empty' });
-  });
-
-  it('remoteSetAgentWithoutLeafTargetsTheFocusedPanesActiveTab', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    registry.newTab('ws-ag-a', 0);
-
-    registry.handleRemoteCommand({ action: 'set_agent', leaf_id: null, agent_id: 'ag-b' }, root);
-
-    expect(workspaceAgentIds(ws(registry, 'ws-ag-a'))).toEqual(['ag-a', 'ag-b']);
-  });
-
-  it('remoteCommandNamingAWorkspaceTargetsItNotTheActiveOne', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    const killed = killedAgents(registry);
-
-    registry.handleRemoteCommand(
-      { action: 'close_tab', leaf_id: null, tab_id: 0, workspace_id: 'ws-ag-b' },
-      root,
-    );
-
-    expect(killed).toEqual(['ag-b']);
-    expect(registry.workspace('ws-ag-a')).not.toBeNull();
-  });
-
-  it('remoteCommandNamingAWorkspaceOfAnotherProjectIsIgnored', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.handleRemoteCommand(
-      { action: 'close_tab', leaf_id: null, tab_id: 0, workspace_id: 'ws-ag-a' },
-      root + '-other',
-    );
-    expect(registry.workspace('ws-ag-a')).not.toBeNull();
-  });
-
   // MARK: - Pending workspace restore
 
   it('pendingWorkspaceSurvivesUntilItsProjectReconciles', () => {
@@ -579,5 +497,75 @@ describe('WorkspaceRegistry store', () => {
     expect(registry.ensurePointGuardWorkspace(root)).toBe('ws-point-guard:' + root);
     expect(registry.layoutErrorsByProject[root]).toBeUndefined();
     expect(ids(registry)).toEqual(['ws-ag-a', 'ws-point-guard:' + root]);
+  });
+});
+
+// Browser tabs in panes (moved from the workspace command tests: these drive the registry).
+describe('browser tabs', () => {
+  function closedBrowserTabs(registry: WorkspaceRegistry): string[] {
+    const closed: string[] = [];
+    registry.onCloseBrowserTab = (projectRoot, tabId) => {
+      expect(projectRoot).toBe(root);
+      closed.push(tabId);
+    };
+    return closed;
+  }
+
+  it('openBrowser shows a new browser in a tab, and updateBrowser records its tab and page', () => {
+    const registry = makeRegistry(root, ['ag-a']);
+    const surfaceId = registry.newTab('ws-ag-a', 0);
+    expect(surfaceId).not.toBeNull();
+    const id = surfaceId as number;
+
+    registry.openBrowser('ws-ag-a', id);
+    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual(browserContent(null, null));
+
+    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
+    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual(
+      browserContent('tab-7', 'http://localhost:3000/'),
+    );
+  });
+
+  it('updateBrowser leaves a tab that shows something else by now alone', () => {
+    const registry = makeRegistry(root, ['ag-a']);
+    const id = registry.newTab('ws-ag-a', 0) as number;
+
+    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
+
+    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual({ kind: 'empty' });
+  });
+
+  it('closing the last pane tab showing a browser tab closes it on the daemon', () => {
+    const registry = makeRegistry(root, ['ag-a']);
+    const closed = closedBrowserTabs(registry);
+    const first = registry.newTab('ws-ag-a', 0, browserContent('tab-1', null)) as number;
+    // A second pane tab on the same browser tab (a reload of the layout, a hand edit).
+    const second = registry.newTab('ws-ag-a', 0, browserContent('tab-1', null)) as number;
+
+    registry.closeTab('ws-ag-a', first);
+    expect(closed).toEqual([]);
+
+    registry.closeTab('ws-ag-a', second);
+    expect(closed).toEqual(['tab-1']);
+  });
+
+  it('a browser tab that never opened one closes nothing', () => {
+    const registry = makeRegistry(root, ['ag-a']);
+    const closed = closedBrowserTabs(registry);
+    const id = registry.newTab('ws-ag-a', 0, browserContent()) as number;
+
+    registry.closeTab('ws-ag-a', id);
+
+    expect(closed).toEqual([]);
+  });
+
+  it("openBrowserBesideAgent opens a loopback link in a new tab of the agent's workspace", () => {
+    const registry = makeRegistry(root, ['ag-a']);
+
+    expect(registry.openBrowserBesideAgent('ag-a', 'http://localhost:5173/')).toBe(true);
+    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual(
+      browserContent(null, 'http://localhost:5173/'),
+    );
+    expect(registry.openBrowserBesideAgent('ag-unknown', 'http://localhost/')).toBe(false);
   });
 });

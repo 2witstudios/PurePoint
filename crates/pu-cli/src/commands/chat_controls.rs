@@ -63,7 +63,12 @@ pub async fn effort(
         }
         return Ok(());
     };
-    crate::daemon_ctrl::ensure_chat_controls(socket).await?;
+    crate::daemon_ctrl::ensure_protocol(
+        socket,
+        crate::daemon_ctrl::CHAT_CONTROLS_PROTOCOL,
+        "chat controls",
+    )
+    .await?;
     request(
         socket,
         &Request::ConversationSetEffort {
@@ -102,7 +107,12 @@ pub async fn setting(
         }
         return Ok(());
     };
-    crate::daemon_ctrl::ensure_chat_controls(socket).await?;
+    crate::daemon_ctrl::ensure_protocol(
+        socket,
+        crate::daemon_ctrl::CHAT_CONTROLS_PROTOCOL,
+        "chat controls",
+    )
+    .await?;
     request(
         socket,
         &Request::ConversationSetSetting {
@@ -143,7 +153,12 @@ pub async fn action(
     action: ConversationAction,
     json: bool,
 ) -> Result<(), CliError> {
-    crate::daemon_ctrl::ensure_chat_controls(socket).await?;
+    crate::daemon_ctrl::ensure_protocol(
+        socket,
+        crate::daemon_ctrl::CHAT_CONTROLS_PROTOCOL,
+        "chat controls",
+    )
+    .await?;
     match request(
         socket,
         &Request::ConversationAction {

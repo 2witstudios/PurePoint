@@ -23,6 +23,7 @@ mod spawn;
 mod status;
 mod status_feed;
 mod subscriptions;
+pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
 mod worktree_ops;
 
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
-use pu_core::protocol::{AgentConfigInfo, GridCommand, PROTOCOL_VERSION, Request, Response};
+use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
@@ -123,8 +124,17 @@ pub struct Engine {
     other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<LoginEnvironment>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
-    /// Per-project broadcast channels for grid commands.
-    grid_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<GridCommand>>>>,
+    /// Per-project queues carrying workspace commands to the apps, oldest subscriber first.
+    workspace_channels: Arc<
+        Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<subscriptions::WorkspaceRequest>>>>,
+    >,
+    /// Workspace commands waiting for an app's answer, by request id.
+    workspace_waiters: Arc<
+        std::sync::Mutex<
+            HashMap<String, tokio::sync::oneshot::Sender<pu_core::protocol::WorkspaceAnswer>>,
+        >,
+    >,
+    workspace_seq: std::sync::atomic::AtomicU64,
     /// Per-project broadcast channels for status push updates.
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
     /// Per-project status feeds: one build per change, sent to every subscriber.
@@ -292,7 +302,9 @@ impl Engine {
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
             login_env: Arc::new(OnceCell::new()),
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
-            grid_channels: Arc::new(Mutex::new(HashMap::new())),
+            workspace_channels: Arc::new(Mutex::new(HashMap::new())),
+            workspace_waiters: Arc::default(),
+            workspace_seq: std::sync::atomic::AtomicU64::new(1),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
             status_feeds: Arc::default(),
             project_registry: Arc::default(),
@@ -328,7 +340,7 @@ impl Engine {
         let sessions = self.sessions.clone();
         let signal_states = self.signal_states.clone();
         let pending_initial_inputs = self.pending_initial_inputs.clone();
-        let grid_channels = self.grid_channels.clone();
+        let workspace_channels = self.workspace_channels.clone();
         let status_channels = self.status_channels.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -358,10 +370,13 @@ impl Engine {
                     tracing::debug!(count = dead_ids.len(), "reaped dead session handles");
                 }
 
-                // Clean up grid channels with no subscribers
+                // Forget workspace streams that have ended
                 {
-                    let mut channels = grid_channels.lock().await;
-                    channels.retain(|_, tx| tx.receiver_count() > 0);
+                    let mut channels = workspace_channels.lock().await;
+                    channels.retain(|_, apps| {
+                        apps.retain(|tx| !tx.is_closed());
+                        !apps.is_empty()
+                    });
                 }
 
                 // Clean up status channels with no subscribers
@@ -1004,16 +1019,27 @@ impl Engine {
                 cols,
                 rows,
             } => self.handle_legacy_resize(&agent_id, cols, rows).await,
-            Request::SubscribeGrid { project_root } => {
-                self.handle_subscribe_grid(&project_root).await
+            Request::SubscribeWorkspace { project_root } => {
+                self.handle_subscribe_workspace(&project_root).await
             }
             Request::SubscribeStatus { project_root } => {
                 self.handle_subscribe_status(&project_root).await
             }
-            Request::GridCommand {
+            Request::Workspace {
                 project_root,
+                caller,
+                workspace,
                 command,
-            } => self.handle_grid_command(&project_root, command).await,
+            } => {
+                self.handle_workspace(&project_root, caller, workspace, command)
+                    .await
+            }
+            Request::AnswerWorkspace {
+                request_id, answer, ..
+            } => {
+                self.answer_workspace(&request_id, answer);
+                Response::Ok
+            }
             Request::DeleteWorktree {
                 project_root,
                 worktree_id,

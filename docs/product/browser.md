@@ -63,12 +63,13 @@ Alternatives considered:
 - REQ-BROWSER-007: Given `pu browser wait --text "Saved"`, should succeed once the text is on the page, or fail with `BROWSER_TIMEOUT` after the timeout (default 10 s, max 120 s).
 - REQ-BROWSER-008: Given `pu browser screenshot [path]`, should save a PNG on the daemon's machine (a relative path resolves against the CLI's directory; with `--machine` it must be absolute) and print its path.
 - REQ-BROWSER-009: Given `pu browser console`, should print console messages, uncaught exceptions and dialogs since the tab opened, oldest first.
-- REQ-BROWSER-010: Given `pu browser open URL --show`, should also ask the app to show the tab in a browser pane (`GridCommand::OpenBrowser`).
+- REQ-BROWSER-010: Given `pu browser show URL`, should open the page, then ask the app to show it in the caller's workspace (`WorkspaceCommand::ShowPage`) and print the app's answer: already shown → bring it forward; a pane already showing the caller's pages → a tab there; room → a new pane right of the caller's chat; no room → a tab beside the chat. It never moves the person's focus.
 - REQ-BROWSER-011: Given an agent in a worktree, should use the project's browser (the CLI resolves the project from `PU_PROJECT_ROOT`).
 - REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome` or its Windows `chrome.exe` equivalent), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
 - REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
 - REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
 - REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
+- REQ-BROWSER-027: Given `pu browser open URL` or `show URL` from an agent that already has a page open at that URL, should reload and return that page (`reused: true`) instead of opening another. Opens without an agent (`opener` unset) always open a new page.
 
 ### Panes
 - REQ-BROWSER-016: Given "Open Browser" in an empty tab, should open a new tab of the project's browser and focus the address field.
@@ -79,7 +80,7 @@ Alternatives considered:
 - REQ-BROWSER-021: Given a pane whose tab was closed elsewhere, should say so and offer to reopen it on its last page.
 - REQ-BROWSER-022: Given an app relaunch, should reattach each browser pane to its tab, or reopen its last page if the tab is gone.
 - REQ-BROWSER-023: Given a project on a remote machine, should behave the same, running the browser on that machine.
-- REQ-BROWSER-024: Given `pu browser open --show` while the tab is already in a pane, should select that pane tab instead of opening another.
+- REQ-BROWSER-024: Given `pu browser show` while the page is already in a pane of the workspace, should select that pane tab instead of opening another.
 - REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
 - REQ-BROWSER-026: Given an op on a pane's attach stream that names another tab, or an `open`, should refuse it and leave the other tab untouched.
 
@@ -98,12 +99,12 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 
 ## Interfaces
 
-- Protocol 15: `Request::Browser { project_root, op: BrowserOp }`, `Request::BrowserAttach { project_root, tab_id? }`; responses `browser_tab`, `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_eval_result`, `browser_attached`, `browser_frame`, `browser_tab_state`, `browser_tab_closed`; `GridCommand::OpenBrowser`. See [ipc-api.md](../reference/ipc-api.md#browser).
-- CLI: `pu browser open|tabs|close|goto|back|forward|reload|snapshot|click|type|press|scroll|screenshot|console|eval|wait|control`, with `--tab`, `--json` and the global `--machine`/`--project`. See [cli-reference.md](../guide/cli-reference.md#browser).
+- Protocol 20: `Request::Browser { project_root, op: BrowserOp }`, `Request::BrowserAttach { project_root, tab_id? }`; responses `browser_tab` (with `reused`), `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_eval_result`, `browser_attached`, `browser_frame`, `browser_tab_state`, `browser_tab_closed`; `BrowserOp::Open` carries `opener` (the calling agent), recorded on the tab; `WorkspaceCommand::ShowPage` places a page on screen. See [ipc-api.md](../reference/ipc-api.md#browser).
+- CLI: `pu browser open|show|tabs|close|goto|back|forward|reload|snapshot|click|type|press|scroll|screenshot|console|eval|wait|control`, with `--tab`, `--json` and the global `--machine`/`--project`. See [cli-reference.md](../guide/cli-reference.md#browser).
 - Files on the daemon's machine: `~/.pu/browser/profiles/`, `~/.pu/browser/screenshots/`, `~/.pu/browser/chromium.log`.
 - Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; Windows `apps/purepoint-windows`.
 
-Managed agents' [workspace context](configuration.md#inspecting-managed-workspace-context) includes basic `pu browser` commands when the daemon can locate a supported browser executable and has a profile directory. This check does not launch Chromium. Agents use the project browser through the CLI on their daemon host. ACP sessions continue to use the same CLI path.
+Managed agents' [workspace context](configuration.md#inspecting-managed-workspace-context) includes basic `pu browser` commands, the shared workspace guidance (`pu workspace`, `pu browser show`, keeping the workspace usable) and a pointer to the design skill at `.pu/agent-context/design.md` when the daemon can locate a supported browser executable and has a profile directory. This check does not launch Chromium. Agents use the project browser through the CLI on their daemon host. ACP sessions continue to use the same CLI path.
 
 ## Edge Cases
 

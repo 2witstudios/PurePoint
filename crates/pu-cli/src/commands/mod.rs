@@ -11,7 +11,6 @@ pub mod daemon_proxy;
 pub mod diff;
 pub mod doctor;
 pub mod gate;
-pub mod grid;
 pub mod health;
 pub mod init;
 pub mod inventory;
@@ -30,6 +29,7 @@ pub mod status;
 pub mod swarm;
 pub mod trigger;
 pub mod watch;
+pub mod workspace;
 pub mod worktrees;
 
 use std::collections::HashMap;

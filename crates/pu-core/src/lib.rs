@@ -8,6 +8,7 @@ pub mod env_path;
 pub mod error;
 pub mod fs_retry;
 pub mod git_hook;
+pub mod guidance;
 pub mod id;
 pub mod machines;
 pub mod manifest;

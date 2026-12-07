@@ -63,7 +63,7 @@ If a machine goes offline more often than your network does, run `pu doctor --ma
 
 ## Project browsers
 
-Choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane for any project. You can also run `pu browser open localhost:3000 --show` from the project. The browser runs on the project's own machine, so `localhost` opens that machine's dev server. A local Windows project can use the Microsoft Edge that ships with Windows 11, or an installed Chrome, Chromium or Brave. Set `PU_BROWSER` for the daemon to choose a specific executable. Each project's browser profile and logins stay under `%USERPROFILE%\.pu\browser\profiles` on Windows.
+Choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane for any project. You can also run `pu browser show localhost:3000` from the project. The browser runs on the project's own machine, so `localhost` opens that machine's dev server. A local Windows project can use the Microsoft Edge that ships with Windows 11, or an installed Chrome, Chromium or Brave. Set `PU_BROWSER` for the daemon to choose a specific executable. Each project's browser profile and logins stay under `%USERPROFILE%\.pu\browser\profiles` on Windows.
 
 ## Phone pairing
 

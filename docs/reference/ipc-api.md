@@ -491,15 +491,17 @@ Resize an agent's PTY.
 
 ## Subscriptions
 
-### SubscribeGrid
+### SubscribeWorkspace
 
-Subscribe to pane grid layout changes.
+Receive workspace commands for a project and answer them. Only the PurePoint apps subscribe.
 
-**Request**: `{"type": "subscribe_grid", "project_root": "/path"}`
+**Request**: `{"type": "subscribe_workspace", "project_root": "/path"}`
 
-**Response**: `{"type": "grid_subscribed"}`
+**Response**: `{"type": "workspace_subscribed"}`
 
-Then streams: `{"type": "grid_event", "project_root": "/path", "command": {...}}`
+Then streams: `{"type": "workspace_event", "project_root": "/path", "request_id": "w7", "caller": "ag-a", "workspace": "ws-1", "command": {...}}` (`caller` and `workspace` are left out when unset).
+
+The app answers each event on the same connection with `{"type": "answer_workspace", "project_root": "/path", "request_id": "w7", "answer": {...}}`. The daemon writes nothing back for an answer. Any other request line ends the stream.
 
 ### SubscribeStatus
 
@@ -523,27 +525,42 @@ Follow the registered projects. The full list of roots, in registry order, is se
 
 Then streams: `{"type": "projects_changed", "projects": ["/path/a", "/path/b"]}`
 
-## Grid commands
+## Workspace commands
 
-**Request**: `{"type": "grid_command", "project_root": "/path", "command": {...}}`
+**Request**: `{"type": "workspace", "project_root": "/path", "caller": "ag-a"?, "workspace": "ws-1"?, "command": {"action": ..., ...}}`
 
-GridCommand variants:
+**Response**: `{"type": "workspace_result", "answer": {...}}`
 
-| Command | Fields | Description |
+The daemon does not model the layout; the app owns it (`.pu/workspaces.json`). The daemon gives the command a request id, sends it as `workspace_event` to one `subscribe_workspace` stream of the project (the one subscribed longest, so the layout changes once), and returns that app's `answer_workspace`. If that app's stream ends first, its unread commands go to the next app. With no app subscribed it returns `{"type": "error", "code": "NO_APP"}`; with 64 commands already waiting for the app, `APP_BUSY`; with no answer within 5 s, `NO_ANSWER` (the command may still have been applied).
+
+The command acts on `workspace` when given, else on the workspace holding `caller`'s chat, else on the one on screen. `caller` is the agent sending it (the CLI sends `PU_AGENT_ID`). Pane and tab ids are unique within a workspace and stable across saves.
+
+| `action` | Fields | Description |
 |---|---|---|
-| `split` | `leaf_id`, `axis` | Split a pane (axis: `"v"` or `"h"`, default `"v"`) |
-| `close` | `leaf_id` | Close a pane |
-| `focus` | `leaf_id`, `direction` | Move focus (direction: `"up"`, `"down"`, `"left"`, `"right"`) |
-| `set_agent` | `leaf_id`?, `agent_id` | Show an agent in the pane's active tab |
-| `get_layout` | (none) | Get current layout (raw `.pu/workspaces.json`) |
-| `new_tab` | `leaf_id`?, `agent_id`? | Open a tab after the active one; shows `agent_id`, else empty |
-| `select_tab` | `leaf_id`?, `index`?, `direction`? | Select by 1-based `index`, or `direction` `"next"`/`"prev"` (send one) |
-| `close_tab` | `leaf_id`?, `tab_id`? | Close a tab (default: the pane's active tab) |
-| `move_tab` | `tab_id`, `to_leaf`, `index`? | Move a tab to another pane at 1-based `index` (default: append) |
-| `break_tab` | `tab_id`?, `axis` | Move a tab into a new pane split off its pane (default: focused pane's active tab, axis `"v"`) |
-| `open_browser` | `leaf_id`?, `browser_tab` | Open a tab after the pane's active tab showing browser tab `browser_tab` (or select the tab already showing it) |
+| `snapshot` | `all`? | Change nothing; with `all`, also list the other workspaces |
+| `split_pane` | `pane`?, `side` (`right` default, or `below`) | Split a pane; the new pane is empty |
+| `close_pane` | `pane` | Close a pane and its tabs |
+| `focus_pane` | `pane`?, `direction`? (`left`, `right`, `up`, `down`) | Focus a pane, or the focused pane's neighbour |
+| `open_tab` | `pane`?, `new_pane`?, `agent_id`? | Open a tab showing `agent_id` (empty without) in `pane`, or in a new pane split off it on side `new_pane` |
+| `select_tab` | `tab` | Make a tab the one its pane shows |
+| `move_tab` | `tab`, `to_pane`?, `index`?, `new_pane`? | Move a tab to `to_pane` at 1-based `index` (default: last), or into a new pane beside its own |
+| `close_tab` | `tab` | Close a tab; the agent it shows keeps running |
+| `show_page` | `browser_tab` | Put a browser page on screen beside the caller (see below) |
 
-`?` marks optional fields. Every command except `get_layout` also takes an optional `workspace_id`; when it is omitted, the command applies to the workspace on screen. An omitted `leaf_id` targets the focused pane; `tab_id` is the stable surface id within the workspace (not its position). `set_agent.leaf_id` became optional in protocol v6. The daemon does not model layout: mutation commands return `ok` and are rebroadcast unchanged as `grid_event` to `subscribe_grid` streams, where the macOS app applies them.
+`?` marks optional fields. A missing `pane` means the pane showing the caller's chat, or the focused pane when there is no caller.
+
+`show_page` places the page by one rule. If it is already shown, it is brought forward. Otherwise it goes in a tab of a pane that already shows the caller's pages. Failing that, a new pane opens to the right of the caller's chat when there is room. When there is no room, it becomes a tab beside the chat, left unselected if selecting it would hide the chat.
+
+Only `focus_pane` moves the person's focus or changes the workspace on screen. Splits made by commands (`split_pane`, and `open_tab`/`move_tab` with `new_pane`) are refused when the workspace already has three panes, or when a pane would be narrower than 480pt (right) or shorter than 240pt (below).
+
+The answer:
+
+| Field | Description |
+|---|---|
+| `outcome` | `applied`, `unchanged` (nothing needed to change), `refused` (with the reason), `not_found` (a named workspace, pane, tab or agent does not exist) |
+| `message` | One plain sentence, e.g. `"Opened the page as t3 in a new pane p2 to the right of your chat."` |
+| `snapshot`? | The workspace after the command: `id`, `name`, `on_screen`, `person_in`? (the name of the workspace on screen when it is another), and `panes` in reading order. Each pane has `id`, `x`, `y`, `width`, `height` (fractions 0–1), `focused` and `tabs`. Each tab has `id`, `shown`, `content` (`agent`, `page`, `file`, `point_guard`, `empty`), `title`, and optionally `agent_id`, `url`, `path`, `opened_by` (the agent that opened it) and `opened_at_ms` |
+| `others` | For `snapshot` with `all`: every other workspace as `{id, name, on_screen, panes, tabs}` |
 
 ## Browser
 
@@ -551,7 +568,7 @@ Each project has a headless Chromium on the daemon's machine (`docs/product/brow
 
 | `action` | Fields | Response |
 |---|---|---|
-| `open` | `url`? | `browser_tab` (starts the browser; waits up to 15 s for the page). If the reply cannot be written (the client left, or stopped reading for 20 s), the new tab is closed again. This is best effort: a reply written but never read leaves the tab open |
+| `open` | `url`?, `opener`? | `browser_tab` (starts the browser; waits up to 15 s for the page). `opener` is the agent opening it, recorded on the tab. When that agent already has a tab open at `url`, that tab is reloaded (unless a person is driving it) and returned with `"reused": true` instead of opening another. Without `opener` a new tab always opens. If the reply cannot be written (the client left, or stopped reading for 20 s), a new tab is closed again (a reused one stays). This is best effort: a reply written but never read leaves the tab open |
 | `list` | | `browser_tabs` (never starts the browser) |
 | `close` | | `ok` (the last tab stops the browser) |
 | `navigate` | `url` | `browser_tab` after the page loads (bare hosts get `http://` if local, else `https://`) |
@@ -570,7 +587,7 @@ Each project has a headless Chromium on the daemon's machine (`docs/product/brow
 | `resize` | `width`, `height`, `scale`? | `ok` (CSS viewport and device scale) |
 | `frame_ack` | `seq` | attach streams only |
 
-A tab is `{tab_id, url, title, loading, driver, can_go_back, can_go_forward, width, height}`. Input events are tagged by `kind`: `mouse` `{action: down|up|move, x, y, button?: none|left|middle|right, click_count?, modifiers?}`, `wheel` `{x, y, dx, dy, modifiers?}`, `key` `{action: down|up, key, code?, text?, modifiers?}` and `text` `{text}`. Coordinates are CSS pixels; modifier bits are Alt=1, Ctrl=2, Meta=4, Shift=8.
+A tab is `{tab_id, url, title, loading, driver, can_go_back, can_go_forward, width, height, opener?}`. Input events are tagged by `kind`: `mouse` `{action: down|up|move, x, y, button?: none|left|middle|right, click_count?, modifiers?}`, `wheel` `{x, y, dx, dy, modifiers?}`, `key` `{action: down|up, key, code?, text?, modifiers?}` and `text` `{text}`. Coordinates are CSS pixels; modifier bits are Alt=1, Ctrl=2, Meta=4, Shift=8.
 
 Errors: `BROWSER_NOT_FOUND` (no Chrome, Chromium, Edge or Brave found. Set `PU_BROWSER` to override discovery), `BROWSER_LAUNCH_FAILED`, `BROWSER_UNSUPPORTED` (older daemons without browser support), `BROWSER_NO_TAB`, `BROWSER_TAB_NOT_FOUND`, `BROWSER_REF_NOT_FOUND`, `BROWSER_NOT_VISIBLE`, `BROWSER_HUMAN_DRIVING` (a person drives the tab), `BROWSER_NAVIGATION_FAILED`, `BROWSER_EVAL_FAILED`, `BROWSER_TIMEOUT`, `BROWSER_INVALID_PATH`, `BROWSER_CLOSED`, `BROWSER_NO_VIEWER` (a `control` to `human` with no pane watching the tab), `BROWSER_PROFILE_IN_USE` (another daemon owns the project's browser profile), `BROWSER_SHUTTING_DOWN`, `BROWSER_ERROR`; on attach streams also `BROWSER_OTHER_TAB`, `BROWSER_NOT_ON_STREAM` and `BROWSER_BUSY`.
 

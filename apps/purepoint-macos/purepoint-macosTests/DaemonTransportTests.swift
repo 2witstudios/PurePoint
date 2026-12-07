@@ -91,6 +91,14 @@ private struct InMemoryTransport: DaemonTransport {
 }
 
 /// Counts the streams a transport opened.
+/// The one line a fake daemon read, shared with the test.
+private final class LineBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var line: Data?
+    func set(_ line: Data) { lock.withLock { self.line = line } }
+    var value: Data? { lock.withLock { line } }
+}
+
 private final class OpenCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -447,11 +455,42 @@ private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -
 
 struct DaemonStreamTransportTests {
 
-    @Test func gridSubscriptionReconnectsOverTransportAfterStreamCloses() async throws {
-        let opens = OpenCounter()
-        let client = DaemonClient(transport: confirmThenClose(#"{"type":"grid_subscribed"}"#, opens: opens))
+    @Test func workspaceSubscriptionAnswersEveryEventOnItsConnection() async throws {
+        let answers = LineBox()
+        let client = DaemonClient(
+            transport: InMemoryTransport { server in
+                let reader = DaemonLineReader(stream: server)
+                _ = try await reader.readLine()
+                try await server.send(Data(#"{"type":"workspace_subscribed"}"#.utf8) + [0x0A])
+                let event =
+                    #"{"type":"workspace_event","project_root":"/p","request_id":"w7","caller":"ag-1","#
+                    + #""command":{"action":"snapshot"}}"#
+                try await server.send(Data(event.utf8) + [0x0A])
+                answers.set(try await reader.readLine())
+                server.close()
+            })
         let registry = await WorkspaceRegistry(loadWorkspaces: { _ in [] })
-        let subscription = DaemonGridSubscription(projectRoot: "/p", registry: registry, client: client)
+        let subscription = DaemonWorkspaceSubscription(projectRoot: "/p", registry: registry, client: client)
+        let task = Task { await subscription.start() }
+        await waitUntil { answers.value != nil }
+        await subscription.stop()
+        task.cancel()
+
+        let line = try #require(answers.value)
+        let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(object["type"] as? String == "answer_workspace")
+        #expect(object["project_root"] as? String == "/p")
+        #expect(object["request_id"] as? String == "w7")
+        let answer = try #require(object["answer"] as? [String: Any])
+        // The project has no workspaces in this registry; the answer still comes back.
+        #expect(answer["outcome"] as? String == "not_found")
+    }
+
+    @Test func workspaceSubscriptionReconnectsOverTransportAfterStreamCloses() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: confirmThenClose(#"{"type":"workspace_subscribed"}"#, opens: opens))
+        let registry = await WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let subscription = DaemonWorkspaceSubscription(projectRoot: "/p", registry: registry, client: client)
         let task = Task { await subscription.start() }
         await waitUntil { opens.value >= 2 }
         await subscription.stop()

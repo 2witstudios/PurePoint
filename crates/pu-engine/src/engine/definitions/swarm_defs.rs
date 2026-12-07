@@ -468,7 +468,15 @@ mod tests {
     use pu_core::protocol::{Request, Response};
     use serde_json::json;
 
+    use crate::engine::workspace_context::CONTEXT_POINTER;
     use crate::test_helpers::{fake_claude_project, fake_submits};
+
+    /// What one fake Claude submit holds: the task, then the context pointer every launch
+    /// that is not the real `claude` gets (the fake records the typed text without the
+    /// blank line between them).
+    fn delivered_prompt() -> String {
+        format!("build the thing{CONTEXT_POINTER}")
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn given_a_five_agent_swarm_should_deliver_every_prompt_within_one_and_a_half_spawns() {
@@ -523,10 +531,7 @@ mod tests {
         assert_eq!(crew.name, "crew-0");
         for agent in &spawned_agents {
             assert!(crew.agents.contains_key(agent), "{agent} is not in crew-0");
-            assert_eq!(
-                fake_submits(&pr, agent),
-                vec!["build the thing".to_string()]
-            );
+            assert_eq!(fake_submits(&pr, agent), vec![delivered_prompt()]);
         }
         assert!(
             swarm_time.as_secs_f64() <= 1.5 * single_time.as_secs_f64(),
@@ -588,10 +593,7 @@ mod tests {
             .expect("the swarm's worktree is kept");
         for agent in &spawned_agents {
             assert!(crew.agents.contains_key(agent), "{agent} is not in crew-0");
-            assert_eq!(
-                fake_submits(&pr, agent),
-                vec!["build the thing".to_string()]
-            );
+            assert_eq!(fake_submits(&pr, agent), vec![delivered_prompt()]);
         }
         assert!(std::path::Path::new(&crew.path).exists());
         engine.kill_all_sessions(Duration::from_millis(10)).await;

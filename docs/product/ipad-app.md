@@ -196,7 +196,7 @@ protocol DaemonTransport: Sendable {
 }
 ```
 
-- `DaemonClient`, `DaemonAttachSession`, `DaemonGridSubscription` and `DaemonStatusSubscription` open their connections only through `DaemonTransport`.
+- `DaemonClient`, `DaemonAttachSession`, `DaemonWorkspaceSubscription` and `DaemonStatusSubscription` open their connections only through `DaemonTransport`.
 - `sendBlocking` keeps its signature and timeout.
 - `DaemonEndpoint.local` and `.machine(id)` resolve to `UnixSocketTransport` on macOS, at today's paths.
 - On iOS, `.machine(id)` resolves to the injected `SSHExecTransport`, and `.local` does not exist as a reachable endpoint.

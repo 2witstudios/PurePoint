@@ -105,7 +105,9 @@ just build-app
 | `pu prompt list\|show\|create\|delete` | Manage saved prompt templates |
 | `pu agent list\|show\|create\|delete` | Manage saved agent definitions |
 | `pu swarm list\|show\|create\|delete\|run` | Manage and run swarm compositions |
-| `pu grid show\|split\|close\|focus\|assign` | Control the pane grid layout |
+| `pu workspace` | See your workspace in the app: panes, tabs, who opened them |
+| `pu pane split\|close\|focus`, `pu tab open\|select\|move\|close` | Arrange your workspace |
+| `pu browser show <url>` | Show a page to the person beside your chat |
 | `pu schedule list\|show\|create\|delete\|enable\|disable` | Manage scheduled tasks |
 | `pu trigger list\|show\|create\|delete` | Manage event-driven triggers |
 | `pu gate <event>` | Evaluate git hook gates |

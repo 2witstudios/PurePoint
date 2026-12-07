@@ -138,6 +138,7 @@ fn tab(id: &str, url: &str) -> BrowserTabInfo {
         can_go_forward: false,
         width: 1280,
         height: 800,
+        opener: None,
     }
 }
 
@@ -180,6 +181,7 @@ async fn given_no_tab_should_open_one_on_the_last_page_then_attach_and_stream() 
     );
     open.send(&Response::BrowserTab {
         tab: tab("t1", "http://localhost:3000/"),
+        reused: false,
     })
     .await;
     assert_eq!(
@@ -294,6 +296,7 @@ async fn given_a_lost_tab_should_open_a_new_one_on_its_last_page() {
     );
     open.send(&Response::BrowserTab {
         tab: tab("new", "about:blank"),
+        reused: false,
     })
     .await;
     assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));

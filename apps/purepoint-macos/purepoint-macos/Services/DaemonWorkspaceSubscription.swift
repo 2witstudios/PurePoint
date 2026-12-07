@@ -1,8 +1,9 @@
 import Foundation
 
-/// Subscribes to grid command events from the daemon and dispatches them to WorkspaceRegistry.
-/// Modeled after DaemonAttachSession — actor isolation serializes writes.
-actor DaemonGridSubscription {
+/// Receives workspace commands agents send through the daemon (`workspace_event`), applies
+/// each to WorkspaceRegistry and writes the registry's answer back on the same connection.
+/// Every event is answered: the agent's command waits for it. Actor isolation serializes writes.
+actor DaemonWorkspaceSubscription {
     let projectRoot: String
     /// The registry's key for this project (its root locally, `machine:…` remotely).
     let projectId: String
@@ -64,15 +65,6 @@ actor DaemonGridSubscription {
         }
     }
 
-    /// Send a grid command through the subscription connection.
-    func sendCommand(_ command: GridCommandPayload) async {
-        guard let conn = connection else { return }
-        try? await DaemonClient.write(
-            .gridCommand(projectRoot: projectRoot, command: command),
-            to: conn
-        )
-    }
-
     /// Stop the subscription.
     func stop() {
         stopped = true
@@ -100,47 +92,69 @@ actor DaemonGridSubscription {
         self.connection?.close()
         self.connection = conn
 
-        // Send subscribe request
-        try await DaemonClient.write(.subscribeGrid(projectRoot: projectRoot), to: conn)
+        try await DaemonClient.write(.subscribeWorkspace(projectRoot: projectRoot), to: conn)
 
-        // Read GridSubscribed confirmation
         let firstLine = try await reader.readLine()
         let firstResponse = DaemonClient.parse(firstLine)
-        guard case .gridSubscribed = firstResponse else {
+        guard case .workspaceSubscribed = firstResponse else {
             if case .error(_, let msg) = firstResponse {
-                throw DaemonGridError.subscribeFailed(msg)
+                throw WorkspaceSubscriptionError.subscribeFailed(msg)
             }
-            throw DaemonGridError.unexpectedResponse
+            throw WorkspaceSubscriptionError.unexpectedResponse
         }
 
-        // Stream loop — receive GridEvent messages
         while !stopped {
             let line = try await reader.readLine()
             let response = DaemonClient.parse(line)
 
             switch response {
-            case .gridEvent(_, let command):
-                let root = self.projectId
-                await MainActor.run {
-                    reg?.handleRemoteCommand(command, from: root)
+            case .workspaceEvent(let event):
+                let projectId = self.projectId
+                let answer = await MainActor.run {
+                    reg?.answer(event, projectId: projectId)
+                        ?? WorkspaceAnswer(outcome: .notFound, message: "This project is not open in PurePoint.")
                 }
+                try await DaemonClient.write(
+                    .answerWorkspace(projectRoot: projectRoot, requestId: event.requestId, answer: answer), to: conn)
             case .error(_, let message):
-                throw DaemonGridError.subscribeFailed(message)
+                throw WorkspaceSubscriptionError.subscribeFailed(message)
+            case .unknown:
+                // A command this app cannot read still gets an answer, so the agent is not left
+                // waiting for the daemon's timeout.
+                if let requestId = Self.unreadableRequestId(line) {
+                    try await DaemonClient.write(
+                        .answerWorkspace(projectRoot: projectRoot, requestId: requestId, answer: Self.notUnderstood),
+                        to: conn)
+                }
             default:
                 break
             }
         }
     }
+
+    /// The answer to a workspace command this app cannot decode.
+    nonisolated static var notUnderstood: WorkspaceAnswer {
+        WorkspaceAnswer(
+            outcome: .notFound, message: "This PurePoint app does not understand that command; update the app.")
+    }
+
+    /// The request id of a `workspace_event` line whose command this app cannot decode.
+    nonisolated static func unreadableRequestId(_ line: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+            object["type"] as? String == "workspace_event"
+        else { return nil }
+        return object["request_id"] as? String
+    }
 }
 
-enum DaemonGridError: Error, LocalizedError {
+enum WorkspaceSubscriptionError: Error, LocalizedError {
     case subscribeFailed(String)
     case unexpectedResponse
 
     var errorDescription: String? {
         switch self {
-        case .subscribeFailed(let msg): "Grid subscribe failed: \(msg)"
-        case .unexpectedResponse: "Unexpected response during grid subscribe"
+        case .subscribeFailed(let msg): "Workspace subscribe failed: \(msg)"
+        case .unexpectedResponse: "Unexpected response during workspace subscribe"
         }
     }
 }

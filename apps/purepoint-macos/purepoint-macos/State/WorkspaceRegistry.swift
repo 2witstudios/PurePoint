@@ -34,8 +34,8 @@ final class WorkspaceRegistry {
         didSet { fileTabs.retain(only: Self.fileTabKeys(in: workspacesByProject)) }
     }
 
-    /// The workspace whose grid is on screen. Persisted with its project's layout so
-    /// `pu grid show` can say which workspace commands without `--workspace` will reach.
+    /// The workspace whose grid is on screen. Workspace commands from an agent with no
+    /// workspace of its own act on it.
     var activeWorkspaceId: String? {
         didSet {
             guard activeWorkspaceId != oldValue else { return }
@@ -55,6 +55,14 @@ final class WorkspaceRegistry {
     @ObservationIgnored var onCloseAgent: ((String, String) -> Void)?
     /// Called with (project id, browser tab id) when the last pane tab showing a browser tab closes.
     @ObservationIgnored var onCloseBrowserTab: ((String, String) -> Void)?
+    /// The sidebar name of a workspace, given (workspace, project id); answers to agents use it.
+    @ObservationIgnored var workspaceName: ((Workspace, String) -> String)?
+    /// An agent's display name, given (project id, agent id).
+    @ObservationIgnored var agentName: ((String, String) -> String?)?
+    /// The clock stamped on tabs workspace commands open; tests replace it.
+    @ObservationIgnored var now: () -> Date = Date.init
+    /// Each workspace's on-screen size in points, reported by its pane grid view.
+    @ObservationIgnored private var containerSizes: [String: CGSize] = [:]
 
     @ObservationIgnored private var reservationsByProject: [String: [SurfaceReservation]] = [:]
     /// The latest live-agent list each project's manifest produced, kept so a pane binding
@@ -695,83 +703,312 @@ final class WorkspaceRegistry {
         scheduleSave(projectRoot: projectRoot)
     }
 
-    // MARK: - Remote Commands
+    // MARK: - Workspace Commands
 
-    /// Grid commands from `pu grid ...` address panes and tabs. They apply to the workspace
-    /// they name, else to whichever workspace is on screen for that project. Tab positions
-    /// arrive 1-based (as `pu grid show` prints them); tab IDs are surface IDs.
-    func handleRemoteCommand(_ command: GridCommandPayload, from sourceProjectRoot: String) {
-        guard let workspaceId = command.workspaceId ?? activeWorkspaceId,
-            projectRoot(forWorkspace: workspaceId) == sourceProjectRoot,
-            let current = workspace(id: workspaceId)
-        else { return }
-
-        func pane(_ leafId: Int?) -> Int? {
-            let target = leafId ?? current.focusedLeafId
-            return current.panes[target] == nil ? nil : target
-        }
-        func axis(_ value: String) -> PaneSplitNode.Axis { value == "h" ? .horizontal : .vertical }
-
-        switch command.action {
-        case .split(let leafId, let axisStr):
-            guard let target = pane(leafId) else { return }
-            split(workspaceId: workspaceId, leafId: target, axis: axis(axisStr))
-        case .close(let leafId):
-            guard let target = pane(leafId) else { return }
-            closePane(workspaceId: workspaceId, leafId: target)
-        case .focus(let leafId, let directionStr):
-            if let leafId {
-                setFocus(workspaceId: workspaceId, leafId: leafId)
-            } else if let directionStr {
-                let direction: FocusDirection =
-                    switch directionStr {
-                    case "up": .up
-                    case "down": .down
-                    case "left": .left
-                    default: .right
-                    }
-                moveFocus(workspaceId: workspaceId, direction: direction)
+    /// Answer a workspace command from an agent (`pu workspace`, `pu pane`, `pu tab`,
+    /// `pu browser show`). It acts on the workspace it names, else the caller's, else the one on
+    /// screen. Pane ids are leaf ids and tab ids are surface ids of that workspace. Only
+    /// `focus_pane` moves the person's keyboard focus; nothing here changes which workspace
+    /// is on screen.
+    func answer(_ event: WorkspaceEvent, projectId: String) -> WorkspaceAnswer {
+        let list = workspaces(forProject: projectId)
+        let workspaceId: String
+        if let named = event.workspace {
+            guard list.contains(where: { $0.id == named }) else {
+                return WorkspaceAnswer(outcome: .notFound, message: "No workspace \(named).")
             }
-        case .setAgent(let leafId, let agentId):
-            guard let target = pane(leafId), let surfaceId = current.panes[target]?.activeTab?.id else { return }
-            setAgent(agentId, workspaceId: workspaceId, surfaceId: surfaceId)
-        case .newTab(let leafId, let agentId):
-            guard let target = pane(leafId),
-                let surfaceId = newTab(workspaceId: workspaceId, leafId: target)
-            else { return }
-            if let agentId { setAgent(agentId, workspaceId: workspaceId, surfaceId: surfaceId) }
-        case .selectTab(let leafId, let index, let direction):
-            guard let target = pane(leafId) else { return }
-            if let index {
-                selectTab(workspaceId: workspaceId, leafId: target, index: index - 1)
+            workspaceId = named
+        } else if let caller = event.caller, let own = list.first(where: { $0.contains(agentId: caller) }) {
+            workspaceId = own.id
+        } else if let active = activeWorkspaceId, list.contains(where: { $0.id == active }) {
+            workspaceId = active
+        } else {
+            return WorkspaceAnswer(
+                outcome: .notFound,
+                message: "No workspace of this project is on screen; name one with its id.")
+        }
+        let (outcome, message) = apply(event.command, workspaceId: workspaceId, caller: event.caller)
+        var all = false
+        if case .snapshot(let everything) = event.command { all = everything }
+        return WorkspaceAnswer(
+            outcome: outcome, message: message,
+            snapshot: workspace(id: workspaceId).map { snapshot($0, projectId: projectId) },
+            others: all
+                ? workspaces(forProject: projectId).filter { $0.id != workspaceId }.map { summary($0, projectId: projectId) }
+                : [])
+    }
+
+    /// The workspace container's size in points, from the pane grid view; the split guard
+    /// needs it. Not observed: nothing redraws when it changes.
+    func setContainerSize(_ size: CGSize, workspaceId: String) {
+        containerSizes[workspaceId] = size
+    }
+
+    private func name(of workspace: Workspace, projectId: String) -> String {
+        workspaceName?(workspace, projectId) ?? workspace.primaryAgentId ?? workspace.id
+    }
+
+    private func snapshot(_ workspace: Workspace, projectId: String) -> WorkspaceLayoutSnapshot {
+        let onScreen = activeWorkspaceId == workspace.id
+        var personIn: String?
+        if !onScreen, let active = activeWorkspace, let activeProject = projectRoot(forWorkspace: active.id) {
+            personIn = name(of: active, projectId: activeProject)
+        }
+        return WorkspaceCommandSupport.snapshot(
+            workspace, name: name(of: workspace, projectId: projectId), onScreen: onScreen, personIn: personIn,
+            agentName: { [agentName] in agentName?(projectId, $0) })
+    }
+
+    private func summary(_ workspace: Workspace, projectId: String) -> WorkspaceSummary {
+        WorkspaceSummary(
+            id: workspace.id, name: name(of: workspace, projectId: projectId),
+            onScreen: activeWorkspaceId == workspace.id, panes: workspace.paneCount, tabs: workspace.tabCount)
+    }
+
+    private func apply(
+        _ command: WorkspaceCommand, workspaceId: String, caller: String?
+    ) -> (WorkspaceOutcome, String) {
+        guard let current = workspace(id: workspaceId), let projectId = projectRoot(forWorkspace: workspaceId) else {
+            return (.notFound, "No workspace \(workspaceId).")
+        }
+        let currentName = name(of: current, projectId: projectId)
+        func noPane(_ id: Int) -> (WorkspaceOutcome, String) { (.notFound, "No pane p\(id) in \(currentName).") }
+        func noTab(_ id: Int) -> (WorkspaceOutcome, String) { (.notFound, "No tab t\(id) in \(currentName).") }
+        /// The pane holding the caller's chat, else the focused pane.
+        let callerLeaf = caller.flatMap { current.location(ofAgent: $0)?.leafId } ?? current.focusedLeafId
+        let size = containerSizes[workspaceId]
+        let openedAt = Int64((now().timeIntervalSince1970 * 1000).rounded())
+        func agentTitle(_ agentId: String) -> String { agentName?(projectId, agentId) ?? agentId }
+
+        switch command {
+        case .snapshot:
+            return (.unchanged, "")
+
+        case .splitPane(let pane, let side):
+            let target = pane ?? callerLeaf
+            guard current.panes[target] != nil else { return noPane(target) }
+            if let refusal = WorkspaceCommandSupport.splitRefusal(
+                current, leafId: target, side: side, containerSize: size)
+            {
+                return (.refused, refusal)
+            }
+            guard let newLeaf = splitKeepingFocus(
+                workspaceId: workspaceId, leafId: target, side: side, content: .empty, openedBy: caller, at: openedAt)
+            else { return (.refused, WorkspaceCommandSupport.noRoom(target)) }
+            return (.applied, "Split p\(target); new empty pane p\(newLeaf) is \(side.phrase).")
+
+        case .closePane(let pane):
+            guard let target = current.panes[pane] else { return noPane(pane) }
+            if current.paneCount == 1 { return (.refused, "p\(pane) is the only pane; close its tabs instead.") }
+            if let agentTab = target.tabs.first(where: { $0.content.agentId != nil }),
+                let agentId = agentTab.content.agentId
+            {
+                return (
+                    .refused,
+                    "p\(pane) holds \(agentTitle(agentId)) (t\(agentTab.id)); closing it would stop that agent. "
+                        + "Move that tab to another pane first."
+                )
+            }
+            closePane(workspaceId: workspaceId, leafId: pane)
+            return (.applied, "Closed p\(pane) and its \(WorkspaceCommandSupport.tabs(target.tabs.count)).")
+
+        case .focusPane(let pane, let direction):
+            let target: Int
+            if let pane {
+                guard current.panes[pane] != nil else { return noPane(pane) }
+                target = pane
             } else if let direction {
-                cycleTab(workspaceId: workspaceId, leafId: target, by: direction == "prev" ? -1 : 1)
+                let (axis, forward) = direction.axisAndDirection
+                guard let adjacent = current.root.findAdjacentLeaf(
+                    from: current.focusedLeafId, axis: axis, forward: forward)
+                else { return (.notFound, "No pane \(direction.rawValue) of p\(current.focusedLeafId).") }
+                target = adjacent
+            } else {
+                target = callerLeaf
             }
-        case .closeTab(let leafId, let tabId):
-            if let tabId {
-                closeTab(workspaceId: workspaceId, surfaceId: tabId)
-            } else if let target = pane(leafId), let surfaceId = current.panes[target]?.activeTab?.id {
-                closeTab(workspaceId: workspaceId, surfaceId: surfaceId)
+            if current.focusedLeafId == target { return (.unchanged, "p\(target) already has focus.") }
+            setFocus(workspaceId: workspaceId, leafId: target)
+            return (.applied, "Focused p\(target).")
+
+        case .openTab(let pane, let newPane, let agentId):
+            let target = pane ?? callerLeaf
+            guard current.panes[target] != nil else { return noPane(target) }
+            if let agentId, !(liveByProject[projectId] ?? []).contains(where: { $0.id == agentId }) {
+                return (.notFound, "No agent \(agentId).")
             }
-        case .moveTab(let tabId, let toLeaf, let index):
-            moveTab(workspaceId: workspaceId, surfaceId: tabId, toLeaf: toLeaf, index: index.map { $0 - 1 })
-        case .breakTab(let tabId, let axisStr):
-            guard let surfaceId = tabId ?? current.focusedSurface?.id else { return }
-            breakTab(workspaceId: workspaceId, surfaceId: surfaceId, axis: axis(axisStr))
-        case .openBrowser(let leafId, let browserTab):
-            // Already on screen: just bring it forward.
-            if let shown = current.surfaces.first(where: {
-                if case .browser(let tabId, _) = $0.surface.content { return tabId == browserTab }
-                return false
-            }) {
-                selectTab(workspaceId: workspaceId, surfaceId: shown.surface.id)
-                return
+            let title = agentId.map(agentTitle) ?? "an empty tab"
+            var leafId = target
+            var surfaceId = 0
+            if let side = newPane {
+                if let refusal = WorkspaceCommandSupport.splitRefusal(
+                    current, leafId: target, side: side, containerSize: size)
+                {
+                    return (.refused, refusal)
+                }
+                guard let newLeaf = splitKeepingFocus(
+                    workspaceId: workspaceId, leafId: target, side: side, content: .empty, openedBy: caller,
+                    at: openedAt),
+                    let surface = workspace(id: workspaceId)?.panes[newLeaf]?.tabs.first
+                else { return (.refused, WorkspaceCommandSupport.noRoom(target)) }
+                leafId = newLeaf
+                surfaceId = surface.id
+            } else {
+                guard let surface = newTabKeepingFocus(
+                    workspaceId: workspaceId, leafId: target, content: .empty, select: true, openedBy: caller,
+                    at: openedAt)
+                else { return noPane(target) }
+                surfaceId = surface
             }
-            guard let target = pane(leafId) else { return }
-            newTab(workspaceId: workspaceId, leafId: target, content: .browser(tabId: browserTab, url: nil))
-        case .getLayout:
-            break  // daemon answers this from the file directly
+            if let agentId { setAgent(agentId, workspaceId: workspaceId, surfaceId: surfaceId) }
+            if let side = newPane {
+                return (.applied, "Opened \(title) as t\(surfaceId) in a new pane p\(leafId) \(side.phrase).")
+            }
+            return (.applied, "Opened \(title) as t\(surfaceId) in p\(leafId).")
+
+        case .selectTab(let tab):
+            guard let leafId = current.leafId(ofSurface: tab) else { return noTab(tab) }
+            if current.panes[leafId]?.activeTabId == tab { return (.unchanged, "t\(tab) is already shown in p\(leafId).") }
+            mutate(workspaceId) { $0.panes[leafId]?.activeTabId = tab }
+            return (.applied, "Showing t\(tab) in p\(leafId).")
+
+        case .moveTab(let tab, let toPane, let index, let newPane):
+            guard let sourceLeaf = current.leafId(ofSurface: tab) else { return noTab(tab) }
+            if let side = newPane {
+                if current.panes[sourceLeaf]?.tabs.count == 1 {
+                    return (.unchanged, "t\(tab) is the only tab in p\(sourceLeaf); it already has a pane of its own.")
+                }
+                if let refusal = WorkspaceCommandSupport.splitRefusal(
+                    current, leafId: sourceLeaf, side: side, containerSize: size)
+                {
+                    return (.refused, refusal)
+                }
+                var broken: Int?
+                keepingFocus(workspaceId) { broken = $0.breakTab(tab, axis: side.axis) }
+                guard let newLeaf = broken else { return (.refused, WorkspaceCommandSupport.noRoom(sourceLeaf)) }
+                return (.applied, "Moved t\(tab) to a new pane p\(newLeaf) \(side.phrase).")
+            }
+            guard let toPane else { return (.refused, "Name a pane to move t\(tab) to, or a new pane.") }
+            guard current.panes[toPane] != nil else { return noPane(toPane) }
+            keepingFocus(workspaceId) { $0.moveTab(tab, toLeaf: toPane, index: index.map { $0 - 1 }) }
+            return (.applied, "Moved t\(tab) to p\(toPane).")
+
+        case .closeTab(let tab):
+            guard let surface = current.surface(id: tab) else { return noTab(tab) }
+            if let agentId = surface.content.agentId {
+                return (.refused, "t\(tab) shows \(agentTitle(agentId)); closing it would stop that agent.")
+            }
+            closeTab(workspaceId: workspaceId, surfaceId: tab)
+            return (.applied, "Closed t\(tab).")
+
+        case .showPage(let browserTab):
+            return showPage(
+                browserTab, in: current, named: currentName, caller: caller, callerLeaf: callerLeaf,
+                containerSize: size, openedAt: openedAt)
         }
+    }
+
+    /// Put a project browser page on screen: already shown → bring it forward; a pane with the
+    /// caller's pages → a tab there; room → a new pane right of the caller's chat; no room → a
+    /// tab beside the chat that does not cover it. Never moves the person's focus.
+    private func showPage(
+        _ browserTab: String, in current: Workspace, named workspaceName: String, caller: String?, callerLeaf: Int,
+        containerSize: CGSize?, openedAt: Int64
+    ) -> (WorkspaceOutcome, String) {
+        let workspaceId = current.id
+        func isPage(_ surface: Surface) -> Bool {
+            if case .browser = surface.content { return true }
+            return false
+        }
+        // 1. Already shown.
+        if let shown = current.surfaces.first(where: {
+            if case .browser(let tabId?, _) = $0.surface.content { return tabId == browserTab }
+            return false
+        }) {
+            if current.panes[shown.leafId]?.activeTabId == shown.surface.id {
+                return (.unchanged, "Already open as t\(shown.surface.id) in p\(shown.leafId).")
+            }
+            mutate(workspaceId) { $0.panes[shown.leafId]?.activeTabId = shown.surface.id }
+            return (.applied, "Already open as t\(shown.surface.id) in p\(shown.leafId); brought it forward.")
+        }
+        let content = SurfaceContent.browser(tabId: browserTab, url: nil)
+        let callerChatLeaf = caller.flatMap { current.location(ofAgent: $0)?.leafId }
+        // 2. A pane already showing the caller's pages (never the pane holding its chat).
+        if let pagesLeaf = WorkspaceCommandSupport.readingOrder(of: current.root).first(where: { leafId in
+            leafId != callerChatLeaf
+                && (current.panes[leafId]?.tabs ?? []).contains(where: { isPage($0) && (caller == nil || $0.openedBy == caller) })
+        }),
+            let tab = newTabKeepingFocus(
+                workspaceId: workspaceId, leafId: pagesLeaf, content: content, select: true, openedBy: caller,
+                at: openedAt)
+        {
+            return (.applied, "Opened the page as t\(tab) in p\(pagesLeaf), beside your other pages.")
+        }
+        // 3. Room for a pane to the right of the caller's chat.
+        if WorkspaceCommandSupport.splitRefusal(
+            current, leafId: callerLeaf, side: .right, containerSize: containerSize) == nil,
+            let newLeaf = splitKeepingFocus(
+                workspaceId: workspaceId, leafId: callerLeaf, side: .right, content: content, openedBy: caller,
+                at: openedAt),
+            let tab = workspace(id: workspaceId)?.panes[newLeaf]?.tabs.first?.id
+        {
+            let anchor = callerChatLeaf == callerLeaf ? "your chat" : "p\(callerLeaf)"
+            return (.applied, "Opened the page as t\(tab) in a new pane p\(newLeaf) to the right of \(anchor).")
+        }
+        // 4. No room: a tab beside the chat, left behind it so the chat stays visible.
+        let besideChat = callerChatLeaf == callerLeaf
+        guard let tab = newTabKeepingFocus(
+            workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat, openedBy: caller,
+            at: openedAt)
+        else { return (.notFound, "No pane p\(callerLeaf) in \(workspaceName).") }
+        if besideChat {
+            return (
+                .applied,
+                "Opened the page as t\(tab) in p\(callerLeaf), beside your chat; there is no room for another pane. "
+                    + "Ask the person to look at it, or select it with `pu tab select t\(tab)`."
+            )
+        }
+        return (.applied, "Opened the page as t\(tab) in p\(callerLeaf).")
+    }
+
+    /// Edit a workspace without moving the person's keyboard focus.
+    private func keepingFocus(_ workspaceId: String, _ body: (inout Workspace) -> Void) {
+        mutate(workspaceId) { workspace in
+            let focused = workspace.focusedLeafId
+            body(&workspace)
+            if workspace.panes[focused] != nil { workspace.focusedLeafId = focused }
+        }
+    }
+
+    /// Split for an agent: the new pane holds one tab showing `content`, opened by `openedBy`.
+    private func splitKeepingFocus(
+        workspaceId: String, leafId: Int, side: PaneSide, content: SurfaceContent, openedBy: String?, at openedAt: Int64
+    ) -> Int? {
+        var newLeaf: Int?
+        keepingFocus(workspaceId) { workspace in
+            guard let leaf = workspace.split(leafId: leafId, axis: side.axis, content: content),
+                let surfaceId = workspace.panes[leaf]?.tabs.first?.id
+            else { return }
+            workspace.markOpened(surfaceId, by: openedBy, at: openedAt)
+            newLeaf = leaf
+        }
+        return newLeaf
+    }
+
+    /// A tab for an agent, after the pane's shown tab. `select: false` leaves the shown tab
+    /// as it was. Returns the new tab's id.
+    private func newTabKeepingFocus(
+        workspaceId: String, leafId: Int, content: SurfaceContent, select: Bool, openedBy: String?,
+        at openedAt: Int64
+    ) -> Int? {
+        var surfaceId: Int?
+        keepingFocus(workspaceId) { workspace in
+            let shown = workspace.panes[leafId]?.activeTabId
+            guard let id = workspace.newTab(leafId: leafId, content: content) else { return }
+            workspace.markOpened(id, by: openedBy, at: openedAt)
+            if !select, let shown { workspace.panes[leafId]?.activeTabId = shown }
+            surfaceId = id
+        }
+        return surfaceId
     }
 
     // MARK: - Persistence

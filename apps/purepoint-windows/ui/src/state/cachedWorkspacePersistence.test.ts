@@ -198,7 +198,7 @@ describe('CachedWorkspacePersistence', () => {
     });
     registry.closeWorkspace('ws-ag-b');
     scheduler.flush();
-    // `pu grid` writes between this app's decision and its write.
+    // Another writer (a Mac over SSH) writes between this app's decision and its write.
     host.external(path, documentText([...registry.workspaces(root)].reverse()) ?? '');
     release();
     await persistence.flush();

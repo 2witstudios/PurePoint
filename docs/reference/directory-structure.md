@@ -10,8 +10,10 @@ Created by `pu init` in your project root.
 .pu/
 ├── manifest.json          # Workspace state (source of truth)
 ├── config.yaml            # Project configuration
-├── agent-context.md       # Context for non-Claude agents (codex, opencode)
-├── workspaces.json        # Workspace + pane layout persistence (macOS app)
+├── agent-context/         # Written by the daemon for every agent launch
+│   ├── {agent-id}.md      # Workspace context note (path in PU_AGENT_CONTEXT)
+│   └── design.md          # Design skill for agents without Claude Code's /design
+├── workspaces.json        # Workspaces, panes and tabs (with who opened each), saved by the app
 ├── worktrees/             # Git worktree directories
 │   └── wt-{id}/          # Individual worktree checkout
 ├── prompts/               # Per-agent prompt files
@@ -34,8 +36,8 @@ Created by `pu init` in your project root.
 |---|---|---|---|
 | `manifest.json` | JSON | Daemon | No (daemon-managed) |
 | `config.yaml` | YAML | User / `pu init` | Yes |
-| `agent-context.md` | Markdown | `pu init` | Yes |
-| `workspaces.json` | JSON | macOS app | No (app-managed) |
+| `agent-context/` | Markdown | Daemon | No (rewritten at each launch) |
+| `workspaces.json` | JSON | PurePoint app | No (app-managed) |
 
 ### Definition directories
 

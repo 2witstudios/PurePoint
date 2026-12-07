@@ -693,8 +693,9 @@ impl Engine {
                 | Request::GetTemplate { .. }
                 | Request::GetConfig { .. }
                 | Request::AgentHealth { .. }
-                | Request::SubscribeGrid { .. }
-                | Request::GridCommand { .. }
+                | Request::SubscribeWorkspace { .. }
+                | Request::Workspace { .. }
+                | Request::AnswerWorkspace { .. }
         );
         if let Some(root) = request.project_root_mut() {
             if root.is_empty() {

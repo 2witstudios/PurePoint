@@ -6,10 +6,16 @@ struct PaneGridView: View {
     @Environment(WorkspaceRegistry.self) private var registry
 
     var body: some View {
-        if let workspace = registry.workspace(id: workspaceId) {
-            rootView(workspace)
-        } else {
-            Color.clear
+        Group {
+            if let workspace = registry.workspace(id: workspaceId) {
+                rootView(workspace)
+            } else {
+                Color.clear
+            }
+        }
+        // Agents' pane splits are refused when they would leave a pane too small to read.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            registry.setContainerSize(size, workspaceId: workspaceId)
         }
     }
 

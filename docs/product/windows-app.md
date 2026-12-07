@@ -225,7 +225,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 - REQ-WINAPP-057: Given `apps/purepoint-windows`, should hold `src-tauri` (its own Cargo workspace, excluded from the root `Cargo.toml`) and `ui` (Vite, React 19, TypeScript strict, ESLint, Prettier, Vitest), laid out as in Interfaces.
 - REQ-WINAPP-058: Given `npm run gen:protocol`, should regenerate `ui/src/protocol/generated/*.ts` from `pu-core` with the `ts` feature. CI should fail when the committed files differ. Hex byte fields are typed `string`.
-- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport` (local) or the ssh relay (remote). One-shot requests use their own connection with a 30 s timeout. Attach, status, grid, projects and fs streams each hold a dedicated connection, as the Swift services do.
+- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport` (local) or the ssh relay (remote). One-shot requests use their own connection with a 30 s timeout. Attach, status, workspace, projects and fs streams each hold a dedicated connection, as the Swift services do.
 - REQ-WINAPP-060: Given attach output, should send raw bytes to the UI over a Tauri `Channel` (`InvokeResponseBody::Raw`), never as JSON number arrays. A 50 MB stream should produce no main-thread task over 50 ms, and a byte-exact checksum.
 - REQ-WINAPP-061: Given a terminal pane, should render xterm.js with the WebGL renderer (canvas fallback), the theme tokens, bracketed paste, SGR mouse, OSC 8 links, IME composition, `resize` on pane resize and `claim_size` on focus. Hidden panes are evicted 30 s after hiding.
 - REQ-WINAPP-062: Given each Swift `@Observable` state class the parity matrix maps, should have exactly one Zustand store with the same fields and actions, and the platform-neutral Swift tests ported to Vitest.
@@ -472,7 +472,7 @@ ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAl
 - The probe and the start command pass `-o ConnectTimeout=10 -o TCPKeepAlive=yes` too (MACH-017). A relay whose stdout closes while ssh exits 255 is a dropped link, reported as an error, not as the daemon closing the stream, so an attach reattaches instead of ending as exited.
 - Connection resilience (MACH-014 – MACH-018), per machine:
   - The front end's supervisor (`MachineConnection`, `ui/src/services/machines.ts`) is the only thing that decides reachability. It reports every change with the `machine_set_reachable { machineId, reachable }` command: reachable while the machine is connected with its daemon running. A connected state reaches the rest of the app only after that call returns.
-  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and grid subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
+  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and workspace subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
   - A remote stream that fails while the gate is still open waits for a probe that reached the daemon after its failure, and raises `machine-suspect` (the machine's id; at most once per 5 s per machine), on which the supervisor probes at once.
   - Offline verdicts carry `cause` (`pu_core::ssh_failure::SshFailureCause`) and its `summary`. The machine row names causes the user can act on, and its context menu's Connection Log… lists the last 50 drops in memory, newest first.
   - Offline backoff is 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1]. Coming online, `navigator.connection` changes, the window returning to the foreground or gaining focus (at most one probe per 2 s), and a wake from sleep (a 5 s timer seen more than 20 s late) reset it and probe at once. While `navigator.onLine` is false the machine shows "Waiting for network" and nothing is tried.
@@ -484,7 +484,7 @@ src-tauri/   Cargo workspace (excluded from root), deps: pu-core (feature ts), p
              tauri-plugin-{dialog,opener,notification,updater}, notify, keyring
   src/daemon         one-shot client + lifecycle (DaemonClient, DaemonLifecycle)
   src/attach         per-pane attach connections → Tauri Channel (raw bytes)
-  src/subscriptions  status, grid, projects, fs streams → typed events
+  src/subscriptions  status, workspace, projects, fs streams → typed events
   src/watchers       manifest, worktree, file tree, machine registry (notify)
   src/git            git/gh for local projects
   src/conversations  Claude, Codex, OpenCode indexes + transcript parser
@@ -495,7 +495,7 @@ ui/src/
   model/ state/ services/ views/ theme/   mirror the Swift folders
 ```
 
-Tauri surface (typed wrappers in `ui/src/services`): commands `daemon_request(json)`, `daemon_health()`, `attach_open/attach_input/attach_resize/attach_claim_size/attach_close`. Events: `status_event`, `grid_event`, `projects_event`, `fs_event`, `daemon_lost`.
+Tauri surface (typed wrappers in `ui/src/services`): commands `daemon_request(json)`, `daemon_health()`, `attach_open/attach_input/attach_resize/attach_claim_size/attach_close`, `subscriptions_answer_workspace` (the app's answer to a workspace command, written on that project's workspace stream). Events: `status_event`, `workspace_event`, `projects_event`, `fs_event`, `daemon_lost`.
 
 ### Hotkey defaults (DEC-8)
 

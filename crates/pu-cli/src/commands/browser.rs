@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
-use pu_core::protocol::{BrowserDriver, BrowserHistory, BrowserOp, GridCommand, Request, Response};
+use pu_core::protocol::{
+    BrowserDriver, BrowserHistory, BrowserOp, Request, Response, WorkspaceCommand,
+};
 
 use crate::client;
 use crate::daemon_ctrl;
@@ -12,13 +14,18 @@ use crate::output;
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum BrowserAction {
-    /// Open a tab (starting the project's browser if needed)
+    /// Open a page off screen, for your own checks (starts the project's browser if needed).
+    /// Opening an address you already have open reloads that page instead of adding one
     Open {
-        /// Address to load, e.g. localhost:3000 or https://example.com
+        /// Address or local file, e.g. localhost:3000, https://example.com, ./index.html
         url: Option<String>,
-        /// Also show the tab in a browser pane in the PurePoint app
-        #[arg(long)]
-        show: bool,
+    },
+    /// Show a page to the person in your workspace: brings it forward if it is already
+    /// shown, else adds it beside your other pages, in a new pane to the right of your
+    /// chat, or as a tab beside your chat when there is no room. Keeps their focus
+    Show {
+        /// Address or local file to open first (without one, give the page with --tab)
+        url: Option<String>,
     },
     /// List open tabs (the last is the default tab)
     Tabs,
@@ -108,7 +115,14 @@ pub enum Driver {
 pub fn op_for(action: BrowserAction, tab: Option<String>, cwd: Option<&Path>) -> BrowserOp {
     let tab_id = tab;
     match action {
-        BrowserAction::Open { url, .. } => BrowserOp::Open { url },
+        BrowserAction::Open { url } | BrowserAction::Show { url: url @ Some(_) } => {
+            BrowserOp::Open {
+                url: url.map(|url| page_address(&url, cwd)),
+                opener: crate::commands::workspace::caller(),
+            }
+        }
+        // Shows the open page named by --tab: the list confirms it exists.
+        BrowserAction::Show { url: None } => BrowserOp::List,
         BrowserAction::Tabs => BrowserOp::List,
         BrowserAction::Close => BrowserOp::Close { tab_id },
         BrowserAction::Goto { url } => BrowserOp::Navigate { tab_id, url },
@@ -174,6 +188,44 @@ pub fn op_for(action: BrowserAction, tab: Option<String>, cwd: Option<&Path>) ->
     }
 }
 
+/// A local file the user named (`./index.html`, `~/.pu/designs/x/index.html`) as a
+/// `file://` URL; anything else is sent as typed. Only on this machine (`cwd` set).
+fn page_address(url: &str, cwd: Option<&Path>) -> String {
+    let Some(cwd) = cwd else {
+        return url.to_string();
+    };
+    let expanded = match url.strip_prefix("~/") {
+        Some(rest) => match pu_core::paths::home_dir() {
+            Ok(home) => home.join(rest),
+            Err(_) => return url.to_string(),
+        },
+        None => cwd.join(url),
+    };
+    match pu_core::canon::canonicalize(&expanded) {
+        Ok(path) if path.is_file() => file_url(&path),
+        _ => url.to_string(),
+    }
+}
+
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let encoded: String = path
+        .chars()
+        .map(|c| match c {
+            ' ' => "%20".to_string(),
+            '#' => "%23".to_string(),
+            '?' => "%3F".to_string(),
+            '%' => "%25".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
 pub async fn run(
     socket: &Path,
     action: BrowserAction,
@@ -182,7 +234,21 @@ pub async fn run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     let project_root = crate::commands::project_root_string()?;
-    let show = matches!(action, BrowserAction::Open { show: true, .. });
+    let show = matches!(action, BrowserAction::Show { .. });
+    if show {
+        daemon_ctrl::ensure_protocol(
+            socket,
+            daemon_ctrl::WORKSPACE_PROTOCOL,
+            "workspace commands",
+        )
+        .await?;
+    }
+    let chosen = tab.clone();
+    if matches!(action, BrowserAction::Show { url: None }) && chosen.is_none() {
+        return Err(CliError::Other(
+            "give an address to show, or the page with --tab <id> (from `pu browser tabs`)".into(),
+        ));
+    }
     let cwd = if crate::machine_target::remote_machine().is_some() {
         None
     } else {
@@ -198,20 +264,38 @@ pub async fn run(
     )
     .await?;
     let resp = output::check_response(resp, json)?;
-    if show && let Response::BrowserTab { tab } = &resp {
-        // Best effort: with no app subscribed nobody shows it, which is fine.
-        let _ = client::send_request(
+    if show {
+        let page = match &resp {
+            Response::BrowserTab { tab, .. } => Some(tab.tab_id.clone()),
+            Response::BrowserTabs { tabs } => match &chosen {
+                Some(id) => tabs
+                    .iter()
+                    .find(|t| &t.tab_id == id)
+                    .map(|t| t.tab_id.clone()),
+                None => tabs.last().map(|t| t.tab_id.clone()),
+            },
+            _ => None,
+        };
+        let Some(page) = page else {
+            return Err(CliError::Other(
+                "no page to show; give an address, or open one first with `pu browser open`".into(),
+            ));
+        };
+        let answer = crate::commands::workspace::send(
             socket,
-            &Request::GridCommand {
-                project_root,
-                command: GridCommand::OpenBrowser {
-                    workspace_id: None,
-                    leaf_id: None,
-                    browser_tab: tab.tab_id.clone(),
-                },
+            project_root,
+            None,
+            WorkspaceCommand::ShowPage {
+                browser_tab: page.clone(),
             },
         )
-        .await;
+        .await
+        .map_err(|error| {
+            CliError::Other(format!(
+                "page {page} is open in the project's browser but was not shown: {error}"
+            ))
+        })?;
+        return crate::commands::workspace::print_answer(&answer, json);
     }
     if !json && matches!(resp, Response::Ok) {
         return Ok(());
@@ -279,5 +363,33 @@ mod tests {
                 dy: -300.0
             }
         );
+    }
+
+    #[test]
+    fn given_a_local_file_should_open_it_as_a_file_url() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("my page.html"), "<p>hi</p>").unwrap();
+        let address = page_address("my page.html", Some(dir.path()));
+        assert!(address.starts_with("file:///"), "{address}");
+        assert!(address.ends_with("/my%20page.html"), "{address}");
+        assert_eq!(
+            page_address("localhost:3000", Some(dir.path())),
+            "localhost:3000"
+        );
+        assert_eq!(page_address("my page.html", None), "my page.html");
+    }
+
+    #[test]
+    fn given_show_with_an_address_should_open_it_as_the_caller() {
+        let op = op_for(
+            BrowserAction::Show {
+                url: Some("localhost:3000".into()),
+            },
+            None,
+            None,
+        );
+        assert!(matches!(op, BrowserOp::Open { url: Some(u), .. } if u == "localhost:3000"));
+        let op = op_for(BrowserAction::Show { url: None }, Some("T1".into()), None);
+        assert_eq!(op, BrowserOp::List);
     }
 }

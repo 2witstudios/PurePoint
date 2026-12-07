@@ -76,9 +76,9 @@ How it works:
 
 What the types mean:
 
-- A field is optional (`?`) where the JSON may leave it out: in requests, every field with a serde default; in responses, fields the daemon skips when empty. Shared types (`GridCommand`, `ScheduleTriggerPayload`, `SwarmRosterEntryPayload`, `ChannelReference`) take the looser request form.
+- A field is optional (`?`) where the JSON may leave it out: in requests, every field with a serde default; in responses, fields the daemon skips when empty. Shared types (`WorkspaceCommand`, `WorkspaceAnswer`, `ScheduleTriggerPayload`, `SwarmRosterEntryPayload`, `ChannelReference`) take the looser request form.
 - 64-bit integers are `number`, since `JSON.parse` returns numbers; protocol values stay below 2^53.
-- PTY bytes (`input.data`, `output.data`) are lowercase hex strings. Dates are RFC 3339 strings. `grid_layout.layout` is `JsonValue`.
+- PTY bytes (`input.data`, `output.data`) are lowercase hex strings. Dates are RFC 3339 strings.
 - `update_agent_config.launch_args` takes a shell-style string or a list of args; `AgentConfig.launchArgs` is written as the string form.
 
 ## Layout

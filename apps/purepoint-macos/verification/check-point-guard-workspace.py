@@ -32,6 +32,7 @@ let package = Package(
         "Models/Conversation.swift", "Services/DaemonProtocol+Browser.swift",
         "Models/ProjectOrder.swift", "Services/MachineConnectivity.swift", "Services/MachineNetworkWatcher.swift",
         "Views/PaneGrid/WorkspacePersistence.swift", "State/WorkspaceRegistry.swift", "State/OptimisticAgents.swift",
+        "Services/DaemonProtocol+Workspace.swift", "State/WorkspaceCommandSupport.swift",
         "Views/Chat/PointGuardView.swift", "Theme/Theme.swift",
         "Models/ProjectKey.swift", "Models/Machine.swift",
         "Models/AgentSignalSnapshot.swift", "Models/AgentSignalRouting.swift", "Models/AgentSignalPolicy.swift"

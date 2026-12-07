@@ -27,7 +27,8 @@
 | [`pu prompt`](#prompt) | Manage saved prompt templates |
 | [`pu agent`](#agent) | Manage saved agent definitions |
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
-| [`pu grid`](#grid) | Control the pane grid layout |
+| [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
+| [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's browser |
 | [`pu schedule`](#schedule) | Manage scheduled tasks |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
@@ -318,35 +319,39 @@ pu swarm run <name> [--var KEY=VALUE] [--json]
 
 The `--roster` flag is repeatable. Format: `agent_def_name:role:quantity`.
 
-## grid
+## workspace, pane, tab
 
-Control the macOS app's pane grid layout.
+See and arrange the PurePoint app's workspace. A workspace is one sidebar row: panes side by side, each a stack of tabs showing a chat, terminal, page or file.
 
 ```sh
-pu grid show [--json]
-pu grid split [--axis v|h] [--leaf <id>]
-pu grid close [--leaf <id>]
-pu grid focus [--direction up|down|left|right] [--leaf <id>]
-pu grid assign <agent_id> [--leaf <id>]
-pu grid tab new [--leaf <id>] [--agent <id>]
-pu grid tab select [<n>] [--next] [--prev] [--leaf <id>]
-pu grid tab close [--leaf <id>] [--tab <id>]
-pu grid tab move <tab_id> --to <leaf> [--index <n>]
-pu grid tab break [--tab <id>] [--axis v|h]
+pu workspace [--all]
+pu pane split [p<id>] [--below]
+pu pane close p<id>
+pu pane focus [p<id>] [--direction left|right|up|down]
+pu tab open [--in p<id>] [--new-pane right|below] [--agent <id>]
+pu tab select t<id>
+pu tab move t<id> --to p<id> [--index <n>]
+pu tab move t<id> --new-pane right|below
+pu tab close t<id>
 ```
 
-Every command except `show` also takes `--workspace <id>`.
+Every command takes `--workspace <id>` and `--json`.
 
-Each pane holds an ordered stack of tabs (an agent, a file, or empty). `--leaf` defaults to the focused pane; `assign` sets the content of that pane's active tab. Tab positions (`select <n>`, `--index`) are 1-based; `--tab` takes the stable tab id. `tab select` needs exactly one of `<n>`, `--next`, `--prev`. `grid show` lists each pane's tabs, marking the focused pane with `▸` and the active tab with `*`, and shows each tab's id as `#<id>`. It marks the workspace on screen in the app as `(active)`.
+Commands act on your own workspace: the one that holds the chat of the agent running the command (`PU_AGENT_ID`). Without an agent, they act on the workspace on screen. `--workspace` names another one (ids from `pu workspace --all`).
 
-Leaf and tab ids are only unique within a workspace. Without `--workspace`, a command acts on the workspace on screen. When you copy ids from `grid show`, pass that workspace's id with `--workspace`, so they can't land in a different one.
+`pu workspace` prints an outline. Panes are `p<id>`, in reading order, with where each sits and whether it has focus. Tabs are `t<id>`, with what each shows and who opened it; `▸` marks the tab a pane shows. The first line says whether the person is looking at the workspace, and if not, where they are. `--all` also lists the project's other workspaces.
+
+Pane and tab refs need their prefix (`p2`, `t4`). A pane left out means the pane showing your chat. `--index` is 1-based.
+
+The app applies each command and answers with one sentence about what happened, then the workspace afterwards. When the app refuses (a split that would leave panes under 480pt wide or 240pt tall, or a fourth pane) or a pane or tab does not exist, the command prints the reason and exits 1. Commands never move the person's focus or switch their screen, except `pane focus`. With no app showing the project, they fail with `NO_APP`; with no answer in 5 seconds, with `NO_ANSWER`.
 
 ## browser
 
 Drive the project's headless browser, which runs on the daemon's machine and is shared with browser panes in the app. See [Browser](../product/browser.md).
 
 ```sh
-pu browser open [<url>] [--show]
+pu browser open [<url>]
+pu browser show [<url>]
 pu browser tabs
 pu browser close
 pu browser goto <url>
@@ -367,7 +372,9 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 
 `snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
 
-`open --show` also asks the app to show the tab in a browser pane. While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
+`open` loads a page off screen, for your own checks. `show` puts a page in front of the person in your workspace: it brings the page forward if it is already shown, else adds a tab to a pane that already shows your pages, else opens a new pane to the right of your chat, else adds a tab beside your chat. It never moves the person's focus. Without an address, `show` shows the `--tab` page (default: the last). With an address, both reuse a page you already have open at that address (reloading it) instead of opening another. A local file (`./index.html`, `~/designs/x/index.html`) opens as a `file://` URL.
+
+While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 
 The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_BROWSER` in the daemon's environment to choose one. Screenshots are saved on the daemon's machine (default `~/.pu/browser/screenshots/`). With `--machine`, pass `--project` and an absolute screenshot path.
 
