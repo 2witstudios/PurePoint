@@ -22,6 +22,8 @@ private func publishes(_ read: () -> Void, during action: () async throws -> Voi
     return flag.value
 }
 
+#if os(macOS)
+// Real git fixtures: no `Process` on iOS, where every tree is remote.
 private func git(_ args: [String], at path: String) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -47,6 +49,8 @@ private func makeRepo(files: [String: String] = [:]) throws -> String {
     }
     return root
 }
+
+#endif
 
 @MainActor
 private func waitUntil(timeout: Duration = .seconds(5), _ predicate: () -> Bool) async throws {
@@ -93,6 +97,33 @@ struct LRUCacheTests {
 // MARK: - Files panel (PERF-NAV-3)
 
 @MainActor
+struct WorkspaceFilesCacheHostTests {
+    @Test func givenTheSamePathOnAnotherHostShouldNotShareState() {
+        let cache = WorkspaceFilesCache()
+        let local = cache.state(rootPath: "/srv/app", host: LocalProjectHost.shared)
+        let remote = cache.state(rootPath: "/srv/app", host: UnavailableProjectHost())
+        #expect(local !== remote)
+        #expect(remote.host.identity == "unavailable")
+    }
+
+    @Test func givenATreeLoadShouldListDirectoriesOffTheMainThread() async throws {
+        let host = ThreadRecordingHost(entries: [
+            "/srv/app": [("Sources", true), ("README.md", false)],
+            "/srv/app/Sources": [("main.swift", false)],
+        ])
+        let tree = FileTreeState()
+        defer { tree.stopWatching() }
+        await tree.load(worktreePath: "/srv/app", host: host).value
+        tree.expandNode(try #require(tree.rootNodes.first { $0.name == "Sources" }))
+        await tree.refresh().value
+        #expect(tree.rootNodes.first { $0.name == "Sources" }?.children.map(\.name) == ["main.swift"])
+        #expect(!host.listedOnMain.isEmpty)
+        #expect(host.listedOnMain.allSatisfy { !$0 })
+    }
+}
+
+#if os(macOS)
+@MainActor
 struct WorkspaceFilesCacheTests {
     @Test func givenARevisitShouldShowTheLastRowsAndKeepModeAndExpansion() async throws {
         let first = try makeRepo(files: ["one.txt": "1\n", "Sources/two.swift": "2\n"])
@@ -122,14 +153,6 @@ struct WorkspaceFilesCacheTests {
         #expect(back.files.map(\.filename) == ["one.txt", "Sources/two.swift"])
         #expect(back.mode == .files)
         #expect(back.expandedFiles == ["one.txt"])
-    }
-
-    @Test func givenTheSamePathOnAnotherHostShouldNotShareState() {
-        let cache = WorkspaceFilesCache()
-        let local = cache.state(rootPath: "/srv/app", host: LocalProjectHost.shared)
-        let remote = cache.state(rootPath: "/srv/app", host: UnavailableProjectHost())
-        #expect(local !== remote)
-        #expect(remote.host.identity == "unavailable")
     }
 
     @Test func givenAnInFlightReadShouldNeverPopulateAnotherRootsPanel() async throws {
@@ -190,21 +213,6 @@ struct WorkspaceFilesCacheTests {
         #expect(tree.rootNodes.map(\.name) == ["Sources", "one.txt", "three.txt"])
     }
 
-    @Test func givenATreeLoadShouldListDirectoriesOffTheMainThread() async throws {
-        let host = ThreadRecordingHost(entries: [
-            "/srv/app": [("Sources", true), ("README.md", false)],
-            "/srv/app/Sources": [("main.swift", false)],
-        ])
-        let tree = FileTreeState()
-        defer { tree.stopWatching() }
-        await tree.load(worktreePath: "/srv/app", host: host).value
-        tree.expandNode(try #require(tree.rootNodes.first { $0.name == "Sources" }))
-        await tree.refresh().value
-        #expect(tree.rootNodes.first { $0.name == "Sources" }?.children.map(\.name) == ["main.swift"])
-        #expect(!host.listedOnMain.isEmpty)
-        #expect(host.listedOnMain.allSatisfy { !$0 })
-    }
-
     @Test func givenARevisitShouldKeepExpandedFoldersInTheFilesTree() async throws {
         let root = try makeRepo(files: ["Sources/two.swift": "2\n", "one.txt": "1\n"])
         defer { try? FileManager.default.removeItem(atPath: root) }
@@ -229,6 +237,8 @@ struct WorkspaceFilesCacheTests {
         #expect(back.fileTree.rootNodes.first { $0.name == "Sources" }?.children.map(\.name) == ["two.swift"])
     }
 }
+
+#endif
 
 /// A remote-style host that records which thread each listing runs on.
 private final class ThreadRecordingHost: ProjectHost, @unchecked Sendable {
@@ -264,6 +274,33 @@ private final class ThreadRecordingHost: ProjectHost, @unchecked Sendable {
 // MARK: - Worktree review (PERF-NAV-4)
 
 @MainActor
+struct WorktreeReviewCacheKeyTests {
+    private func worktree(_ id: String, path: String) -> WorktreeModel {
+        WorktreeModel(
+            id: id, name: id, path: path, branch: "feature", status: "active", agents: [], baseBranch: "main")
+    }
+
+    @Test func givenARevisitShouldReturnTheSameReviewState() {
+        let cache = WorktreeReviewCache()
+        let a = cache.state(for: worktree("a", path: "/tmp/a"), host: LocalProjectHost.shared)
+        let b = cache.state(for: worktree("b", path: "/tmp/b"), host: LocalProjectHost.shared)
+        #expect(a !== b)
+        #expect(cache.state(for: worktree("a", path: "/tmp/a"), host: LocalProjectHost.shared) === a)
+        // The same id at another path, or on another host, is a different review.
+        #expect(cache.state(for: worktree("a", path: "/tmp/moved"), host: LocalProjectHost.shared) !== a)
+        #expect(cache.state(for: worktree("a", path: "/tmp/a"), host: UnavailableProjectHost()) !== a)
+    }
+
+    @Test func givenAParentReevaluationShouldNotConstructReviewState() {
+        let model = worktree("a", path: "/tmp/a")
+        let before = DiffState.instancesCreated
+        for _ in 0..<3 { _ = WorktreeDetailView(worktree: model, project: nil) }
+        #expect(DiffState.instancesCreated == before)
+    }
+}
+
+#if os(macOS)
+@MainActor
 struct WorktreeReviewCacheTests {
     private func worktree(_ id: String, path: String) -> WorktreeModel {
         WorktreeModel(
@@ -289,24 +326,6 @@ struct WorktreeReviewCacheTests {
         try await waitUntil(timeout: .seconds(10)) {
             !state.isLoadingBranch && !state.isLoadingUnstaged && !state.isLoadingPRs && !state.isLoadingPRDiff
         }
-    }
-
-    @Test func givenARevisitShouldReturnTheSameReviewState() {
-        let cache = WorktreeReviewCache()
-        let a = cache.state(for: worktree("a", path: "/tmp/a"), host: LocalProjectHost.shared)
-        let b = cache.state(for: worktree("b", path: "/tmp/b"), host: LocalProjectHost.shared)
-        #expect(a !== b)
-        #expect(cache.state(for: worktree("a", path: "/tmp/a"), host: LocalProjectHost.shared) === a)
-        // The same id at another path, or on another host, is a different review.
-        #expect(cache.state(for: worktree("a", path: "/tmp/moved"), host: LocalProjectHost.shared) !== a)
-        #expect(cache.state(for: worktree("a", path: "/tmp/a"), host: UnavailableProjectHost()) !== a)
-    }
-
-    @Test func givenAParentReevaluationShouldNotConstructReviewState() {
-        let model = worktree("a", path: "/tmp/a")
-        let before = DiffState.instancesCreated
-        for _ in 0..<3 { _ = WorktreeDetailView(worktree: model, project: nil) }
-        #expect(DiffState.instancesCreated == before)
     }
 
     @Test func givenARevisitShouldShowTheLastReviewAtOnceAndRefreshInPlace() async throws {
@@ -364,3 +383,4 @@ struct WorktreeReviewCacheTests {
         state.stopWatching()
     }
 }
+#endif
