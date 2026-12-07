@@ -9,6 +9,8 @@ import Foundation
 /// `StreamAccumulator`'s 50 ms throttled flush.
 actor ConversationEventCoalescer {
     typealias Deliver = @Sendable ([ConversationEvent], Int) async -> Void
+    /// Waits out the window. Tests inject one they fire by hand.
+    typealias Sleep = @Sendable (Duration) async -> Void
 
     nonisolated static let defaultInterval: Duration = .milliseconds(50)
     nonisolated static let defaultCap = 256
@@ -16,15 +18,21 @@ actor ConversationEventCoalescer {
     private let interval: Duration
     private let cap: Int
     private let deliver: Deliver
+    private let sleep: Sleep
     private var pending: [ConversationEvent] = []
     private var revision = 0
     private var pendingFlush: Task<Void, Never>?
     /// The newest batch handed on. Each batch waits for the one before it.
     private var lastDelivery: Task<Void, Never>?
 
-    init(interval: Duration = defaultInterval, cap: Int = defaultCap, deliver: @escaping Deliver) {
+    init(
+        interval: Duration = defaultInterval, cap: Int = defaultCap,
+        sleep: @escaping Sleep = { try? await Task.sleep(for: $0) },
+        deliver: @escaping Deliver
+    ) {
         self.interval = interval
         self.cap = max(1, cap)
+        self.sleep = sleep
         self.deliver = deliver
     }
 
@@ -36,8 +44,8 @@ actor ConversationEventCoalescer {
         if pending.count >= cap {
             await flush()
         } else if pendingFlush == nil {
-            pendingFlush = Task { [weak self, interval] in
-                try? await Task.sleep(for: interval)
+            pendingFlush = Task { [weak self, interval, sleep] in
+                await sleep(interval)
                 guard !Task.isCancelled else { return }
                 await self?.flushOnTimer()
             }
