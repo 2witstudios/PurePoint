@@ -36,13 +36,15 @@ struct AgentChatTranscriptContext {
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
     let context: AgentChatTranscriptContext
+    /// Not observed: refilling it during `body` does not invalidate the view.
+    @State private var cache = AgentChatTranscriptCache()
 
     var body: some View {
         ChatPerf.measure("AgentChatTranscriptItems.body", count: items.count) { rows }
     }
 
     private var rows: some View {
-        ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
+        ForEach(cache.entries(for: items)) { entry in
             switch entry {
             case .user(let item):
                 AgentChatUserBubble(

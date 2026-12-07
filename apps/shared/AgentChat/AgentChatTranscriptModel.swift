@@ -567,6 +567,30 @@ nonisolated enum AgentChatTranscriptBuilder {
     }
 }
 
+/// The transcript's grouping, kept between body evaluations: `entries(for:)` regroups only when
+/// the items changed. Typing, focus and other evaluations that hand back the same items array
+/// cost one comparison, O(1) while the array is the same buffer (Array `==` checks identity first).
+///
+/// The key is the items themselves, not a structural key such as count and last id: the entries
+/// carry item values, so streamed text must reach them, and status changes (a running tool
+/// finishing joins its activity group) regroup without changing the count.
+nonisolated final class AgentChatTranscriptCache {
+    /// How many times the items were grouped; read by tests and the signposts.
+    private(set) var builds = 0
+    private var items: [ConversationItem]?
+    private var entries: [AgentChatEntry] = []
+
+    init() {}
+
+    func entries(for items: [ConversationItem]) -> [AgentChatEntry] {
+        if let cached = self.items, cached == items { return entries }
+        builds += 1
+        self.items = items
+        entries = AgentChatTranscriptBuilder.entries(items)
+        return entries
+    }
+}
+
 // MARK: - Subagents
 
 nonisolated enum AgentChatSubagent {

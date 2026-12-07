@@ -779,3 +779,122 @@ final class PiChatPresentationTests: XCTestCase {
         ])
     }
 }
+
+/// A deterministic transcript generator: messages, tools that start running and finish,
+/// subagents with children, compactions and streamed text.
+private struct TranscriptScript {
+    private var state: UInt64
+    private var next = 0
+    private(set) var items: [ConversationItem] = []
+
+    init(seed: UInt64) { state = seed }
+
+    private mutating func roll(_ bound: Int) -> Int {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Int((state >> 33) % UInt64(bound))
+    }
+
+    private mutating func id() -> String {
+        next += 1
+        return "i\(next)"
+    }
+
+    mutating func step() {
+        let turn = "t\(next / 7)"
+        switch roll(9) {
+        case 0: items.append(item(id(), .userMessage(text: "ask \(next)"), turn: turn))
+        case 1: items.append(read(id(), status: .running))
+        case 2:
+            if let index = items.lastIndex(where: { $0.status == .running }) { items[index].status = .completed }
+        case 3:
+            if let index = items.lastIndex(where: { if case .assistantMessage = $0.body { return true }; return false }),
+                case .assistantMessage(let old) = items[index].body {
+                items[index].body = .assistantMessage(text: old + " more")
+            } else {
+                items.append(text(id(), "", turn: turn))
+            }
+        case 4: items.append(text(id(), "reply \(next)", turn: turn))
+        case 5:
+            let parent = items.last(where: { if case .subagent = $0.body { return true }; return false })
+            if let parent, roll(2) == 0 {
+                items.append(text(id(), "child \(next)", parent: parent.id))
+            } else {
+                items.append(item(id(), .subagent(title: "look", agent: "explore"), turn: turn))
+            }
+        case 6: items.append(thought(id(), roll(2) == 0 ? "" : "hmm"))
+        case 7: if !items.isEmpty, roll(4) == 0 { items.remove(at: roll(items.count)) }
+        default: items.append(item(id(), .compaction(summary: nil), turn: turn))
+        }
+    }
+}
+
+final class AgentChatTranscriptCacheTests: XCTestCase {
+    private let items = [
+        item("u1", .userMessage(text: "fix it")), read("r1"), text("a1", "Looking"),
+        item("u2", .userMessage(text: "thanks")), text("a2", "Done"),
+    ]
+
+    func testGivenRepeatedEvaluationsOfTheSameItemsShouldGroupOnce() {
+        let cache = AgentChatTranscriptCache()
+
+        let first = cache.entries(for: items)
+        let second = cache.entries(for: items)
+
+        XCTAssertEqual(first, AgentChatTranscriptBuilder.entries(items))
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(cache.builds, 1)
+    }
+
+    func testGivenAnEqualCopyOfTheItemsShouldReuseTheGrouping() {
+        let cache = AgentChatTranscriptCache()
+        _ = cache.entries(for: items)
+        var copy = items
+        copy.append(text("x", "x"))
+        copy.removeLast()
+
+        _ = cache.entries(for: copy)
+
+        XCTAssertEqual(cache.builds, 1)
+    }
+
+    func testGivenStreamedTextShouldShowTheNewText() {
+        let cache = AgentChatTranscriptCache()
+        _ = cache.entries(for: items)
+        var streamed = items
+        streamed[4].body = .assistantMessage(text: "Done, and more")
+
+        XCTAssertEqual(cache.entries(for: streamed), AgentChatTranscriptBuilder.entries(streamed))
+    }
+
+    func testGivenAStatusChangeWithoutAStructuralChangeShouldRegroup() {
+        let cache = AgentChatTranscriptCache()
+        var running = items
+        running[1].status = .running
+        XCTAssertEqual(cache.entries(for: running), AgentChatTranscriptBuilder.entries(running))
+
+        XCTAssertEqual(cache.entries(for: items), AgentChatTranscriptBuilder.entries(items))
+    }
+
+    func testGivenAnInsertReplaceOrRemoveShouldRegroup() {
+        let cache = AgentChatTranscriptCache()
+        _ = cache.entries(for: items)
+        var changed = items
+        changed.insert(item("u0", .userMessage(text: "first")), at: 0)
+        XCTAssertEqual(cache.entries(for: changed), AgentChatTranscriptBuilder.entries(changed))
+        changed[3] = item("n", .notice(level: "info", text: "note"))
+        XCTAssertEqual(cache.entries(for: changed), AgentChatTranscriptBuilder.entries(changed))
+        changed.removeFirst(2)
+        XCTAssertEqual(cache.entries(for: changed), AgentChatTranscriptBuilder.entries(changed))
+    }
+
+    func testGivenGeneratedTranscriptsShouldMatchTheUncachedBuilderAtEveryStep() {
+        for seed in [1, 7, 42, 2026] as [UInt64] {
+            let cache = AgentChatTranscriptCache()
+            var script = TranscriptScript(seed: seed)
+            for _ in 0..<300 {
+                script.step()
+                XCTAssertEqual(cache.entries(for: script.items), AgentChatTranscriptBuilder.entries(script.items))
+            }
+        }
+    }
+}
