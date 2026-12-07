@@ -700,6 +700,83 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
     handle.abort();
 }
 
+/// The project a client just opened is on screen before the daemon registers
+/// it. A move made in between must be what the registration pushes: a push
+/// with the project appended at the end would snap the sidebar back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_order() {
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("test.sock");
+    let base = tmp.path().canonical().unwrap();
+    let first = base.join("first");
+    let opening = base.join("opening");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&opening).unwrap();
+    let first = first.to_string_lossy().into_owned();
+    let opening = opening.to_string_lossy().into_owned();
+    let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+    let server = IpcServer::bind(&sock_path, engine).unwrap();
+    let handle = tokio::spawn(async move { server.run().await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let send = |request: Request| {
+        let sock_path = sock_path.clone();
+        async move {
+            let stream = dial(&sock_path).await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let json = serde_json::to_string(&request).unwrap();
+            writer
+                .write_all(format!("{json}\n").as_bytes())
+                .await
+                .unwrap();
+            next_response(&mut BufReader::new(reader)).await
+        }
+    };
+    send(Request::Init {
+        project_root: first.clone(),
+    })
+    .await;
+
+    let stream = dial(&sock_path).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
+    let req = serde_json::to_string(&Request::SubscribeProjects).unwrap();
+    writer
+        .write_all(format!("{req}\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_response(&mut reader).await,
+        Response::ProjectsSubscribed
+    ));
+    assert!(matches!(
+        next_response(&mut reader).await,
+        Response::ProjectsChanged { projects } if projects == vec![first.clone()]
+    ));
+
+    // The client moved the project it is still opening to the top.
+    assert!(matches!(
+        send(Request::ReorderProjects {
+            project_roots: vec![opening.clone(), first.clone()],
+        })
+        .await,
+        Response::ProjectOrder { .. }
+    ));
+    send(Request::Init {
+        project_root: opening.clone(),
+    })
+    .await;
+
+    // The reorder changed nothing clients see, so it pushed nothing: the
+    // next push is the registration's, with the project in its place.
+    match next_response(&mut reader).await {
+        Response::ProjectsChanged { projects } => assert_eq!(projects, vec![opening, first]),
+        other => panic!("unexpected {other:?}"),
+    }
+
+    handle.abort();
+}
+
 async fn attachment_pair(
     engine: std::sync::Arc<Engine>,
     agent_id: String,
