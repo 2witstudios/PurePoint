@@ -11,8 +11,8 @@ import {
   type ReviewFinding,
   type ReviewResult,
   reviewHeading,
-  type UncommittedSummary,
   uncommittedText,
+  type PickerSources,
 } from '../../model/agentChatReview.ts';
 import { ageText } from '../../model/agentChatFormat.ts';
 import type { ReviewTarget } from '../../protocol';
@@ -20,13 +20,7 @@ import { ChatIcon } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
-export interface ReviewSources {
-  /** Null when git could not say. */
-  readonly uncommitted: UncommittedSummary | null;
-  readonly branches: readonly string[];
-  /** This branch's commits, newest first. */
-  readonly commits: readonly Commit[];
-}
+export type ReviewSources = PickerSources;
 
 type Kind = ReviewTarget['type'];
 
@@ -64,7 +58,8 @@ export function ReviewDialog({
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
   const [sources, setSources] = useState<ReviewSources | null>(null);
-  const [kind, setKind] = useState<Kind>(recordedBase === null ? 'uncommitted' : 'base_branch');
+  const initialKind: Kind = recordedBase === null ? 'uncommitted' : 'base_branch';
+  const [kind, setKind] = useState<Kind>(initialKind);
   const [branch, setBranch] = useState<string | null>(recordedBase);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -75,12 +70,19 @@ export function ReviewDialog({
   useEffect(() => {
     let live = true;
     void loadSources().then((loaded) => {
-      if (live) setSources(loaded);
+      if (!live) return;
+      setSources(loaded);
+      // The daemon's recorded base wins, unless the person already chose something else.
+      const base = loaded.base;
+      if (base != null && base !== recordedBase) {
+        setKind((current) => (current === initialKind ? 'base_branch' : current));
+        setBranch((current) => (current === recordedBase ? base : current));
+      }
     });
     return () => {
       live = false;
     };
-  }, [loadSources]);
+  }, [loadSources, recordedBase, initialKind]);
 
   useEffect(() => {
     dialog.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
@@ -91,7 +93,8 @@ export function ReviewDialog({
     opener?.focus();
   };
 
-  const branches = baseBranchChoices(sources?.branches ?? [], recordedBase);
+  const base = sources?.base === undefined ? recordedBase : sources.base;
+  const branches = baseBranchChoices(sources?.branches ?? [], base);
   const chosenBranch = branch ?? branches[0] ?? null;
   const commits = filterCommits(sources?.commits ?? [], query);
   const activeCommit = commits[Math.min(active, commits.length - 1)];
@@ -204,7 +207,7 @@ export function ReviewDialog({
                   >
                     {branches.map((name) => (
                       <option key={name} value={name}>
-                        {name === recordedBase ? `${name} (recorded base)` : name}
+                        {name === base ? `${name} (recorded base)` : name}
                       </option>
                     ))}
                   </select>
