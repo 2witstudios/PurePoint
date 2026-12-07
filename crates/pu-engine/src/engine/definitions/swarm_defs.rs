@@ -358,20 +358,41 @@ impl Engine {
                 .acquire()
                 .await
                 .expect("the semaphore is never closed");
+            let name = job.params.name.clone().unwrap_or_default();
             let reply = self.handle_spawn(job.params).await;
-            (job.worktree_id, job.terminal, reply)
+            (job.worktree_id, job.terminal, name, reply)
         }))
         .await;
 
+        // A spawn can fail after publishing its agent (the prompt was not
+        // confirmed, or the agent exited first): that agent is in the
+        // manifest and may be running, so it counts as started and is
+        // reported. Unreadable, nothing counts as unstarted.
+        let manifest = self.read_manifest_async(project_root).await.ok();
+        let published = |worktree_id: &str, name: &str| {
+            manifest.as_ref().and_then(|m| {
+                m.worktrees
+                    .get(worktree_id)?
+                    .agents
+                    .values()
+                    .find(|a| a.name == name)
+                    .map(|a| a.id.clone())
+            })
+        };
         let mut spawned = Vec::new();
-        for (worktree_id, terminal, reply) in replies {
+        for (worktree_id, terminal, name, reply) in replies {
             match reply {
                 Response::SpawnResult { agent_id, .. } => {
                     spawned.push((worktree_id, terminal, agent_id));
                 }
-                // A bare terminal is a convenience; its failure is not the swarm's.
-                Response::Error { code, message } if !terminal && failure.is_none() => {
-                    failure = Some((code, message));
+                Response::Error { code, message } => {
+                    if let Some(agent_id) = published(&worktree_id, &name) {
+                        spawned.push((worktree_id, terminal, agent_id));
+                    }
+                    // A bare terminal is a convenience; its failure is not the swarm's.
+                    if !terminal && failure.is_none() {
+                        failure = Some((code, message));
+                    }
                 }
                 _ => {}
             }
@@ -379,9 +400,10 @@ impl Engine {
         // A worktree none of whose agents started is undone, as a failed
         // first spawn would have undone the worktree it made.
         for (_, _, worktree_id) in &worktrees {
-            let started = spawned
-                .iter()
-                .any(|(wt, terminal, _)| wt == worktree_id && !terminal);
+            let started = manifest.is_none()
+                || spawned
+                    .iter()
+                    .any(|(wt, terminal, _)| wt == worktree_id && !terminal);
             if !started {
                 self.handle_delete_worktree(project_root, worktree_id, false)
                     .await;
@@ -510,6 +532,68 @@ mod tests {
             swarm_time.as_secs_f64() <= 1.5 * single_time.as_secs_f64(),
             "swarm took {swarm_time:?}, one spawn {single_time:?}"
         );
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_swarm_agents_whose_prompts_go_unconfirmed_should_keep_and_report_them() {
+        // given: agents whose prompts are submitted but never echoed, so
+        // every spawn fails with PROMPT_DELIVERY_FAILED (unconfirmed) after
+        // publishing an agent that is still running
+        let (engine, pr, _tmp) = fake_claude_project(0).await;
+        let config = std::path::Path::new(&pr).join(".pu/config.yaml");
+        let yaml = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            yaml.replace("--ready-delay-ms", "--no-echo --ready-delay-ms"),
+        )
+        .unwrap();
+        for request in [
+            json!({"type":"save_agent_def", "project_root":pr, "name":"builder",
+                "agent_type":"claude", "inline_prompt":"build the thing", "scope":"local"}),
+            json!({"type":"save_swarm_def", "project_root":pr, "name":"crew", "worktree_count":1,
+                "roster":[{"role":"builder", "agent_def":"builder", "quantity":2}], "scope":"local"}),
+        ] {
+            let reply = engine
+                .handle_request(serde_json::from_value(request).unwrap())
+                .await;
+            assert!(!matches!(reply, Response::Error { .. }), "{reply:?}");
+        }
+
+        // when
+        let result = engine
+            .handle_request(Request::RunSwarm {
+                project_root: pr.clone(),
+                swarm_name: "crew".into(),
+                vars: Default::default(),
+            })
+            .await;
+
+        // then: both agents reported, and their worktree kept
+        let Response::RunSwarmPartial {
+            spawned_agents,
+            error_code,
+            ..
+        } = result
+        else {
+            panic!("expected a partial swarm, got {result:?}");
+        };
+        assert_eq!(error_code, "PROMPT_DELIVERY_FAILED");
+        assert_eq!(spawned_agents.len(), 2, "{spawned_agents:?}");
+        let manifest = pu_core::manifest::read_manifest(std::path::Path::new(&pr)).unwrap();
+        let crew = manifest
+            .worktrees
+            .values()
+            .find(|wt| wt.name == "crew-0")
+            .expect("the swarm's worktree is kept");
+        for agent in &spawned_agents {
+            assert!(crew.agents.contains_key(agent), "{agent} is not in crew-0");
+            assert_eq!(
+                fake_submits(&pr, agent),
+                vec!["build the thing".to_string()]
+            );
+        }
+        assert!(std::path::Path::new(&crew.path).exists());
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 }

@@ -42,6 +42,7 @@ Arguments, for when the engine launches it as an agent (it builds the PTY's
 environment itself, so the knobs above cannot reach it). Unknown arguments,
 such as the agent flags the engine appends, are ignored:
   --ready-delay-ms N  same as READY_DELAY_MS
+  --no-echo           same as NO_ECHO=1
   --perf-dir DIR      per-agent files named by $PU_AGENT_ID: DIR/<id>.ready is
                       written once the box is first drawn, DIR/<id>.submits
                       receives the SUBMIT_LOG lines. Also switches to perf
@@ -74,7 +75,7 @@ swallow_clears = os.environ.get("SWALLOW_CLEARS") == "1"
 drop_every = int(os.environ.get("DROP_EVERY", "0"))
 drop_only = int(os.environ.get("DROP_ONLY", "0"))
 spinner = int(os.environ.get("SPINNER_MS", "0")) / 1000
-no_echo = os.environ.get("NO_ECHO") == "1"
+no_echo = os.environ.get("NO_ECHO") == "1" or "--no-echo" in sys.argv
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
 log_path = (
     os.path.join(perf_dir, agent_id + ".submits") if perf_dir else os.environ.get("SUBMIT_LOG")
