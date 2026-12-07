@@ -195,6 +195,8 @@ async fn clear_box(
 const TYPE_CHUNK: usize = 200;
 /// Bytes per write on a retry, in case the agent mangled larger reads.
 const RETRY_CHUNK: usize = 16;
+/// The smallest write: what a box seen to show almost nothing still gets.
+const MIN_CHUNK: usize = 8;
 
 /// The typed text proved correct so far, frame by frame (see
 /// [`crate::screen::InputBox::confirms`]).
@@ -203,6 +205,9 @@ struct Proof {
     confirmed: usize,
     /// Whether the last frame read agreed with `want`.
     consistent: bool,
+    /// The most text the box has been seen to show at once (its rows times
+    /// their width). Once it scrolls, it shows at least this much.
+    capacity: usize,
 }
 
 impl Proof {
@@ -211,7 +216,16 @@ impl Proof {
             want: want.chars().collect(),
             confirmed: 0,
             consistent: true,
+            capacity: 0,
         }
+    }
+
+    /// Bytes to write next, at most `max`. A scrolled box shows only a
+    /// window, and each frame must overlap what is already proved, so a
+    /// write is kept to half of what the box can show (a narrow pane shows
+    /// little). Before the first frame, the smallest write.
+    fn chunk(&self, max: usize) -> usize {
+        (self.capacity / 2).clamp(MIN_CHUNK, max.max(MIN_CHUNK))
     }
 
     /// Reads the current frame. Returns whether the proof moved.
@@ -219,6 +233,10 @@ impl Proof {
         let Some(found) = t.input_box() else {
             return false; // mid-redraw: no evidence either way
         };
+        let rows = found.text.lines().count().max(1);
+        // Less the side borders and prompt marker.
+        let row_chars = found.width.saturating_sub(6).max(1);
+        self.capacity = self.capacity.max(rows * row_chars);
         let before = (self.confirmed, self.consistent);
         match found.confirms(&self.want, self.confirmed) {
             Some(k) => {
@@ -268,10 +286,13 @@ async fn type_attempt(
     let mut last_change = Instant::now();
     let mut rest = text;
     let mut written = 0; // squashed chars written so far
+    // Size the first write by the box as drawn now.
+    tracker.sync(output);
+    proof.observe(tracker);
     loop {
         // Everything written so far is on screen: write the next chunk.
         if proof.consistent && proof.confirmed >= written && !rest.is_empty() {
-            let (now, tail) = next_chunk(rest, chunk);
+            let (now, tail) = next_chunk(rest, proof.chunk(chunk));
             rx.borrow_and_update();
             host.write_to_pty(fd, now.as_bytes()).await?;
             written += squash(now).chars().count();

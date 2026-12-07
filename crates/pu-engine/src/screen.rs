@@ -15,7 +15,8 @@ pub struct InputBox {
     /// Rows of input scrolled out of view above the box (Claude Code's top
     /// border then reads `↑ N more`).
     pub hidden_rows: usize,
-    /// Screen width, which bounds how much text a hidden row can hold.
+    /// Width of the box (its top border), which bounds how much text a
+    /// row can hold.
     pub width: usize,
 }
 
@@ -34,6 +35,13 @@ impl InputBox {
     /// frame contradicts `want` (a lost or stray character, a paste
     /// placeholder). Comparing every frame while typing is what lets a
     /// scrolled box be trusted at all.
+    ///
+    /// Limit: a window that matches `want` at more than one place is taken
+    /// at the latest one the proof allows. So text that repeats one stretch
+    /// for longer than the box shows (a run of `=` longer than the visible
+    /// window, say) cannot prove that a character inside the run was not
+    /// lost while it was scrolled out of view. Prose, code and logs do not
+    /// repeat that long; an unscrolled box is always checked exactly.
     pub fn confirms(&self, want: &[char], confirmed: usize) -> Option<usize> {
         let seen: Vec<char> = squash(&self.text).chars().collect();
         if self.hidden_rows == 0 {
@@ -141,7 +149,7 @@ fn find_input_box_ending(rows: &[String]) -> Option<(InputBox, usize)> {
             InputBox {
                 text: lines.join("\n"),
                 hidden_rows,
-                width: rows[start].chars().count(),
+                width: rows[start - 1].trim().chars().count(),
             },
             end,
         ));

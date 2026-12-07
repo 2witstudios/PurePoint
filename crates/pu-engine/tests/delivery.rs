@@ -570,3 +570,29 @@ async fn given_tui_slower_to_echo_than_its_spinner_should_type_without_a_paste_p
     assert_eq!(f.submits(), vec![text]);
     assert!(elapsed < Duration::from_secs(8), "took {elapsed:?}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_narrow_scrolling_box_should_type_the_prompt_on_the_first_attempt() {
+    // given: a 20-column pane whose box shows 3 rows of 14 characters, far
+    // less than one full-size write
+    let logs = tempfile::TempDir::new().unwrap();
+    let clears = logs.path().join("clears");
+    let clears_env = clears.display().to_string();
+    let f = spawn_fake(&[
+        ("BOX_COLS", "20"),
+        ("BOX_ROWS", "3"),
+        ("DRAW_PER_READ", "1"),
+        ("CLEAR_LOG", &clears_env),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then: delivered without a failed attempt to clear
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+    assert!(!clears.exists(), "an attempt stalled and was cleared");
+}
