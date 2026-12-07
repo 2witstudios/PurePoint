@@ -2,7 +2,8 @@
 // strip splits and closes panes (a split or New Tab opens the palette for its empty tab, closed
 // with Escape); the divider drags; tabs reorder, move and split off by HTML5 drag
 // and drop; the layout saves to `.pu/workspaces.json` (a valid version 4 document) and comes back
-// after a relaunch; and `pu grid` run from the CLI changes the app's layout.
+// after a relaunch; and `pu workspace`, `pu pane` and `pu tab` run from the CLI change the
+// app's layout.
 //
 // Tab drags are synthesized DOM drag events (`dragstart`, `dragenter`, `dragover`, `drop`,
 // `dragend`, each carrying one script-made `DataTransfer`), dispatched in the page: msedgedriver's

@@ -118,10 +118,32 @@ actor DaemonWorkspaceSubscription {
                     .answerWorkspace(projectRoot: projectRoot, requestId: event.requestId, answer: answer), to: conn)
             case .error(_, let message):
                 throw WorkspaceSubscriptionError.subscribeFailed(message)
+            case .unknown:
+                // A command this app cannot read still gets an answer, so the agent is not left
+                // waiting for the daemon's timeout.
+                if let requestId = Self.unreadableRequestId(line) {
+                    try await DaemonClient.write(
+                        .answerWorkspace(projectRoot: projectRoot, requestId: requestId, answer: Self.notUnderstood),
+                        to: conn)
+                }
             default:
                 break
             }
         }
+    }
+
+    /// The answer to a workspace command this app cannot decode.
+    nonisolated static var notUnderstood: WorkspaceAnswer {
+        WorkspaceAnswer(
+            outcome: .notFound, message: "This PurePoint app does not understand that command; update the app.")
+    }
+
+    /// The request id of a `workspace_event` line whose command this app cannot decode.
+    nonisolated static func unreadableRequestId(_ line: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+            object["type"] as? String == "workspace_event"
+        else { return nil }
+        return object["request_id"] as? String
     }
 }
 

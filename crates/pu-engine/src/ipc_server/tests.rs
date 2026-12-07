@@ -1688,56 +1688,71 @@ async fn given_no_app_showing_the_project_should_say_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_two_apps_answering_should_return_the_first_answer() {
+async fn given_two_apps_should_hand_each_command_to_the_longest_subscribed_only() {
     use pu_core::protocol::{WorkspaceCommand, WorkspaceOutcome};
     let tmp = TempDir::new().unwrap();
     let (sock_path, project_root, handle) = initialized_server(&tmp).await;
-    let mut apps = [
-        workspace_app(&sock_path, &project_root).await,
-        workspace_app(&sock_path, &project_root).await,
-    ];
-    let request = Request::Workspace {
+    let (mut first_reader, mut first_writer) = workspace_app(&sock_path, &project_root).await;
+    let (mut second_reader, mut second_writer) = workspace_app(&sock_path, &project_root).await;
+    let snapshot = |all| Request::Workspace {
         project_root: project_root.clone(),
         caller: None,
         workspace: None,
-        command: WorkspaceCommand::Snapshot { all: false },
+        command: WorkspaceCommand::Snapshot { all },
     };
+
+    // The first app gets the command and answers; the second never sees it.
     let path = sock_path.clone();
+    let request = snapshot(false);
     let agent = tokio::spawn(async move { one_shot(&path, request).await });
-    let mut ids = Vec::new();
-    for (reader, _) in apps.iter_mut() {
-        let Response::WorkspaceEvent { request_id, .. } = read_response(reader).await else {
-            panic!("expected a workspace event");
-        };
-        ids.push(request_id);
-    }
-    assert_eq!(ids[0], ids[1], "every app sees the same request");
-    let answer_from = |i: usize| Request::AnswerWorkspace {
-        project_root: project_root.clone(),
-        request_id: ids[i].clone(),
-        answer: answer(WorkspaceOutcome::Unchanged, &format!("app {i}")),
+    let Response::WorkspaceEvent { request_id, .. } = read_response(&mut first_reader).await else {
+        panic!("expected a workspace event");
     };
-    write_line(&mut apps[1].1, &answer_from(1)).await;
+    write_line(
+        &mut first_writer,
+        &Request::AnswerWorkspace {
+            project_root: project_root.clone(),
+            request_id,
+            answer: answer(WorkspaceOutcome::Unchanged, "first"),
+        },
+    )
+    .await;
     match agent.await.unwrap() {
-        Response::WorkspaceResult { answer } => assert_eq!(answer.message, "app 1"),
+        Response::WorkspaceResult { answer } => assert_eq!(answer.message, "first"),
         other => panic!("expected an answer, got {other:?}"),
     }
-    // The late answer is dropped, and that app keeps receiving commands.
-    write_line(&mut apps[0].1, &answer_from(0)).await;
-    let next = Request::Workspace {
-        project_root: project_root.clone(),
-        caller: None,
-        workspace: None,
-        command: WorkspaceCommand::Snapshot { all: true },
-    };
+
+    // Once the first app leaves, the second takes over.
+    drop(first_writer);
+    drop(first_reader);
     let path = sock_path.clone();
-    let _agent = tokio::spawn(async move { one_shot(&path, next).await });
-    assert!(matches!(
-        read_response(&mut apps[0].0).await,
-        Response::WorkspaceEvent {
-            command: WorkspaceCommand::Snapshot { all: true },
-            ..
-        }
-    ));
+    let request = snapshot(true);
+    let agent = tokio::spawn(async move { one_shot(&path, request).await });
+    let Response::WorkspaceEvent {
+        request_id,
+        command,
+        ..
+    } = read_response(&mut second_reader).await
+    else {
+        panic!("expected a workspace event");
+    };
+    assert_eq!(
+        command,
+        WorkspaceCommand::Snapshot { all: true },
+        "the second app sees only the command sent after the first left"
+    );
+    write_line(
+        &mut second_writer,
+        &Request::AnswerWorkspace {
+            project_root: project_root.clone(),
+            request_id,
+            answer: answer(WorkspaceOutcome::Unchanged, "second"),
+        },
+    )
+    .await;
+    match agent.await.unwrap() {
+        Response::WorkspaceResult { answer } => assert_eq!(answer.message, "second"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
     handle.abort();
 }

@@ -70,7 +70,12 @@ import {
   type Workspace,
   type WorkspaceContainer,
 } from '../model/workspace';
-import { structurallyEqual, type AgentModel, type WorktreeModel } from '../model/workspaceModel';
+import {
+  agentDisplayName,
+  structurallyEqual,
+  type AgentModel,
+  type WorktreeModel,
+} from '../model/workspaceModel';
 import type { WorkspacePersistence } from '../model/workspacePersistenceTypes';
 import { FileTabStore, type FileTabKey } from './fileTabStore';
 import {
@@ -640,7 +645,7 @@ export class WorkspaceRegistry {
       new Map(
         [...rootAgents, ...worktrees.flatMap((worktree) => worktree.agents)].map((agent) => [
           agent.id,
-          agent.name,
+          agentDisplayName(agent),
         ]),
       ),
     );
@@ -1033,6 +1038,7 @@ export class WorkspaceRegistry {
     const activeNames = activeRoot === null ? undefined : this.agentNames.get(activeRoot);
     return {
       workspaces: this.workspaces(projectRoot),
+      isLive: (agentId) => known.has(agentId),
       activeWorkspaceId: this.activeWorkspaceId,
       activeWorkspaceName:
         active === null ? null : workspaceName(active, (id) => activeNames?.get(id) ?? null),
@@ -1086,15 +1092,11 @@ export class WorkspaceRegistry {
       this.scheduleSave(projectRoot);
       return;
     }
-    // The agent leaves any other tab still showing it, as when a person binds it.
+    // The agent leaves any other tab still showing it, as when a person binds it. Commands only
+    // open tabs for live agents, so the live list stays as it is.
     const stored = bindingAgent(list, bind.agentId, workspaceId, bind.surfaceId);
-    const live = [...(this.liveByProject.get(projectRoot) ?? [])];
-    const container = this.workspace(workspaceId)?.container;
-    if (!live.some((agent) => agent.id === bind.agentId) && container !== undefined) {
-      live.push(liveAgent(bind.agentId, container));
-    }
     this.setWorkspaces(projectRoot, stored);
-    this.publish(projectRoot, stored, live);
+    this.publish(projectRoot, stored, this.liveByProject.get(projectRoot) ?? []);
     this.scheduleSave(projectRoot);
   }
 

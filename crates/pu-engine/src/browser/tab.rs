@@ -64,6 +64,8 @@ pub struct Tab {
     document: AtomicU64,
     /// Bumped as each `navigate` starts: only the latest one may publish its URL.
     navigation: AtomicU64,
+    /// The address last asked for, before redirects or client-side routing changed it.
+    requested: Mutex<Option<String>>,
     /// Held while a resize is checked, applied and recorded, across every viewer
     /// stream of the tab, so the recorded viewport is the one Chromium last accepted.
     resizing: tokio::sync::Mutex<()>,
@@ -106,6 +108,7 @@ impl Tab {
             refs: Mutex::default(),
             document: AtomicU64::new(0),
             navigation: AtomicU64::new(0),
+            requested: Mutex::default(),
             resizing: tokio::sync::Mutex::new(()),
             snapshotting: tokio::sync::Mutex::new(()),
             next_ref: AtomicU64::new(1),
@@ -151,9 +154,17 @@ impl Tab {
         });
     }
 
-    /// The tab shows `url` (a normalized address), ignoring a trailing slash.
+    /// Record the address a navigation was asked to load (normalized).
+    pub fn set_requested(&self, url: &str) {
+        *self.requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(url.to_string());
+    }
+
+    /// The tab was last asked to load `url`, or shows it now (a normalized address, ignoring
+    /// a trailing slash). Matching the request survives redirects and route changes.
     pub fn shows(&self, url: &str) -> bool {
-        self.info.borrow().url.trim_end_matches('/') == url.trim_end_matches('/')
+        let same = |a: &str| a.trim_end_matches('/') == url.trim_end_matches('/');
+        let requested = self.requested.lock().unwrap_or_else(|e| e.into_inner());
+        requested.as_deref().is_some_and(same) || same(&self.info.borrow().url)
     }
 
     pub fn set_driver(&self, driver: BrowserDriver) {

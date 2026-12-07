@@ -74,6 +74,14 @@ async fn serve() -> String {
                         break;
                     }
                 }
+                if request.contains("/moved") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
                 let body = if request.contains("/second") {
                     "<!doctype html><title>Second</title><p>Second page</p>"
                 } else {
@@ -737,6 +745,18 @@ async fn given_an_agent_opening_a_page_it_has_open_should_reuse_that_page() {
         manager.handle("/p", BrowserOp::List, Caller::Agent).await,
         Response::BrowserTabs { tabs } if tabs.len() == 3
     ));
+
+    // A page that redirects is still the page the agent asked for.
+    let moved = format!("{}/moved", serve().await);
+    let open_moved = || BrowserOp::Open {
+        url: Some(moved.clone()),
+        opener: Some("ag-a".into()),
+    };
+    let (redirected, _) = opened(manager.handle("/p", open_moved(), Caller::Agent).await);
+    assert!(redirected.url.ends_with("/second"), "{}", redirected.url);
+    let (again, reused) = opened(manager.handle("/p", open_moved(), Caller::Agent).await);
+    assert!(reused, "the redirected page is reused");
+    assert_eq!(again.tab_id, redirected.tab_id);
     manager.shutdown().await;
 }
 

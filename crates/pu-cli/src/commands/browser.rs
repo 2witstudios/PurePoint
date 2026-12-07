@@ -24,7 +24,7 @@ pub enum BrowserAction {
     /// shown, else adds it beside your other pages, in a new pane to the right of your
     /// chat, or as a tab beside your chat when there is no room. Keeps their focus
     Show {
-        /// Address or local file to open first (default: the --tab page)
+        /// Address or local file to open first (without one, give the page with --tab)
         url: Option<String>,
     },
     /// List open tabs (the last is the default tab)
@@ -121,7 +121,7 @@ pub fn op_for(action: BrowserAction, tab: Option<String>, cwd: Option<&Path>) ->
                 opener: crate::commands::workspace::caller(),
             }
         }
-        // Shows an open page: the list names it (the --tab one, else the last).
+        // Shows the open page named by --tab: the list confirms it exists.
         BrowserAction::Show { url: None } => BrowserOp::List,
         BrowserAction::Tabs => BrowserOp::List,
         BrowserAction::Close => BrowserOp::Close { tab_id },
@@ -236,6 +236,11 @@ pub async fn run(
     let project_root = crate::commands::project_root_string()?;
     let show = matches!(action, BrowserAction::Show { .. });
     let chosen = tab.clone();
+    if matches!(action, BrowserAction::Show { url: None }) && chosen.is_none() {
+        return Err(CliError::Other(
+            "give an address to show, or the page with --tab <id> (from `pu browser tabs`)".into(),
+        ));
+    }
     let cwd = if crate::machine_target::remote_machine().is_some() {
         None
     } else {

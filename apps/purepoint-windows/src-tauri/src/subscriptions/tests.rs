@@ -777,7 +777,10 @@ mod real_daemon {
                     .await
             })
         };
-        let event = until(&mut events, |e| matches!(e, SubscriptionEvent::Workspace { .. })).await;
+        let event = until(&mut events, |e| {
+            matches!(e, SubscriptionEvent::Workspace { .. })
+        })
+        .await;
         let SubscriptionEvent::Workspace {
             project_root,
             request_id,

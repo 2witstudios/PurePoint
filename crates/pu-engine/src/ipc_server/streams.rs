@@ -180,7 +180,7 @@ async fn write_size(
     .await
 }
 
-/// Streaming workspace subscription: forwards workspace commands to the app and reads its
+/// Streaming workspace subscription: writes the workspace commands queued for this app and reads its
 /// `AnswerWorkspace` frames back (answers get no reply on the stream).
 pub(super) async fn handle_workspace_stream(
     reader: &mut IpcReader,
@@ -188,32 +188,26 @@ pub(super) async fn handle_workspace_stream(
     writer: &mut IpcWriter,
     engine: &Engine,
     project_root: &str,
-    mut rx: tokio::sync::broadcast::Receiver<crate::engine::WorkspaceRequest>,
+    mut rx: tokio::sync::mpsc::Receiver<crate::engine::WorkspaceRequest>,
 ) -> bool {
     let pr = project_root.to_string();
 
     tracing::debug!(project_root, "workspace stream started");
 
+    let mut keep = true;
     loop {
         tokio::select! {
-            result = rx.recv() => {
-                match result {
-                    Ok(request) => {
-                        let resp = Response::WorkspaceEvent {
-                            project_root: pr.clone(),
-                            request_id: request.request_id,
-                            caller: request.caller,
-                            workspace: request.workspace,
-                            command: request.command,
-                        };
-                        if write_response(writer, &resp).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(project_root, "workspace subscriber lagged {n} messages");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            request = rx.recv() => {
+                let Some(request) = request else { break };
+                let resp = Response::WorkspaceEvent {
+                    project_root: pr.clone(),
+                    request_id: request.request_id,
+                    caller: request.caller,
+                    workspace: request.workspace,
+                    command: request.command,
+                };
+                if write_response(writer, &resp).await.is_err() {
+                    break;
                 }
             }
             frame = read_frame(reader, partial) => {
@@ -222,10 +216,14 @@ pub(super) async fn handle_workspace_stream(
                     Ok(Frame::Eof) => break,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;
-                        return false;
+                        keep = false;
+                        break;
                     }
                     // Unreadable input leaves no trustworthy line boundary.
-                    Err(_) => return false,
+                    Err(_) => {
+                        keep = false;
+                        break;
+                    }
                 };
                 match parse_stream_request(&line) {
                     Some(Request::AnswerWorkspace { request_id, answer, .. }) => {
@@ -236,8 +234,13 @@ pub(super) async fn handle_workspace_stream(
             }
         }
     }
+    // Commands queued for this app go to the next one (or fail fast as NO_APP).
+    rx.close();
+    while let Ok(request) = rx.try_recv() {
+        engine.redeliver_workspace(project_root, request).await;
+    }
     tracing::debug!(project_root, "workspace stream ended");
-    true
+    keep
 }
 
 /// Computes and sends a full status snapshot. Returns `false` if the write failed.

@@ -529,7 +529,7 @@ Then streams: `{"type": "projects_changed", "projects": ["/path/a", "/path/b"]}`
 
 **Response**: `{"type": "workspace_result", "answer": {...}}`
 
-The daemon does not model the layout; the app owns it (`.pu/workspaces.json`). The daemon gives the command a request id, sends it as `workspace_event` to every `subscribe_workspace` stream of the project, and returns the first `answer_workspace` it gets. Later answers are dropped. With no app subscribed it returns `{"type": "error", "code": "NO_APP"}`; with no answer within 5 s, `NO_ANSWER` (the command may still have been applied).
+The daemon does not model the layout; the app owns it (`.pu/workspaces.json`). The daemon gives the command a request id, sends it as `workspace_event` to one `subscribe_workspace` stream of the project (the one subscribed longest, so the layout changes once), and returns that app's `answer_workspace`. If that app's stream ends first, its unread commands go to the next app. With no app subscribed it returns `{"type": "error", "code": "NO_APP"}`; with 64 commands already waiting for the app, `APP_BUSY`; with no answer within 5 s, `NO_ANSWER` (the command may still have been applied).
 
 The command acts on `workspace` when given, else on the workspace holding `caller`'s chat, else on the one on screen. `caller` is the agent sending it (the CLI sends `PU_AGENT_ID`). Pane and tab ids are unique within a workspace and stable across saves.
 

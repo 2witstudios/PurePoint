@@ -11,6 +11,7 @@
 
 import {
   allLeafIds,
+  canSplit,
   findAdjacentLeaf,
   type PaneAxis,
   type PaneSplitNode,
@@ -23,7 +24,6 @@ import {
   closeTab,
   contentAgentId,
   focusAxisAndDirection,
-  isPointGuard,
   leafIdOfSurface,
   moveTab,
   newTab,
@@ -69,8 +69,10 @@ export interface WorkspaceCommandEnv {
   readonly activeWorkspaceId: string | null;
   /** The on-screen workspace's name when it belongs to another project. */
   readonly activeWorkspaceName: string | null;
-  /** An agent's name, or null when the app does not know the agent. */
+  /** An agent's display name, or null when the app does not know the agent. */
   readonly agentName: (agentId: string) => string | null;
+  /** The agent is running in this project (only those can be opened in a tab). */
+  readonly isLive: (agentId: string) => boolean;
   /** The size of the area workspaces are shown in, in points; null when unknown. */
   readonly viewport: { readonly width: number; readonly height: number } | null;
   readonly now: number;
@@ -153,32 +155,46 @@ function splitRefusal(
   if (panes >= MAX_AGENT_PANES) {
     return `This workspace already has ${String(panes)} panes; open a tab in one of them instead.`;
   }
+  if (!canSplit(workspace.root)) return noRoom(leafId);
   const rect = paneRects(workspace.root).get(leafId);
   if (env.viewport === null || rect === undefined) return null;
+  // Compare the exact size; only the message shows it in whole points.
   if (side === 'below') {
-    const height = Math.round((rect.height * env.viewport.height) / 2);
+    const height = (rect.height * env.viewport.height) / 2;
     if (height < MIN_PANE_HEIGHT) {
-      return `Splitting p${String(leafId)} would leave panes ${String(height)}pt tall, under the ${String(MIN_PANE_HEIGHT)}pt minimum; open a tab in p${String(leafId)} instead.`;
+      return `Splitting p${String(leafId)} would leave panes ${String(Math.floor(height))}pt tall, under the ${String(MIN_PANE_HEIGHT)}pt minimum; open a tab in p${String(leafId)} instead.`;
     }
     return null;
   }
-  const width = Math.round((rect.width * env.viewport.width) / 2);
+  const width = (rect.width * env.viewport.width) / 2;
   if (width < MIN_PANE_WIDTH) {
-    return `Splitting p${String(leafId)} would leave panes ${String(width)}pt wide, under the ${String(MIN_PANE_WIDTH)}pt minimum; open a tab in p${String(leafId)} instead.`;
+    return `Splitting p${String(leafId)} would leave panes ${String(Math.floor(width))}pt wide, under the ${String(MIN_PANE_WIDTH)}pt minimum; open a tab in p${String(leafId)} instead.`;
   }
   return null;
 }
 
+/** The answer when the pane tree can take no more panes. */
+function noRoom(leafId: number): string {
+  return `This workspace has no room for another pane; open a tab in p${String(leafId)} instead.`;
+}
+
 // MARK: - Names
 
+/**
+ * The workspace's sidebar title (`workspaceRenderState`, macOS `SidebarRenderState.workspace`):
+ * its first agent's name, else that agent's id, else its first file's name, else its id.
+ */
 export function workspaceName(
   workspace: Workspace,
   agentName: (agentId: string) => string | null,
 ): string {
-  if (isPointGuard(workspace)) return 'Point Guard';
   const agentId = primaryAgentId(workspace);
-  if (agentId === null) return workspace.id;
-  return agentName(agentId) ?? agentId;
+  if (agentId !== null) return agentName(agentId) ?? agentId;
+  const file = workspaceSurfaces(workspace)
+    .map(({ surface }) => surface.content)
+    .find((content) => content.kind === 'file');
+  if (file !== undefined) return file.path === null ? 'Files' : baseName(file.path);
+  return workspace.id;
 }
 
 function baseName(path: string): string {
@@ -362,8 +378,7 @@ function resolve(
       env.workspaces.find((candidate) => candidate.id === env.activeWorkspaceId);
     if (workspace === undefined) {
       return {
-        missing:
-          'No workspace of this project is on screen; name one with --workspace (see `pu workspace --all`).',
+        missing: 'No workspace of this project is on screen; name one with its id.',
       };
     }
   }
@@ -425,14 +440,18 @@ export function runWorkspaceCommand(
       const refusal = splitRefusal(workspace, target, side, env);
       if (refusal !== null) return done('refused', refusal);
       const result = splitPane(workspace, target, axisOf(side));
-      if (result.leafId === null) {
-        return done('refused', 'This workspace has no room for another pane.');
-      }
+      const created = result.leafId === null ? undefined : result.workspace.panes[result.leafId];
+      if (result.leafId === null || created === undefined) return done('refused', noRoom(target));
       const where = side === 'below' ? 'below' : 'to the right';
       return done(
         'applied',
         `Split ${pane(target)}; new empty pane ${pane(result.leafId)} is ${where}.`,
-        keepingFocus(workspace, result.workspace),
+        stamped(
+          keepingFocus(workspace, result.workspace),
+          created.activeTabId,
+          request.caller,
+          env.now,
+        ),
       );
     }
 
@@ -486,9 +505,8 @@ export function runWorkspaceCommand(
       let title = 'an empty tab';
       let content: SurfaceContent = { kind: 'empty' };
       if (agentId !== null) {
-        const known = env.agentName(agentId);
-        if (known === null) return done('not_found', `No agent ${agentId}.`);
-        title = known;
+        if (!env.isLive(agentId)) return done('not_found', `No agent ${agentId}.`);
+        title = env.agentName(agentId) ?? agentId;
         content = agentContent(agentId);
       }
       const newPane = command.new_pane ?? null;
@@ -500,9 +518,7 @@ export function runWorkspaceCommand(
         if (refusal !== null) return done('refused', refusal);
         const result = splitPane(workspace, target, axisOf(newPane), content);
         const created = result.leafId === null ? undefined : result.workspace.panes[result.leafId];
-        if (result.leafId === null || created === undefined) {
-          return done('refused', 'This workspace has no room for another pane.');
-        }
+        if (result.leafId === null || created === undefined) return done('refused', noRoom(target));
         leafId = result.leafId;
         surfaceId = created.activeTabId;
         next = keepingFocus(workspace, result.workspace);
@@ -545,16 +561,14 @@ export function runWorkspaceCommand(
         const source = workspace.panes[sourceLeaf];
         if (source === undefined || source.tabs.length <= 1) {
           return done(
-            'refused',
-            `${tab(command.tab)} is the only tab in ${pane(sourceLeaf)}; there is nothing to split off.`,
+            'unchanged',
+            `${tab(command.tab)} is the only tab in ${pane(sourceLeaf)}; it already has a pane of its own.`,
           );
         }
         const refusal = splitRefusal(workspace, sourceLeaf, newPane, env);
         if (refusal !== null) return done('refused', refusal);
         const result = breakTab(workspace, command.tab, axisOf(newPane));
-        if (result.leafId === null) {
-          return done('refused', 'This workspace has no room for another pane.');
-        }
+        if (result.leafId === null) return done('refused', noRoom(sourceLeaf));
         return done(
           'applied',
           `Moved ${tab(command.tab)} to a new pane ${pane(result.leafId)} ${sideWords(newPane)}.`,
@@ -600,6 +614,7 @@ export function runWorkspaceCommand(
     case 'show_page':
       return showPage(
         workspace,
+        name,
         resolved.callerPane,
         request.caller,
         command.browser_tab,
@@ -618,6 +633,7 @@ type Done = (
 /** The placement rule for a page an agent shows the person. */
 function showPage(
   workspace: Workspace,
+  name: string,
   callerPane: number | null,
   caller: string | null,
   browserTab: string,
@@ -681,17 +697,12 @@ function showPage(
     }
   }
 
-  // 4. No room: a tab beside the chat, behind it when the chat is what that pane shows.
-  const anchorPane = workspace.panes[anchor];
-  const chatShown =
-    caller !== null &&
-    anchorPane !== undefined &&
-    contentAgentId(paneActiveTab(anchorPane)?.content ?? { kind: 'empty' }) === caller;
-  const result = addedTab(workspace, anchor, page, !chatShown);
-  if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)}.`);
-  const message =
-    callerPane === null
-      ? `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}.`
-      : `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
+  // 4. No room: a tab beside the chat, left unselected so the chat's pane keeps what it shows.
+  const besideChat = callerPane !== null;
+  const result = addedTab(workspace, anchor, page, !besideChat);
+  if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)} in ${name}.`);
+  const message = !besideChat
+    ? `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}.`
+    : `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
   return done('applied', message, stamped(result.workspace, result.surfaceId, caller, env.now));
 }

@@ -7,7 +7,7 @@ use tokio::sync::{Notify, Semaphore};
 use pu_transport::{Endpoint, Listener, PeerIdentity, Stream};
 
 const MAX_MESSAGE_SIZE: u64 = 1024 * 1024; // 1MB
-/// The app holds a status and a grid stream per open project plus one attach
+/// The app holds a status and a workspace stream per open project plus one attach
 /// stream per terminal pane, all for as long as they are open, so this must sit
 /// well above what a busy session uses.
 const MAX_CONNECTIONS: usize = 1024;

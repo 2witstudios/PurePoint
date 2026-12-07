@@ -85,8 +85,8 @@ impl WorkspaceContext {
             note.push_str("- Project browser: `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes.\n");
             let _ = writeln!(
                 note,
-                "- To design an interface (a mock-up the person can look at), follow the PurePoint design skill at {:?}. Claude Code agents use `/design` instead.",
-                self.design_path()
+                "- To design an interface (a mock-up the person can look at), follow the PurePoint design skill at `{}`. Claude Code agents use `/design` instead.",
+                self.design_path().display()
             );
         }
         note.push_str("- If your adapter lists the PurePoint `pu` skill or `/pu` slash command (Claude plugin: `/pu:pu`), open it in the adapter’s skill/command picker for the CLI reference.");
@@ -238,21 +238,20 @@ fn flag_contract(agent_type: &str, command: &str) -> Option<DriverKind> {
 
 /// The opening prompt of a terminal agent launch. An agent the note cannot reach through
 /// launch flags (a wrapper command, or an agent without an instruction flag) is told
-/// where to read it first.
+/// where to read it, after the task.
 pub(crate) fn terminal_prompt(agent_type: &str, command: &str, prompt: &str) -> String {
     if prompt.is_empty() || agent_type == "terminal" || flag_contract(agent_type, command).is_some()
     {
         return prompt.to_string();
     }
-    format!("{CONTEXT_POINTER}\n\n{prompt}")
+    format!("{prompt}\n\n{CONTEXT_POINTER}")
 }
 
-/// What an agent without the note in its instructions is asked to read.
-pub(crate) const CONTEXT_POINTER: &str = "Before anything else, read your PurePoint workspace \
-context: the file at the path in the PU_AGENT_CONTEXT environment variable. It says who you \
-are, how to reach other agents, and how to show the person your work.";
-
-impl WorkspaceContext {}
+/// What an agent without the note in its instructions is asked to read. It follows the task, so
+/// it never competes with a task that must come first (plan mode).
+pub(crate) const CONTEXT_POINTER: &str = "Also read your PurePoint workspace context early on: \
+the file at the path in the PU_AGENT_CONTEXT environment variable. It says who you are, how to \
+reach other agents, and how to show the person your work.";
 
 #[cfg(test)]
 mod tests {
@@ -369,7 +368,7 @@ mod tests {
         };
         let note = context.write().await.unwrap();
         assert!(note.contains(pu_core::guidance::WORKSPACE));
-        assert!(note.contains(&format!("{:?}", context.design_path())));
+        assert!(note.contains(&format!("`{}`", context.design_path().display())));
         assert_eq!(
             std::fs::read_to_string(context.design_path()).unwrap(),
             pu_core::guidance::DESIGN
@@ -379,8 +378,8 @@ mod tests {
     #[test]
     fn given_a_launch_the_note_cannot_reach_should_point_the_prompt_at_it() {
         let pointed = terminal_prompt("claude", "my-claude-wrapper", "fix the bug");
-        assert_eq!(pointed, format!("{CONTEXT_POINTER}\n\nfix the bug"));
-        assert!(terminal_prompt("opencode", "opencode", "go").starts_with(CONTEXT_POINTER));
+        assert_eq!(pointed, format!("fix the bug\n\n{CONTEXT_POINTER}"));
+        assert!(terminal_prompt("opencode", "opencode", "go").ends_with(CONTEXT_POINTER));
         assert_eq!(terminal_prompt("claude", "claude", "go"), "go");
         assert_eq!(terminal_prompt("codex", "/usr/bin/codex", "go"), "go");
         assert_eq!(terminal_prompt("terminal", "zsh", "ls"), "ls");

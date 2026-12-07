@@ -114,9 +114,9 @@ pub struct Engine {
     other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<LoginEnvironment>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
-    /// Per-project broadcast channels carrying workspace commands to the apps.
+    /// Per-project queues carrying workspace commands to the apps, oldest subscriber first.
     workspace_channels: Arc<
-        Mutex<HashMap<String, tokio::sync::broadcast::Sender<subscriptions::WorkspaceRequest>>>,
+        Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<subscriptions::WorkspaceRequest>>>>,
     >,
     /// Workspace commands waiting for an app's answer, by request id.
     workspace_waiters: Arc<
@@ -338,10 +338,13 @@ impl Engine {
                     tracing::debug!(count = dead_ids.len(), "reaped dead session handles");
                 }
 
-                // Clean up workspace channels with no subscribers
+                // Forget workspace streams that have ended
                 {
                     let mut channels = workspace_channels.lock().await;
-                    channels.retain(|_, tx| tx.receiver_count() > 0);
+                    channels.retain(|_, apps| {
+                        apps.retain(|tx| !tx.is_closed());
+                        !apps.is_empty()
+                    });
                 }
 
                 // Clean up status channels with no subscribers

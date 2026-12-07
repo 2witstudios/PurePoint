@@ -1316,6 +1316,7 @@ pub fn resolve_against(current: &str, url: &str) -> String {
 
 async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
     let url = normalize_url(&resolve_against(&tab.info().url, url));
+    tab.set_requested(&url);
     // Only the latest navigation publishes its URL: an earlier one that finishes
     // late must not overwrite what a newer one already reported.
     let revision = tab.begin_navigation();

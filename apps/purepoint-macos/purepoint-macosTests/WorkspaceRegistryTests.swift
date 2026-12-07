@@ -612,6 +612,115 @@ struct WorkspaceRegistryTests {
         #expect(snapshot.panes[0].tabs.first?.shown == true)
     }
 
+    // MARK: - Answers that match the Windows app
+
+    @Test func givenAPaneJustUnderTwiceTheMinimumASplitShouldBeRefusedInWholePoints() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.setContainerSize(CGSize(width: 959, height: 900), workspaceId: "ws-ag-a")
+
+        let answer = registry.answer(event(.splitPane(pane: nil, side: .right), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .refused)
+        #expect(
+            answer.message
+                == "Splitting p0 would leave panes 479pt wide, under the 480pt minimum; open a tab in p0 instead.")
+    }
+
+    @Test func givenASplitShouldRecordTheCallerAsTheOpenerOfItsEmptyTab() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.now = { Date(timeIntervalSince1970: 1_000) }
+
+        _ = registry.answer(event(.splitPane(pane: nil, side: .right), caller: "ag-a"), projectId: root)
+
+        let tab = try #require(registry.workspace(id: "ws-ag-a")?.panes[1]?.tabs.first)
+        #expect(tab.openedBy == "ag-a")
+        #expect(tab.openedAtMs == 1_000_000)
+    }
+
+    @Test func givenAnAgentTheProjectIsNotRunningOpenTabShouldAnswerNotFound() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let answer = registry.answer(
+            event(.openTab(pane: nil, newPane: nil, agentId: "ag-gone"), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .notFound)
+        #expect(answer.message == "No agent ag-gone.")
+        #expect(registry.workspace(id: "ws-ag-a")?.tabCount == 1)
+    }
+
+    @Test func givenAPanesOnlyTabMovingItToANewPaneShouldChangeNothing() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let answer = registry.answer(
+            event(.moveTab(tab: 0, toPane: nil, index: nil, newPane: .right), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .unchanged)
+        #expect(answer.message == "t0 is the only tab in p0; it already has a pane of its own.")
+        #expect(registry.workspace(id: "ws-ag-a")?.paneCount == 1)
+    }
+
+    @Test func givenTheChatIsNotTheShownTabShowPageShouldStillAddThePageUnselected() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+        registry.split(workspaceId: "ws-ag-a", leafId: 1, axis: .horizontal)
+        registry.setFocus(workspaceId: "ws-ag-a", leafId: 0)
+        _ = registry.answer(event(.openTab(pane: 0, newPane: nil, agentId: nil), caller: "ag-a"), projectId: root)
+        let shown = registry.workspace(id: "ws-ag-a")?.panes[0]?.activeTabId
+
+        let answer = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        let page = try #require(workspace.surfaces.first { $0.surface.content == .browser(tabId: "T1", url: nil) })
+        #expect(page.leafId == 0)
+        #expect(workspace.panes[0]?.activeTabId == shown)
+        #expect(
+            answer.message
+                == "Opened the page as t\(page.surface.id) in p0, beside your chat; there is no room for another pane. "
+                + "Ask the person to look at it, or select it with `pu tab select t\(page.surface.id)`.")
+    }
+
+    @Test func givenNoChatInTheWorkspaceShowPageWithoutRoomShouldSelectThePage() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.activeWorkspaceId = "ws-ag-a"
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+        registry.split(workspaceId: "ws-ag-a", leafId: 1, axis: .horizontal)
+        registry.setFocus(workspaceId: "ws-ag-a", leafId: 1)
+
+        let answer = registry.answer(event(.showPage(browserTab: "T1")), projectId: root)
+
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        let page = try #require(workspace.surfaces.first { $0.surface.content == .browser(tabId: "T1", url: nil) })
+        #expect(page.leafId == 1)
+        #expect(workspace.panes[1]?.activeTabId == page.surface.id)
+        #expect(answer.message == "Opened the page as t\(page.surface.id) in p1.")
+    }
+
+    @Test func givenNotFoundAnswersShouldNameTheWorkspaceOrAskForAnId() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let tab = registry.answer(event(.selectTab(tab: 9), caller: "ag-a"), projectId: root)
+        registry.activeWorkspaceId = nil
+        let noneOnScreen = registry.answer(event(.snapshot(all: false)), projectId: root)
+
+        #expect(tab.outcome == .notFound)
+        #expect(tab.message == "No tab t9 in ag-a.")
+        #expect(noneOnScreen.outcome == .notFound)
+        #expect(noneOnScreen.message == "No workspace of this project is on screen; name one with its id.")
+    }
+
+    @Test func givenAWorkspaceCommandTheAppCannotReadShouldFindItsRequestId() {
+        let unreadable = Data(
+            #"{"type":"workspace_event","project_root":"/p","request_id":"rq-1","command":{"kind":"teleport"}}"#.utf8)
+
+        #expect(DaemonWorkspaceSubscription.unreadableRequestId(unreadable) == "rq-1")
+        #expect(DaemonWorkspaceSubscription.unreadableRequestId(Data(#"{"type":"status_event"}"#.utf8)) == nil)
+        #expect(DaemonWorkspaceSubscription.unreadableRequestId(Data("not json".utf8)) == nil)
+        #expect(DaemonWorkspaceSubscription.notUnderstood.outcome == .notFound)
+        #expect(
+            DaemonWorkspaceSubscription.notUnderstood.message
+                == "This PurePoint app does not understand that command; update the app.")
+    }
+
     // MARK: - Pending workspace restore
 
     @Test func pendingWorkspaceSurvivesUntilItsProjectReconciles() {

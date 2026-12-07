@@ -449,7 +449,7 @@ pub enum Request {
         /// opener of what they create. `None` for the person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<String>,
-        /// A workspace named explicitly (id or sidebar name); `None` means the caller's, or the
+        /// A workspace named explicitly by id; `None` means the caller's, or the
         /// one on screen when there is no caller.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,

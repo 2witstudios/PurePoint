@@ -693,7 +693,7 @@ final class WorkspaceRegistry {
             }
             guard let newLeaf = splitKeepingFocus(
                 workspaceId: workspaceId, leafId: target, side: side, content: .empty, openedBy: caller, at: openedAt)
-            else { return (.refused, "p\(target) could not be split.") }
+            else { return (.refused, WorkspaceCommandSupport.noRoom(target)) }
             return (.applied, "Split p\(target); new empty pane p\(newLeaf) is \(side.phrase).")
 
         case .closePane(let pane):
@@ -748,7 +748,7 @@ final class WorkspaceRegistry {
                     workspaceId: workspaceId, leafId: target, side: side, content: .empty, openedBy: caller,
                     at: openedAt),
                     let surface = workspace(id: workspaceId)?.panes[newLeaf]?.tabs.first
-                else { return (.refused, "p\(target) could not be split.") }
+                else { return (.refused, WorkspaceCommandSupport.noRoom(target)) }
                 leafId = newLeaf
                 surfaceId = surface.id
             } else {
@@ -783,7 +783,7 @@ final class WorkspaceRegistry {
                 }
                 var broken: Int?
                 keepingFocus(workspaceId) { broken = $0.breakTab(tab, axis: side.axis) }
-                guard let newLeaf = broken else { return (.refused, "t\(tab) could not be moved to a new pane.") }
+                guard let newLeaf = broken else { return (.refused, WorkspaceCommandSupport.noRoom(sourceLeaf)) }
                 return (.applied, "Moved t\(tab) to a new pane p\(newLeaf) \(side.phrase).")
             }
             guard let toPane else { return (.refused, "Name a pane to move t\(tab) to, or a new pane.") }
@@ -801,7 +801,8 @@ final class WorkspaceRegistry {
 
         case .showPage(let browserTab):
             return showPage(
-                browserTab, in: current, caller: caller, callerLeaf: callerLeaf, containerSize: size, openedAt: openedAt)
+                browserTab, in: current, named: currentName, caller: caller, callerLeaf: callerLeaf,
+                containerSize: size, openedAt: openedAt)
         }
     }
 
@@ -809,8 +810,8 @@ final class WorkspaceRegistry {
     /// caller's pages → a tab there; room → a new pane right of the caller's chat; no room → a
     /// tab beside the chat that does not cover it. Never moves the person's focus.
     private func showPage(
-        _ browserTab: String, in current: Workspace, caller: String?, callerLeaf: Int, containerSize: CGSize?,
-        openedAt: Int64
+        _ browserTab: String, in current: Workspace, named workspaceName: String, caller: String?, callerLeaf: Int,
+        containerSize: CGSize?, openedAt: Int64
     ) -> (WorkspaceOutcome, String) {
         let workspaceId = current.id
         func isPage(_ surface: Surface) -> Bool {
@@ -857,7 +858,7 @@ final class WorkspaceRegistry {
         guard let tab = newTabKeepingFocus(
             workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat, openedBy: caller,
             at: openedAt)
-        else { return (.notFound, "No pane p\(callerLeaf) in \(current.id).") }
+        else { return (.notFound, "No pane p\(callerLeaf) in \(workspaceName).") }
         if besideChat {
             return (
                 .applied,

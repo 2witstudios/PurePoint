@@ -47,6 +47,11 @@ nonisolated enum WorkspaceCommandSupport {
         }
     }
 
+    /// The answer when the split tree has no room for another pane next to `leafId`.
+    static func noRoom(_ leafId: Int) -> String {
+        "This workspace has no room for another pane; open a tab in p\(leafId) instead."
+    }
+
     /// Why an agent may not split `leafId` on `side`, or nil when it may. `containerSize` is
     /// the workspace's size in points; unknown (nil) applies only the pane-count rule.
     static func splitRefusal(
@@ -55,9 +60,7 @@ nonisolated enum WorkspaceCommandSupport {
         if workspace.paneCount >= maxAgentPanes {
             return "This workspace already has \(workspace.paneCount) panes; open a tab in one of them instead."
         }
-        if !workspace.root.canSplit(axis: side.axis) {
-            return "This workspace has no room for another pane; open a tab in p\(leafId) instead."
-        }
+        if !workspace.root.canSplit(axis: side.axis) { return noRoom(leafId) }
         guard let size = containerSize, size.width > 0, size.height > 0,
             let frame = frames(of: workspace.root)[leafId]
         else { return nil }

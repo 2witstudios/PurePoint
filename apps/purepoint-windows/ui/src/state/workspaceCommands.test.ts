@@ -6,8 +6,10 @@ import { describe, expect, it } from 'vitest';
 import {
   agentContent,
   browserContent,
+  fileContent,
   focusedSurface,
   paneCount,
+  pointGuardWorkspace,
   tabCount,
   workspaceAgentIds,
   type Workspace,
@@ -17,6 +19,7 @@ import { makeAgentModel, type AgentModel } from '../model/workspaceModel';
 import type { WorkspaceAnswer, WorkspaceCommand } from '../protocol';
 import { ManualScheduler, MemoryWorkspacePersistence } from './workspaceRegistry.fixtures';
 import { WorkspaceRegistry } from './workspaceRegistry';
+import { workspaceName } from './workspaceCommands';
 
 const root = '/tmp/pp-workspace-commands';
 const NOW = 1_700_000_000_000;
@@ -395,9 +398,10 @@ describe('tabs, panes and focus', () => {
     expect(run(registry, { action: 'move_tab', tab: 2, new_pane: 'below' }).message).toBe(
       'Moved t2 to a new pane p2 below.',
     );
-    expect(run(registry, { action: 'move_tab', tab: 0, new_pane: 'right' }).message).toBe(
-      't0 is the only tab in p0; there is nothing to split off.',
-    );
+    expect(run(registry, { action: 'move_tab', tab: 0, new_pane: 'right' })).toMatchObject({
+      outcome: 'unchanged',
+      message: 't0 is the only tab in p0; it already has a pane of its own.',
+    });
     expect(run(registry, { action: 'move_tab', tab: 0 }).message).toBe(
       'Name a pane to move t0 to, or a new pane.',
     );
@@ -488,71 +492,95 @@ describe('openers', () => {
   });
 });
 
-describe('browser tabs', () => {
-  function closedBrowserTabs(registry: WorkspaceRegistry): string[] {
-    const closed: string[] = [];
-    registry.onCloseBrowserTab = (projectRoot, tabId) => {
-      expect(projectRoot).toBe(root);
-      closed.push(tabId);
+describe('answers that match the macOS app', () => {
+  it('compares the exact pane size, showing it in whole points', () => {
+    const registry = makeRegistry();
+    registry.setViewportSize(959, 900);
+
+    const answer = run(registry, { action: 'split_pane', side: 'right' });
+
+    expect(answer.outcome).toBe('refused');
+    expect(answer.message).toBe(
+      'Splitting p0 would leave panes 479pt wide, under the 480pt minimum; open a tab in p0 instead.',
+    );
+  });
+
+  it('records the caller as the opener of the empty tab a split makes', () => {
+    const registry = makeRegistry();
+
+    run(registry, { action: 'split_pane', side: 'right' });
+
+    expect(ws(registry).panes[1]?.tabs[0]).toMatchObject({ openedBy: 'ag-a', openedAtMs: NOW });
+  });
+
+  it('opens only agents the project is running', () => {
+    const registry = makeRegistry();
+
+    expect(run(registry, { action: 'open_tab', agent_id: 'ag-gone' })).toMatchObject({
+      outcome: 'not_found',
+      message: 'No agent ag-gone.',
+    });
+    expect(tabCount(ws(registry))).toBe(1);
+  });
+
+  it('adds a page beside the chat unselected even when the chat is not the shown tab', () => {
+    const registry = makeRegistry();
+    registry.split('ws-ag-a', 0, 'vertical');
+    registry.split('ws-ag-a', 1, 'horizontal');
+    registry.setFocus('ws-ag-a', 0);
+    run(registry, { action: 'open_tab', pane: 0 });
+    const shown = ws(registry).panes[0]?.activeTabId;
+
+    const answer = run(registry, show('T1'));
+
+    const added = ws(registry).panes[0]?.tabs.find((surface) => surface.content.kind === 'browser');
+    expect(ws(registry).panes[0]?.activeTabId).toBe(shown);
+    expect(answer.message).toBe(
+      `Opened the page as t${String(added?.id)} in p0, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select t${String(added?.id)}\`.`,
+    );
+  });
+
+  it('selects a page added where no chat of the caller is', () => {
+    const registry = makeRegistry();
+    registry.split('ws-ag-a', 0, 'vertical');
+    registry.split('ws-ag-a', 1, 'horizontal');
+    registry.setFocus('ws-ag-a', 1);
+
+    const answer = run(registry, show('T1'), null);
+
+    const added = ws(registry).panes[1]?.tabs.find((surface) => surface.content.kind === 'browser');
+    expect(ws(registry).panes[1]?.activeTabId).toBe(added?.id);
+    expect(answer.message).toBe(`Opened the page as t${String(added?.id)} in p1.`);
+  });
+
+  it('names a workspace as the sidebar does', () => {
+    const names = (id: string): string | null => (id === 'ag-a' ? 'ag-a-name' : null);
+    const registry = makeRegistry();
+    const chat = ws(registry);
+    expect(workspaceName(chat, names)).toBe('ag-a-name');
+    expect(workspaceName(chat, () => null)).toBe('ag-a');
+    const files: Workspace = {
+      ...chat,
+      panes: { 0: { tabs: [{ id: 0, content: fileContent('/p/src/main.rs') }], activeTabId: 0 } },
     };
-    return closed;
-  }
+    expect(workspaceName(files, names)).toBe('main.rs');
+    const pointGuard = pointGuardWorkspace(root);
+    expect(workspaceName(pointGuard, names)).toBe(pointGuard.id);
+  });
 
-  it('openBrowser shows a new browser in a tab, and updateBrowser records its tab and page', () => {
+  it('names the workspace in not-found answers, and asks for an id when none is on screen', () => {
     const registry = makeRegistry();
-    const surfaceId = registry.newTab('ws-ag-a', 0);
-    expect(surfaceId).not.toBeNull();
-    const id = surfaceId as number;
 
-    registry.openBrowser('ws-ag-a', id);
-    expect(focusedSurface(ws(registry))?.content).toEqual(browserContent(null, null));
-
-    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
-    expect(focusedSurface(ws(registry))?.content).toEqual(
-      browserContent('tab-7', 'http://localhost:3000/'),
+    expect(run(registry, { action: 'close_pane', pane: 9 }).message).toBe(
+      'No pane p9 in ag-a-name.',
     );
-  });
-
-  it('updateBrowser leaves a tab that shows something else by now alone', () => {
-    const registry = makeRegistry();
-    const id = registry.newTab('ws-ag-a', 0) as number;
-
-    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
-
-    expect(focusedSurface(ws(registry))?.content).toEqual({ kind: 'empty' });
-  });
-
-  it('closing the last pane tab showing a browser tab closes it on the daemon', () => {
-    const registry = makeRegistry();
-    const closed = closedBrowserTabs(registry);
-    const first = registry.newTab('ws-ag-a', 0, browserContent('tab-1', null)) as number;
-    // A second pane tab on the same browser tab (a reload of the layout, a hand edit).
-    const second = registry.newTab('ws-ag-a', 0, browserContent('tab-1', null)) as number;
-
-    registry.closeTab('ws-ag-a', first);
-    expect(closed).toEqual([]);
-
-    registry.closeTab('ws-ag-a', second);
-    expect(closed).toEqual(['tab-1']);
-  });
-
-  it('a browser tab that never opened one closes nothing', () => {
-    const registry = makeRegistry();
-    const closed = closedBrowserTabs(registry);
-    const id = registry.newTab('ws-ag-a', 0, browserContent()) as number;
-
-    registry.closeTab('ws-ag-a', id);
-
-    expect(closed).toEqual([]);
-  });
-
-  it("openBrowserBesideAgent opens a loopback link in a new tab of the agent's workspace", () => {
-    const registry = makeRegistry();
-
-    expect(registry.openBrowserBesideAgent('ag-a', 'http://localhost:5173/')).toBe(true);
-    expect(focusedSurface(ws(registry))?.content).toEqual(
-      browserContent(null, 'http://localhost:5173/'),
+    expect(run(registry, { action: 'select_tab', tab: 9 }).message).toBe('No tab t9 in ag-a-name.');
+    expect(run(registry, { action: 'snapshot' }, null, 'ws-nope').message).toBe(
+      'No workspace ws-nope.',
     );
-    expect(registry.openBrowserBesideAgent('ag-unknown', 'http://localhost/')).toBe(false);
+    registry.activeWorkspaceId = null;
+    expect(run(registry, { action: 'snapshot' }, null).message).toBe(
+      'No workspace of this project is on screen; name one with its id.',
+    );
   });
 });
