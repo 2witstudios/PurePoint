@@ -78,13 +78,16 @@ final class AgentConversation {
                     self?.snapshot = snapshot
                     self?.error = nil
                 },
-                onEvent: { event, revision in
-                    guard let self, var current = self.snapshot else { return }
-                    current.apply(event)
-                    current.revision = revision
-                    self.snapshot = current
-                    if case .request(let request) = event, request.status != "pending" {
-                        self.answering.remove(request.id)
+                onEvents: { events, revision in
+                    guard let self else { return }
+                    for event in events {
+                        guard var current = self.snapshot else { return }
+                        current.apply(event)
+                        current.revision = revision
+                        self.snapshot = current
+                        if case .request(let request) = event, request.status != "pending" {
+                            self.answering.remove(request.id)
+                        }
                     }
                 },
                 onUnavailable: { message in
