@@ -242,19 +242,9 @@ struct ContentView: View {
             selection = worktreeSelection
         }
         .onChange(of: selection) { _, newValue in
-            appState.updateActiveProject(for: newValue)
-
-            // Selecting a workspace shows its grid and focuses a pane. A single-pane
-            // workspace is a grid of one, so one click lands the user in the terminal.
-            if newValue == .nav(.dashboard) {
-                appState.activatePointGuardWorkspace()
-                return
-            }
-            guard case .workspace(let workspaceId) = newValue else {
-                registry.activeWorkspaceId = nil
-                return
-            }
-            registry.activate(workspaceId: workspaceId)
+            // A sidebar click has already applied this in the same transaction (one body
+            // pass); programmatic selections are applied here.
+            appState.applySidebarSelection(newValue)
         }
     }
 

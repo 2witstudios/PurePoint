@@ -148,7 +148,7 @@ private struct PaneTab: View {
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
-    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.agent(byId: $0) } }
+    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.observedAgent(byId: $0) } }
     /// What a tab waiting on its spawn is called until the agent arrives (PERF-AG-1).
     private var placeholderTitle: String? {
         appState.projectState(forWorkspace: workspaceId, registry: registry)?

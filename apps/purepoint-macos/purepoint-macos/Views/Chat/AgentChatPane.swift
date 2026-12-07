@@ -14,6 +14,8 @@ struct AgentChatPane: View {
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: (scope: HealthScope, signedIn: Bool?)?
+    /// `deliveriesByMessage`, rebuilt only when the snapshot's deliveries change.
+    @State private var deliveryIndex = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
 
     private var conversation: AgentConversation {
         AgentConversationStore.shared.conversation(for: agent.id)
@@ -23,6 +25,11 @@ struct AgentChatPane: View {
     private var clientSocket: String? { appState.client(forAgentId: agent.id)?.socketPath }
 
     var body: some View {
+        ChatPerf.measure("AgentChatPane.body") { pane }
+    }
+
+    @ViewBuilder
+    private var pane: some View {
         let conversation = self.conversation
         let place = self.place
         let banner = self.banner(conversation)
@@ -103,14 +110,14 @@ struct AgentChatPane: View {
 
     @ViewBuilder
     private func transcriptContent(_ conversation: AgentConversation, workspace: AgentChatWorkspace?) -> some View {
+        let _ = ChatPerf.event("AgentChatPane.transcriptContent")
         let root = workspace?.root
         AgentChatTranscriptItems(
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
-                deliveriesByMessage: Dictionary(
-                    (conversation.snapshot?.deliveries.values.map { ($0.messageId, $0) } ?? []),
-                    uniquingKeysWith: { first, _ in first }),
+                deliveriesByMessage: deliveryIndex.value(
+                    for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
                 fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
