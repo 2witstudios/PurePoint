@@ -221,7 +221,8 @@ export function findingAccessibleLabel(finding: ReviewFinding, root: string | nu
   return `${priority}${finding.title}, ${relativeToRoot(finding.path, root)} line ${String(finding.start)}`;
 }
 
-/** "Review · 4 findings". */
-export function reviewHeading(result: ReviewResult): string {
-  return `Review · ${plural(result.findings.length, 'finding', 'findings')}`;
+/** "Review · 4 findings", read aloud as "Review, 4 findings" (as the Apple card). */
+export function reviewHeading(result: ReviewResult): { text: string; accessibleLabel: string } {
+  const count = plural(result.findings.length, 'finding', 'findings');
+  return { text: `Review · ${count}`, accessibleLabel: `Review, ${count}` };
 }
