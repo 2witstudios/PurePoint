@@ -1249,6 +1249,21 @@ final class AgentChatReviewTests: XCTestCase {
         XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing changes against 'main'")
     }
 
+    func testTheReviewMarkerDecodesFromTheUserMessage() {
+        func decodeItem(_ json: String) -> ConversationItem {
+            try! JSONDecoder().decode(ConversationItem.self, from: Data(json.utf8))
+        }
+        func target(_ json: String) -> ConversationReviewTarget? {
+            decodeItem(#"{"id":"u","status":"completed","type":"user_message","text":"x","review":\#(json)}"#).review
+        }
+        XCTAssertEqual(target(#"{"type":"uncommitted"}"#), .uncommitted)
+        XCTAssertEqual(target(#"{"type":"base_branch","branch":"main"}"#), .baseBranch("main"))
+        XCTAssertEqual(target(#"{"type":"commit","sha":"fb71e83d","title":"Change add"}"#), .commit(sha: "fb71e83d", title: "Change add"))
+        XCTAssertEqual(target(#"{"type":"commit","sha":"fb71e83d"}"#), .commit(sha: "fb71e83d", title: nil))
+        XCTAssertEqual(target(#"{"type":"custom","instructions":"Look at errors"}"#), .custom(instructions: "Look at errors"))
+        XCTAssertNil(decodeItem(#"{"id":"u","status":"completed","type":"user_message","text":"x"}"#).review)
+    }
+
     func testTheReviewLineNamesTheTarget() {
         XCTAssertEqual(AgentChatReviewResult.startLine(.uncommitted), "Reviewing uncommitted changes")
         XCTAssertEqual(AgentChatReviewResult.startLine(.baseBranch("pu/driver-gaps")), "Reviewing changes against 'pu/driver-gaps'")
