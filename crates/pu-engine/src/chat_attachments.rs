@@ -279,6 +279,17 @@ fn copy_generated(
             "the generated file is not the image it names",
         ));
     }
+    keep_generated(root, agent_id, item_id, attachment, &bytes)
+}
+
+/// Publish `bytes` as the private copy of a generated image and open it.
+fn keep_generated(
+    root: &Path,
+    agent_id: &str,
+    item_id: &str,
+    attachment: &Attachment,
+    bytes: &[u8],
+) -> io::Result<File> {
     let base = root
         .parent()
         .and_then(Path::parent)
@@ -287,8 +298,76 @@ fn copy_generated(
     let root = canonical_uploads(root)?.join(CACHE_DIR);
     let item = create_cache_item(&root, agent_id, item_id)?;
     let destination = item.join(copy_name(0, &attachment.path));
-    publish_legacy_copy(&item, &destination, &bytes)?;
+    publish_legacy_copy(&item, &destination, bytes)?;
     open_cached(&root, agent_id, item_id, 0, attachment)
+}
+
+/// The names a generated image the agent sent inline is kept under, by type.
+const INLINE_GENERATED: [&str; 2] = ["generated.png", "generated.gif"];
+
+/// Keep an image the agent sent inline (`data_base64`, when it saved no
+/// file) as the private copy [`read_inline_generated`] serves. The bytes
+/// must be a PNG or GIF. Keeping the same item twice keeps the first.
+pub(crate) fn keep_inline_generated(agent_id: &str, item_id: &str, data: &str) -> io::Result<()> {
+    keep_inline_generated_at(&cache_root()?, agent_id, item_id, data)
+}
+
+fn keep_inline_generated_at(
+    root: &Path,
+    agent_id: &str,
+    item_id: &str,
+    data: &str,
+) -> io::Result<()> {
+    use base64::Engine as _;
+    if data.len() as u64 > MAX_BYTES / 3 * 4 + 4 {
+        return Err(io::Error::other("generated image exceeds the 64 MiB limit"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(io::Error::other)?;
+    let name = INLINE_GENERATED
+        .into_iter()
+        .find(|name| generated_kind(name).is_some_and(|(_, magic)| bytes.starts_with(magic)))
+        .ok_or_else(|| io::Error::other("the inline image is not a PNG or GIF"))?;
+    let (mime, _) = generated_kind(name).expect("a known name");
+    let attachment = Attachment {
+        path: name.to_owned(),
+        mime: mime.to_owned(),
+    };
+    if open_cached(root, agent_id, item_id, 0, &attachment).is_ok() {
+        return Ok(());
+    }
+    keep_generated(root, agent_id, item_id, &attachment, &bytes).map(drop)
+}
+
+/// Serve the private copy [`keep_inline_generated`] kept.
+pub(crate) fn read_inline_generated(
+    agent_id: &str,
+    item_id: &str,
+    offset: u64,
+) -> Result<(Vec<u8>, bool), ChatError> {
+    let root = cache_root().map_err(|_| ChatError::AttachmentNotFound(item_id.to_owned(), 0))?;
+    read_inline_generated_at(&root, agent_id, item_id, offset)
+}
+
+fn read_inline_generated_at(
+    root: &Path,
+    agent_id: &str,
+    item_id: &str,
+    offset: u64,
+) -> Result<(Vec<u8>, bool), ChatError> {
+    for name in INLINE_GENERATED {
+        let (mime, _) = generated_kind(name).expect("a known name");
+        let attachment = Attachment {
+            path: name.to_owned(),
+            mime: mime.to_owned(),
+        };
+        if let Ok(mut file) = open_cached(root, agent_id, item_id, 0, &attachment) {
+            return read_chunk(&mut file, offset)
+                .map_err(|error| ChatError::InvalidState(error.to_string()));
+        }
+    }
+    Err(ChatError::AttachmentNotFound(item_id.to_owned(), 0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,5 +868,34 @@ mod tests {
             0,
         );
         assert!(matches!(read, Err(ChatError::AttachmentNotFound(..))));
+    }
+
+    #[test]
+    fn given_an_inline_generated_png_should_keep_it_privately_and_serve_it() {
+        use base64::Engine as _;
+        let (_dir, _images, root) = generated_fixture();
+        let data = base64::engine::general_purpose::STANDARD.encode(PNG);
+
+        keep_inline_generated_at(&root, "ag-1", "img-9", &data).unwrap();
+        keep_inline_generated_at(&root, "ag-1", "img-9", &data).unwrap();
+
+        assert_eq!(
+            read_inline_generated_at(&root, "ag-1", "img-9", 0).unwrap(),
+            (PNG.to_vec(), true)
+        );
+        assert!(matches!(
+            read_inline_generated_at(&root, "ag-1", "img-other", 0),
+            Err(ChatError::AttachmentNotFound(..))
+        ));
+    }
+
+    #[test]
+    fn given_inline_data_that_is_not_an_image_should_keep_nothing() {
+        use base64::Engine as _;
+        let (_dir, _images, root) = generated_fixture();
+        let text = base64::engine::general_purpose::STANDARD.encode(b"<svg onload=x>");
+        assert!(keep_inline_generated_at(&root, "ag-1", "img-x", &text).is_err());
+        assert!(keep_inline_generated_at(&root, "ag-1", "img-x", "%%% not base64").is_err());
+        assert!(read_inline_generated_at(&root, "ag-1", "img-x", 0).is_err());
     }
 }

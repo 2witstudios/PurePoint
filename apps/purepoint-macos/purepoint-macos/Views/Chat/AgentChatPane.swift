@@ -11,6 +11,9 @@ struct AgentChatPane: View {
     var onFocus: () -> Void = {}
     /// Opens a file (absolute path) in the app's editor; nil hides "Open" on diff cards.
     var onOpenFile: ((String) -> Void)? = nil
+    /// Opens a chat agent the daemon started for this one (Sessions… Open, Fork) as a new tab
+    /// beside it; nil hides those actions.
+    var onOpenAgent: ((String) -> Void)? = nil
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: (scope: HealthScope, signedIn: Bool?)?
@@ -30,7 +33,8 @@ struct AgentChatPane: View {
             controls: conversation,
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
-            dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn
+            dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn,
+            openAgent: onOpenAgent
         ) {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,
@@ -115,7 +119,8 @@ struct AgentChatPane: View {
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
                 },
-                agentNames: agentNames))
+                agentNames: agentNames,
+                rewind: AgentChatRewindActions(controls: conversation)))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

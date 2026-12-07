@@ -151,6 +151,7 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | AgentChat/AgentChatApprovalCards.swift | Approval, question and plan cards |
 | AgentChat/AgentChatHeaderModel.swift | Status pill, usage and cost formatting, plan progress (pure) |
 | AgentChat/AgentChatHeaderBar.swift | Header, context ring, usage popover, plan panel |
+| AgentChat/AgentChatSessionViews.swift | Header ⋯ menu and its panels, background shells, usage limits, context breakdown, MCP rows |
 | AgentChat/AgentChatComposerModel.swift | `/` and `@` menus, mentions, composer capability gating (pure) |
 | AgentChat/AgentChatComposerBox.swift | Composer: menus, attachment and queue chips, mode and model chips, Send/Stop |
 | AgentChat/ChatFuzzyMatch.swift | The command palette's ranking, shared with the composer menus (pure) |

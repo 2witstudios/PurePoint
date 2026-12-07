@@ -359,9 +359,13 @@ impl ChatSession {
         if !self.release_native_list(&mut inner, &request_id, generation) {
             return Err(ChatError::NotDelivered);
         }
-        loaded
-            .map(|sessions| self.worktree_sessions(sessions).collect())
-            .map_err(ChatError::ActionFailed)
+        let can_list = self.launch.kind == DriverKind::Claude
+            || inner.conversation.snapshot().capabilities.list_sessions;
+        match loaded {
+            Ok(sessions) => Ok(self.worktree_sessions(sessions).collect()),
+            Err(_) if !can_list => Err(ChatError::Unsupported("list_sessions")),
+            Err(error) => Err(ChatError::ActionFailed(error)),
+        }
     }
 
     /// Valid, distinct sessions of this worktree, at most 100.

@@ -58,7 +58,7 @@ struct PaneCellView: View {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(
                         agent: agent, workspaceProjectId: registry.projectRoot(forWorkspace: workspaceId),
-                        isFocused: isFocused, onFocus: focus, onOpenFile: openFile)
+                        isFocused: isFocused, onFocus: focus, onOpenFile: openFile, onOpenAgent: openAgentTab)
                         .id(agent.id)
                 } else if agent.agentType == "terminal", !agent.status.isAlive,
                     let home = appState.projectState(forWorkspace: workspaceId, registry: registry),
@@ -125,6 +125,16 @@ struct PaneCellView: View {
 
     private func focus() {
         registry.setFocus(workspaceId: workspaceId, leafId: leafId)
+    }
+
+    /// A chat the daemon started from this one (Sessions… Open, Fork this chat): a new tab after
+    /// this one in the same pane. The agent lives in the same worktree, so the tab belongs here;
+    /// `setAgent` also takes it back from a workspace the manifest may already have adopted it into.
+    private func openAgentTab(_ agentId: String) {
+        guard let surfaceId = registry.newTab(workspaceId: workspaceId, leafId: leafId) else { return }
+        registry.setAgent(agentId, workspaceId: workspaceId, surfaceId: surfaceId)
+        registry.selectTab(workspaceId: workspaceId, surfaceId: surfaceId)
+        focus()
     }
 
     /// Apply the palette result to the surface that opened it.

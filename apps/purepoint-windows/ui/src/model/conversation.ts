@@ -329,6 +329,22 @@ export function applyConversationEvent(
           : { session: withoutActivity(snapshot.session) }),
       };
     }
+    case 'items_removed': {
+      // A rewind or undo: the items, everything nested under them and the requests they raised.
+      const known = new Set(snapshot.items.map((item) => item.id));
+      const gone = new Set(event.item_ids.filter((id) => known.has(id)));
+      if (gone.size === 0) return snapshot;
+      for (const item of snapshot.items) {
+        if (item.parent_item_id !== undefined && gone.has(item.parent_item_id)) gone.add(item.id);
+      }
+      return {
+        ...snapshot,
+        items: snapshot.items.filter((item) => !gone.has(item.id)),
+        requests: snapshot.requests.filter(
+          (request) => request.item_id === undefined || !gone.has(request.item_id),
+        ),
+      };
+    }
     case 'activity': {
       if (event.activity === undefined) {
         if (snapshot.session?.activity === undefined) return snapshot;

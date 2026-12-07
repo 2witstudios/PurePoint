@@ -164,10 +164,10 @@ pub(crate) fn undo_cut(
 pub(crate) fn redo_take(stash: &mut Stash, step: &RedoStep) -> Vec<Item> {
     let split = match step {
         RedoStep::Clear => stash.len(),
-        RedoStep::Stage(next) => match stash.iter().position(|(m, _)| m.as_deref() == Some(next)) {
-            Some(index) => index,
-            None => 0,
-        },
+        RedoStep::Stage(next) => stash
+            .iter()
+            .position(|(m, _)| m.as_deref() == Some(next))
+            .unwrap_or_default(),
     };
     stash.drain(..split).map(|(_, item)| item).collect()
 }

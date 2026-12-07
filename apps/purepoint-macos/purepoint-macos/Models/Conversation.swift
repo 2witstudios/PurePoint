@@ -1137,11 +1137,15 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
     case delivery(ConversationDelivery)
     /// Set the session's transient activity, or clear it when nil.
     case activity(ConversationActivity?)
+    /// A rewind or undo took these items back, with everything nested under
+    /// them and the requests raised from them. A redo sends them again as items.
+    case itemsRemoved(itemIds: [String])
     case unknown
 
     private enum CodingKeys: String, CodingKey {
         case type, thread, item, request, status, error, text, failure, capabilities, usage, session, message, id, delivery
         case activity
+        case itemIds = "item_ids"
         case stopReason = "stop_reason"
         case turnId = "turn_id"
         case itemId = "item_id"
@@ -1183,6 +1187,7 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
         case "delivery": self = .delivery(try c.decode(ConversationDelivery.self, forKey: .delivery))
         case "unqueued": self = .unqueued(id: try c.decode(String.self, forKey: .id))
         case "activity": self = .activity(try? c.decodeIfPresent(ConversationActivity.self, forKey: .activity))
+        case "items_removed": self = .itemsRemoved(itemIds: (try? c.decode([String].self, forKey: .itemIds)) ?? [])
         default: self = .unknown
         }
     }
@@ -1226,6 +1231,14 @@ extension ConversationSnapshot {
             session.activity = nil
         case .activity(let activity):
             session.activity = activity
+        case .itemsRemoved(let itemIds):
+            var gone = Set(itemIds).intersection(items.map(\.id))
+            // Children follow their parents, so one pass in order finds them all.
+            for item in items where item.parentItemId.map(gone.contains) == true {
+                gone.insert(item.id)
+            }
+            items.removeAll { gone.contains($0.id) }
+            requests.removeAll { $0.itemId.map(gone.contains) == true }
         case .item(var item):
             // The held item may already know a time that a later sparse upsert omits.
             let index = items.lastIndex(where: { $0.id == item.id })
@@ -1496,30 +1509,23 @@ nonisolated enum ConversationAction: Encodable, Equatable, Sendable {
     }
 }
 
-/// One of the agent's own sessions.
+/// One of the agent's own sessions in this worktree. `label` is its title,
+/// or its first message when it has none. Compare `id` with the thread's
+/// native session ID to find the current one.
 nonisolated struct ConversationNativeSession: Decodable, Equatable, Identifiable, Sendable {
     let id: String
-    var title: String?
-    var createdAtMs: Int64?
-    var updatedAtMs: Int64?
-    var messageCount: Int64?
-    var current = false
+    var cwd = ""
+    var label = ""
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, current
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
-        case messageCount = "message_count"
+        case id, cwd, label
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        title = try? c.decodeIfPresent(String.self, forKey: .title)
-        createdAtMs = try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)
-        updatedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .updatedAtMs)
-        messageCount = try? c.decodeIfPresent(Int64.self, forKey: .messageCount)
-        current = (try? c.decodeIfPresent(Bool.self, forKey: .current)) ?? false
+        cwd = (try? c.decodeIfPresent(String.self, forKey: .cwd)) ?? ""
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
     }
 }
 
