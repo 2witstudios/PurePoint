@@ -17,6 +17,33 @@ pub(super) struct ProjectRegistry {
     /// Observed legacy removals whose tombstones still need to be committed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     legacy_pending: Vec<String>,
+    /// The last order a client asked for, kept while it names projects not
+    /// registered yet. A client lists a project the moment it opens it, but
+    /// it registers only once `Init` finishes; a move made in between places
+    /// it on registration instead of being lost. Not saved: an open takes
+    /// seconds, not a restart.
+    #[serde(skip)]
+    requested_order: Vec<String>,
+}
+
+impl ProjectRegistry {
+    /// Where `root` goes when it registers: before the first registered
+    /// project the requested order puts after it, else at the end.
+    fn registration_index(&self, root: &str) -> usize {
+        let rank = |root: &str| {
+            let key = project_key(root);
+            self.requested_order
+                .iter()
+                .position(|requested| project_key(requested) == key)
+        };
+        let Some(own) = rank(root) else {
+            return self.registered.len();
+        };
+        self.registered
+            .iter()
+            .position(|registered| rank(registered).is_some_and(|other| other > own))
+            .unwrap_or(self.registered.len())
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -297,7 +324,15 @@ impl Engine {
                 return Ok((Ok(()), false));
             }
             next.removed.retain(|root| project_key(root) != key);
-            next.registered.push(root);
+            let index = next.registration_index(&root);
+            next.registered.insert(index, root);
+            if next
+                .requested_order
+                .iter()
+                .all(|requested| next.registered.iter().any(|r| same_path(r, requested)))
+            {
+                next.requested_order.clear();
+            }
             Ok((Ok(()), true))
         })
         .await
@@ -312,23 +347,36 @@ impl Engine {
         self.update_project_registry(move |next| {
             let current = &next.registered;
             let mut ordered = Vec::with_capacity(current.len());
+            let mut requested = Vec::with_capacity(roots.len());
+            let mut names_unregistered = false;
             for root in roots {
                 let root = Path::new(&root)
                     .canonical()
                     .unwrap_or_else(|_| normalize(Path::new(&root)));
-                if let Some(registered) = current.iter().find(|r| same_path(r, &root))
-                    && !ordered.contains(registered)
-                {
-                    ordered.push(registered.clone());
+                match current.iter().find(|r| same_path(r, &root)) {
+                    Some(registered) if !ordered.contains(registered) => {
+                        ordered.push(registered.clone());
+                    }
+                    Some(_) => {}
+                    None => names_unregistered = true,
                 }
+                requested.push(root.to_string_lossy().into_owned());
             }
             for root in current {
                 if !ordered.contains(root) {
                     ordered.push(root.clone());
                 }
             }
-            let changed = &ordered != current;
+            // Only a project still opening needs the request kept; any later
+            // move replaces it.
+            let requested = if names_unregistered {
+                requested
+            } else {
+                Vec::new()
+            };
+            let changed = &ordered != current || requested != next.requested_order;
             next.registered = ordered.clone();
+            next.requested_order = requested;
             Ok((ordered, changed))
         })
         .await
@@ -1190,6 +1238,61 @@ mod tests {
             .map(|p| p.project_root)
             .collect();
         assert_eq!(names, vec![zeta, alpha]);
+    }
+
+    /// A client shows a project the moment it opens it, but the daemon only
+    /// registers it once `Init` finishes. A move made in between must hold:
+    /// the registration that follows may not append the project at the end
+    /// and push the order the user just changed.
+    #[tokio::test]
+    async fn given_a_reorder_naming_a_project_still_opening_it_registers_in_place() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        assert_eq!(
+            reorder(&engine, &[&opening_root, &first]).await,
+            vec![first.clone()]
+        );
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![opened, first]);
+    }
+
+    #[tokio::test]
+    async fn given_a_later_reorder_the_earlier_place_of_an_opening_project_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let second = init(&engine, &tmp.path().join("second")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        reorder(&engine, &[&opening_root, &first, &second]).await;
+        reorder(&engine, &[&second, &first]).await;
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![second, first, opened]);
+    }
+
+    #[tokio::test]
+    async fn given_a_reorder_naming_a_project_still_opening_it_lands_between_its_neighbours() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let last = init(&engine, &tmp.path().join("last")).await;
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let opening_root = opening.canonical().unwrap().to_string_lossy().into_owned();
+
+        reorder(&engine, &[&first, &opening_root, &last]).await;
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened, last]);
     }
 
     #[tokio::test]
