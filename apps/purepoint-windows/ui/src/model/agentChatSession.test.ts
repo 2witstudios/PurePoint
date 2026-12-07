@@ -486,43 +486,48 @@ describe('approvalCard', () => {
     expect(card.buttons.map((b) => b.label)).toEqual(['Allow for this site', 'Deny']);
   });
 
-  it('given a safety-check reason in the title should carry it as the card reason', () => {
+  it('given a request reason should carry it, trimmed, as the card reason', () => {
     const card = approvalCard(
       request({
-        title: 'Bash — Dangerous rm operation on statically-unresolvable target',
         detail: 'rm -rf "$(mktemp -d)"',
+        reason: '  Dangerous rm operation on statically-unresolvable target ',
       }),
     );
     expect(card.title).toBe('Run this command?');
     expect(card.reason).toBe('Dangerous rm operation on statically-unresolvable target');
   });
 
-  it('given a tool title with a reason should ask about the tool and carry the reason apart', () => {
-    const card = approvalCard(
-      request({ kind: 'tool', title: 'Write — Path is outside the working directory' }),
-    );
-    expect(card.title).toBe('Write?');
-    expect(card.reason).toBe('Path is outside the working directory');
-  });
-
-  it('given a structured reason should use it and keep the title whole', () => {
-    const card = approvalCard({
-      ...request({ kind: 'tool', title: 'Write — draft' }),
-      reason: '  Path is outside the working directory ',
-    });
-    expect(card.title).toBe('Write — draft?');
-    expect(card.reason).toBe('Path is outside the working directory');
-  });
-
-  it('given an empty structured reason should have no reason and not split the title', () => {
-    const card = approvalCard({ ...request({ title: 'Bash — x' }), reason: ' ' });
+  it('given a plain title containing " — " should show it whole and find no reason in it', () => {
+    const card = approvalCard(request({ kind: 'tool', title: 'Write — draft notes' }));
+    expect(card.title).toBe('Write — draft notes?');
     expect(card.reason).toBeNull();
   });
 
-  it('given a title without a reason should have no reason', () => {
-    expect(approvalCard(request({ title: 'Bash' })).reason).toBeNull();
-    expect(approvalCard(request({ title: 'Bash — ' })).reason).toBeNull();
+  it('given an empty or whitespace reason should have no reason', () => {
+    expect(approvalCard(request({ reason: '' })).reason).toBeNull();
+    expect(approvalCard(request({ reason: ' \n ' })).reason).toBeNull();
     expect(approvalCard(request({ kind: 'tool', title: 'WebFetch' })).reason).toBeNull();
+  });
+
+  it('given a question with a reason should show no reason', () => {
+    const card = approvalCard(
+      request({
+        kind: 'question',
+        title: 'Question',
+        reason: 'Because',
+        questions: [
+          {
+            id: 'q',
+            question: 'Which?',
+            options: [{ label: 'A' }],
+            multi_select: false,
+            allow_custom: false,
+          },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Which?');
+    expect(card.reason).toBeNull();
   });
 
   it('given a plan should offer Start building and Keep planning', () => {

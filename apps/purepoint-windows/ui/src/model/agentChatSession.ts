@@ -371,41 +371,11 @@ export interface ApprovalCard {
   readonly title: string;
   /**
    * Why the agent asks: a safety check's decision reason, shown under the heading in the warning
-   * colour. From the request's `reason`; until the kit pin carries that field, from the text after
-   * " — " in its title. Null when it has none.
+   * colour. From the request's `reason` (the title is plain, never parsed); null when it has none
+   * and on question cards.
    */
   readonly reason: string | null;
   readonly buttons: readonly ApprovalButton[];
-}
-
-const REASON_SEPARATOR = ' — ';
-
-/**
- * A request as the kit is adding it: cli-claude's structured `reason`. Drop this once the
- * generated RuntimeRequest has the field.
- */
-export type ReasonedRequest = RuntimeRequest & { readonly reason?: string };
-
-/**
- * The request's subject and reason: its `reason` field when it has one (the title is then plain),
- * else the title split at the first " — ".
- */
-function requestParts(request: ReasonedRequest): { subject: string; reason: string | null } {
-  if (request.reason !== undefined) {
-    const reason = request.reason.trim();
-    return { subject: request.title, reason: reason === '' ? null : reason };
-  }
-  return titleParts(request.title);
-}
-
-/** A request title split into its subject and the reason after the first " — ", if any. */
-function titleParts(title: string): { subject: string; reason: string | null } {
-  const at = title.indexOf(REASON_SEPARATOR);
-  if (at < 0) return { subject: title, reason: null };
-  const reason = title.slice(at + REASON_SEPARATOR.length).trim();
-  return reason === ''
-    ? { subject: title.slice(0, at), reason: null }
-    : { subject: title.slice(0, at), reason };
 }
 
 const isDeny = (option: RequestOption) => option.kind === 'deny' || option.kind === 'cancel';
@@ -442,11 +412,17 @@ function buttonLabel(kind: ApprovalKind, option: RequestOption): string {
   }
 }
 
+/** The request's reason for asking, trimmed; null when it has none. */
+function requestReason(request: RuntimeRequest): string | null {
+  const reason = (request.reason ?? '').trim();
+  return reason === '' ? null : reason;
+}
+
 /**
  * A request's card: its title and the agent's own options as buttons — exactly one primary (the
  * allow-once option, else the first allowing one), the rest outlined, Deny plain at the right.
  */
-export function approvalCard(request: ReasonedRequest): ApprovalCard {
+export function approvalCard(request: RuntimeRequest): ApprovalCard {
   const kind = approvalKind(request);
   const options = request.options ?? [];
   const primary =
@@ -462,8 +438,6 @@ export function approvalCard(request: ReasonedRequest): ApprovalCard {
     label: buttonLabel(kind, option),
     role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
   }));
-  const parts =
-    kind === 'question' ? { subject: request.title, reason: null } : requestParts(request);
   let title: string;
   switch (kind) {
     case 'command':
@@ -479,12 +453,12 @@ export function approvalCard(request: ReasonedRequest): ApprovalCard {
       title = request.questions?.[0]?.question ?? request.title;
       break;
     case 'tool': {
-      const base = parts.subject.trim().replace(/\?+$/, '');
+      const base = request.title.trim().replace(/\?+$/, '');
       title = `${base === '' ? 'Allow' : base}?`;
       break;
     }
   }
-  return { kind, title, reason: parts.reason, buttons };
+  return { kind, title, reason: kind === 'question' ? null : requestReason(request), buttons };
 }
 
 /** The file change an edit approval is about, from the item it names. */

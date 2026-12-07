@@ -1104,7 +1104,8 @@ describe('AgentChatView: approvals', () => {
       ],
       requests: snapshot.requests.map((request) => ({
         ...request,
-        title: `Bash — ${reason}`,
+        title: 'Bash',
+        reason,
         detail: 'rm -rf "$(x)"',
       })),
     }));
@@ -1120,21 +1121,20 @@ describe('AgentChatView: approvals', () => {
     expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('given a structured reason should show it under the heading', async () => {
+  it('given a plain title containing " — " should not show part of it as a reason', async () => {
     const { client } = daemon(() => ({
       ...snapshot,
       requests: snapshot.requests.map((request) => ({
         ...request,
-        title: 'Bash',
-        reason: 'Dangerous rm operation',
+        kind: 'tool' as const,
+        title: 'Write — draft notes',
       })),
     }));
     renderChat(client);
 
     const card = await screen.findByTestId('agent-chat-request');
-    expect(within(card).getByText('Dangerous rm operation')).toHaveClass(
-      'agent-chat-approval-reason',
-    );
+    expect(within(card).getByText('Write — draft notes?')).toBeInTheDocument();
+    expect(card.querySelector('.agent-chat-approval-reason')).toBeNull();
   });
 
   it('given a command approval without a reason should show no reason line', async () => {
