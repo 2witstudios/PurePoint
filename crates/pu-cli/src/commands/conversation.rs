@@ -324,7 +324,11 @@ pub(super) fn unsupported_receipts() -> Response {
     }
 }
 
-async fn request(socket: &Path, request: &Request, json: bool) -> Result<Response, CliError> {
+pub(crate) async fn request(
+    socket: &Path,
+    request: &Request,
+    json: bool,
+) -> Result<Response, CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     let response = client::send_request(socket, request).await?;
     output::check_response(response, json)

@@ -173,7 +173,9 @@ impl Engine {
             return Self::agent_not_found(agent_id);
         };
         let capabilities = session.snapshot().await.capabilities;
-        if !capabilities.allows(&action) {
+        // Whether an agent lists sessions is known only once it has started;
+        // the listing itself starts it and refuses if it cannot.
+        if !capabilities.allows(&action) && action != ConversationAction::ListSessions {
             return chat_error(ChatError::Unsupported(action.name()));
         }
         let reply = match &action {

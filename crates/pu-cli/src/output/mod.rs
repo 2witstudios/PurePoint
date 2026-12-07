@@ -1,4 +1,5 @@
 mod agents;
+pub mod controls;
 pub mod conversation;
 mod definitions;
 mod execution;
