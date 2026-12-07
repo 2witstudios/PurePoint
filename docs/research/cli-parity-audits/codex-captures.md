@@ -44,6 +44,7 @@ byo-agent-kit, under `tests/fixtures/conversation/live/` (the format and scrubbi
 | `codex-web` | mock model | standalone `web.run` search → `webSearch` item **with `results`** (15–16); hosted `web_search_call` `openPage`, `findInPage`, `search {queries}` (33–38) |
 | `codex-settings` | mock model | `serviceTier` `priority`, `fast`, `flex`, `default`, `bogus`, and `serviceTierForTurn` (54–128, see `thread/settings/updated`); per-turn `sandboxPolicy` `readOnly` / `workspaceWrite` / `dangerFullAccess` with an `exec_command` that touches a file (142–200); then four processes: `thread/start {sandbox}` for each `SandboxMode` and a bogus one (rejected, 230) |
 | `codex-elicit` | mock model + a real stdio MCP server | MCP tool approval as `mcpServer/elicitation/request` with `_meta.codex_approval_kind: "mcp_tool_call"` (12); the server's own form elicitation (21) accepted with content (22); session-persisted approval (40, 50); declined (55); approval remembered, so no prompt, then cancelled (77–78) |
+| `codex-slash` | mock model | `configWarning` (an untrusted project `.codex/config.toml`) and `deprecationNotice` (`[features].collab`) at startup; `turn/start` with the literal texts `/fast`, `/compact`, `/plan sketch it`: the model receives each unchanged, with no tier, compaction or Plan mode. App-server does not interpret TUI slash commands (`codex-capture-scripts/m11_slash.py`) |
 | `codex-image` | real (past session) | `thread/items/list` → `imageGeneration` items with `savedPath`, `revisedPrompt`, inline `result`, `inputImages`, `generationId` |
 
 ## Findings
@@ -296,6 +297,22 @@ catalog-driven service-tier commands (`/fast`), inserted after `/model`
 | `/memories` | `thread/memoryMode/set` | setting |
 | `/logout`, `/feedback`, `/import`, `/experimental`, `/apps`, `/plugins`, `/config`, `/voice`, `/rc`, `/daybreak`, `/recap`, `/presets`, `/worktree` | account, config or app-management requests | TUI- or account-management; PurePoint owns sign-in, config and worktrees |
 | `/diff`, `/mention`, `/copy`, `/export`, `/raw`, `/vim`, `/keymap`, `/theme`, `/tui`, `/pets`, `/title`, `/statusline`, `/quit`, `/exit`, `/debug-config`, `/warnings`, `/agents`, `/subagents`, `/ide`, `/app`, `/daemon`, `/cd`, `/pwd`, `/rollout`, `/test-approval`, `/debug-m-*`, `/setup-default-sandbox` | none (local terminal UI, debug-only or platform-only) | TUI-only, by design |
+
+**What the driver does (kit `cli/codex` 4347483).** Because app-server passes slash text through
+(`codex-slash`), the driver runs these itself and never sends them as text: `/compact`,
+`/review [base <branch> | commit <sha> | instructions]`, `/goal`, `/plan [request]` (Plan mode,
+then the request as a Plan turn), `/rename <name>` (`thread/name/set`), `/model <model> [effort]`,
+and one command per catalog service tier, named like the TUI's (`/fast` for `priority`), which
+toggles the Speed setting. Speed offers only the tiers `model/list` lists (round-2 decision 1,
+kit bff57ca): `flex` appears only if the catalog lists it, even though Codex would accept it. `/new` and `/resume` are the host's. `NATIVE_EQUIVALENTS` refuses 19
+other TUI commands and names the equivalent: `/fork`, `/side` and `/btw` → Fork; `/permissions` →
+mode picker + Sandbox; `/diff` → the turn diff; `/status`, `/usage` → session details; `/clear` →
+`/new`; and so on. Of the 87 notifications in the 0.173 schema, 31 are handled. That now includes
+`configWarning`, `deprecationNotice` and `guardianWarning`, shown as warnings, and (72b1275) hook
+runs as `Hook` items (schema-only: no live hook run, usage limit), `skills/changed`, reasoning-summary
+part breaks and, in 7515616, `item/mcpToolCall/progress` as interim tool output. The other 56 are
+listed in `IGNORED_NOTIFICATIONS`, each with a reason. A test holds both lists to
+the schema (`tests/fixtures/conversation/codex-0.173-notifications.txt`).
 
 The full per-command table (descriptions, gating, availability while a turn runs, dispatch lines) is
 in [codex-slash-commands.md](codex-slash-commands.md). At 0.173 there is **no**

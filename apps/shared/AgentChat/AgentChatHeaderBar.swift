@@ -232,6 +232,8 @@ struct AgentChatUsagePopover: View {
     var canAct = true
     /// Opened from the Limit chip: Limits takes focus.
     var focusLimits = false
+    /// The iPhone has no shells chip: its Usage sheet lists them, with Stop.
+    var shells: ConversationSnapshot? = nil
 
     @State private var breakdown: AgentChatContextBreakdown?
     @AccessibilityFocusState private var limitsFocused: Bool
@@ -273,6 +275,14 @@ struct AgentChatUsagePopover: View {
                 Rectangle().fill(AgentChatTheme.border).frame(height: 1)
                 AgentChatLimitsSection(limits: usage.limits)
                     .accessibilityFocused($limitsFocused)
+            }
+            if let shells, AgentChatShells(snapshot: shells, nowMs: ConversationSnapshot.nowMs()).chipText != nil {
+                let canStop = AgentChatShells(snapshot: shells, nowMs: 0).canStop
+                Rectangle().fill(AgentChatTheme.border).frame(height: 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    AgentChatPopoverSection("Background shells")
+                    AgentChatShellsList(snapshot: shells, perform: canAct && canStop ? perform : nil)
+                }
             }
             let details = usage.model != nil || usage.mcp != nil || usage.account != nil
             if details {

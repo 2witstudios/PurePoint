@@ -83,13 +83,13 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
 }
 
 private func snapshot(
-    capabilities: String = "{}", session: String = "{}", turn: String? = nil, items: String = "[]",
-    requests: String = "[]"
+    driver: String = "claude", capabilities: String = "{}", session: String = "{}", turn: String? = nil,
+    items: String = "[]", requests: String = "[]"
 ) -> ConversationSnapshot {
     decode(
         ConversationSnapshot.self,
         """
-        {"agent_id":"a1","revision":1,"thread":{"driver":"claude","model":"claude-opus"},
+        {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)","model":"claude-opus"},
          "capabilities":\(capabilities),"turn":\(turn ?? "null"),"items":\(items),"requests":\(requests),
          "session":\(session)}
         """)
@@ -808,19 +808,33 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertEqual(AgentChatLimits(windows: limitedNoUse, nowMs: noon).chipText, "Limit")
     }
 
-    func testResetAndAgeFormats() {
+    func testCodexWarnsAtEightyPercentOfEitherWindow() {
+        let windows = decode([ConversationRateLimitWindow].self, """
+            [{"id":"primary","label":"5-hour","status":"ok","utilization":0.5},
+             {"id":"secondary","label":"Weekly","status":"ok","utilization":0.8}]
+            """)
+        let limits = AgentChatLimits(windows: windows, nowMs: noon)
+        XCTAssertEqual(limits.chipText, "Limit 80%")
+        XCTAssertEqual(limits.windows.map(\.warns), [false, true])
+        let below = decode([ConversationRateLimitWindow].self,
+            #"[{"id":"primary","label":"5-hour","status":"ok","utilization":0.79}]"#)
+        XCTAssertFalse(AgentChatLimits(windows: below, nowMs: noon).hasChip)
+    }
+
+    func testOpenCodeMcpRowsOfferSignInAndReconnect() {
+        let s = snapshot(
+            driver: "opencode", capabilities: #"{"mcp_actions":true}"#,
+            session: #"{"mcp_servers":[{"name":"docs","status":"needs_auth"},{"name":"jira","status":"failed"}]}"#)
+        let rows = AgentChatUsageSummary(snapshot: s, nowMs: noon).mcpServers
+        XCTAssertEqual(rows.map(\.actionLabel), ["Sign in", "Reconnect"])
+        XCTAssertEqual(rows.map(\.conversationAction), [.mcpAuthenticate(server: "docs"), .mcpReconnect(server: "jira")])
+    }
+
+    func testResetAndDurationFormats() {
         XCTAssertEqual(
             clean(AgentChatFormat.resets(atMs: noon + 8 * 86_400_000, nowMs: noon, locale: us, timeZone: utc)),
             "Resets Dec 11, 12:00 PM")
         XCTAssertNil(AgentChatFormat.resets(atMs: noon - 1, nowMs: noon), "passed")
-        func age(_ ago: Int64) -> String? { AgentChatFormat.age(ms: noon - ago, nowMs: noon, locale: us, timeZone: utc) }
-        XCTAssertEqual(age(20_000), "now")
-        XCTAssertEqual(age(40 * 60_000), "40 min ago")
-        XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
-        XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
-        XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
-        XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
-        XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
         XCTAssertEqual(AgentChatFormat.duration(sinceMs: noon - 12 * 60_000, nowMs: noon), "12 min")
     }
 
@@ -900,17 +914,21 @@ final class AgentChatHeaderParityTests: XCTestCase {
                 .isEmpty)
     }
 
-    func testSessionRowsAreNewestFirstWithThisChatCurrent() {
+    func testSessionRowsKeepTheAgentsOrderWithThisChatCurrent() {
         let sessions = decode([ConversationNativeSession].self, """
-            [{"id":"old","title":"Windows quiet scrollbars","updated_at_ms":\(noon - 86_400_000)},
-             {"id":"cur","title":"Fix stale daemon","updated_at_ms":\(noon - 10_000)},
-             {"id":"mid","title":"  ","created_at_ms":\(noon - 2 * 3_600_000)}]
+            [{"id":"old","cwd":"/w","label":"Windows quiet scrollbars"},
+             {"id":"cur","cwd":"/w","label":"Fix stale daemon"},
+             {"id":"blank","cwd":"/w","label":"  "},
+             {"id":"first","cwd":"/w","label":"Look at the build\\nIt fails on CI"},
+             {"id":"bare"}]
             """)
-        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur", nowMs: noon, locale: us, timeZone: utc)
-        XCTAssertEqual(rows.map(\.id), ["cur", "mid", "old"])
-        XCTAssertEqual(rows.map(\.title), ["Fix stale daemon", "Untitled", "Windows quiet scrollbars"])
-        XCTAssertEqual(rows.map(\.age), ["now", "2 h ago", "Yesterday"])
-        XCTAssertEqual(rows.map(\.isCurrent), [true, false, false])
+        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur")
+        XCTAssertEqual(rows.map(\.id), ["old", "cur", "blank", "first", "bare"])
+        XCTAssertEqual(
+            rows.map(\.title),
+            ["Windows quiet scrollbars", "Fix stale daemon", "Untitled", "Look at the build", "Untitled"])
+        XCTAssertEqual(rows.map(\.isCurrent), [false, true, false, false, false])
+        XCTAssertFalse(AgentChatSessionRow.rows(sessions, currentId: nil).contains(where: \.isCurrent))
     }
 
     func testStatsSummaryShowsOnlyWhatTheAgentReported() {

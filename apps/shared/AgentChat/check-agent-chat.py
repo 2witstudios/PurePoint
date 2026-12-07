@@ -3,7 +3,8 @@
 
 The shared chat logic and the conversation model are tested in a temporary Swift package named
 `PurePoint` so `@testable import PurePoint` resolves as it does in the app test bundles.
-The script also typechecks the views for macOS and the iOS simulator.
+The script also typechecks the views for macOS, for the iPhone target, and with the iPad
+target's Swift settings (MainActor default isolation and its upcoming features).
 """
 from pathlib import Path
 import os
@@ -68,7 +69,21 @@ status = subprocess.call([
 if status:
     raise SystemExit(status)
 sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], env=env, text=True).strip()
-raise SystemExit(subprocess.call([
+status = subprocess.call([
     'xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-swift-version', '5',
     '-sdk', sdk, '-target', f'{arch}-apple-ios17.0-simulator', *map(str, SOURCES), *map(str, VIEWS),
+], env=env)
+if status:
+    raise SystemExit(status)
+# The iPad target compiles the same files with these settings (purepoint-ipad in the Mac project).
+ipad_features = [
+    'NonisolatedNonsendingByDefault', 'InferIsolatedConformances', 'InferSendableFromCaptures',
+    'GlobalActorIsolatedTypesUsability', 'DisableOutwardActorInference', 'MemberImportVisibility',
+]
+raise SystemExit(subprocess.call([
+    'xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-swift-version', '5',
+    '-sdk', sdk, '-target', f'{arch}-apple-ios26.0-simulator', '-D', 'PUREPOINT_IPAD',
+    '-default-isolation', 'MainActor',
+    *[arg for feature in ipad_features for arg in ('-enable-upcoming-feature', feature)],
+    *map(str, SOURCES), *map(str, VIEWS),
 ], env=env))

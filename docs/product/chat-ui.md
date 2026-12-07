@@ -181,17 +181,27 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Queue | "Queued · N" · sender (including "You" and "Unattributed") · one-line preview · "Queued" / "Awaiting agent" · "Send now" · "Showing M of N" (phone preview) · label "Remove queued message" |
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought 8s, read 4 files, searched 2" · "Edited agentChat.css +2" · "Edited 3 files +214 −31, ran 2, 1 failed" · "Created", "Deleted" · "Ran npm test" · "Running cargo test 0:14" · "Explore agent, map the browser code, 2m 14s" · "Open" · "N more lines" · "Copy" · "Earlier messages summarized" |
+| Transcript items (round 2) | subagent sub-line "18.4k tokens · 9 tool uses · Grep" (the last tool while it runs), label "{name}, {task}, running" / "{name}, {task}, finished, 2 minutes 14 seconds" · "Hook PreToolUse:Bash" with "exit 0" / "exit 2 · blocked" / "failed" / "cancelled" (label "Hook {event}:{name} · exit {n}"), "Ran N hooks" for a group of hooks · "Denied Bash · touch target/.daemon.lock" (label "Denied {tool} · {target}") · edit badge "2 errors" (label "2 errors after this edit. Show"), list "2 errors, 1 warning and 1 note in {file}" with "48:34", the message and the source · "Changes in this turn · 3 files +42 −9" · web results by title with the domain, list "Results" · "Generated image" (label "Generated image: {revised prompt}. Enlarge"), dialog "Generated image", "Revised prompt: “…”", "Close image", "The image is no longer available." |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
+| MCP questions | form card named by its title, the server's name, its message, each field by its label · "Send" · "Decline" · "Cancel" · sign-in card: the page's domain, "Open sign-in page", "Waiting for sign-in in your browser…", "Open again", the agent's "Done" / "Decline" / "Cancel" · quiet lines (announced) "Sent to {server} · {answers}", "Declined {server}’s request", "Cancelled {server}’s request", "Signed in to {server}", "Sign-in cancelled · {server}", and "Answered · {answers}" for an agent's own question |
 | Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Message failed" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
 | Header | "Context used: 38 percent of 200k tokens" (label) · "Usage" · "$0.42" · "Limit 86%" (label "Usage limit 86 percent used. Show limits"; "Limit" / "Usage limit reached. Show limits" without a percentage) · "2 shells" (label "2 background shells running") · label "More options" |
 | Usage popover | "76k of 200k" · "context used" · "Context" (stacked bar labelled "Context: {category} {tokens}, …, free {tokens}"; "Free space") · "Input" · "Cached" · "Output" · "Reasoning" · "Cost this chat" · "Limits" · the window's label ("5-hour", "Weekly") with "{n}%" and "Resets 4:00 PM" / "Resets Thu 9:00 AM" / "Resets Dec 10, 10:46 PM" (meter "{window} limit") · "Model" · "MCP" · "3 connected" · per server "Connected", "Needs sign-in", "Failed", "Connecting…", "Disabled", "Sign in" (label "Sign in to {server}"), "Reconnect" (label "Reconnect {server}"), announcing "Opening sign-in for {server} in your browser" / "Reconnecting {server}" · "Account" · "Compact now" |
 | Background shells | "Background shells" · the command · "Running · 12 min" · "Stop" (label "Stop {command}") · announces "Stopped {command}" |
-| ⋯ menu | "Sessions…" · "Fork this chat" · "Rename…" · "Review…" · "Stats" · "Saved permissions" · announces "Forked “{title}” into a new tab" |
-| Sessions | "Sessions" · the session's title or "Untitled" · "None" (no sessions) · "Unavailable" (the list could not be read) · "Current" · age "now", "40 min ago", "2 h ago", "Yesterday", "3 days ago", "Dec 4" · "Open" (label "Open {title}") · "Fork" (label "Fork {title}") · announces "Opened “{title}” in a new tab" |
+| ⋯ menu | "Sessions…" · "Fork this chat" · "Rename…" · "Review…" · "Stats" · "Saved permissions" · announces "Forked “{title}” into a new tab" · iPhone: the same items in a "Chat" section of More, each opening a sheet, and "Limit 86%" as a line in More (Usage shows the limits and background shells) |
+| Sessions | "Sessions" · the session's label (its title or first message, first line) or "Untitled", in the agent's order · "None" (no sessions) · "Unavailable" (the list could not be read) · "Current" · "Open" (label "Open {title}") · "Fork" (label "Fork {title}") · announces "Opened “{title}” in a new tab" |
 | Rename | "Rename" · field "Chat name" · "Cancel" · "Rename" · announces "Renamed to “{name}”" |
 | Stats | "Stats · {project} · {period}" · "Sessions" · "Messages" · "Days" · "Tokens" · "Input" · "Output" · "Reasoning" · "Cache read · write" · "Cost" · "Models" · "Tools" · "{n} failed" · "Unavailable" (could not be read) |
 | Saved permissions | "Saved permissions · {project}" · the rule's permission and pattern · "Revoke" (label "Revoke {permission} {pattern}") · "None saved." · "Unavailable" (could not be read) · announces "Revoked {permission} {pattern}. {Agent} will ask again" |
-| Rewind | ↺ label "Rewind options for this message" · menu "Rewind to before this message" · the agent's option labels and descriptions ("Restore files", "Rewind conversation", "Rewind chat", "Undo to here") · "Available when {Agent} finishes the turn." (an undo while a turn runs) · "Undid N messages" · "Redo" · announces "Restored files to before this message", "Conversation rewound. Message is back in the composer", "Undid N messages", "Redone. Messages and file changes restored" |
+| Rewind | ↺ label "Rewind options for this message" · menu "Rewind to before this message" · the agent's option labels and descriptions ("Restore files", "Rewind conversation", "Restore files and conversation", "Rewind chat", "Undo to here") · "Available when {Agent} finishes the turn." (every option while a turn runs) · "Undid N messages" · "Redo" · the same options in the message's context menu (long-press on iPhone) and its accessibility actions · announces "Restored files to before this message", "Conversation rewound. Message is back in the composer", "Restored files and rewound the conversation. Message is back in the composer", "Undid N messages", "Redone. Messages and file changes restored" |
+| Subagent line | "{Agent type} agent, {task}, 0:42" · sub-line "12.4k tokens · 8 tool uses · Read" while it runs · label "{name}, {task}, running" / "{name}, {task} finished, 2 minutes 14 seconds" |
+| Hook line | "Hook PreToolUse:Bash · exit 0" (folded to its output) · "Hook {event} · {command} · exit 2" in amber, open · "Hook Stop · failed" |
+| Denial line | "Denied Bash · touch target/.daemon.lock", opening to the agent's reason |
+| Diagnostics | "· 2 errors" on the edit line (errors only) · label "2 errors after this edit. Show" · rows "12:4 cannot find 'x' swift" (errors, then warnings) · list "2 errors in {file}" |
+| Changes in this turn | "Changes in this turn · 3 files +42 −9", opening to one diff per file |
+| Thought | "Thought 12s", opening to the agent's reasoning summary as paragraphs (Codex) or its reasoning text |
+| Web search | each result a link named by its title, with its domain |
+| Generated image | label "Generated image: {revised prompt}. Enlarge" · dialog "Generated image" with the prompt · "Done" (label "Close image"; Esc) |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
 
 ### Capability gating
@@ -224,7 +234,16 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Account row | `session_info.account` |
 | Compact now | `capabilities.compact` |
 | Usage-limit banner | turn failure `usage_limit` or `rate_limit.status` rejected; "Notify me" needs `resets_at_ms` |
-| Subagent card | a `subagent` item |
+| Subagent card | a `subagent` item; the sub-line needs `progress` |
+| Hook line | a `hook` item: folded into its activity group with exit 0, its own amber line (opened) when it blocked or failed |
+| Denied line | a `permission_denied` item |
+| Diagnostics badge | a `file_change` with `diagnostics` of severity error; warnings and notes are listed when the edit opens |
+| "Changes in this turn" | a `turn_diff` item with changes |
+| Reasoning summary | a `reasoning` item with `summary` (rendered as markdown) |
+| Generated image card | a `generated_image` item, read with `conversation_attachment_read` index 0 |
+| MCP form card | a `question` request with `server` |
+| MCP sign-in card | a request with `server` and `url` (Claude sends a question, Codex a tool request) |
+| Quiet answered line | a question or MCP request this client answered, after the item newest at the time |
 | Compaction divider | a `compaction` item |
 | Plan panel | a todo/plan item with steps |
 | Approval option buttons | the request's own options |
