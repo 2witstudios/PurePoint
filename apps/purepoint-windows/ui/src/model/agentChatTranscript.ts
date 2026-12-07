@@ -379,7 +379,9 @@ export type TranscriptBlock =
   | { readonly kind: 'denied'; readonly item: Extract<Item, { type: 'permission_denied' }> }
   | { readonly kind: 'turn_diff'; readonly item: Extract<Item, { type: 'turn_diff' }> }
   | { readonly kind: 'image'; readonly item: Extract<Item, { type: 'generated_image' }> }
-  | { readonly kind: 'plan_proposal'; readonly item: Extract<Item, { type: 'plan_proposal' }> };
+  | { readonly kind: 'plan_proposal'; readonly item: Extract<Item, { type: 'plan_proposal' }> }
+  /** A question that stopped pending: a quiet line where it happened (decision 11). */
+  | { readonly kind: 'question'; readonly item: Extract<Item, { type: 'question' }> };
 
 export type TranscriptSection =
   | { readonly kind: 'user'; readonly item: Extract<Item, { type: 'user_message' }> }
@@ -468,6 +470,8 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
       push({ kind: 'image', item });
     } else if (item.type === 'plan_proposal') {
       push({ kind: 'plan_proposal', item });
+    } else if (item.type === 'question') {
+      push({ kind: 'question', item });
     }
   }
   flushSection();

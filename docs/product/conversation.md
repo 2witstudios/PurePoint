@@ -229,6 +229,8 @@ ItemBody += hook { event, name, output, exit_code?, outcome?: success|error|canc
           | turn_diff { changes: [FileChange] }       // id "turn-diff:{turn_id}", replaced as it updates
           | generated_image { path?, prompt?, revised_prompt? }   // bytes: conversation_attachment_read index 0
           | plan_proposal { text }                    // approve with implement_plan {item_id}
+          | question { title, server?, page?: bool, outcome: answered|declined|cancelled, summary? }
+                                                      // id "question:{request id}": how a question ended
 subagent += progress?: { tokens?, tool_uses?, last_tool?, summary? }, duration_ms?
 reasoning += summary?: bool        // the agent's summary, not the raw reasoning
 user_message += rewind?: [rewind option id]   // the options that can rewind to this message
@@ -333,6 +335,8 @@ Some OpenCode features have no ACP method: undo/redo, rename, stats, MCP sign-in
 - **Re-read after every change.** Server events do not cross processes. After every ACP turn end, every sidecar action and every sidecar event-stream (re)connection, the daemon reads `session.get` and the MCP list into session info: title, whole-session token totals and USD cost, and MCP server status. The context fields from ACP's `usage_update` are kept.
 - **ACP runs a server too.** `opencode acp` 2.1.3 starts its own child `opencode serve --stdio --port 0`, whose password PurePoint does not hold. A worktree with an OpenCode chat therefore shows two `serve` processes: the ACP's and the sidecar. Both stop with the chat.
 - **Health.** `agent_health`, and so `pu doctor`, adds a `companions` row per OpenCode chat. Each row shows the sidecar's state and pid, its port and whether that port is on loopback, when the chat's session info was last re-read, and the last error. The error comes from the re-read, else from the start.
+- **One action at a time.** Each chat runs one sidecar action at a time. Undo and redo re-check, just before they change OpenCode, that no ACP turn has started meanwhile. The engine waits as long as the route says an action can take (`ActionRoute::timeout`: 2 min 30 s, stats 4 min), not the 30 s default. A sidecar not up within 20 s keeps starting in the background, and the action answers `INVALID_STATE` "still starting" instead of timing out.
+- **Re-reads never resurrect.** The undo offer on prompts is built from the transcript under the chat's lock when it is applied, so a slow re-read cannot bring back a prompt an undo removed. Only events for the chat's own OpenCode session, or for the whole location, trigger a re-read. The saved undo stash records the last turn before the undo, and a later turn voids it, even when the follower missed that turn's start.
 - **Cold start.** A booting location answers 503 `ServiceUnavailableError` for up to about 60 s; calls retry within their timeout.
 
 | Action | Server call | Notes |
@@ -453,6 +457,7 @@ Chat redesign (protocol 17):
 - REQ-CONV-059a: Given an undo saved before a daemon restart, should still show the undone transcript after the restart, also once the reopened chat loads the OpenCode session again, and a redo should put the undone exchange back in the transcript.
 - REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
 - REQ-CONV-061: Given an `agent_health` request, should add one `companions` row per followed OpenCode chat in the project: running, pid, port, loopback, last re-read time and last error. A report with no rows should keep the old wire shape.
+- REQ-CONV-062: Given a question, an MCP form or a page to open that stops pending (answered, declined, cancelled by the person, or withdrawn by the agent), should leave a `question` item after the items before it, saved and replayed with the transcript, so a client shows the same line after a reload. Approvals leave none. The page's URL is not kept.
 
 ## Edge Cases
 

@@ -130,3 +130,16 @@ export function fenceLanguage(label: string): EditorLanguage {
     ? (key as EditorLanguage)
     : 'plaintext';
 }
+
+/** "now", "40 min ago", "2 h ago", "Yesterday", "3 days ago", "Dec 4" (as Sessions). */
+export function ageText(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${String(minutes)} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${String(hours)} h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return `${String(days)} days ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}

@@ -24,6 +24,8 @@ export interface MoreMenuProps {
   readonly openAgent?: ((agentId: string) => void) | undefined;
   /** Review… opens the review picker (round 2); absent until it exists. */
   readonly onReview?: (() => void) | undefined;
+  /** A turn runs: Review… waits, shown disabled with "After this turn" (decision 17). */
+  readonly reviewWaits?: boolean | undefined;
   readonly announce: (text: string) => void;
 }
 
@@ -106,11 +108,12 @@ function Sessions({
                   {title}
                   {row.current && <span className="agent-chat-current-tag">Current</span>}
                 </span>
+                {row.age !== null && <span className="agent-chat-session-age">{row.age}</span>}
                 {!row.current && openAgent !== undefined && (
                   <button
                     type="button"
                     className="agent-chat-outline-button agent-chat-small-button"
-                    aria-label={`Open ${title}`}
+                    aria-label={row.age === null ? `Open ${title}` : `Open ${title}, ${row.age}`}
                     disabled={busy}
                     onClick={() => {
                       void spawn(
@@ -387,6 +390,9 @@ export function AgentChatMoreMenu(props: MoreMenuProps) {
     .map((item) => ({
       id: item.id,
       label: item.label,
+      ...(item.id === 'review' && props.reviewWaits === true
+        ? { disabled: true, detail: 'After this turn' }
+        : {}),
       onSelect: () => {
         switch (item.id) {
           case 'fork':

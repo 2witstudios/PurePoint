@@ -108,7 +108,7 @@ fn response_inputs() -> Vec<String> {
     vec![
         r#"{"type":"ok"}"#.into(),
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
-        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":19,"projects":["/a"],"agent_count":2}"#.into(),
+        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":20,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
         r#"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-1","status":"running"}"#.into(),
         format!(
@@ -141,6 +141,8 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"spawned","agent_id":"ag-2"}}"#.into(),
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000},{"id":"s2","cwd":"/work","label":"Older"}]}}"#.into(),
         r#"{"type":"conversation_update","agent_id":"ag-1","revision":7,"event":{"type":"items_removed","item_ids":["user-2","agent-2"]}}"#.into(),
+        r#"{"type":"conversation_update","agent_id":"ag-1","revision":8,"event":{"type":"item","item":{"id":"question:r1","turn_id":"t1","status":"completed","type":"question","title":"Sign in to Linear","server":"linear","page":true,"outcome":"declined"}}}"#.into(),
+        r#"{"type":"conversation_update","agent_id":"ag-1","revision":9,"event":{"type":"item","item":{"id":"question:r2","status":"completed","type":"question","title":"Which colour?","outcome":"answered","summary":"Blue, Large"}}}"#.into(),
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"context_breakdown","categories":[{"name":"Messages","tokens":1200}],"total":1200,"window":200000}}"#.into(),
         r#"{"type":"conversation_update","agent_id":"ag-1","revision":4,"event":{"type":"activity","activity":{"kind":"retrying","message":"Overloaded","attempt":1,"since_ms":5}}}"#.into(),
         r#"{"type":"conversation_update","agent_id":"ag-1","revision":5,"event":{"type":"session_info","session":{"rate_limits":[{"id":"primary","label":"5-hour limit","status":"ok","utilization":0.4}],"settings":[{"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"false","applies":"immediately"}],"mode_cycle":["default","plan"],"rewind_options":[{"id":"conversation","label":"Rewind conversation","description":"Files are not changed.","restores_files":false,"rewinds_conversation":true}],"background_tasks":[{"id":"b1","kind":"shell","description":"dev server","status":"running"}]}}}"#.into(),

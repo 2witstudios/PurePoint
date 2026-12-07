@@ -2135,6 +2135,14 @@ button.agent-chat-tool-line:focus-visible {
   white-space: nowrap;
 }
 
+.agent-chat-session-age {
+  flex: none;
+  color: var(--ac-text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .agent-chat-current-tag {
   margin-left: 6px;
   padding: 1px 6px;
@@ -2462,4 +2470,191 @@ button.agent-chat-tool-line:focus-visible {
   min-height: 28px;
   color: var(--ac-text-3);
   font-size: 13px;
+}
+
+/* CLI parity, round 2: Codex review (CP04) */
+
+.agent-chat-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 72px 24px 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.agent-chat-review {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(520px, 100%);
+  max-height: calc(100vh - 96px);
+  padding: 16px;
+  overflow-y: auto;
+  border: 1px solid var(--ac-border);
+  border-radius: 14px;
+  background: var(--ac-raised);
+  box-shadow: var(--ac-shadow);
+  color: var(--ac-text);
+  font-family: var(--ac-font);
+}
+
+.agent-chat-review-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-chat-review-target {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-chat-review-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-start: 28px;
+  color: var(--ac-text-2);
+  font-size: 12.5px;
+}
+
+.agent-chat-review-commits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-inline-start: 28px;
+}
+
+.agent-chat-review-commits ul {
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.agent-chat-review-commits li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--ac-text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.agent-chat-review-commits li[data-active='true'] {
+  background: var(--ac-highlight);
+}
+
+.agent-chat-review-commits li[aria-selected='true'] {
+  color: var(--ac-text);
+  box-shadow: inset 0 0 0 1px var(--ac-accent-text);
+}
+
+.agent-chat-review-commits code {
+  color: var(--ac-accent-text);
+  font-family: var(--ac-mono);
+  font-size: 12px;
+}
+
+.agent-chat-review-commit-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-review-commit-age {
+  flex: none;
+  color: var(--ac-text-3);
+  font-size: 12px;
+}
+
+.agent-chat-review-instructions {
+  margin-inline-start: 28px;
+  padding: 8px 10px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 10px;
+  background: var(--ac-surface);
+  color: var(--ac-text);
+  font: inherit;
+  font-size: 13.5px;
+  resize: vertical;
+}
+
+.agent-chat-review-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-chat-review-heading {
+  color: var(--ac-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.agent-chat-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-chat-priority {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--ac-chip);
+  color: var(--ac-text-2);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.agent-chat-priority[data-priority='0'] {
+  background: var(--ac-error-bg);
+  color: var(--ac-error);
+}
+
+.agent-chat-priority[data-priority='1'] {
+  background: var(--ac-warning-bg);
+  color: var(--ac-warning);
+}
+
+.agent-chat-priority[data-priority='2'] {
+  background: color-mix(in srgb, var(--ac-info) 16%, transparent);
+  color: var(--ac-info);
+}
+
+.agent-chat-reviewing {
+  margin-top: 6px;
+}
+
+.agent-chat-completion-row[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agent-chat-completion-waits {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--ac-text-3);
+  font-size: 12px;
+}
+
+.agent-chat-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-chat-notice > span {
+  flex: 1;
+  min-width: 0;
 }

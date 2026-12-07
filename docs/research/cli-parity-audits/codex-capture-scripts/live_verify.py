@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""LIVE end-to-end check of the Codex chat through a real PurePoint daemon.
+
+    python3 live_verify.py [--bin-dir target/debug] [--out evidence.ndjson] [--keep]
+
+MOCK PROVIDER: the real `codex app-server` (whatever `codex` is on PATH)
+talks to a scripted Responses API (mock.py) through an isolated CODEX_HOME,
+so no account, quota or network is needed. Everything between the model and
+the client is real: codex app-server, the byo-agent-kit Codex driver, the
+pu-engine daemon (`--socket` in a temp dir, with HOME pointed at a temp
+dir so it shares nothing with the daemon you use), and the `pu` CLI.
+
+Messages go through the CLI (`pu spawn`, `pu send`, `pu wait`,
+`pu approve`, `pu chat`). Settings, mode and conversation actions have no
+CLI command, so they go to the daemon socket as the apps send them
+(`conversation_set_setting`, `conversation_set_mode`,
+`conversation_set_effort`, `conversation_action`, `conversation_compact`).
+
+Every step prints PASS/FAIL and writes one evidence line: the request, the
+daemon's answer, the relevant snapshot fields and what the mock model
+received. Exit status is the number of failed steps.
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from mock import Mock, fn_call, home, message, turn  # noqa: E402
+
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
+PLAN = ("<proposed_plan>\n# Test add()\n\n1. Keep add() returning a + b\n"
+        "2. Add tests/test_app.py\n</proposed_plan>")
+PATCH = ("*** Begin Patch\n*** Add File: tests/test_app.py\n+from src.app import add\n+\n+\n"
+         "+def test_add():\n+    assert add(2, 3) == 5\n*** End Patch")
+REVIEW = json.dumps({
+    "findings": [{"title": "[P1] add() subtracts", "body": "`add` returns `a - b`.",
+                  "confidence_score": 0.9, "priority": 1,
+                  "code_location": {"absolute_file_path": "src/app.py",
+                                    "line_range": {"start": 2, "end": 2}}}],
+    "overall_correctness": "patch is incorrect", "overall_explanation": "add() is broken.",
+    "overall_confidence_score": 0.9})
+NOW = int(time.time())
+LIMITS = {"x-codex-primary-used-percent": "85", "x-codex-primary-window-minutes": "300",
+          "x-codex-primary-reset-at": str(NOW + 3600),
+          "x-codex-secondary-used-percent": "41", "x-codex-secondary-window-minutes": "10080",
+          "x-codex-secondary-reset-at": str(NOW + 86400 * 3)}
+
+
+def last_user_text(body):
+    for entry in reversed(body.get("input", [])):
+        if entry.get("type") == "message" and entry.get("role") == "user":
+            return " ".join(c.get("text", "") for c in entry.get("content", []))
+    return ""
+
+
+def respond(body):
+    """The mock model: answer by what the request asks."""
+    text = json.dumps(body)
+    last = body.get("input", [{}])[-1]
+    if last.get("type") == "function_call_output":
+        return {"events": turn(message("done", "Added the test.")), "headers": LIMITS}
+    user = last_user_text(body)
+    if "overall_correctness" in text:
+        return {"events": turn(message("rv", REVIEW)), "headers": LIMITS}
+    if user.startswith("Implement the plan."):
+        call = fn_call("ap1", "exec_command", {"cmd": "apply_patch <<'EOF'\n" + PATCH + "\nEOF\n"})
+        return {"events": turn(call), "headers": LIMITS}
+    if user.startswith("Plan "):
+        return {"events": turn(message("pm", PLAN)), "headers": LIMITS}
+    return {"events": turn(message("m", "ok")), "headers": LIMITS}
+
+
+class Daemon:
+    def __init__(self, bin_dir, root, codex_home):
+        self.bin = bin_dir
+        self.root = root
+        self.sock = os.path.join(root, "d.sock")
+        self.home = os.path.join(root, "home")
+        os.makedirs(self.home)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("PU_")}
+        self.env.update(HOME=self.home, CODEX_HOME=codex_home)
+        self.log = open(os.path.join(root, "daemon.log"), "w")
+        self.proc = subprocess.Popen([os.path.join(bin_dir, "pu-engine"), "--socket", self.sock],
+                                     env=self.env, stdout=self.log, stderr=self.log)
+        for _ in range(200):
+            if os.path.exists(self.sock):
+                return
+            time.sleep(0.05)
+        raise SystemExit("daemon did not start; see " + self.log.name)
+
+    def cli(self, *args, cwd=None, timeout=120):
+        out = subprocess.run([os.path.join(self.bin, "pu"), "--socket", self.sock, *args],
+                             cwd=cwd, env=self.env, capture_output=True, text=True,
+                             timeout=timeout)
+        return out.returncode, out.stdout.strip(), out.stderr.strip()
+
+    def ipc(self, request, timeout=60):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(self.sock)
+            s.sendall((json.dumps(request) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data)
+
+    def stop(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+class Run:
+    def __init__(self, daemon, mock, out, scrub):
+        self.d, self.m, self.out, self.scrub = daemon, mock, out, scrub
+        self.agent = None
+        self.failed = 0
+
+    def snapshot(self):
+        r = self.d.ipc({"type": "conversation_get", "agent_id": self.agent})
+        return r.get("snapshot", r)
+
+    def settle(self, timeout=90):
+        """Wait for the turn to end, approving anything Codex asks."""
+        end = time.time() + timeout
+        while time.time() < end:
+            code, _, _ = self.d.cli("wait", self.agent, "--timeout", "30", timeout=40)
+            if code == 3:
+                self.d.cli("approve", self.agent)
+                continue
+            return code
+        return 124
+
+    def model_requests(self, since):
+        return [q["body"] for q in self.m.requests[since:]
+                if q["method"] == "POST" and isinstance(q["body"], dict)]
+
+    def step(self, name, fn):
+        since = len(self.m.requests)
+        try:
+            ok, evidence = fn()
+        except Exception as e:  # a step that cannot run is a failure, not a crash
+            ok, evidence = False, {"error": repr(e)}
+        self.failed += 0 if ok else 1
+        bodies = self.model_requests(since)
+        evidence["model_saw"] = [{
+            "last_user": last_user_text(b)[:160],
+            "service_tier": b.get("service_tier"),
+            "reasoning": b.get("reasoning"),
+            "plan_mode": "Plan Mode" in json.dumps(b.get("input", [])),
+        } for b in bodies]
+        line = {"step": name, "result": "PASS" if ok else "FAIL", **evidence}
+        self.out.write(self.scrub(json.dumps(line)) + "\n")
+        self.out.flush()
+        print(f"{'PASS' if ok else 'FAIL'}  {name}")
+        if not ok:
+            print("      " + json.dumps(evidence)[:600])
+
+
+def items_of(snap, kind):
+    return [i for i in snap.get("items", []) if i.get("type") == kind]
+
+
+def setting(snap, sid):
+    return next((s for s in snap.get("session", {}).get("settings", []) if s["id"] == sid), {})
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin-dir", default=os.path.join(REPO_ROOT, "target", "debug"))
+    ap.add_argument("--out", default=os.path.join(HERE, "live-verify-evidence.ndjson"))
+    ap.add_argument("--keep", action="store_true", help="keep the temp dir")
+    ap.add_argument("--build", default="", help="what the binaries were built from, for the record")
+    args = ap.parse_args()
+
+    root = tempfile.mkdtemp(prefix="pulv-", dir="/tmp")  # short: socket paths max 104
+    m = Mock()
+    m.respond = respond
+    codex_home = home(m, approval="on-request")
+    repo = os.path.join(root, "repo")
+    os.makedirs(os.path.join(repo, "src"))
+    open(os.path.join(repo, "src", "app.py"), "w").write("def add(a, b):\n    return a + b\n")
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init")
+    git("checkout", "-qb", "feature")
+    open(os.path.join(repo, "src", "app.py"), "w").write("def add(a, b):\n    return a - b\n")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "Change add")
+
+    d = Daemon(args.bin_dir, root, codex_home)
+    def scrub(text):
+        for path, name in [("/private" + root, "$TMP"), (root, "$TMP"), (codex_home, "$CODEX_HOME"),
+                           (os.path.realpath(codex_home), "$CODEX_HOME"), (os.path.expanduser("~"), "~")]:
+            text = text.replace(path, name)
+        return text
+    run = Run(d, m, open(args.out, "w"), scrub)
+    run.out.write(json.dumps({"note": "MOCK PROVIDER: real codex app-server + pu-engine + pu CLI; "
+                              "scripted Responses API", "build": args.build, "codex": subprocess.run(
+                                  ["codex", "--version"], capture_output=True, text=True
+                              ).stdout.strip(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
+    try:
+        def spawn():
+            code, out, err = d.cli("init", cwd=repo)
+            code, out, err = d.cli("spawn", "--agent", "codex", "--chat", "--root", "--json",
+                                   "Say hi", cwd=repo)
+            run.agent = json.loads(out)["agent_id"] if code == 0 else None
+            if not run.agent:
+                return False, {"spawn": [code, out, err]}
+            run.settle()
+            snap = run.snapshot()
+            replies = [i.get("text") for i in items_of(snap, "assistant_message")]
+            return "ok" in replies, {"agent": run.agent, "replies": replies,
+                                     "settings": [s["id"] for s in snap["session"].get("settings", [])],
+                                     "mode_cycle": snap["session"].get("mode_cycle")}
+        run.step("spawn a Codex chat and run its first turn (pu spawn --chat, pu wait)", spawn)
+
+        def limits():
+            snap = run.snapshot()
+            windows = snap["session"].get("rate_limits") or []
+            ok = len(windows) == 2 and any(w.get("status") == "warning" for w in windows)
+            return ok, {"rate_limits": windows}
+        run.step("VIS-B: both usage windows, the 85% one warning", limits)
+
+        def settings():
+            answers = [d.ipc({"type": "conversation_set_setting", "agent_id": run.agent,
+                              "setting_id": sid, "value": v})
+                       for sid, v in [("service_tier", "priority"),
+                                      ("reasoning_summary", "detailed"),
+                                      ("sandbox", "workspace-write")]]
+            answers.append(d.ipc({"type": "conversation_set_effort", "agent_id": run.agent,
+                                  "effort": "high"}))
+            d.cli("send", run.agent, "settings turn")
+            run.settle()
+            snap = run.snapshot()
+            body = run.model_requests(0)[-1]
+            ok = (body.get("service_tier") == "priority"
+                  and (body.get("reasoning") or {}).get("summary") == "detailed"
+                  and (body.get("reasoning") or {}).get("effort") == "high"
+                  and setting(snap, "sandbox").get("current") == "workspace-write")
+            return ok, {"answers": answers,
+                        "now": {s: setting(snap, s).get("current")
+                                for s in ("service_tier", "reasoning_summary", "sandbox")},
+                        "current_effort": snap["session"].get("current_effort")}
+        run.step("CX-A/E/F + effort: settings reach the next model request", settings)
+
+        def slash():
+            d.cli("send", run.agent, "/fast")
+            run.settle()
+            snap = run.snapshot()
+            off = setting(snap, "service_tier").get("current")
+            d.cli("send", run.agent, "/rename Live check")
+            run.settle()
+            snap = run.snapshot()
+            sent = [last_user_text(b) for b in run.model_requests(0)]
+            ok = off == "default" and snap["session"].get("title") == "Live check" and \
+                not any(t.startswith("/") for t in sent)
+            return ok, {"after_fast": off, "title": snap["session"].get("title"),
+                        "commands": [c["name"] for c in snap["session"].get("commands", [])]}
+        run.step("CX-I: /fast and /rename run as controls, never as model text", slash)
+
+        def plan():
+            a = d.ipc({"type": "conversation_set_mode", "agent_id": run.agent, "mode": "plan"})
+            d.cli("send", run.agent, "Plan a test for add()")
+            run.settle()
+            snap = run.snapshot()
+            proposals = items_of(snap, "plan_proposal")
+            if not proposals:
+                return False, {"set_mode": a, "items": [i.get("type") for i in snap["items"]]}
+            r = d.ipc({"type": "conversation_action", "agent_id": run.agent,
+                       "action": {"type": "implement_plan", "item_id": proposals[-1]["id"]}})
+            run.settle()
+            snap = run.snapshot()
+            diffs = items_of(snap, "turn_diff")
+            ok = (r.get("type") == "conversation_action_result"
+                  and snap["session"].get("current_mode") != "plan" and bool(diffs)
+                  and os.path.exists(os.path.join(repo, "tests", "test_app.py")))
+            return ok, {"set_mode": a, "implement_plan": r,
+                        "mode_after": snap["session"].get("current_mode"),
+                        "mode_cycle": snap["session"].get("mode_cycle"),
+                        "turn_diff_files": [f.get("path") for f in
+                                            (diffs[-1].get("changes") or [])] if diffs else []}
+        run.step("CX-C + CX-B: Plan mode, plan proposal, implement_plan, turn diff", plan)
+
+        def review():
+            r = d.ipc({"type": "conversation_action", "agent_id": run.agent,
+                       "action": {"type": "review",
+                                  "target": {"type": "base_branch", "branch": "main"}}}, 90)
+            run.settle()
+            snap = run.snapshot()
+            asked = [i.get("text") for i in items_of(snap, "user_message")]
+            ok = r.get("type") == "conversation_action_result" and \
+                "Review the changes against main" in asked
+            return ok, {"review": r, "user_messages": asked[-2:],
+                        "last_items": [i.get("type") for i in snap["items"][-4:]]}
+        run.step("CX-D: review against a base branch (conversation_action review)", review)
+
+        def compact():
+            r = d.ipc({"type": "conversation_compact", "agent_id": run.agent})
+            run.settle()
+            snap = run.snapshot()
+            return bool(items_of(snap, "compaction")), {
+                "compact": r, "turn": snap.get("turn"), "queued": snap.get("queued"),
+                "activity": snap["session"].get("activity"),
+                "last_items": [(i.get("type"), i.get("status"), (i.get("text") or "")[:80])
+                               for i in snap["items"][-3:]]}
+        run.step("compact (conversation_compact → compaction item)", compact)
+
+        def rewind():
+            snap = run.snapshot()
+            users = [i for i in items_of(snap, "user_message") if i.get("rewind")]
+            target = users[-1]
+            r = d.ipc({"type": "conversation_action", "agent_id": run.agent,
+                       "action": {"type": "rewind", "item_id": target["id"],
+                                  "option_id": "conversation"}})
+            after = run.snapshot()
+            gone = not any(i["id"] == target["id"] for i in after["items"])
+            kept = os.path.exists(os.path.join(repo, "tests", "test_app.py"))
+            # The next turn's model input no longer holds the rewound turns.
+            since = len(run.m.requests)
+            d.cli("send", run.agent, "after the rewind")
+            run.settle()
+            history = json.dumps(run.model_requests(since)[-1].get("input", []))
+            forgotten = target.get("text", "") not in history and "after the rewind" in history
+            ok = r.get("type") == "conversation_action_result" and gone and kept and forgotten
+            return ok, {"rewind": r, "rewound_to": target.get("text"),
+                        "item_removed": gone, "files_kept": kept,
+                        "model_history_forgot_it": forgotten,
+                        "options": snap["session"].get("rewind_options")}
+        run.step("SES-D: rewind the conversation to a message (files kept)", rewind)
+
+        def fork():
+            r = d.ipc({"type": "conversation_action", "agent_id": run.agent,
+                       "action": {"type": "fork"}}, 90)
+            child = (r.get("result") or {}).get("agent_id")
+            if not child:
+                return False, {"fork": r}
+            items = []
+            for _ in range(60):
+                got = d.ipc({"type": "conversation_get", "agent_id": child})
+                items = got.get("snapshot", {}).get("items", [])
+                if items:
+                    break
+                time.sleep(0.5)
+            said = [i.get("text") for i in items if i.get("type") == "user_message"]
+            _, chat, _ = d.cli("chat", child)
+            return "Say hi" in said, {"fork": r, "fork_history_user_messages": said,
+                                      "fork_thread": got.get("snapshot", got).get("thread"),
+                                      "fork_turn": got.get("snapshot", {}).get("turn"),
+                                      "pu_chat_fork": chat[-600:]}
+        run.step("SES-B: fork the session (conversation_action fork → new chat)", fork)
+
+        def chat_cli():
+            code, out, _ = d.cli("chat", run.agent)
+            return code == 0 and bool(out), {"pu_chat_tail": out[-800:]}
+        run.step("pu chat renders the conversation", chat_cli)
+    finally:
+        d.stop()
+        run.out.close()
+        print(f"\n{run.failed} failed. Evidence: {args.out}. Temp: {root}")
+        if not args.keep:
+            shutil.rmtree(root, ignore_errors=True)
+    sys.exit(run.failed)
+
+
+if __name__ == "__main__":
+    main()

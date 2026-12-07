@@ -5,6 +5,7 @@
 import { Fragment, type ReactNode, memo, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
 import {
+  questionLine,
   subagentAccessibleLabel,
   subagentProgressLine,
   webResultDomain,
@@ -28,6 +29,7 @@ import {
   type TranscriptBlock,
   type TranscriptSection,
 } from '../../model/agentChatTranscript.ts';
+import { parseReview } from '../../model/agentChatReview.ts';
 import { deliveryLabel, senderLabel } from '../../model/conversation.ts';
 import type { Attachment, Delivery, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
@@ -42,6 +44,7 @@ import {
   useLazyImage,
 } from './AgentChatItems.tsx';
 import { ChatIcon, CopyButton } from './agentChatParts.tsx';
+import { ReviewFindings } from './AgentChatReview.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
@@ -72,23 +75,20 @@ export interface TranscriptContext {
   readonly userActions?: ((item: Extract<Item, { type: 'user_message' }>) => ReactNode) | undefined;
   /** Implement plan / Keep planning on a Codex plan; absent shows plans without buttons. */
   readonly plan?: PlanCardActions | undefined;
-  /** Quiet lines shown after an item, such as an answered question ("Sent to linear · …"). */
-  readonly notesAfter?: ReadonlyMap<string, readonly string[]> | undefined;
+  /** Retry the failed turn, offered on its provider-error notice (VIS-E). */
+  readonly retry?: (() => void) | undefined;
+  /** Show Codex review results as findings (CX-D). */
+  readonly reviews?: boolean | undefined;
 }
 
-/** "✓ Declined linear’s request": what an answered question leaves in the transcript. */
-function Notes({ itemIds, context }: { itemIds: readonly string[]; context: TranscriptContext }) {
-  const notes = itemIds.flatMap((id) => context.notesAfter?.get(id) ?? []);
-  return notes.map((note, index) => (
-    <div key={index} className="agent-chat-answered" data-testid="agent-chat-answered">
+/** "✓ Declined linear’s request": what a question leaves in the transcript (decision 11). */
+function QuestionLine({ item }: { item: Extract<Item, { type: 'question' }> }) {
+  return (
+    <div className="agent-chat-answered" data-testid="agent-chat-answered">
       <ChatIcon name="check" size={13} />
-      <span>{note}</span>
+      <span>{questionLine(item)}</span>
     </div>
-  ));
-}
-
-function blockItemIds(block: TranscriptBlock): string[] {
-  return block.kind === 'activity' ? block.items.map((item) => item.id) : [block.item.id];
+  );
 }
 
 // MARK: - Rows
@@ -363,7 +363,18 @@ function Block({
   disclosures: InlineToolDisclosures;
 }) {
   switch (block.kind) {
-    case 'text':
+    case 'text': {
+      const review = context.reviews === true ? parseReview(block.item.text) : null;
+      if (review !== null) {
+        return (
+          <ReviewFindings
+            result={review}
+            raw={block.item.text}
+            root={context.root}
+            openFile={context.openFile}
+          />
+        );
+      }
       return (
         <div className="agent-chat-text">
           <ChatMarkdown
@@ -373,6 +384,7 @@ function Block({
           />
         </div>
       );
+    }
     case 'activity':
       return (
         <ActivityGroup
@@ -407,6 +419,8 @@ function Block({
       return (
         <PlanProposalCard item={block.item} actions={context.plan} disclosures={disclosures} />
       );
+    case 'question':
+      return <QuestionLine item={block.item} />;
   }
 }
 
@@ -506,16 +520,28 @@ const Section = memo(function Section({
           <span className="agent-chat-divider-line" />
         </div>
       );
-    case 'notice':
+    case 'notice': {
+      const { item } = section;
+      const canRetry =
+        item.level === 'error' &&
+        context.retry !== undefined &&
+        context.turn?.status === 'failed' &&
+        item.turn_id === context.turn.id;
       return (
-        <div
-          className="agent-chat-notice"
-          data-level={section.item.level}
-          role={section.item.level === 'error' ? 'alert' : undefined}
-        >
-          {section.item.text}
+        <div className="agent-chat-notice" data-level={item.level}>
+          <span role={item.level === 'error' ? 'alert' : undefined}>{item.text}</span>
+          {canRetry && (
+            <button
+              type="button"
+              className="agent-chat-outline-button agent-chat-small-button"
+              onClick={context.retry}
+            >
+              Retry
+            </button>
+          )}
         </div>
       );
+    }
     case 'agent':
       return <AgentSection blocks={section.blocks} context={context} />;
   }
@@ -547,7 +573,6 @@ function AgentSection({
       {blocks.map((block) => (
         <Fragment key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}>
           <Block block={block} context={context} disclosures={disclosures} />
-          <Notes itemIds={blockItemIds(block)} context={context} />
         </Fragment>
       ))}
       {text.trim() !== '' && (
@@ -572,7 +597,6 @@ export function AgentChatTranscript({
       {sections.map((section) => (
         <Fragment key={section.kind === 'agent' ? `agent:${section.id}` : section.item.id}>
           <Section section={section} context={context} />
-          {section.kind !== 'agent' && <Notes itemIds={[section.item.id]} context={context} />}
         </Fragment>
       ))}
     </>

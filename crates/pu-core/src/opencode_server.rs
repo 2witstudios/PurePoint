@@ -1064,6 +1064,22 @@ impl ServerEvent {
             other => Self::Other(other.to_owned()),
         }
     }
+
+    /// Whether a chat on OpenCode session `session_id` should re-read on
+    /// this event: an event about its own session, or one about the whole
+    /// location (connection, MCP, integrations). Other sessions' events in
+    /// the same worktree, execution starts and unknown types are not.
+    pub fn concerns(&self, session_id: &str) -> bool {
+        match self {
+            Self::Connected | Self::McpStatusChanged { .. } | Self::IntegrationUpdated => true,
+            Self::Renamed { session_id: s, .. }
+            | Self::RevertStaged { session_id: s, .. }
+            | Self::RevertCleared { session_id: s }
+            | Self::RevertCommitted { session_id: s, .. }
+            | Self::ExecutionEnded { session_id: s } => s == session_id,
+            Self::ExecutionStarted { .. } | Self::Other(_) => false,
+        }
+    }
 }
 
 /// Incremental `text/event-stream` decoder: feed bytes as they arrive, get

@@ -51,6 +51,11 @@ export function AgentChatShells({
         onClick={() => {
           setOpen((value) => !value);
         }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' || open) return;
+          event.preventDefault();
+          setOpen(true);
+        }}
       >
         <ChatIcon name="terminal" size={13} />
         <span aria-hidden="true">{chip.label}</span>

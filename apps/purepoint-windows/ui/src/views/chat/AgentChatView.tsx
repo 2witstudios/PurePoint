@@ -56,11 +56,22 @@ import {
 } from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
-import { answeredLine } from '../../model/agentChatItems.ts';
+import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
+import { plural } from '../../model/agentChatFormat.ts';
+import { planCardState, questionLine } from '../../model/agentChatItems.ts';
+import {
+  COMMIT_FORMAT,
+  parseBranches,
+  parseCommits,
+  parseNumstat,
+  parseReview,
+  reviewingText,
+} from '../../model/agentChatReview.ts';
 import type {
   AgentHealth,
   Decision,
   Item,
+  ReviewTarget,
   RewindOption,
   RuntimeRequest,
   Snapshot,
@@ -87,9 +98,11 @@ import {
 import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { AgentChatMoreMenu } from './AgentChatMore.tsx';
 import { OptionsChip } from './AgentChatOptions.tsx';
+import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
 import { RewindButton, UndoRow } from './AgentChatRewind.tsx';
 import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
+import type { PlanCardActions } from './AgentChatItems.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
@@ -103,6 +116,8 @@ export interface AgentChatHost {
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** The worktree's branch; absent outside a worktree. */
   readonly branch?: string | null;
+  /** The branch the worktree was made from (its recorded base), preselected in Review…. */
+  readonly baseBranch?: string | null;
   /** The directory the agent works in, for relative paths and opening files. */
   readonly root?: string | null;
   /** The project's root, for saved prompts and the agent's sign-in state. */
@@ -192,6 +207,7 @@ export function AgentChatPane({
       projectName: project?.projectName ?? null,
       agentNames,
       branch: worktree?.branch ?? null,
+      baseBranch: worktree?.baseBranch ?? null,
       root,
       projectRoot,
       listFiles,
@@ -217,7 +233,17 @@ export function AgentChatPane({
             },
           }),
     };
-  }, [project, worktree?.branch, root, projectRoot, registry, workspaceId, leafId, agentNames]);
+  }, [
+    project,
+    worktree?.branch,
+    worktree?.baseBranch,
+    root,
+    projectRoot,
+    registry,
+    workspaceId,
+    leafId,
+    agentNames,
+  ]);
   return (
     <AgentChatView
       agentId={agentId}
@@ -367,7 +393,73 @@ export function AgentChatView({
     };
   }, [healthScope, turnStatus, autoFocus, windowFocus]);
 
-  const status = chatStatus(snapshot, now);
+  // Codex review (CX-D): the picker, the "Reviewing" pill and line, and the finish announcement.
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [review, setReview] = useState<{ target: ReviewTarget; before: string | undefined } | null>(
+    null,
+  );
+  const reviewTurn =
+    review !== null && snapshot?.turn?.id !== review.before ? snapshot?.turn : undefined;
+  const reviewing = reviewTurn?.status === 'running';
+  if (review !== null && reviewTurn !== undefined && reviewTurn.status !== 'running') {
+    setReview(null);
+    const reply = items.findLast(
+      (item) =>
+        item.type === 'assistant_message' &&
+        item.turn_id === reviewTurn.id &&
+        item.parent_item_id === undefined,
+    );
+    const result = reply?.type === 'assistant_message' ? parseReview(reply.text) : null;
+    announce(
+      result === null
+        ? 'Review finished'
+        : `Review finished, ${plural(result.findings.length, 'finding', 'findings')}`,
+    );
+  }
+  const git = useCallback(
+    async (args: string[]): Promise<string | null> => {
+      if (client === null || root === null) return null;
+      const response = await client.send({ type: 'git_exec', cwd: root, program: 'git', args });
+      return response.type === 'git_exec_result' && response.exit_code === 0
+        ? new TextDecoder().decode(base64ToBytes(response.stdout_base64))
+        : null;
+    },
+    [client, root],
+  );
+  const recordedBase = host.baseBranch ?? null;
+  const loadReviewSources = useCallback(async (): Promise<ReviewSources> => {
+    const [numstat, refs, branchLog] = await Promise.all([
+      git(['diff', 'HEAD', '--numstat']),
+      git(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']),
+      recordedBase === null
+        ? Promise.resolve(null)
+        : git(['log', COMMIT_FORMAT, '-n', '50', `${recordedBase}..HEAD`]),
+    ]);
+    // This branch's commits; the recent history when the base can't be read (decision 15).
+    const log = branchLog ?? (await git(['log', COMMIT_FORMAT, '-n', '30']));
+    return {
+      uncommitted: numstat === null ? null : parseNumstat(numstat),
+      branches: refs === null ? [] : parseBranches(refs),
+      commits: log === null ? [] : parseCommits(log),
+    };
+  }, [git, recordedBase]);
+  const startReview = async (target: ReviewTarget) => {
+    const before = snapshot?.turn?.id;
+    const result = await conversation.runAction({ type: 'review', target });
+    if (result === null) return false;
+    setReview({ target, before });
+    announce(reviewingText(target));
+    return true;
+  };
+  const canReview = capabilities?.review_targets === true;
+  const send: AgentConversation['send'] = (text, ...rest) => {
+    if (canReview && text.trim() === '/review') {
+      setReviewOpen(true);
+      return Promise.resolve(true);
+    }
+    return conversation.send(text, ...rest);
+  };
+  const status = chatStatus(snapshot, now, reviewing);
   const header = headerText({
     agent,
     title: session?.title,
@@ -384,22 +476,21 @@ export function AgentChatView({
       : undefined;
   const { runAction } = conversation;
   const openUrl = host.openUrl ?? openExternal;
-  // Answered questions fold into a quiet line after the item that was newest then (decision 11).
-  const [answered, setAnswered] = useState<readonly { anchor: string; text: string }[]>([]);
+  // A question that stops pending leaves a `question` item, whose quiet line is in the
+  // transcript (decision 11); announce the ones that arrive while the chat is open.
   const answer = async (request: RuntimeRequest, decision: Decision) => {
-    const anchor = items.findLast((item) => item.parent_item_id === undefined)?.id;
-    const sent = await conversation.respond(request.id, decision);
-    const line = answeredLine(request, decision);
-    if (!sent || line === null || anchor === undefined) return;
-    setAnswered((previous) => [...previous, { anchor, text: line }]);
-    announce(line);
+    await conversation.respond(request.id, decision);
   };
-  const notesAfter = useMemo(() => {
-    const notes = new Map<string, string[]>();
-    for (const note of answered)
-      notes.set(note.anchor, [...(notes.get(note.anchor) ?? []), note.text]);
-    return notes;
-  }, [answered]);
+  const seenQuestions = useRef<ReadonlySet<string> | null>(null);
+  const loaded = snapshot !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const questions = items.filter((item) => item.type === 'question');
+    const seen = seenQuestions.current;
+    seenQuestions.current = new Set(questions.map((item) => item.id));
+    if (seen === null) return;
+    for (const item of questions) if (!seen.has(item.id)) announce(questionLine(item));
+  }, [items, loaded, announce]);
   const limits = limitRows(session?.rate_limits ?? [], now);
   const limit = limitChip(session);
   const mcpActions = capabilities?.mcp_actions === true;
@@ -542,6 +633,33 @@ export function AgentChatView({
       announce(modelChangeAnnouncement(currentModelName, announcedModel.effort, effortName));
     }
   }
+  // Implement plan (CX-C): Codex leaves Plan; announce the mode it returns to.
+  const [planBusy, setPlanBusy] = useState(false);
+  const [modeWatch, setModeWatch] = useState<{ from: string | undefined } | null>(null);
+  if (modeWatch !== null && session?.current_mode !== modeWatch.from) {
+    setModeWatch(null);
+    if (currentMode !== null) announce(`Mode: ${currentMode}`);
+  }
+  const [composerFocus, setComposerFocus] = useState(0);
+  const planActions: PlanCardActions = {
+    state: (item) =>
+      planCardState(items, item, {
+        canImplement: capabilities?.implement_plan === true,
+        running,
+      }),
+    implement: (item) => {
+      setPlanBusy(true);
+      setModeWatch({ from: session?.current_mode });
+      void runAction({ type: 'implement_plan', item_id: item.id }).then((result) => {
+        setPlanBusy(false);
+        if (result === null) setModeWatch(null);
+      });
+    },
+    keepPlanning: () => {
+      setComposerFocus((serial) => serial + 1);
+    },
+    busy: planBusy,
+  };
   const modelChip: ComposerChip | null =
     capabilities?.set_model === true && models.length > 0
       ? {
@@ -612,10 +730,11 @@ export function AgentChatView({
     const result = await runAction({ type: 'rewind', item_id: item.id, option_id: option.id });
     if (result === null) return;
     setUndo(undone);
-    if (rewindRestoresDraft(option)) {
+    const canRedo = snapshot?.capabilities.redo === true;
+    if (rewindRestoresDraft(option, canRedo)) {
       setDraftRequest((previous) => ({ text: item.text, serial: (previous?.serial ?? 0) + 1 }));
     }
-    announce(rewindAnnouncement(option, undone));
+    announce(rewindAnnouncement(option, undone, canRedo));
   };
   const redo = async () => {
     const result = await runAction({ type: 'redo' });
@@ -648,7 +767,9 @@ export function AgentChatView({
     openFile: host.openFile,
     loadImage,
     userActions,
-    notesAfter,
+    plan: planActions,
+    reviews: snapshot?.thread.driver === 'codex',
+    retry: host.allowRetry === false ? undefined : retry,
   };
   const steerLabel = running && !directSend ? steeringActionLabel(snapshot) : undefined;
   const runningTurnId = snapshot?.turn?.id;
@@ -666,7 +787,7 @@ export function AgentChatView({
       autoFocus={autoFocus}
       canStop={running && capabilities?.interrupt === true}
       onStop={conversation.interrupt}
-      onSend={conversation.send}
+      onSend={send}
       running={running}
       followUpTurnId={
         running && !directSend && capabilities?.native_follow_up === true
@@ -694,6 +815,10 @@ export function AgentChatView({
       onCycleMode={cycleMode}
       announce={announce}
       draftRequest={draftRequest}
+      focusRequest={composerFocus}
+      waitingCommands={
+        running && snapshot?.thread.driver === 'codex' ? CODEX_AFTER_TURN : undefined
+      }
       queued={snapshot?.queued ?? []}
       deliveriesByMessage={context.deliveriesByMessage}
       queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
@@ -717,7 +842,10 @@ export function AgentChatView({
     />
   );
 
-  const moreItems = moreMenu(capabilities, { openChat: host.openAgent !== undefined });
+  const moreItems = moreMenu(capabilities, {
+    openChat: host.openAgent !== undefined,
+    review: true,
+  });
 
   const bannerViews = (
     <AgentChatBanners banners={banners} agent={agent} now={now} actions={bannerActions} />
@@ -764,12 +892,28 @@ export function AgentChatView({
               projectName={host.projectName ?? null}
               agent={agentProductName(agentType)}
               openAgent={host.openAgent}
+              onReview={() => {
+                setReviewOpen(true);
+              }}
+              reviewWaits={running}
               announce={announce}
             />
           )
         }
       />
       {announcements}
+      {reviewOpen && (
+        <ReviewDialog
+          recordedBase={recordedBase}
+          loadSources={loadReviewSources}
+          waits={running}
+          now={now}
+          onStart={startReview}
+          onClose={() => {
+            setReviewOpen(false);
+          }}
+        />
+      )}
       <div className="agent-chat-stage">
         {welcome ? (
           <div className="agent-chat-welcome">
@@ -793,6 +937,15 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
+                {reviewing && review !== null && (
+                  <div
+                    className="agent-chat-tool-line agent-chat-reviewing"
+                    data-running="true"
+                    data-testid="agent-chat-reviewing"
+                  >
+                    {reviewingText(review.target)}
+                  </div>
+                )}
                 {shownUndo !== null && (
                   <UndoRow
                     count={shownUndo.count}

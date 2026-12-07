@@ -2,7 +2,7 @@
 // hook and permission-denied lines, diagnostics on an edit, "Changes in this turn", subagent
 // progress, web results, generated images, MCP questions and their folded lines, and the plan
 // card. Pure: the views in views/chat render what these return.
-import type { Decision, Diagnostic, FileChange, Item, RuntimeRequest } from '../protocol';
+import type { Diagnostic, FileChange, Item, RuntimeRequest } from '../protocol';
 import { formatTokens, plural } from './agentChatFormat.ts';
 import { diffRowCounts, diffRows, fileName, isLoudHook } from './agentChatTranscript.ts';
 
@@ -257,25 +257,24 @@ export function mcpQuestion(request: RuntimeRequest): McpQuestion | null {
   };
 }
 
-/** The quiet line a question leaves once answered (decision 11); null for approvals. */
-export function answeredLine(request: RuntimeRequest, decision: Decision): string | null {
-  const mcp = mcpQuestion(request);
-  if (request.kind !== 'question' && mcp === null) return null;
-  const option = decision.option_id;
-  if (mcp !== null && option === 'decline') return `Declined ${mcp.server}’s request`;
-  if (mcp !== null && option === 'cancel') {
-    return mcp.kind === 'url'
-      ? `Sign-in cancelled · ${mcp.server}`
-      : `Cancelled ${mcp.server}’s request`;
+/**
+ * The quiet line a question leaves in the transcript once it stops pending (decision 11):
+ * "Sent to linear · Engine, High", "Declined linear’s request", "Signed in to github",
+ * "Sign-in cancelled · github", "Answered · …", or "Declined the question" without a server.
+ */
+export function questionLine(item: Of<'question'>): string {
+  const { server, summary } = item;
+  const answers = summary === undefined || summary.trim() === '' ? '' : ` · ${summary.trim()}`;
+  switch (item.outcome) {
+    case 'answered':
+      if (server === undefined) return `Answered${answers}`;
+      return item.page === true ? `Signed in to ${server}` : `Sent to ${server}${answers}`;
+    case 'declined':
+      return server === undefined ? 'Declined the question' : `Declined ${server}’s request`;
+    case 'cancelled':
+      if (server === undefined) return 'Cancelled the question';
+      return item.page === true ? `Sign-in cancelled · ${server}` : `Cancelled ${server}’s request`;
   }
-  if (mcp?.kind === 'url') return `Signed in to ${mcp.server}`;
-  const answers = Object.values(decision.answers ?? {})
-    .flat()
-    .map((answer) => answer.trim())
-    .filter((answer) => answer !== '')
-    .join(', ');
-  const lead = mcp === null ? 'Answered' : `Sent to ${mcp.server}`;
-  return answers === '' ? lead : `${lead} · ${answers}`;
 }
 
 // MARK: - Plan card
