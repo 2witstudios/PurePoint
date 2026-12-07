@@ -78,8 +78,8 @@ impl Replay {
                 | Effect::NativeGoalRead { .. }
                 | Effect::NativeHistory { .. } => {}
                 Effect::ActionResult { token, result } => self.actions.push((token, result)),
-                // OpenCode title lookups have their own ids and are
-                // answered apart; the recorded client made none.
+                // The session-title lookup the ACP driver makes by itself
+                // after a turn; the recorded clients made none.
                 Effect::Write(frame)
                     if frame["id"]
                         .as_str()
@@ -186,7 +186,7 @@ impl Replay {
             {
                 // ACP client capabilities declared since these captures: form
                 // questions (OpenCode asks none without it), OpenCode's
-                // child-session updates and compaction reports.
+                // child-session updates and session compaction.
                 capabilities["elicitation"] = serde_json::json!({"form": {}});
                 capabilities["_meta"] = serde_json::json!({"opencode/child-session-updates": true});
                 capabilities["session"] = serde_json::json!({"compaction": {}});
