@@ -241,6 +241,9 @@ pub fn format_item(item: &Item) -> Option<String> {
         ItemBody::PlanProposal { text } => {
             format!("Proposed plan{status}\n{}", indent(text, usize::MAX))
         }
+        ItemBody::Question { .. } => {
+            pu_core::conversation::question_line(&item.body).unwrap_or_default()
+        }
     })
 }
 
@@ -321,4 +324,31 @@ pub fn print_snapshot(snapshot: &Snapshot) {
         println!("{}", format_request(&snapshot.agent_id, request));
     }
     println!("{}", turn_line(snapshot));
+}
+
+#[cfg(test)]
+mod tests {
+    use pu_core::conversation::QuestionOutcome;
+
+    use super::*;
+
+    #[test]
+    fn given_an_ended_question_should_show_how_it_ended() {
+        let item = Item::new(
+            "question:r1",
+            None,
+            ItemStatus::Completed,
+            ItemBody::Question {
+                title: "Where should I deploy?".into(),
+                server: Some("deploy".into()),
+                page: false,
+                outcome: QuestionOutcome::Answered,
+                summary: "staging".into(),
+            },
+        );
+        assert_eq!(
+            format_item(&item).as_deref(),
+            Some("Answered deploy's request: Where should I deploy? (staging)")
+        );
+    }
 }

@@ -410,6 +410,7 @@ pub(crate) fn mark_prompts(snapshot: &Snapshot) -> Vec<Event> {
                 attachments,
                 mentions,
                 rewind: None,
+                review,
             } => {
                 let mut marked = item.clone();
                 marked.body = ItemBody::UserMessage {
@@ -417,6 +418,7 @@ pub(crate) fn mark_prompts(snapshot: &Snapshot) -> Vec<Event> {
                     attachments: attachments.clone(),
                     mentions: mentions.clone(),
                     rewind: Some(vec![api::UNDO_OPTION.to_owned()]),
+                    review: review.clone(),
                 };
                 Some(Event::Item { item: marked })
             }

@@ -607,3 +607,29 @@ describe('round-2 transcript items', () => {
     expect(isInlineActivity(hook('h', 0))).toBe(true);
   });
 });
+
+describe('question outcomes', () => {
+  it('should keep an answered question as its own line where it happened', () => {
+    const question: Item = {
+      id: 'question:q1',
+      turn_id: 't1',
+      status: 'completed',
+      type: 'question',
+      title: 'Linear needs details',
+      server: 'linear',
+      outcome: 'declined',
+    };
+    const sections = transcriptSections([
+      user('u1', 'file an issue'),
+      read('r1', '/w/a.rs'),
+      question,
+      text('a1', 'Okay, skipping it.'),
+    ]);
+    const agent = sections[1];
+    expect(agent?.kind === 'agent' ? agent.blocks.map((block) => block.kind) : []).toEqual([
+      'activity',
+      'question',
+      'text',
+    ]);
+  });
+});

@@ -2,7 +2,7 @@
 // Cancel, the URL-mode sign-in card, and the quiet line an answered question leaves.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { RuntimeRequest, Snapshot } from '../../protocol';
+import type { Item, RuntimeRequest, Snapshot } from '../../protocol';
 import { announced, chat, daemon, renderChat } from './agentChatTestHarness.tsx';
 
 const form: RuntimeRequest = {
@@ -39,19 +39,46 @@ const signIn: RuntimeRequest = {
   ],
 };
 
-/** A chat waiting on `request` until it is answered. */
+/**
+ * A chat waiting on `request` until it is answered; the daemon then records the question item
+ * (`question:<id>`) as cli-contract's driver does, and the client renders its line from that.
+ */
 function waiting(request: RuntimeRequest) {
   let pending = true;
-  const current = (): Snapshot => ({
-    ...chat({ running: true }),
-    requests: pending ? [request] : [],
-  });
+  let outcome: Item | null = null;
+  const current = (): Snapshot => {
+    const base = chat({ running: true });
+    return {
+      ...base,
+      revision: pending ? 5 : 6,
+      items: outcome === null ? base.items : [...base.items, outcome],
+      requests: pending ? [request] : [],
+    };
+  };
   const fake = daemon(current, (sent) => {
-    if (sent.type === 'conversation_respond') pending = false;
+    if (sent.type !== 'conversation_respond') return undefined;
+    pending = false;
+    const { option_id: option, answers } = sent.decision;
+    const summary = Object.values(answers ?? {})
+      .flat()
+      .join(', ');
+    outcome = {
+      id: `question:${request.id}`,
+      turn_id: 't2',
+      status: 'completed',
+      type: 'question',
+      title: request.title,
+      ...(request.server === undefined ? {} : { server: request.server }),
+      ...(request.url === undefined ? {} : { page: true }),
+      outcome: option === 'decline' ? 'declined' : option === 'cancel' ? 'cancelled' : 'answered',
+      ...(summary === '' ? {} : { summary }),
+    };
     return undefined;
   });
   return fake;
 }
+
+const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 3000 });
 
 describe('MCP form questions', () => {
   it('should show the server form and send typed and chosen answers, leaving a quiet line', async () => {
@@ -75,9 +102,7 @@ describe('MCP form questions', () => {
         decision: { answers: { title: ['Daemon restarts twice'], team: ['Engine'] } },
       });
     });
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Sent to linear · Daemon restarts twice, Engine',
-    );
+    expect(await line()).toHaveTextContent('Sent to linear · Daemon restarts twice, Engine');
     expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
   });
 
@@ -91,9 +116,7 @@ describe('MCP form questions', () => {
         expect.objectContaining({ decision: { option_id: 'decline' } }),
       );
     });
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Declined linear’s request',
-    );
+    expect(await line()).toHaveTextContent('Declined linear’s request');
   });
 
   it('should cancel with the cancel option', async () => {
@@ -101,9 +124,7 @@ describe('MCP form questions', () => {
     renderChat(fake.client);
     const card = await screen.findByRole('group', { name: 'Linear needs details' });
     fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Cancelled linear’s request',
-    );
+    expect(await line()).toHaveTextContent('Cancelled linear’s request');
   });
 
   it('given an answer that does not reach the agent should leave no line', async () => {
@@ -140,9 +161,7 @@ describe('MCP sign-in links', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Open again' }));
     expect(openUrl).toHaveBeenCalledTimes(2);
     fireEvent.click(within(card).getByRole('button', { name: 'Done' }));
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Signed in to github',
-    );
+    expect(await line()).toHaveTextContent('Signed in to github');
     expect(fake.actions()).toContainEqual(
       expect.objectContaining({ request_id: 'q2', decision: { option_id: 'accept' } }),
     );
@@ -153,9 +172,7 @@ describe('MCP sign-in links', () => {
     renderChat(fake.client, { openUrl: vi.fn() });
     const card = await screen.findByRole('group', { name: 'github asks you to open a link' });
     fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Sign-in cancelled · github',
-    );
+    expect(await line()).toHaveTextContent('Sign-in cancelled · github');
   });
 });
 
@@ -179,8 +196,42 @@ describe('other questions', () => {
     renderChat(fake.client);
     fireEvent.click(await screen.findByRole('radio', { name: 'cargo test -p pu-engine' }));
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByTestId('agent-chat-answered')).toHaveTextContent(
-      'Answered · cargo test -p pu-engine',
-    );
+    expect(await line()).toHaveTextContent('Answered · cargo test -p pu-engine');
+  });
+});
+
+describe('question outcomes in the transcript', () => {
+  it('given a reload should keep each question’s quiet line where it happened, unannounced', async () => {
+    const base = chat();
+    const fake = daemon(() => ({
+      ...base,
+      items: [
+        ...base.items,
+        {
+          id: 'question:q1',
+          turn_id: 't1',
+          status: 'completed',
+          type: 'question',
+          title: 'Linear needs details',
+          server: 'linear',
+          outcome: 'declined',
+        },
+        {
+          id: 'question:q9',
+          turn_id: 't1',
+          status: 'completed',
+          type: 'question',
+          title: 'Which test command?',
+          outcome: 'cancelled',
+        },
+      ],
+    }));
+    renderChat(fake.client);
+    const lines = await screen.findAllByTestId('agent-chat-answered');
+    expect(lines.map((node) => node.textContent)).toEqual([
+      'Declined linear’s request',
+      'Cancelled the question',
+    ]);
+    expect(announced()).toBe('');
   });
 });

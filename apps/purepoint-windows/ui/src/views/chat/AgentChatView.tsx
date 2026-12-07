@@ -58,7 +58,7 @@ import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
 import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
 import { plural } from '../../model/agentChatFormat.ts';
-import { answeredLine, planCardState } from '../../model/agentChatItems.ts';
+import { planCardState, questionLine } from '../../model/agentChatItems.ts';
 import {
   COMMIT_FORMAT,
   parseBranches,
@@ -66,6 +66,7 @@ import {
   parseNumstat,
   parseReview,
   reviewingText,
+  runningReview,
 } from '../../model/agentChatReview.ts';
 import type {
   AgentHealth,
@@ -395,18 +396,19 @@ export function AgentChatView({
 
   // Codex review (CX-D): the picker, the "Reviewing" pill and line, and the finish announcement.
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [review, setReview] = useState<{ target: ReviewTarget; before: string | undefined } | null>(
-    null,
-  );
-  const reviewTurn =
-    review !== null && snapshot?.turn?.id !== review.before ? snapshot?.turn : undefined;
-  const reviewing = reviewTurn?.status === 'running';
-  if (review !== null && reviewTurn !== undefined && reviewTurn.status !== 'running') {
-    setReview(null);
+  // Reviewing comes from the transcript: the running turn's message carries its review target.
+  const review = runningReview(snapshot);
+  const reviewing = review !== null;
+  // Announce a review that ends while the chat is open, with its findings.
+  const [reviewTurn, setReviewTurn] = useState<string | null>(null);
+  const turnId = snapshot?.turn?.id ?? null;
+  if (reviewing && reviewTurn !== turnId) setReviewTurn(turnId);
+  if (!reviewing && reviewTurn !== null) {
+    setReviewTurn(null);
     const reply = items.findLast(
       (item) =>
         item.type === 'assistant_message' &&
-        item.turn_id === reviewTurn.id &&
+        item.turn_id === reviewTurn &&
         item.parent_item_id === undefined,
     );
     const result = reply?.type === 'assistant_message' ? parseReview(reply.text) : null;
@@ -444,10 +446,8 @@ export function AgentChatView({
     };
   }, [git, recordedBase]);
   const startReview = async (target: ReviewTarget) => {
-    const before = snapshot?.turn?.id;
     const result = await conversation.runAction({ type: 'review', target });
     if (result === null) return false;
-    setReview({ target, before });
     announce(reviewingText(target));
     return true;
   };
@@ -476,22 +476,21 @@ export function AgentChatView({
       : undefined;
   const { runAction } = conversation;
   const openUrl = host.openUrl ?? openExternal;
-  // Answered questions fold into a quiet line after the item that was newest then (decision 11).
-  const [answered, setAnswered] = useState<readonly { anchor: string; text: string }[]>([]);
+  // A question that stops pending leaves a `question` item, whose quiet line is in the
+  // transcript (decision 11); announce the ones that arrive while the chat is open.
   const answer = async (request: RuntimeRequest, decision: Decision) => {
-    const anchor = items.findLast((item) => item.parent_item_id === undefined)?.id;
-    const sent = await conversation.respond(request.id, decision);
-    const line = answeredLine(request, decision);
-    if (!sent || line === null || anchor === undefined) return;
-    setAnswered((previous) => [...previous, { anchor, text: line }]);
-    announce(line);
+    await conversation.respond(request.id, decision);
   };
-  const notesAfter = useMemo(() => {
-    const notes = new Map<string, string[]>();
-    for (const note of answered)
-      notes.set(note.anchor, [...(notes.get(note.anchor) ?? []), note.text]);
-    return notes;
-  }, [answered]);
+  const seenQuestions = useRef<ReadonlySet<string> | null>(null);
+  const loaded = snapshot !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const questions = items.filter((item) => item.type === 'question');
+    const seen = seenQuestions.current;
+    seenQuestions.current = new Set(questions.map((item) => item.id));
+    if (seen === null) return;
+    for (const item of questions) if (!seen.has(item.id)) announce(questionLine(item));
+  }, [items, loaded, announce]);
   const limits = limitRows(session?.rate_limits ?? [], now);
   const limit = limitChip(session);
   const mcpActions = capabilities?.mcp_actions === true;
@@ -768,7 +767,6 @@ export function AgentChatView({
     openFile: host.openFile,
     loadImage,
     userActions,
-    notesAfter,
     plan: planActions,
     reviews: snapshot?.thread.driver === 'codex',
     retry: host.allowRetry === false ? undefined : retry,
@@ -939,13 +937,13 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
-                {reviewing && review !== null && (
+                {review !== null && (
                   <div
                     className="agent-chat-tool-line agent-chat-reviewing"
                     data-running="true"
                     data-testid="agent-chat-reviewing"
                   >
-                    {reviewingText(review.target)}
+                    {reviewingText(review)}
                   </div>
                 )}
                 {shownUndo !== null && (

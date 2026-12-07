@@ -6,6 +6,8 @@ import type { ItemStatus } from './ItemStatus';
 import type { Mention } from './Mention';
 import type { NoticeLevel } from './NoticeLevel';
 import type { PlanEntry } from './PlanEntry';
+import type { QuestionOutcome } from './QuestionOutcome';
+import type { ReviewTarget } from './ReviewTarget';
 import type { Sender } from './Sender';
 import type { SubagentProgress } from './SubagentProgress';
 import type { ToolCategory } from './ToolCategory';
@@ -43,6 +45,11 @@ export type Item = {
        * message. Absent or empty: it cannot be rewound to.
        */
       rewind?: Array<string>;
+      /**
+       * The review this message asked for (Codex `/review`): its turn is
+       * a code review of this target. Absent for an ordinary message.
+       */
+      review?: ReviewTarget;
     }
   | { type: 'assistant_message'; text: string }
   | {
@@ -127,4 +134,25 @@ export type Item = {
       data_base64?: string;
     }
   | { type: 'plan_proposal'; text: string }
+  | {
+      type: 'question';
+      /**
+       * The request's title.
+       */
+      title: string;
+      /**
+       * The MCP server that asked, for an MCP elicitation.
+       */
+      server?: string;
+      /**
+       * Answered on a page the person opened (an MCP URL elicitation,
+       * such as a sign-in).
+       */
+      page?: boolean;
+      outcome: QuestionOutcome;
+      /**
+       * The answers given, comma-separated, or the text typed instead.
+       */
+      summary?: string;
+    }
 );

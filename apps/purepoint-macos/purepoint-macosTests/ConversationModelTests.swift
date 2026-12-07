@@ -67,6 +67,40 @@ struct ConversationModelTests {
         #expect(session.createdAtMs == nil)
     }
 
+    @Test func givenAReviewRequestShouldDecodeItsTarget() throws {
+        let review = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"user-1","turn_id":"turn-1","status":"completed","type":"user_message","text":"/review commit fb71e83 Change add","review":{"type":"commit","sha":"fb71e83","title":"Change add"}}"#
+                    .utf8))
+        let plain = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(#"{"id":"user-2","status":"completed","type":"user_message","text":"hi"}"#.utf8))
+
+        #expect(review.review == .commit(sha: "fb71e83", title: "Change add"))
+        #expect(plain.review == nil)
+    }
+
+    @Test func givenAnEndedQuestionShouldDecodeHowItEnded() throws {
+        let answered = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r2","status":"completed","type":"question","title":"Which colour?","outcome":"answered","summary":"Blue, Large"}"#
+                    .utf8))
+        let declined = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r1","status":"completed","type":"question","title":"Sign in to Linear","server":"linear","page":true,"outcome":"declined"}"#
+                    .utf8))
+
+        #expect(
+            answered.body
+                == .question(title: "Which colour?", server: nil, page: false, outcome: "answered", summary: "Blue, Large"))
+        #expect(
+            declined.body
+                == .question(title: "Sign in to Linear", server: "linear", page: true, outcome: "declined", summary: ""))
+    }
+
     @Test func givenANativeSessionWithTimesShouldDecodeThemInMilliseconds() throws {
         let session = try JSONDecoder().decode(
             ConversationNativeSession.self,

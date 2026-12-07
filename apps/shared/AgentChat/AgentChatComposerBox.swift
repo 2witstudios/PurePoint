@@ -32,6 +32,11 @@ struct AgentChatComposerBox: View {
     @State private var modeFlash = false
     @State private var modeShake = 0
     @State private var showsOptions = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    /// `/review` opened Review… (Codex).
+    @State private var showsReview = false
     /// The session before the latest model change, to announce what it did to the effort.
     @State private var settledSession: ConversationSessionInfo?
     @State private var latestSession: ConversationSessionInfo?
@@ -45,7 +50,7 @@ struct AgentChatComposerBox: View {
         case .command, .skill:
             return AgentChatMenu.slashGroups(
                 query: trigger.query, commands: snapshot?.session.commands ?? [], savedPrompts: prompts ?? [],
-                skillsOnly: trigger.kind == .skill)
+                skillsOnly: trigger.kind == .skill, waiting: AgentChatMenu.waitingCommands(snapshot))
         case .mention:
             return AgentChatMenu.fileGroups(query: trigger.query, files: files ?? [])
         }
@@ -66,6 +71,14 @@ struct AgentChatComposerBox: View {
                 menu(groups, rows: rows)
             }
             box(menuOpen: !rows.isEmpty, rows: rows)
+        }
+        .popover(isPresented: $showsReview) {
+            if let perform = actions.perform {
+                AgentChatReviewPanel(
+                    running: snapshot?.isRunning ?? false, loadSource: actions.reviewSource, perform: perform,
+                    dismiss: { showsReview = false })
+                .presentationDetents([.medium, .large])
+            }
         }
         .onChange(of: trigger?.kind) { _, kind in loadMenuSource(kind) }
         .onChange(of: trigger) { previous, current in
@@ -141,50 +154,7 @@ struct AgentChatComposerBox: View {
                     .fixedSize()
                     .accessibilityLabel("Attach files or images")
                 }
-                if gating.modeChip, actions.setMode != nil, let session = snapshot?.session {
-                    let label = modeLabel(session)
-                    optionMenu(
-                        options: session.modes, current: session.currentMode, label: label,
-                        systemImage: session.currentMode == "plan" ? "list.bullet.clipboard" : "shield", filled: true,
-                        accessibilityLabel: "Mode: \(label)", dimmed: modeRefusal != nil, flash: modeFlash,
-                        choose: chooseMode)
-                    .modifier(AgentChatShake(shakes: modeShake))
-                }
-                if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
-                    let label = AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models)
-                    optionMenu(
-                        options: session.models, current: session.currentModel, label: label,
-                        systemImage: nil, filled: false, accessibilityLabel: "Model: \(label)", choose: setModel)
-                }
-                if gating.effortChip, let setEffort = actions.setEffort, let session = snapshot?.session {
-                    let label = AgentChatComposerGating.effortLabel(current: session.currentEffort, options: session.efforts)
-                    let model = AgentChatUsageSummary.modelLabel(session: session, thread: snapshot?.thread)
-                    optionMenu(
-                        options: session.efforts, current: session.currentEffort, label: label,
-                        systemImage: "gauge.with.dots.needle.33percent", filled: false,
-                        accessibilityLabel: "Effort: \(label)",
-                        section: model.map { "Effort · \($0)" } ?? "Effort",
-                        choose: { effort in
-                            setEffort(effort)
-                            let chosen = AgentChatComposerGating.effortLabel(current: effort, options: session.efforts)
-                            AgentChatAnnouncer.post("Effort: \(chosen)")
-                        })
-                }
-                if gating.optionsChip, let setSetting = actions.setSetting, let session = snapshot?.session {
-                    Button { showsOptions = true } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(AgentChatTheme.textSecondary)
-                            .frame(width: 34, height: 34)
-                            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Options")
-                    .popover(isPresented: $showsOptions) {
-                        AgentChatOptionsPopover(rows: AgentChatOptionRow.rows(session.settings), set: setSetting)
-                    }
-                }
-                Spacer(minLength: 0)
+                chipRow
                 if hasContent, let snapshot, snapshot.isRunning,
                     (snapshot.nativeFollowUpTurnId != nil && actions.queueNextTurn != nil)
                         || (snapshot.steeringActionLabel != nil && actions.steer != nil)
@@ -216,6 +186,78 @@ struct AgentChatComposerBox: View {
         }
         .disabled(composerDraft.isSending)
         .agentChatComposerSurface(focused: focused)
+    }
+
+    /// Mode, model, effort and Options. On iPhone only this row scrolls sideways, under an edge
+    /// fade; attach and Send stay put.
+    @ViewBuilder
+    private var chipRow: some View {
+        #if os(iOS)
+        if sizeClass == .compact {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) { chips }
+            }
+            .mask(LinearGradient(
+                stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.88),
+                        .init(color: .clear, location: 1)],
+                startPoint: .leading, endPoint: .trailing))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Chat settings")
+        } else {
+            chips
+            Spacer(minLength: 0)
+        }
+        #else
+        chips
+        Spacer(minLength: 0)
+        #endif
+    }
+
+    @ViewBuilder
+    private var chips: some View {
+        if gating.modeChip, actions.setMode != nil, let session = snapshot?.session {
+            let label = modeLabel(session)
+            optionMenu(
+                options: session.modes, current: session.currentMode, label: label,
+                systemImage: session.currentMode == "plan" ? "list.bullet.clipboard" : "shield", filled: true,
+                accessibilityLabel: "Mode: \(label)", dimmed: modeRefusal != nil, flash: modeFlash,
+                choose: chooseMode)
+            .modifier(AgentChatShake(shakes: modeShake))
+        }
+        if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
+            let label = AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models)
+            optionMenu(
+                options: session.models, current: session.currentModel, label: label,
+                systemImage: nil, filled: false, accessibilityLabel: "Model: \(label)", choose: setModel)
+        }
+        if gating.effortChip, let setEffort = actions.setEffort, let session = snapshot?.session {
+            let label = AgentChatComposerGating.effortLabel(current: session.currentEffort, options: session.efforts)
+            let model = AgentChatUsageSummary.modelLabel(session: session, thread: snapshot?.thread)
+            optionMenu(
+                options: session.efforts, current: session.currentEffort, label: label,
+                systemImage: "gauge.with.dots.needle.33percent", filled: false,
+                accessibilityLabel: "Effort: \(label)",
+                section: model.map { "Effort · \($0)" } ?? "Effort",
+                choose: { effort in
+                    setEffort(effort)
+                    let chosen = AgentChatComposerGating.effortLabel(current: effort, options: session.efforts)
+                    AgentChatAnnouncer.post("Effort: \(chosen)")
+                })
+        }
+        if gating.optionsChip, let setSetting = actions.setSetting, let session = snapshot?.session {
+            Button { showsOptions = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AgentChatTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Options")
+            .popover(isPresented: $showsOptions) {
+                AgentChatOptionsPopover(rows: AgentChatOptionRow.rows(session.settings), set: setSetting)
+            }
+        }
     }
 
     @ViewBuilder
@@ -406,7 +448,11 @@ struct AgentChatComposerBox: View {
                     .foregroundStyle(isFile(row) ? AgentChatControlsStyle.muted : AgentChatTheme.textTertiary)
                     .lineLimit(1).truncationMode(isFile(row) ? .head : .tail)
                 Spacer(minLength: 0)
+                if let waits = row.waits {
+                    Text(waits).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatControlsStyle.muted)
+                }
             }
+            .opacity(row.waits == nil ? 1 : 0.6)
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(highlighted ? AgentChatControlsStyle.menuHighlight : .clear, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
@@ -414,7 +460,7 @@ struct AgentChatComposerBox: View {
         .buttonStyle(.plain)
         .onHover { hovering in hoveredRow = hovering ? row.id : (hoveredRow == row.id ? nil : hoveredRow) }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityLabel(row.detail.isEmpty ? row.title : "\(row.title), \(row.detail)")
+        .accessibilityLabel(row.accessibilityLabel)
     }
 
     private func isFile(_ row: AgentChatMenuRow) -> Bool {
@@ -433,6 +479,14 @@ struct AgentChatComposerBox: View {
 
     private func choose(_ row: AgentChatMenuRow) {
         guard let trigger else { return }
+        if actions.perform != nil, let capabilities = snapshot?.capabilities,
+            AgentChatMenu.opensReview(row, capabilities: capabilities)
+        {
+            controller.apply(trigger, replacement: "")
+            self.trigger = nil
+            showsReview = true
+            return
+        }
         if case .file(let path) = row.action { composerDraft.mentions.append(path) }
         controller.apply(trigger, replacement: AgentChatMenu.insertion(for: row))
         self.trigger = nil

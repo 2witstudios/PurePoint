@@ -1076,6 +1076,7 @@ fn claude_history(
                     attachments: None,
                     mentions: None,
                     rewind: None,
+                    review: None,
                 }
             }
             RecordKind::Assistant => ItemBody::AssistantMessage { text: record.text },

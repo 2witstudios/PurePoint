@@ -1101,7 +1101,7 @@ struct AgentScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(AgentChatTheme.raised)
-                .presentationDetents([.medium, .large])
+                .modifier(AgentChatSheetChrome(dismiss: { usagePresented = false }))
             }
         }
         .sheet(item: $chatPanel) { panel in
@@ -1110,17 +1110,18 @@ struct AgentScreen: View {
                     AgentChatMorePanelView(
                         panel: panel, snapshot: snapshot, title: chatTitle(snapshot), agentName: chatAgentName,
                         project: target?.projectName, canAct: conversation.canAct,
-                        perform: { await conversation.perform($0) }, openAgent: openSpawnedAgent, isSheet: true,
+                        perform: { await conversation.perform($0) }, openAgent: openSpawnedAgent,
+                        reviewSource: { await conversation.reviewSource() }, isSheet: true,
                         dismiss: { chatPanel = nil })
                 }
                 .background(AgentChatTheme.raised)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .modifier(AgentChatSheetChrome(dismiss: { chatPanel = nil }))
             }
         }
         .sheet(isPresented: $planPresented) {
             if let plan = model.conversation?.snapshot.flatMap({ AgentChatPlanProgress(items: $0.items) }) {
-                AgentChatPlanPanel(plan: plan, isPopover: true).presentationDetents([.medium, .large])
+                AgentChatPlanPanel(plan: plan, isPopover: true)
+                    .modifier(AgentChatSheetChrome(dismiss: { planPresented = false }))
             }
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
@@ -1293,12 +1294,20 @@ struct AgentScreen: View {
                 Button { dismiss() } label: { headerGlyph("chevron.left") }
                     .buttonStyle(.plain).accessibilityLabel("Back")
                     .accessibilityIdentifier("managed-chat-back")
-                Text(context)
-                    .font(.caption).foregroundStyle(Theme.muted)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity).padding(.horizontal, 4)
-                    .accessibilityLabel(context)
-                    .accessibilityIdentifier("managed-chat-context")
+                // The context line opens Usage (CP05).
+                Button { usagePresented = true } label: {
+                    Text(context)
+                        .font(.caption).foregroundStyle(Theme.muted)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, minHeight: contextRowHeight).padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.conversation?.snapshot == nil)
+                .accessibilityLabel(AgentChatHeaderText.placeLabel(
+                    project: target.projectName, branch: target.branch, machine: target.machineName))
+                .accessibilityHint("Shows usage")
+                .accessibilityIdentifier("managed-chat-context")
                 compactOptions(target: target, context: context, tabs: tabs, snapshot: snapshot)
             }
             .frame(height: contextRowHeight)
@@ -1453,17 +1462,24 @@ struct AgentScreen: View {
     @ViewBuilder
     private func chatActions(_ snapshot: ConversationSnapshot, conversation: PhoneConversation) -> some View {
         let items = AgentChatMoreItem.items(
-            capabilities: snapshot.capabilities, canAct: conversation.canAct, canOpenAgent: true, canReview: false)
+            capabilities: snapshot.capabilities, canAct: conversation.canAct, canOpenAgent: true, canReview: true)
         if !items.isEmpty {
             Section {
                 ForEach(items) { item in
-                    Button(item.title) {
-                        if let panel = item.panel {
-                            chatPanel = panel
-                        } else if item == .fork {
-                            AgentChatMorePanelView.fork(
-                                title: chatTitle(snapshot), perform: { await conversation.perform($0) },
-                                open: openSpawnedAgent)
+                    if let reason = item.disabledReason(running: snapshot.isRunning) {
+                        // Codex refuses /review during a task: the item says when it can run.
+                        Button {} label: { Text(item.title); Text(reason) }
+                            .disabled(true)
+                            .accessibilityLabel("\(item.title) \(reason)")
+                    } else {
+                        Button(item.title) {
+                            if let panel = item.panel {
+                                chatPanel = panel
+                            } else if item == .fork {
+                                AgentChatMorePanelView.fork(
+                                    title: chatTitle(snapshot), perform: { await conversation.perform($0) },
+                                    open: openSpawnedAgent)
+                            }
                         }
                     }
                 }

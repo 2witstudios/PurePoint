@@ -229,9 +229,12 @@ ItemBody += hook { event, name, output, exit_code?, outcome?: success|error|canc
           | turn_diff { changes: [FileChange] }       // id "turn-diff:{turn_id}", replaced as it updates
           | generated_image { path?, prompt?, revised_prompt? }   // bytes: conversation_attachment_read index 0
           | plan_proposal { text }                    // approve with implement_plan {item_id}
+          | question { title, server?, page?: bool, outcome: answered|declined|cancelled, summary? }
+                                                      // id "question:{request id}": how a question ended
 subagent += progress?: { tokens?, tool_uses?, last_tool?, summary? }, duration_ms?
 reasoning += summary?: bool        // the agent's summary, not the raw reasoning
 user_message += rewind?: [rewind option id]   // the options that can rewind to this message
+user_message += review?: ReviewTarget   // the review this message asked for (Codex /review); its turn is that review
 FileChange += diagnostics?: [Diagnostic { severity: error|warning|info|hint, message, line?, column?, source? }]
 WebResult += snippet?
 RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a URL elicitation to open)
@@ -455,6 +458,7 @@ Chat redesign (protocol 17):
 - REQ-CONV-059a: Given an undo saved before a daemon restart, should still show the undone transcript after the restart, also once the reopened chat loads the OpenCode session again, and a redo should put the undone exchange back in the transcript.
 - REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
 - REQ-CONV-061: Given an `agent_health` request, should add one `companions` row per followed OpenCode chat in the project: running, pid, port, loopback, last re-read time and last error. A report with no rows should keep the old wire shape.
+- REQ-CONV-062: Given a question, an MCP form or a page to open that stops pending (answered, declined, cancelled by the person, or withdrawn by the agent), should leave a `question` item after the items before it, saved and replayed with the transcript, so a client shows the same line after a reload. Approvals leave none. The page's URL is not kept.
 
 ## Edge Cases
 

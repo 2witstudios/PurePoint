@@ -413,6 +413,37 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertTrue(AgentChatMenu.slashGroups(query: "zzz", commands: commands, savedPrompts: prompts).isEmpty)
     }
 
+    func testCodexCommandsRefusedDuringATurnSayAfterThisTurn() {
+        let running = snapshot(driver: "codex", turn: #"{"id":"t","status":"running"}"#)
+        let waiting = AgentChatMenu.waitingCommands(running)
+        XCTAssertEqual(waiting, ["review", "compact", "plan", "fork", "init", "resume", "new"])
+        XCTAssertTrue(AgentChatMenu.waitingCommands(snapshot(driver: "codex")).isEmpty)
+        XCTAssertTrue(AgentChatMenu.waitingCommands(snapshot(driver: "claude", turn: #"{"id":"t","status":"running"}"#)).isEmpty)
+        let rows = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: [], waiting: waiting)[0].rows
+        XCTAssertEqual(rows.map(\.waits), ["after this turn", "after this turn", nil])
+        XCTAssertEqual(rows[0].accessibilityLabel, "/review, Review the changes, after this turn")
+        XCTAssertEqual(rows[2].accessibilityLabel, "/Explore, Explore agent")
+    }
+
+    func testTheIPhoneContextLineIsReadInFull() {
+        XCTAssertEqual(
+            AgentChatHeaderText.placeLabel(project: "purepoint", branch: "main", machine: "Studio"),
+            "Project purepoint, branch main, machine Studio")
+        XCTAssertEqual(
+            AgentChatHeaderText.placeLabel(project: "purepoint", branch: nil, machine: "Studio"),
+            "Project purepoint, machine Studio")
+    }
+
+    func testChoosingReviewOpensTheReviewPickerWhenOffered() {
+        let row = AgentChatMenu.slashGroups(query: "review", commands: commands, savedPrompts: [])[0].rows[0]
+        var caps = ConversationCapabilities()
+        XCTAssertFalse(AgentChatMenu.opensReview(row, capabilities: caps))
+        caps.reviewTargets = true
+        XCTAssertTrue(AgentChatMenu.opensReview(row, capabilities: caps))
+        let resume = AgentChatMenu.slashGroups(query: "resume", commands: commands, savedPrompts: [])[0].rows[0]
+        XCTAssertFalse(AgentChatMenu.opensReview(resume, capabilities: caps))
+    }
+
     func testInlineSlashMenuOnlyOffersSkills() {
         let groups = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts, skillsOnly: true)
         XCTAssertEqual(groups.map(\.title), ["Skills"])

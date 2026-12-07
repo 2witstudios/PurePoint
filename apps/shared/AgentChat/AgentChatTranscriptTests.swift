@@ -1084,3 +1084,170 @@ final class AgentChatPlanCardTests: XCTestCase {
         XCTAssertEqual(AgentChatPlanCard.title, "Plan")
     }
 }
+
+// MARK: - Codex review (CP04)
+
+final class AgentChatReviewTests: XCTestCase {
+    private let codexResult = """
+        add() is broken.
+
+        Review comment:
+
+        - [P1] add() subtracts — /work/src/app.py:2-2
+          `add` returns `a - b`, so every caller gets the wrong sum.
+        - [P3] Name is vague — /work/src/util.py:10-14
+          Call it `total`.
+          It reads better.
+        """
+
+    private func source(commits: [AgentChatReviewSource.Commit] = [
+        .init(sha: "fb71e83d218b", title: "Change add", age: "2 hours ago"),
+        .init(sha: "0a1b2c3d4e5f", title: "Fix the parser", age: "1 day ago"),
+    ]) -> AgentChatReviewSource {
+        AgentChatReviewSource(
+            recordedBase: "pu/driver-gaps", branches: ["main", "pu/driver-gaps"], commits: commits,
+            uncommitted: .init(files: 3, added: 12, removed: 4))
+    }
+
+    func testThePickerStartsOnTheRecordedBaseBranch() {
+        let picker = AgentChatReviewPicker(source: source())
+        XCTAssertEqual(picker.kind, .baseBranch)
+        XCTAssertEqual(picker.branchOptions, ["pu/driver-gaps", "main"])
+        XCTAssertEqual(picker.branchLabel("pu/driver-gaps"), "pu/driver-gaps (recorded base)")
+        XCTAssertEqual(picker.branchLabel("main"), "main")
+        XCTAssertEqual(picker.target, .baseBranch("pu/driver-gaps"))
+        XCTAssertEqual(picker.uncommittedDetail, "3 files · +12 −4")
+        XCTAssertEqual(AgentChatReviewPicker.Kind.allCases.map(\.title), [
+            "Uncommitted changes", "Against base branch", "A commit", "Custom instructions",
+        ])
+    }
+
+    func testWithoutABaseOrCommitsOnlyUncommittedAndCustomAreOffered() {
+        let picker = AgentChatReviewPicker(source: .empty)
+        XCTAssertEqual(picker.kinds, [.uncommitted, .custom])
+        XCTAssertEqual(picker.kind, .uncommitted)
+        XCTAssertEqual(picker.target, .uncommitted)
+        XCTAssertNil(picker.uncommittedDetail)
+    }
+
+    func testSearchingCommitsFiltersByTitleOrShaAndPicksTheFirstMatch() {
+        var picker = AgentChatReviewPicker(source: source())
+        picker.kind = .commit
+        XCTAssertEqual(picker.target, .commit(sha: "fb71e83d218b", title: "Change add"))
+        picker.commitSearch = "PARSER"
+        XCTAssertEqual(picker.matchingCommits.map(\.sha), ["0a1b2c3d4e5f"])
+        XCTAssertEqual(picker.target, .commit(sha: "0a1b2c3d4e5f", title: "Fix the parser"))
+        picker.commitSearch = "fb71"
+        XCTAssertEqual(picker.matchingCommits.map(\.title), ["Change add"])
+        picker.commitSearch = "nothing"
+        XCTAssertTrue(picker.matchingCommits.isEmpty)
+        XCTAssertNil(picker.target)
+        XCTAssertEqual(AgentChatReviewSource.Commit(sha: "fb71e83d218b", title: "x", age: nil).shortSha, "fb71e83")
+    }
+
+    func testCustomInstructionsNeedText() {
+        var picker = AgentChatReviewPicker(source: source())
+        picker.kind = .custom
+        XCTAssertNil(picker.target)
+        picker.instructions = "  Focus on error handling \n"
+        XCTAssertEqual(picker.target, .custom(instructions: "Focus on error handling"))
+    }
+
+    func testStartWaitsForTheTurnToEnd() {
+        let picker = AgentChatReviewPicker(source: source())
+        XCTAssertTrue(picker.canStart(running: false))
+        XCTAssertFalse(picker.canStart(running: true))
+        XCTAssertEqual(AgentChatReviewPicker.waitReason(running: true), "After this turn")
+        XCTAssertNil(AgentChatReviewPicker.waitReason(running: false))
+    }
+
+    func testCodexFindingsParseIntoRows() throws {
+        let review = try XCTUnwrap(AgentChatReviewResult.parse(codexResult, projectRoot: "/work"))
+        XCTAssertEqual(review.explanation, "add() is broken.")
+        XCTAssertEqual(review.countLabel, "2 findings")
+        XCTAssertEqual(review.announcement, "Review finished, 2 findings")
+        XCTAssertEqual(review.findings.map(\.priority), [1, 3])
+        XCTAssertEqual(review.findings[0].title, "add() subtracts")
+        XCTAssertEqual(review.findings[0].path, "/work/src/app.py")
+        XCTAssertEqual(review.findings[0].location, "src/app.py:2")
+        XCTAssertEqual(review.findings[0].body, "`add` returns `a - b`, so every caller gets the wrong sum.")
+        XCTAssertEqual(review.findings[0].accessibilityLabel, "P1, add() subtracts, app.py line 2")
+        XCTAssertEqual(review.findings[1].location, "src/util.py:10-14")
+        XCTAssertEqual(review.findings[1].body, "Call it `total`.\nIt reads better.")
+        XCTAssertEqual(review.findings[1].accessibilityLabel, "P3, Name is vague, util.py lines 10 to 14")
+        XCTAssertEqual(review.findings[1].startLine, 10)
+        XCTAssertNil(AgentChatReviewResult.parse("Looks good to me.", projectRoot: nil))
+        XCTAssertEqual(
+            AgentChatReviewResult(explanation: "", findings: [review.findings[0]]).countLabel, "1 finding")
+    }
+
+    func testAReviewTurnShowsItsTargetLineAndOneResultCard() {
+        let items = [
+            item("u", .userMessage(text: "Review the changes against main")),
+            item("n1", .notice(level: "info", text: "changes against 'main'")),
+            item("n2", .notice(level: "info", text: codexResult)),
+            text("m", codexResult),
+        ]
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last else {
+            return XCTFail("no agent section")
+        }
+        XCTAssertEqual(blocks.map(\.id), ["n1", "m"])
+        guard case .reviewStart = blocks[0], case .reviewResult = blocks[1] else {
+            return XCTFail("\(blocks)")
+        }
+        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: true),
+                       "Reviewing changes against 'main'")
+        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: false),
+                       "Reviewed changes against 'main'")
+    }
+
+    func testAnUnparsableReviewIsOrdinaryTextAndOtherTurnsAreUntouched() {
+        let review = [
+            item("u", .userMessage(text: "Review the uncommitted changes")),
+            text("m", "Looks good to me."),
+        ]
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(review).last,
+              case .text = blocks.first else { return XCTFail() }
+        let plain = [
+            item("u", .userMessage(text: "Please fix it")),
+            item("n", .notice(level: "info", text: "changes against 'main'")),
+            text("m", codexResult),
+        ]
+        guard case .agent(_, let other) = AgentChatTranscriptBuilder.entries(plain).last else { return XCTFail() }
+        XCTAssertEqual(other.count, 2)
+        guard case .notice = other[0], case .text = other[1] else { return XCTFail("\(other)") }
+    }
+
+    func testThePillSaysReviewingWhileAReviewTurnRuns() {
+        let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1_000_000)
+        let review = [item("u", .userMessage(text: "Review commit fb71e83"))]
+        XCTAssertTrue(AgentChatReviewResult.isReviewing(items: review, turn: running))
+        XCTAssertFalse(AgentChatReviewResult.isReviewing(
+            items: [item("u", .userMessage(text: "Reviewers say hi"))], turn: running))
+        XCTAssertFalse(AgentChatReviewResult.isReviewing(
+            items: review, turn: ConversationTurn(id: "t", status: "completed", startedAtMs: 1)))
+        let status = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0, nowMs: 1_048_000, reviewing: true)
+        XCTAssertEqual(status, .reviewing(seconds: 48))
+        XCTAssertEqual(status.label, "Reviewing · 0:48")
+        XCTAssertEqual(status.accessibilityLabel, "Status: Reviewing")
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running, pendingRequests: 1, nowMs: 1_048_000, reviewing: true), .waiting)
+    }
+
+    func testTheIPhoneBubbleSaysItHasActions() {
+        XCTAssertEqual(
+            AgentChatMessageActionsCopy.userBubbleLabel("Fix the parser"), "Your message: Fix the parser. Actions available")
+        XCTAssertEqual(AgentChatMessageActionsCopy.title, "Message actions")
+    }
+
+    func testReviewIsADisabledItemWhileATurnRuns() {
+        var caps = ConversationCapabilities()
+        caps.reviewTargets = true
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: caps, canAct: true, canOpenAgent: false, canReview: true), [.review])
+        XCTAssertEqual(AgentChatMoreItem.review.disabledReason(running: true), "After this turn")
+        XCTAssertNil(AgentChatMoreItem.review.disabledReason(running: false))
+        XCTAssertNil(AgentChatMoreItem.sessions.disabledReason(running: true))
+    }
+}

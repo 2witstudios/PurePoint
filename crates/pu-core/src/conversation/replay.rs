@@ -932,7 +932,17 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         "the shared fixture is out of date: see this test's comment"
     );
     let last = &built["final"];
-    assert_eq!(last["items"].as_array().unwrap().len(), 14);
+    // 15 with the answered question the Claude recording leaves.
+    assert_eq!(last["items"].as_array().unwrap().len(), 15);
+    assert!(
+        last["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "question"
+                && item["outcome"] == "answered"
+                && item["summary"] == "Spaces")
+    );
     assert_eq!(last["turn"]["id"], "turn-v17");
     assert_eq!(last["turn"]["usage"]["total"]["output_tokens"], 400);
     assert_eq!(last["session"]["usage"]["cost"]["currency"], "USD");
@@ -1172,6 +1182,7 @@ fn protocol_17_turn() -> Vec<Event> {
                 attachments: None,
                 mentions: None,
                 rewind: None,
+                review: None,
             },
         ),
         Event::TurnAcknowledged {

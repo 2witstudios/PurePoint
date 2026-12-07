@@ -88,6 +88,7 @@ export type * from './PlanStatus';
 export type * from './ProjectInventoryEntry';
 export type * from './Question';
 export type * from './QuestionOption';
+export type * from './QuestionOutcome';
 export type * from './QueueState';
 export type * from './QueuedMessage';
 export type * from './RateLimit';
