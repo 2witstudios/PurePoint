@@ -1304,14 +1304,28 @@ mod tests {
         };
         fake("uname", "echo Linux");
         fake("sudo", "[ \"$1\" = -n ] && shift; exec \"$@\"");
+        // Hermetic: the script also probes sshd (through sudo), services and
+        // sleep settings. Stubs come first on its PATH, so the machine's own
+        // `sshd -T` (which can hang) and service tools never run. Probes that
+        // only need to fail link to the system `false` rather than a freshly
+        // written script, which macOS can hold at exec under a parallel load.
+        let fail = ["/usr/bin/false", "/bin/false"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .unwrap();
+        for name in ["sshd", "systemctl", "pgrep", "pmset"] {
+            std::os::unix::fs::symlink(fail, bin.join(name)).unwrap();
+        }
         fake(
             "ufw",
             "printf 'Status: active\\n\\nTo                         Action      From\\n--                         ------      ----\\n22/tcp                     LIMIT       192.0.2.7\\n80/tcp                     ALLOW       Anywhere\\n'",
         );
 
         // when
+        use std::os::unix::process::CommandExt;
         let mut child = std::process::Command::new("/bin/sh")
             .arg("-s")
+            .process_group(0)
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
             .stdin(std::process::Stdio::piped())
@@ -1326,10 +1340,24 @@ mod tests {
             .unwrap()
             .write_all(REMOTE_SCRIPT.as_bytes())
             .unwrap();
+        // A probe that never returns fails the test instead of hanging it,
+        // and takes its whole process group (stubs included) down with it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &format!("-{}", child.id())])
+                    .status();
+                let _ = child.wait();
+                panic!("the doctor script did not finish within 30 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let output = child.wait_with_output().unwrap();
         let facts = RemoteFacts::parse(&String::from_utf8_lossy(&output.stdout));
 
         // then
+        assert_eq!(facts.get("sshd_t"), Some("unavailable"));
         assert_eq!(
             facts.all("ufw.limit").collect::<Vec<_>>(),
             ["22/tcp                     LIMIT       192.0.2.7"]

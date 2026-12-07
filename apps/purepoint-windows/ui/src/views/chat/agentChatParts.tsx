@@ -48,7 +48,8 @@ type IconName =
   | 'gauge'
   | 'sliders'
   | 'dots'
-  | 'rewind';
+  | 'rewind'
+  | 'fork';
 
 const PATHS: Record<IconName, ReactNode> = {
   bulb: (
@@ -139,6 +140,15 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M4 12a8 8 0 1 0 2.4-5.7" />
       <path d="M4 4v4h4" />
+    </>
+  ),
+  fork: (
+    <>
+      <circle cx="6" cy="5" r="2" />
+      <circle cx="18" cy="5" r="2" />
+      <circle cx="12" cy="19" r="2" />
+      <path d="M6 7v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7" />
+      <path d="M12 11v6" />
     </>
   ),
 };

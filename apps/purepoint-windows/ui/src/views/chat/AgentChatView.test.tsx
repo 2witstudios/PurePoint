@@ -1264,6 +1264,8 @@ describe('AgentChatView: composer', () => {
     const { client, sent } = daemon(() => ({ ...snapshot, requests: [] }));
     renderChat(client);
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    // Esc stops only once the running snapshot has loaded (Stop shows then).
+    await screen.findByRole('button', { name: 'Stop Claude' });
 
     fireEvent.keyDown(box, { key: 'Escape' });
 

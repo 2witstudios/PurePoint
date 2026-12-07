@@ -942,6 +942,23 @@ export const responseOutputs: Response[] = [
     result: { type: 'spawned', agent_id: 'ag-2' },
   },
   {
+    type: 'conversation_review_sources',
+    agent_id: 'ag-1',
+    sources: {
+      uncommitted: { files: 2, added: 10, removed: 3 },
+      base_branch: 'main',
+      branches: ['main', 'origin/main'],
+      commits: [
+        {
+          sha: 'fb71e83d218b0a365c059d9f7c0daa7dba2c685c',
+          title: 'Change add',
+          author: 'Ada',
+          at_ms: 1796615396000,
+        },
+      ],
+    },
+  },
+  {
     type: 'conversation_action_result',
     agent_id: 'ag-1',
     result: {

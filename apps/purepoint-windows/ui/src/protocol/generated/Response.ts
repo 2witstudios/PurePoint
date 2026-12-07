@@ -16,6 +16,7 @@ import type { FsEntry } from './FsEntry';
 import type { GridCommand } from './GridCommand';
 import type { InventoryReport } from './InventoryReport';
 import type { ReadReport } from './ReadReport';
+import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
@@ -155,6 +156,7 @@ export type Response =
     }
   | { type: 'conversation_attachment_data'; data_base64: string; done: boolean }
   | { type: 'conversation_action_result'; agent_id: string; result: ActionResult }
+  | { type: 'conversation_review_sources'; agent_id: string; sources: ReviewSources }
   | {
       type: 'conversation_updates';
       agent_id: string;

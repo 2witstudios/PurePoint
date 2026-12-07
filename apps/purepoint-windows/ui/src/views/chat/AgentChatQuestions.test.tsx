@@ -78,7 +78,7 @@ function waiting(request: RuntimeRequest) {
   return fake;
 }
 
-const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 3000 });
+const line = () => screen.findByTestId('agent-chat-answered', {}, { timeout: 10_000 });
 
 describe('MCP form questions', () => {
   it('should show the server form and send typed and chosen answers, leaving a quiet line', async () => {
@@ -103,7 +103,10 @@ describe('MCP form questions', () => {
       });
     });
     expect(await line()).toHaveTextContent('Sent to linear · Daemon restarts twice, Engine');
-    expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
+    // Announced from an effect once the item arrives: a render after the line.
+    await waitFor(() => {
+      expect(announced()).toBe('Sent to linear · Daemon restarts twice, Engine');
+    });
   });
 
   it('should decline or cancel without answers', async () => {

@@ -106,10 +106,26 @@ describe('the Codex plan card', () => {
     expect(screen.getByText('Defer to the app')).toBeInTheDocument();
   });
 
-  it('given a running turn or no implement_plan should show the plan without its buttons', async () => {
+  it('given a running turn should show the plan without its buttons', async () => {
+    const fake = daemon(() =>
+      chat({
+        driver: 'codex',
+        running: true,
+        capabilities: { implement_plan: true },
+        items: [user, { ...plan, turn_id: 't2' }],
+      }),
+    );
+    renderChat(fake.client, undefined, 'codex');
+    const card = await screen.findByRole('group', { name: 'Plan' });
+    expect(card).toHaveTextContent('Defer to the app');
+    expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('given no implement_plan should show the plan without its buttons', async () => {
     const fake = daemon(() => chat({ driver: 'codex', items: [user, plan] }));
     renderChat(fake.client, undefined, 'codex');
     const card = await screen.findByRole('group', { name: 'Plan' });
+    expect(card).toHaveTextContent('Defer to the app');
     expect(within(card).queryByRole('button')).not.toBeInTheDocument();
   });
 });

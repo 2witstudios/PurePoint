@@ -382,6 +382,31 @@ describe('chatBanners', () => {
     expect(chatBanners(failed(undefined), null, 0)).toEqual([{ kind: 'lostConnection' }]);
   });
 
+  it('given the agent’s own error and no error notice should show that message (OpenCode provider errors)', () => {
+    const provider = (items: Snapshot['items']): Snapshot => {
+      const snapshot = failed('other');
+      if (snapshot.turn === undefined) throw new Error('no turn');
+      return {
+        ...snapshot,
+        turn: { ...snapshot.turn, error: "This model's maximum context length is 100 tokens." },
+        items,
+      };
+    };
+    expect(chatBanners(provider([]), null, 0)).toEqual([
+      { kind: 'turnError', message: "This model's maximum context length is 100 tokens." },
+    ]);
+    // Claude reports the same failure as an error notice in the turn: no second copy.
+    expect(
+      chatBanners(
+        provider([
+          { id: 'n', turn_id: 't', status: 'completed', type: 'notice', level: 'error', text: 'x' },
+        ]),
+        null,
+        0,
+      ),
+    ).toEqual([{ kind: 'lostConnection' }]);
+  });
+
   it('given the condition clears should drop the banner', () => {
     const done: Snapshot = {
       ...base,

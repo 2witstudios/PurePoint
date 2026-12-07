@@ -268,6 +268,9 @@ struct AgentChatSessionsPanel: View {
                             .background(AgentChatTheme.accent.opacity(0.14), in: Capsule())
                     }
                 }
+                if let age = row.age {
+                    Text(age).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textMuted)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
@@ -275,7 +278,7 @@ struct AgentChatSessionsPanel: View {
                 if !row.isCurrent {
                     Button("Open") { spawn(.openSession(sessionId: row.id), title: row.title, verb: "Opened", open: openAgent) }
                         .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 28))
-                        .accessibilityLabel("Open \(row.title)")
+                        .accessibilityLabel(row.openLabel)
                 }
                 if row.isCurrent, canFork {
                     Button("Fork") { spawn(.fork(atItemId: nil), title: row.title, verb: "Forked", open: openAgent) }

@@ -42,6 +42,79 @@ async function openReview() {
   return screen.getByRole('dialog', { name: 'Review' });
 }
 
+/** A protocol-20 daemon: review sources come from `conversation_review_sources`. */
+function daemonSources(request: Request): Response | undefined {
+  if (request.type !== 'conversation_review_sources') return undefined;
+  return {
+    type: 'conversation_review_sources',
+    agent_id: 'ag-1',
+    sources: {
+      uncommitted: { files: 3, added: 42, removed: 9 },
+      base_branch: 'pu/driver-gaps',
+      branches: ['main', 'pu/driver-gaps', 'origin/main'],
+      commits: [
+        {
+          sha: 'abc1234def5678',
+          title: 'fix(cli): defer to the attached app',
+          author: 'Ada',
+          at_ms: Date.now() - 600_000,
+        },
+      ],
+    },
+  };
+}
+
+describe('review sources from the daemon', () => {
+  it('given a remote chat should offer the daemon’s recorded base, changes and commits without git', async () => {
+    const fake = daemon(() => codex(), daemonSources);
+    // No root or recorded base on this side: a chat on another machine.
+    renderChat(fake.client, undefined, 'codex');
+    const dialog = await openReview();
+    const select = await within(dialog).findByRole('combobox', { name: 'Base branch' });
+    await waitFor(() => {
+      expect((select as HTMLSelectElement).value).toBe('pu/driver-gaps');
+    });
+    expect(within(dialog).getByRole('radio', { name: 'Against base branch' })).toBeChecked();
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['pu/driver-gaps (recorded base)', 'main', 'origin/main']);
+    expect(within(dialog).getByText('3 files +42 −9')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'A commit' }));
+    fireEvent.click(
+      await within(dialog).findByRole('option', { name: /fix\(cli\): defer to the attached app/ }),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start review' }));
+    await waitFor(() => {
+      expect(fake.actions()).toContainEqual(
+        expect.objectContaining({
+          action: {
+            type: 'review',
+            target: {
+              type: 'commit',
+              sha: 'abc1234def5678',
+              title: 'fix(cli): defer to the attached app',
+            },
+          },
+        }),
+      );
+    });
+    expect(fake.sent).toContainEqual({ type: 'conversation_review_sources', agent_id: 'ag-1' });
+    expect(fake.sent.some((request) => request.type === 'git_exec')).toBe(false);
+  });
+
+  it('given an older daemon should read the same sources with git', async () => {
+    const fake = daemon(() => codex(), git);
+    renderChat(fake.client, host, 'codex');
+    const dialog = await openReview();
+    expect(await within(dialog).findByText('3 files +42 −9')).toBeInTheDocument();
+    expect(fake.sent).toContainEqual(
+      expect.objectContaining({ type: 'git_exec', args: ['diff', 'HEAD', '--numstat'] }),
+    );
+  });
+});
+
 describe('the Review… picker', () => {
   it('should preselect the recorded base, start the review and return focus to ⋯', async () => {
     const fake = daemon(() => codex(), git);

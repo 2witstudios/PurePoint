@@ -41,6 +41,7 @@ import {
   optionSettings,
   rewindAnnouncement,
   rewindChoices,
+  canForkFromMessage,
   rewindRestoresDraft,
   runningShells,
   undoAfter,
@@ -67,6 +68,7 @@ import {
   parseReview,
   reviewingText,
   runningReview,
+  sourcesFromDaemon,
 } from '../../model/agentChatReview.ts';
 import type {
   AgentHealth,
@@ -100,7 +102,7 @@ import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { AgentChatMoreMenu } from './AgentChatMore.tsx';
 import { OptionsChip } from './AgentChatOptions.tsx';
 import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
-import { RewindButton, UndoRow } from './AgentChatRewind.tsx';
+import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
 import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import type { PlanCardActions } from './AgentChatItems.tsx';
@@ -430,6 +432,14 @@ export function AgentChatView({
   );
   const recordedBase = host.baseBranch ?? null;
   const loadReviewSources = useCallback(async (): Promise<ReviewSources> => {
+    // The daemon reads them where the worktree is (protocol 20), so a remote chat works too.
+    if (client !== null) {
+      const reply = await client
+        .send({ type: 'conversation_review_sources', agent_id: agentId })
+        .catch(() => null);
+      if (reply?.type === 'conversation_review_sources') return sourcesFromDaemon(reply.sources);
+    }
+    // An older daemon: ask git directly.
     const [numstat, refs, branchLog] = await Promise.all([
       git(['diff', 'HEAD', '--numstat']),
       git(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']),
@@ -444,7 +454,7 @@ export function AgentChatView({
       branches: refs === null ? [] : parseBranches(refs),
       commits: log === null ? [] : parseCommits(log),
     };
-  }, [git, recordedBase]);
+  }, [client, agentId, git, recordedBase]);
   const startReview = async (target: ReviewTarget) => {
     const result = await conversation.runAction({ type: 'review', target });
     if (result === null) return false;
@@ -743,15 +753,36 @@ export function AgentChatView({
     announce('Redone. Messages and file changes restored');
   };
   const shownUndo = undoIsCurrent(undo, snapshot) ? undo : null;
+  const forkHere =
+    host.openAgent !== undefined && canForkFromMessage(snapshot)
+      ? async (item: Extract<Item, { type: 'user_message' }>) => {
+          const result = await conversation.runAction({ type: 'fork', at_item_id: item.id });
+          if (result?.type !== 'spawned') return;
+          host.openAgent?.(result.agent_id);
+          announce('Forked from this message into a new tab');
+        }
+      : null;
   const userActions = (item: Extract<Item, { type: 'user_message' }>) => {
     const choices = rewindChoices(snapshot, item, agentProductName(agentType));
-    return choices.length === 0 ? null : (
-      <RewindButton
-        choices={choices}
-        onRewind={(option) => {
-          void rewind(item, option);
-        }}
-      />
+    if (choices.length === 0 && forkHere === null) return null;
+    return (
+      <>
+        {forkHere !== null && (
+          <ForkFromHereButton
+            onFork={() => {
+              void forkHere(item);
+            }}
+          />
+        )}
+        {choices.length > 0 && (
+          <RewindButton
+            choices={choices}
+            onRewind={(option) => {
+              void rewind(item, option);
+            }}
+          />
+        )}
+      </>
     );
   };
 

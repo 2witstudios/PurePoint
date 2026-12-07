@@ -945,21 +945,34 @@ final class AgentChatHeaderParityTests: XCTestCase {
                 .isEmpty)
     }
 
-    func testSessionRowsKeepTheAgentsOrderWithThisChatCurrent() {
+    func testSessionAgesAreCoarse() {
+        func age(_ ago: Int64) -> String? { AgentChatFormat.age(ms: noon - ago, nowMs: noon, locale: us, timeZone: utc) }
+        XCTAssertEqual(age(20_000), "now")
+        XCTAssertEqual(age(40 * 60_000), "40 min ago")
+        XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
+        XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
+        XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
+        XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
+    }
+
+    func testSessionRowsAreNewestFirstWithThisChatCurrent() {
         let sessions = decode([ConversationNativeSession].self, """
-            [{"id":"old","cwd":"/w","label":"Windows quiet scrollbars"},
-             {"id":"cur","cwd":"/w","label":"Fix stale daemon"},
+            [{"id":"old","cwd":"/w","label":"Windows quiet scrollbars","updated_at_ms":\(noon - 3 * 86_400_000)},
+             {"id":"cur","cwd":"/w","label":"Fix stale daemon","updated_at_ms":\(noon - 20_000)},
              {"id":"blank","cwd":"/w","label":"  "},
-             {"id":"first","cwd":"/w","label":"Look at the build\\nIt fails on CI"},
+             {"id":"first","cwd":"/w","label":"Look at the build\\nIt fails on CI","created_at_ms":\(noon - 40 * 60_000)},
              {"id":"bare"}]
             """)
-        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur")
-        XCTAssertEqual(rows.map(\.id), ["old", "cur", "blank", "first", "bare"])
+        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur", nowMs: noon, locale: us, timeZone: utc)
+        XCTAssertEqual(rows.map(\.id), ["cur", "first", "old", "blank", "bare"], "untimed keep the agent's order, after")
         XCTAssertEqual(
-            rows.map(\.title),
-            ["Windows quiet scrollbars", "Fix stale daemon", "Untitled", "Look at the build", "Untitled"])
-        XCTAssertEqual(rows.map(\.isCurrent), [false, true, false, false, false])
-        XCTAssertFalse(AgentChatSessionRow.rows(sessions, currentId: nil).contains(where: \.isCurrent))
+            rows.map(\.title), ["Fix stale daemon", "Look at the build", "Windows quiet scrollbars", "Untitled", "Untitled"])
+        XCTAssertEqual(rows.map(\.age), ["now", "40 min ago", "3 days ago", nil, nil])
+        XCTAssertEqual(rows.map(\.isCurrent), [true, false, false, false, false])
+        XCTAssertEqual(rows[1].openLabel, "Open Look at the build, 40 min ago")
+        XCTAssertEqual(rows[3].openLabel, "Open Untitled")
+        XCTAssertFalse(AgentChatSessionRow.rows(sessions, currentId: nil, nowMs: noon).contains(where: \.isCurrent))
     }
 
     func testStatsSummaryShowsOnlyWhatTheAgentReported() {
@@ -1040,35 +1053,26 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
     }
 
-    func testAnAnsweredQuestionLeavesAQuietLine() {
-        let mcpForm = request(form)
+    func testAQuestionsOutcomeIsAQuietLine() {
+        func line(_ fields: String) -> String? {
+            let item = decode(ConversationItem.self, """
+                {"id":"question:e1","turn_id":"t1","status":"completed","type":"question",\(fields)}
+                """)
+            return AgentChatAnsweredLine.text(item)
+        }
         XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(answers: ["project": ["Docs"], "note": ["fast"]])),
+            line(#""title":"Pick a project","server":"pagespace","outcome":"answered","summary":"Docs, fast""#),
             "Sent to pagespace · Docs, fast")
-        XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "decline")),
-            "Declined pagespace’s request")
-        XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "cancel")),
-            "Cancelled pagespace’s request")
-        let page = request(signIn)
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "accept")), "Signed in to docs")
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "cancel")), "Sign-in cancelled · docs")
-        let own = request("""
-            {"id":"q","kind":"question","title":"Which?","status":"pending",
-             "questions":[{"id":"a","question":"Which?","options":[{"label":"Left"}],"multi_select":false,"allow_custom":false}]}
-            """)
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: own, decision: ConversationDecision(answers: ["a": ["Left"]])), "Answered · Left")
-        let approval = request(#"{"id":"c","kind":"command","title":"Run","status":"pending"}"#)
-        XCTAssertNil(AgentChatAnsweredLine.text(request: approval, decision: ConversationDecision(optionId: "allow")))
-    }
-
-    @MainActor
-    func testAnsweredLinesWaitUntilTheRequestIsNoLongerPending() {
-        let store = AgentChatAnsweredLines()
-        store.record(requestId: "e1", anchor: "agent-a1", text: "Declined pagespace’s request")
-        XCTAssertEqual(store.lines(after: "agent-a1", pending: ["e1"]), [], "still waiting on the agent")
-        XCTAssertEqual(store.lines(after: "agent-a1", pending: []), ["Declined pagespace’s request"])
-        XCTAssertEqual(store.lines(after: "agent-other", pending: []), [])
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"answered""#), "Sent to pagespace")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"declined""#), "Declined pagespace’s request")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"cancelled""#), "Cancelled pagespace’s request")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"answered","summary":"Left""#), "Answered · Left")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined · Which?")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled · Which?")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"answered""#), "Signed in to docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"cancelled""#), "Sign-in cancelled · docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"declined""#), "Declined docs’s request")
+        XCTAssertNil(AgentChatAnsweredLine.text(ConversationItem(
+            id: "x", turnId: nil, status: .completed, body: .assistantMessage(text: "hi"))))
     }
 }

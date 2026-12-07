@@ -423,6 +423,8 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case image(ConversationItem)
     /// The plan the agent proposes (Codex Plan mode): Implement plan / Keep planning.
     case planProposal(ConversationItem)
+    /// "Sent to pagespace · Docs": what became of a question, MCP form or sign-in page.
+    case questionOutcome(ConversationItem)
     /// "Reviewing changes against 'main'": Codex's review-mode notice in a review turn.
     case reviewStart(ConversationItem)
     /// "Review · 2 findings": a review's result, parsed into findings.
@@ -433,7 +435,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
         case .activity(let id, _): return "group-" + id
         case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
             .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item),
-            .reviewStart(let item), .reviewResult(let item, _):
+            .reviewStart(let item), .reviewResult(let item, _), .questionOutcome(let item):
             return item.id
         }
     }
@@ -490,9 +492,9 @@ nonisolated enum AgentChatTranscriptBuilder {
         for item in top {
             if isHiddenThought(item) { continue }
             switch item.body {
-            case .userMessage(let text):
+            case .userMessage:
                 flush()
-                inReview = AgentChatReviewResult.isReviewRequest(text)
+                inReview = AgentChatReviewResult.isReviewRequest(item)
                 entries.append(.user(item))
             case .compaction:
                 flush()
@@ -552,6 +554,9 @@ nonisolated enum AgentChatTranscriptBuilder {
             case .generatedImage:
                 closeRun()
                 blocks.append(.image(item))
+            case .question:
+                closeRun()
+                blocks.append(.questionOutcome(item))
             case .planProposal(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 closeRun()
                 blocks.append(.planProposal(item))

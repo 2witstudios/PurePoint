@@ -410,14 +410,7 @@ struct AgentChatRequestList: View {
             ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
-                    onDecide: { decision in
-                        if let text = AgentChatAnsweredLine.text(request: request, decision: decision),
-                            let anchor = AgentChatTranscriptBuilder.entries(snapshot.items).last?.id
-                        {
-                            AgentChatAnsweredLines.shared.record(requestId: request.id, anchor: anchor, text: text)
-                        }
-                        onDecide(request, decision)
-                    })
+                    onDecide: { onDecide(request, $0) })
             }
         }
     }
