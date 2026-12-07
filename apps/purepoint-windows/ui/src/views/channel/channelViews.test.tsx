@@ -272,7 +272,10 @@ inTimeZone('UTC', () => {
       fireEvent.change(text, { target: { value: 'fixed' } });
       fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }));
       await screen.findByRole('article', { name: 'me: fixed' });
-      expect(screen.queryByRole('dialog')).toBeNull();
+      // The edit can show (from the refresh) before the save resolves and closes the sheet.
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
 
       fireEvent.click(within(theirs).getByRole('button', { name: 'React 👍' }));
       expect(await within(theirs).findByText('👍 1')).toHaveClass('mine');
