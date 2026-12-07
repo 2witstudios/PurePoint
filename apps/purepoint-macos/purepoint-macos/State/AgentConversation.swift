@@ -73,23 +73,36 @@ final class AgentConversation {
         task = Task { [weak self] in
             await subscription.start(
                 onSnapshot: { snapshot in
-                    var snapshot = snapshot
-                    snapshot.retainHistory(from: self?.snapshot)
-                    self?.snapshot = snapshot
-                    self?.error = nil
+                    self?.receive(snapshot)
                 },
-                onEvent: { event, revision in
-                    guard let self, var current = self.snapshot else { return }
-                    current.apply(event)
-                    current.revision = revision
-                    self.snapshot = current
-                    if case .request(let request) = event, request.status != "pending" {
-                        self.answering.remove(request.id)
-                    }
+                onEvents: { events, revision in
+                    self?.receive(events, revision: revision)
                 },
                 onUnavailable: { message in
                     self?.error = message
                 })
+        }
+    }
+
+    /// Replace the conversation with a fresh daemon snapshot, keeping any
+    /// older history already loaded.
+    func receive(_ snapshot: ConversationSnapshot) {
+        var snapshot = snapshot
+        snapshot.retainHistory(from: self.snapshot)
+        self.snapshot = snapshot
+        error = nil
+    }
+
+    /// Fold a flushed batch of changes into the snapshot and publish it once,
+    /// so views re-evaluate per batch rather than per token. `revision` is
+    /// the daemon's revision after the batch's last event.
+    func receive(_ events: [ConversationEvent], revision: Int) {
+        guard !events.isEmpty, var current = snapshot else { return }
+        current.apply(events: events)
+        current.revision = revision
+        snapshot = current
+        for case .request(let request) in events where request.status != "pending" {
+            answering.remove(request.id)
         }
     }
 

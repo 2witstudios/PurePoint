@@ -375,6 +375,16 @@ struct ConversationModelTests {
         return try JSONDecoder().decode(SharedStream.self, from: Data(contentsOf: file))
     }
 
+    @Test func givenTheSharedStreamFoldedAsOneBatchShouldArriveAtTheSnapshotTheDaemonHolds() throws {
+        let stream = try sharedStream()
+        var snapshot = stream.initial
+
+        snapshot.apply(events: stream.updates.map(\.event))
+        snapshot.revision = stream.updates.last?.revision ?? snapshot.revision
+
+        #expect(snapshot == stream.final)
+    }
+
     @Test func givenEveryUpdateOfTheSharedStreamShouldArriveAtTheSnapshotTheDaemonHolds() throws {
         let stream = try sharedStream()
         var snapshot = stream.initial

@@ -13,6 +13,7 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     var machines: [MachineFixture] = []
     let pointGuardChat: PiChatModel
     let pointGuardService = ServiceFixture()
+    let workspaceFiles = WorkspaceFilesCache()
     init(chat: PiChatModel) { pointGuardChat = chat }
     func activatePointGuardWorkspace() {}
     func projectState(forRoot root: String) -> ProjectFixture? { projects.first { $0.projectRoot == root } }

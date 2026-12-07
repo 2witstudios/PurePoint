@@ -66,7 +66,7 @@ enum PhoneConversationRules {
             return snapshot
         case .updates(let id, let revision, let events):
             guard id == agentId, var snapshot = held else { return held }
-            for event in events { snapshot.apply(event) }
+            snapshot.apply(events: events)
             snapshot.revision = revision
             return snapshot
         }

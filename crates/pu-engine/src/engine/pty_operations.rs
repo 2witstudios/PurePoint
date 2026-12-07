@@ -341,6 +341,7 @@ impl Engine {
         agent_id: &str,
         text: &str,
     ) -> Result<bool, DeliveryError> {
+        let _perf = crate::perf::span("deliver_text");
         // Serialize per agent so two senders can't interleave keystrokes.
         let lock = {
             let mut locks = self.delivery_locks.lock().await;

@@ -1781,3 +1781,21 @@ private final class RefusingControls: AgentConversationControls {
     func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
 }
 
+@MainActor
+final class AgentChatScreenDraftIsolationTests: XCTestCase {
+    /// A `@Binding` is a dynamic property: SwiftUI refreshes its value on every update of the view
+    /// that holds it, so the screen would read the host's observable draft and re-evaluate its whole
+    /// body, transcript included, on each keystroke. Only the composer box may read the draft.
+    func testGivenTheScreenContentShouldHoldTheDraftWithoutReadingItOnUpdate() {
+        let screen = AgentChatScreenContent(
+            snapshot: nil, draft: .constant(""),
+            actions: AgentChatActions(send: { _, _, _ in true }, interrupt: {}, respond: { _, _ in }),
+            agentName: "Agent"
+        ) { EmptyView() }
+
+        let draft = Mirror(reflecting: screen).children.first { $0.label == "draft" || $0.label == "_draft" }
+
+        XCTAssertEqual(draft?.label, "draft")
+        XCTAssertFalse(draft?.value is any DynamicProperty)
+    }
+}

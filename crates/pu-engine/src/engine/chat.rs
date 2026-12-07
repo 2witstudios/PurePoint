@@ -378,7 +378,7 @@ impl Engine {
         })
     }
 
-    fn status_notifier(&self, project_root: &str) -> Arc<dyn Fn() + Send + Sync> {
+    pub(super) fn status_notifier(&self, project_root: &str) -> Arc<dyn Fn() + Send + Sync> {
         let channels = self.status_channels.clone();
         let project_root = project_root.to_owned();
         Arc::new(move || {

@@ -64,6 +64,7 @@ struct AgentChatComposerBox: View {
     }
 
     var body: some View {
+        let _ = ChatPerf.event("AgentChatComposerBox.body")
         let groups = self.groups
         let rows = AgentChatMenu.rows(groups)
         VStack(alignment: .leading, spacing: AgentChatTheme.space8) {

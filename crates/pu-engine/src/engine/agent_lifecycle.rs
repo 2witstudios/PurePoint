@@ -66,7 +66,9 @@ impl Engine {
         let killed = agent_ids.clone();
         let pr = project_root.to_string();
         let killed_for_manifest = killed.clone();
-        tokio::task::spawn_blocking(move || {
+        // The processes are already gone, so the kill is still reported as done. A failed
+        // write leaves them listed; clients show them again once their kill deadline passes.
+        let written = tokio::task::spawn_blocking(move || {
             manifest::update_manifest(Path::new(&pr), move |mut m| {
                 for id in &killed_for_manifest {
                     m.agents.shift_remove(id);
@@ -76,10 +78,17 @@ impl Engine {
                 }
                 m
             })
-            .ok();
         })
-        .await
-        .ok();
+        .await;
+        match written {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, project_root, agents = ?agent_ids, "killed agents stay in the manifest: could not write it");
+            }
+            Err(error) => {
+                tracing::warn!(%error, project_root, agents = ?agent_ids, "killed agents stay in the manifest: the write task failed");
+            }
+        }
 
         // After the manifest no longer names them, so a request arriving now
         // cannot rebuild a session for an agent that is being killed.
@@ -347,6 +356,7 @@ impl Engine {
     }
 
     pub(super) async fn handle_resume(&self, project_root: &str, agent_id: &str) -> Response {
+        let _perf = crate::perf::span("resume");
         // One resume per agent at a time, and never for an agent this daemon is
         // already running: either would put a second `--resume` process on the
         // same transcript and orphan the first.
@@ -743,6 +753,7 @@ impl Engine {
     /// Remove pending inputs and session handles for the given agent IDs, then kill their
     /// PTY processes. Returns the extracted handles (for callers that need exit codes).
     pub(super) async fn kill_agents(&self, agent_ids: &[String]) -> Vec<(String, AgentHandle)> {
+        let _perf = crate::perf::span("kill");
         {
             let mut pending_inputs = self.pending_initial_inputs.lock().await;
             for id in agent_ids {
@@ -759,8 +770,14 @@ impl Engine {
                 .filter_map(|id| sessions.remove(id).map(|h| (id.clone(), h)))
                 .collect()
         };
-        for (id, handle) in &handles {
-            if let Err(e) = self.pty_host.kill(handle, Duration::from_secs(5)).await {
+        // One batch: a single process-tree snapshot and one shared grace.
+        let batch: Vec<&AgentHandle> = handles.iter().map(|(_, h)| h).collect();
+        let results = self
+            .pty_host
+            .kill_many(&batch, Duration::from_secs(5))
+            .await;
+        for ((id, _), result) in handles.iter().zip(results) {
+            if let Err(e) = result {
                 tracing::debug!(agent_id = id, "kill failed: {e}");
             }
         }
@@ -1260,5 +1277,66 @@ exec /bin/cat
         // then — control: the check above would catch leaked args
         assert!(!bare);
         assert!(has_launch_arg(&argv), "resumed without launch args: {argv}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod batch_kill_tests {
+    use pu_core::protocol::{KillTarget, Request, Response};
+    use std::time::{Duration, Instant};
+
+    /// PERF-AG-6: killing five agents has them all exited and reported
+    /// within the 1s budget.
+    #[tokio::test]
+    async fn given_five_agents_to_kill_should_have_all_exited_and_reported_within_one_second() {
+        let (engine, first, tmp) =
+            crate::test_helpers::init_and_spawn_command(Some("/bin/sleep 60")).await;
+        let root = tmp.path().join("project").to_string_lossy().into_owned();
+        let mut ids = vec![first];
+        for _ in 0..4 {
+            let spawned = engine
+                .handle_request(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "spawn", "project_root": root, "root": true,
+                        "agent": "terminal", "prompt": "", "no_trigger": true,
+                        "command": "/bin/sleep 60",
+                    }))
+                    .unwrap(),
+                )
+                .await;
+            let Response::SpawnResult { agent_id, .. } = spawned else {
+                panic!("expected a spawn, got {spawned:?}");
+            };
+            ids.push(agent_id);
+        }
+        let handles: Vec<_> = {
+            let sessions = engine.sessions.lock().await;
+            ids.iter().map(|id| sessions[id].exit_rx.clone()).collect()
+        };
+
+        let started = Instant::now();
+        let killed = engine
+            .handle_request(Request::Kill {
+                project_root: root,
+                target: KillTarget::All,
+                exclude: Vec::new(),
+            })
+            .await;
+        let elapsed = started.elapsed();
+
+        let Response::KillResult {
+            mut killed,
+            exit_codes,
+            ..
+        } = killed
+        else {
+            panic!("expected a kill result, got {killed:?}");
+        };
+        killed.sort();
+        ids.sort();
+        assert_eq!(killed, ids);
+        assert!(exit_codes.values().all(Option::is_some), "{exit_codes:?}");
+        assert!(handles.iter().all(|exit| exit.borrow().is_some()));
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
     }
 }

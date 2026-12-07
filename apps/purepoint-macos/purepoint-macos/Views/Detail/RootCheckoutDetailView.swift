@@ -2,12 +2,20 @@ import SwiftUI
 
 struct RootCheckoutDetailView: View {
     let project: ProjectState
-    @State private var diffState = DiffState()
+    @Environment(AppState.self) private var appState
     @State private var fileTreeState = FileTreeState()
     @State private var editorState = EditorState()
     @State private var showFileTree = true
     @State private var sidebarRatio: CGFloat = 0.22
     @State private var saveError: String?
+
+    /// App-owned, like a worktree's review: no git services are built per evaluation.
+    private var diffState: DiffState {
+        appState.worktreeReviews.state(id: project.projectId, path: project.projectRoot, host: project.host)
+    }
+    private var reviewKey: String {
+        [project.host.identity, project.projectId, project.projectRoot].joined(separator: "\u{0}")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,16 +44,17 @@ struct RootCheckoutDetailView: View {
         .overlay(alignment: .top) {
             externalChangeBanner
         }
-        .task(id: project.projectId) {
+        .task(id: reviewKey) {
             editorState.stopWatching()
             editorState = EditorState()
             editorState.host = project.host
-            diffState.use(host: project.host)
-            diffState.loadForProject(projectRoot: project.projectRoot)
             fileTreeState.load(worktreePath: project.projectRoot, host: project.host)
+            let review = diffState
+            review.loadForProject(projectRoot: project.projectRoot)
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            review.stopWatching()
         }
         .onDisappear {
-            diffState.stopWatching()
             fileTreeState.stopWatching()
             editorState.stopWatching()
         }

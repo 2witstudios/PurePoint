@@ -183,6 +183,7 @@
 				FileTreeStateTests.swift,
 				GitReviewTests.swift,
 				MachinesTests.swift,
+				OptimisticAgentsTests.swift,
 				PointGuardRoutingTests.swift,
 				SessionListStateTests.swift,
 				SidebarOutlineViewControllerTests.swift,

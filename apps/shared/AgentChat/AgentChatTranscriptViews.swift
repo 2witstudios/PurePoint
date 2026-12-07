@@ -14,7 +14,7 @@ import UIKit
 // `AgentChatTheme`.
 
 /// What the transcript needs from its host besides the items.
-struct AgentChatTranscriptContext {
+nonisolated struct AgentChatTranscriptContext {
     /// The agent's display name: "Claude", "Codex".
     var agentName: String
     /// Paths inside it are shown relative to it.
@@ -40,40 +40,55 @@ struct AgentChatTranscriptContext {
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
     let context: AgentChatTranscriptContext
+    /// Not observed: refilling it during `body` does not invalidate the view.
+    @State private var cache = AgentChatTranscriptCache()
+    /// The latest context, for the rewind and fork actions of rows SwiftUI skipped: their closures
+    /// were made by an earlier body. Not observed, like the cache.
+    @State private var live = AgentChatTranscriptLiveContext()
     /// The last undo the agent can still redo.
     @State private var undo: AgentChatUndo?
     @State private var redoing = false
 
     var body: some View {
+        ChatPerf.measure("AgentChatTranscriptItems.body", count: items.count) { rows }
+    }
+
+    private var rows: some View {
         var context = self.context
         context.runningReviewId = AgentChatReviewResult.runningReviewId(items: items, turn: context.turn)
+        live.context = context
+        let live = self.live
+        let undo = $undo
         return Group {
-            ForEach(AgentChatTranscriptBuilder.entries(items, projectRoot: context.projectRoot)) { entry in
-                switch entry {
-                case .user(let item):
-                    AgentChatUserBubble(
-                        item: item, delivery: context.deliveriesByMessage[item.id],
-                        fetchAttachment: context.fetchAttachment,
-                        rewind: context.rewind.flatMap {
-                            AgentChatRewindMenu(item: item, snapshot: $0.snapshot, agentName: context.agentName)
-                        },
-                        onRewind: { rewind(item, $0) },
-                        forkFromHere: context.rewind.flatMap { actions in
-                            actions.openAgent == nil
-                                ? nil : AgentChatForkFromHere(item: item, items: items, snapshot: actions.snapshot)
-                        },
-                        onFork: fork)
-                case .agent(_, let blocks):
-                    AgentChatAgentSection(blocks: blocks, context: context)
-                case .compaction:
-                    AgentChatCompactionDivider()
-                }
+            ForEach(cache.rows(for: items, projectRoot: context.projectRoot)) { row in
+                AgentChatTranscriptRowView(
+                    row: row, delivery: delivery(for: row.entry), context: context,
+                    menus: Self.menus(for: row.entry, items: items, context: context),
+                    onRewind: { item, option in Self.rewind(item, option, live: live, undo: undo) },
+                    onFork: { Self.fork($0, live: live) })
+                    .equatable()
             }
-            if let undo, undo.isCurrent(in: context.rewind?.snapshot) {
-                undoRow(undo)
+            if let current = self.undo, current.isCurrent(in: context.rewind?.snapshot) {
+                undoRow(current)
             }
         }
         .environment(\.chatMarkdownStyle, .agentChat)
+    }
+
+    private func delivery(for entry: AgentChatEntry) -> ConversationDelivery? {
+        guard case .user(let item) = entry else { return nil }
+        return context.deliveriesByMessage[item.id]
+    }
+
+    /// A user message's rewind menu and Fork from here, as values the row compares.
+    private static func menus(
+        for entry: AgentChatEntry, items: [ConversationItem], context: AgentChatTranscriptContext
+    ) -> AgentChatTranscriptRowView.Menus {
+        guard case .user(let item) = entry, let actions = context.rewind else { return .init() }
+        return .init(
+            rewind: AgentChatRewindMenu(item: item, snapshot: actions.snapshot, agentName: context.agentName),
+            fork: actions.openAgent == nil
+                ? nil : AgentChatForkFromHere(item: item, items: items, snapshot: actions.snapshot))
     }
 
     /// "Undid 3 messages · Redo"; Redo waits for a running turn.
@@ -92,14 +107,17 @@ struct AgentChatTranscriptItems: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func rewind(_ item: ConversationItem, _ option: AgentChatRewindMenu.Option) {
-        guard let actions = context.rewind, let snapshot = actions.snapshot else { return }
+    private static func rewind(
+        _ item: ConversationItem, _ option: AgentChatRewindMenu.Option, live: AgentChatTranscriptLiveContext,
+        undo: Binding<AgentChatUndo?>
+    ) {
+        guard let actions = live.context?.rewind, let snapshot = actions.snapshot else { return }
         let text: String
         if case .userMessage(let message) = item.body { text = message } else { text = "" }
         let undone = AgentChatUndo.after(undoing: item.id, with: option, snapshot: snapshot)
         Task {
             guard await actions.perform(.rewind(itemId: item.id, optionId: option.id)) != nil else { return }
-            if undone != nil { undo = undone }
+            if undone != nil { undo.wrappedValue = undone }
             if AgentChatRewindMenu.restoresDraft(option), undone == nil { actions.restoreDraft(text) }
             AgentChatAnnouncer.post(AgentChatRewindMenu.announcement(option, undo: undone))
         }
@@ -107,8 +125,8 @@ struct AgentChatTranscriptItems: View {
 
     /// Fork from here: the new chat opens beside this one with the message in its box. A
     /// refusal shows as this chat's error.
-    private func fork(_ fork: AgentChatForkFromHere) {
-        guard let actions = context.rewind, let open = actions.openAgent else { return }
+    private static func fork(_ fork: AgentChatForkFromHere, live: AgentChatTranscriptLiveContext) {
+        guard let actions = live.context?.rewind, let open = actions.openAgent else { return }
         Task {
             guard let agentId = await AgentChatCommands.forkFromHere(fork, perform: actions.perform) else { return }
             open(agentId)
@@ -124,6 +142,102 @@ struct AgentChatTranscriptItems: View {
             guard await actions.perform(.redo) != nil else { return }
             undo = nil
             AgentChatAnnouncer.post(AgentChatUndo.redoneAnnouncement)
+        }
+    }
+}
+
+/// The transcript's latest context, read by actions a skipped row still holds.
+@MainActor
+final class AgentChatTranscriptLiveContext {
+    var context: AgentChatTranscriptContext?
+}
+
+/// One transcript row. Equal, and so skipped by SwiftUI, while its row revision and what it draws
+/// from the context are unchanged: O(1) in the length of the transcript and of the row's text.
+/// Closures compare by presence only; hosts pass stable actions (the conversation's methods) and
+/// the values the pane's closures capture (the project root) are compared themselves.
+struct AgentChatTranscriptRowView: View, Equatable {
+    let row: AgentChatTranscriptRow
+    /// The user message's delivery; nil for other rows.
+    let delivery: ConversationDelivery?
+    let context: AgentChatTranscriptContext
+    /// The user message's rewind menu and Fork from here; empty for other rows.
+    let menus: Menus
+    let onRewind: (ConversationItem, AgentChatRewindMenu.Option) -> Void
+    let onFork: (AgentChatForkFromHere) -> Void
+    /// What the row draws from `context`, as a Sendable value `==` can read off the main actor.
+    let drawn: Drawn
+
+    nonisolated struct Menus: Equatable, Sendable {
+        var rewind: AgentChatRewindMenu? = nil
+        var fork: AgentChatForkFromHere? = nil
+    }
+
+    nonisolated struct Drawn: Equatable, Sendable {
+        let agentName: String
+        let projectRoot: String?
+        let turn: ConversationTurn?
+        let agentNames: [String: String]
+        let fetchesAttachments: Bool
+        let opensFiles: Bool
+        let reportsDisclosure: Bool
+        /// Its "Reviewing …" line shows only while that review runs.
+        let runningReviewId: String?
+        /// A plan card's buttons read the whole snapshot: rows with one redraw on each revision.
+        let hasActions: Bool
+        let planRevision: Int?
+
+        init(_ context: AgentChatTranscriptContext, entry: AgentChatEntry) {
+            agentName = context.agentName
+            projectRoot = context.projectRoot
+            turn = context.turn
+            agentNames = context.agentNames
+            fetchesAttachments = context.fetchAttachment != nil
+            opensFiles = context.onOpenFile != nil
+            reportsDisclosure = context.onToolDisclosureChange != nil
+            runningReviewId = context.runningReviewId
+            hasActions = context.rewind != nil
+            planRevision = Self.hasPlan(entry) ? context.rewind?.snapshot?.revision : nil
+        }
+
+        private static func hasPlan(_ entry: AgentChatEntry) -> Bool {
+            guard case .agent(_, let blocks) = entry else { return false }
+            return blocks.contains { if case .planProposal = $0 { return true } else { return false } }
+        }
+    }
+
+    init(
+        row: AgentChatTranscriptRow, delivery: ConversationDelivery?, context: AgentChatTranscriptContext,
+        menus: Menus = .init(),
+        onRewind: @escaping (ConversationItem, AgentChatRewindMenu.Option) -> Void = { _, _ in },
+        onFork: @escaping (AgentChatForkFromHere) -> Void = { _ in }
+    ) {
+        self.row = row
+        self.delivery = delivery
+        self.context = context
+        self.menus = menus
+        self.onRewind = onRewind
+        self.onFork = onFork
+        self.drawn = Drawn(context, entry: row.entry)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        ChatPerf.measure("TranscriptRow.==") {
+            lhs.row == rhs.row && lhs.delivery == rhs.delivery && lhs.menus == rhs.menus && lhs.drawn == rhs.drawn
+        }
+    }
+
+    var body: some View {
+        switch row.entry {
+        case .user(let item):
+            AgentChatUserBubble(
+                item: item, delivery: delivery, fetchAttachment: context.fetchAttachment,
+                rewind: menus.rewind, onRewind: { onRewind(item, $0) },
+                forkFromHere: menus.fork, onFork: onFork)
+        case .agent(_, let blocks):
+            AgentChatAgentSection(blocks: blocks, context: context)
+        case .compaction:
+            AgentChatCompactionDivider()
         }
     }
 }
@@ -168,6 +282,10 @@ struct AgentChatTranscript<Content: View>: View {
     private static var bottomID: String { "agent-chat-bottom" }
 
     var body: some View {
+        ChatPerf.measure("AgentChatTranscript.body") { column }
+    }
+
+    private var column: some View {
         ScrollViewReader { proxy in
             let tracking = AgentChatFollowTracking(
                 follow: $follow, scroller: scroller, requestScroll: { requestScroll(proxy) },
@@ -532,6 +650,7 @@ struct AgentChatUserBubble: View {
     }
 
     var body: some View {
+        let _ = ChatPerf.event("row.userBubble.body")
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
@@ -694,6 +813,7 @@ struct AgentChatAgentSection: View {
     @State private var disclosure = AgentChatToolDisclosure()
 
     var body: some View {
+        let _ = ChatPerf.event("row.agentSection.body")
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { block in
                 AgentChatBlockView(block: block, context: context)
@@ -871,6 +991,7 @@ struct AgentChatBlockView: View {
     }
 
     var body: some View {
+        let _ = ChatPerf.event("row.block.body")
         switch block {
         case .text(let item):
             if case .assistantMessage(let text) = item.body {

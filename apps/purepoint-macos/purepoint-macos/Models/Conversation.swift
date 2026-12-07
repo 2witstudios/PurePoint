@@ -24,12 +24,12 @@ nonisolated struct Conversation: Identifiable, Hashable, Sendable {
 
     var projectName: String {
         let referencePath = purePointProjectRoot ?? projectPath ?? NSHomeDirectory()
-        return URL(fileURLWithPath: referencePath).lastPathComponent
+        return (referencePath as NSString).lastPathComponent
     }
 
     var workspaceName: String {
         guard let projectPath else { return "~" }
-        return URL(fileURLWithPath: projectPath).lastPathComponent
+        return (projectPath as NSString).lastPathComponent
     }
 
     func withSnippets(_ snippets: [String]) -> Conversation {
@@ -1102,7 +1102,17 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var thread: ConversationThread
     var capabilities: ConversationCapabilities
     var turn: ConversationTurn?
-    var items: [ConversationItem]
+    /// Every assignment re-derives the id index. `apply` mutates the stored
+    /// array directly and keeps the index in step itself.
+    var items: [ConversationItem] {
+        get { storedItems }
+        set {
+            storedItems = newValue
+            itemIndex = ItemIndex(newValue)
+        }
+    }
+    private var storedItems: [ConversationItem]
+    private var itemIndex: ItemIndex
     var requests: [ConversationRequest]
     /// Title, commands, models, modes, usage and account, as far as the agent said.
     var session: ConversationSessionInfo
@@ -1128,7 +1138,8 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
         thread = try c.decode(ConversationThread.self, forKey: .thread)
         capabilities = try c.decode(ConversationCapabilities.self, forKey: .capabilities)
         turn = try c.decodeIfPresent(ConversationTurn.self, forKey: .turn)
-        items = try c.decode([ConversationItem].self, forKey: .items)
+        storedItems = try c.decode([ConversationItem].self, forKey: .items)
+        itemIndex = ItemIndex(storedItems)
         requests = try c.decode([ConversationRequest].self, forKey: .requests)
         session = (try? c.decodeIfPresent(ConversationSessionInfo.self, forKey: .session)) ?? ConversationSessionInfo()
         queued = (try? c.decodeIfPresent([ConversationQueuedMessage].self, forKey: .queued)) ?? []
@@ -1139,6 +1150,24 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
 
     var isRunning: Bool { turn?.status == "running" }
     var isStarting: Bool { turn?.isStarting ?? false }
+
+    /// Where the item with `id` sits in `items`; the last one when ids repeat.
+    func itemPosition(id: String) -> Int? { itemIndex.positions[id] }
+
+    /// Item id to position, like the daemon reducer's index
+    /// (crates/pu-core/src/conversation/reduce.rs), so a delta finds its item
+    /// without scanning the transcript. Derived from `items`, so it never
+    /// decides equality: two snapshots with equal items have equal indexes.
+    private struct ItemIndex: Equatable, Sendable {
+        var positions: [String: Int]
+
+        init(_ items: [ConversationItem]) {
+            positions = Dictionary(minimumCapacity: items.count)
+            for (position, item) in items.enumerated() { positions[item.id] = position }
+        }
+
+        static func == (lhs: ItemIndex, rhs: ItemIndex) -> Bool { true }
+    }
 }
 
 /// One change to a conversation.
@@ -1219,6 +1248,27 @@ extension ConversationSnapshot {
     /// Now, in milliseconds since 1970.
     nonisolated static func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
 
+    /// Apply a batch of events in order, as `apply(_:)` would one at a time.
+    /// Consecutive deltas for the same item are joined first, so a streamed
+    /// run rebuilds the item's text once instead of once per chunk.
+    nonisolated mutating func apply(events: [ConversationEvent]) {
+        var index = events.startIndex
+        while index < events.endIndex {
+            guard case .textDelta(let itemId, let first) = events[index] else {
+                apply(events[index])
+                index += 1
+                continue
+            }
+            var text = first
+            index += 1
+            while index < events.endIndex, case .textDelta(itemId, let next) = events[index] {
+                text += next
+                index += 1
+            }
+            apply(.textDelta(itemId: itemId, text: text))
+        }
+    }
+
     /// Apply one event. The same fold as the daemon's reducer
     /// (crates/pu-core/src/conversation/reduce.rs), so a client that applies
     /// every update holds the daemon's state. Times come from daemon events.
@@ -1244,9 +1294,9 @@ extension ConversationSnapshot {
             turn?.usage = usage
             turn?.stopReason = stopReason
             let closed: ConversationItemStatus = status == "completed" ? .completed : .cancelled
-            for index in items.indices where items[index].status == .running {
-                items[index].status = closed
-                items[index].endedAtMs = items[index].endedAtMs ?? endedAtMs
+            for index in storedItems.indices where storedItems[index].status == .running {
+                storedItems[index].status = closed
+                storedItems[index].endedAtMs = storedItems[index].endedAtMs ?? endedAtMs
             }
             requests.removeAll()
             // A pause belongs to the turn it paused.
@@ -1263,16 +1313,17 @@ extension ConversationSnapshot {
             requests.removeAll { $0.itemId.map(gone.contains) == true }
         case .item(var item):
             // The held item may already know a time that a later sparse upsert omits.
-            let index = items.lastIndex(where: { $0.id == item.id })
-            let held = index.map { items[$0] }
+            let index = itemIndex.positions[item.id]
+            let held = index.map { storedItems[$0] }
             item.startedAtMs = item.startedAtMs ?? held?.startedAtMs
             if item.status != .running {
                 item.endedAtMs = item.endedAtMs ?? held?.endedAtMs
             }
             if let index {
-                items[index] = item
+                storedItems[index] = item
             } else {
-                items.append(item)
+                itemIndex.positions[item.id] = storedItems.endIndex
+                storedItems.append(item)
             }
         case .sessionInfo(let update):
             session.merge(update)
@@ -1287,16 +1338,16 @@ extension ConversationSnapshot {
         case .unqueued(let id):
             queued.removeAll { $0.id == id }
         case .textDelta(let itemId, let text):
-            guard let index = items.lastIndex(where: { $0.id == itemId }) else { return }
-            switch items[index].body {
-            case .userMessage(let old): items[index].body = .userMessage(text: old + text)
-            case .assistantMessage(let old): items[index].body = .assistantMessage(text: old + text)
-            case .reasoning(let old): items[index].body = .reasoning(text: old + text)
-            case .notice(let level, let old): items[index].body = .notice(level: level, text: old + text)
+            guard let index = itemIndex.positions[itemId] else { return }
+            switch storedItems[index].body {
+            case .userMessage(let old): storedItems[index].body = .userMessage(text: old + text)
+            case .assistantMessage(let old): storedItems[index].body = .assistantMessage(text: old + text)
+            case .reasoning(let old): storedItems[index].body = .reasoning(text: old + text)
+            case .notice(let level, let old): storedItems[index].body = .notice(level: level, text: old + text)
             case .command(let command, let output, let exitCode):
-                items[index].body = .command(command: command, output: output + text, exitCode: exitCode)
+                storedItems[index].body = .command(command: command, output: output + text, exitCode: exitCode)
             case .tool(let name, let category, let title, let input, let output):
-                items[index].body = .tool(
+                storedItems[index].body = .tool(
                     name: name, category: category, title: title, input: input, output: output + text)
             case .hook(let event, let name, let output, let exitCode, let outcome):
                 items[index].body = .hook(

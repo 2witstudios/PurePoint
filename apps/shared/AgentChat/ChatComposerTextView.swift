@@ -236,6 +236,7 @@ extension ChatComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
+            ChatPerf.event("composer.keystroke")
             parent.text = textView.string
             reportTrigger()
         }
@@ -617,6 +618,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            ChatPerf.event("composer.keystroke")
             parent.text = textView.text
             reportTrigger()
         }
