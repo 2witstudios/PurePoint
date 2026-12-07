@@ -19,12 +19,7 @@ struct AgentChatMoreMenu: View {
     /// Panels open as sheets (compact width) rather than popovers.
     var isSheet = false
 
-    private enum Panel: String, Identifiable {
-        case sessions, rename, stats, savedPermissions
-        var id: String { rawValue }
-    }
-
-    @State private var panel: Panel?
+    @State private var panel: AgentChatMorePanel?
 
     private var items: [AgentChatMoreItem] {
         guard actions.perform != nil else { return [] }
@@ -64,45 +59,111 @@ struct AgentChatMoreMenu: View {
 
     @ViewBuilder
     private var panelView: some View {
-        if let perform = actions.perform {
+        if let perform = actions.perform, let panel {
+            AgentChatMorePanelView(
+                panel: panel, snapshot: snapshot, title: title, agentName: agentName, project: project, canAct: canAct,
+                perform: perform, openAgent: actions.openAgent, isSheet: isSheet, dismiss: { self.panel = nil })
+        }
+    }
+
+    private func choose(_ item: AgentChatMoreItem) {
+        if let target = item.panel {
+            panel = target
+        } else if item == .fork, let perform = actions.perform, let open = actions.openAgent {
+            AgentChatMorePanelView.fork(title: title, perform: perform, open: open)
+        }
+    }
+}
+
+/// What a ⋯ menu item opens; Fork this chat acts at once and Review… waits for round 2.
+enum AgentChatMorePanel: String, Identifiable {
+    case sessions, rename, stats, savedPermissions
+    var id: String { rawValue }
+}
+
+extension AgentChatMoreItem {
+    var panel: AgentChatMorePanel? {
+        switch self {
+        case .sessions: return .sessions
+        case .rename: return .rename
+        case .stats: return .stats
+        case .savedPermissions: return .savedPermissions
+        case .fork, .review: return nil
+        }
+    }
+}
+
+/// One ⋯ panel, in a popover beside the header or a sheet on iPhone.
+struct AgentChatMorePanelView: View {
+    let panel: AgentChatMorePanel
+    let snapshot: ConversationSnapshot
+    let title: String
+    let agentName: String
+    var project: String?
+    let canAct: Bool
+    let perform: (ConversationAction) async -> ConversationActionResult?
+    var openAgent: ((String) -> Void)?
+    var isSheet = false
+    let dismiss: () -> Void
+
+    var body: some View {
+        Group {
             switch panel {
             case .sessions:
                 AgentChatSessionsPanel(
                     currentId: snapshot.thread.nativeSessionId, canFork: snapshot.capabilities.fork && canAct,
-                    perform: perform, openAgent: canAct ? actions.openAgent : nil, dismiss: { panel = nil })
+                    perform: perform, openAgent: canAct ? openAgent : nil, dismiss: dismiss)
             case .rename:
-                AgentChatRenamePanel(title: title, perform: perform, dismiss: { panel = nil })
+                AgentChatRenamePanel(title: title, perform: perform, dismiss: dismiss)
             case .stats:
                 AgentChatStatsPanel(project: project, perform: perform)
             case .savedPermissions:
                 AgentChatSavedPermissionsPanel(
                     project: project, agentName: agentName, canRevoke: canAct, perform: perform)
-            case nil:
-                EmptyView()
             }
         }
+        .environment(\.agentChatPanelFillsWidth, isSheet)
     }
 
-    private func choose(_ item: AgentChatMoreItem) {
-        switch item {
-        case .sessions: panel = .sessions
-        case .rename: panel = .rename
-        case .stats: panel = .stats
-        case .savedPermissions: panel = .savedPermissions
-        case .fork: fork()
-        case .review: break  // Round 2: the review picker.
-        }
-    }
-
-    private func fork() {
-        guard let perform = actions.perform, let open = actions.openAgent else { return }
-        let title = self.title
+    /// Fork this chat: the new chat opens beside this one.
+    @MainActor
+    static func fork(
+        title: String, perform: @escaping (ConversationAction) async -> ConversationActionResult?,
+        open: @escaping (String) -> Void
+    ) {
         Task {
             guard case .spawned(let agentId)? = await perform(.fork(atItemId: nil)) else { return }
             open(agentId)
             AgentChatAnnouncer.post("Forked “\(title)” into a new tab")
         }
     }
+}
+
+private struct AgentChatPanelFillsWidthKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Panels in a sheet fill its width; in a popover they keep their own width.
+    var agentChatPanelFillsWidth: Bool {
+        get { self[AgentChatPanelFillsWidthKey.self] }
+        set { self[AgentChatPanelFillsWidthKey.self] = newValue }
+    }
+}
+
+private struct AgentChatPanelWidth: ViewModifier {
+    let width: CGFloat
+    @Environment(\.agentChatPanelFillsWidth) private var fills
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: fills ? nil : width, alignment: .leading)
+            .frame(maxWidth: fills ? .infinity : nil, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
+    }
+}
+
+extension View {
+    fileprivate func agentChatPanelWidth(_ width: CGFloat) -> some View { modifier(AgentChatPanelWidth(width: width)) }
 }
 
 /// The popover's title row.
@@ -143,12 +204,17 @@ struct AgentChatSessionsPanel: View {
     let dismiss: () -> Void
 
     @State private var rows: [AgentChatSessionRow]?
+    @State private var failed = false
     @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             AgentChatPanelTitle("Sessions")
-            if let rows {
+            if failed {
+                AgentChatPanelNote("Unavailable")
+            } else if let rows, rows.isEmpty {
+                AgentChatPanelNote("None")
+            } else if let rows {
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(rows) { row in self.row(row) }
@@ -161,14 +227,14 @@ struct AgentChatSessionsPanel: View {
             }
         }
         .padding(14)
-        .frame(width: 380, alignment: .leading)
+        .agentChatPanelWidth(380)
         .background(AgentChatTheme.raised)
         .task {
             let result = await perform(.listSessions)
             if case .sessions(let sessions)? = result {
-                rows = AgentChatSessionRow.rows(sessions, currentId: currentId, nowMs: ConversationSnapshot.nowMs())
+                rows = AgentChatSessionRow.rows(sessions, currentId: currentId)
             } else {
-                rows = []
+                failed = true
             }
         }
     }
@@ -186,9 +252,6 @@ struct AgentChatSessionsPanel: View {
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(AgentChatTheme.accent.opacity(0.14), in: Capsule())
                     }
-                }
-                if let age = row.age {
-                    Text(age).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -253,7 +316,7 @@ struct AgentChatRenamePanel: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .agentChatPanelWidth(300)
         .background(AgentChatTheme.raised)
         .onAppear {
             name = title
@@ -304,14 +367,14 @@ struct AgentChatStatsPanel: View {
                 section("Models", summary.models)
                 section("Tools", summary.tools)
             } else if loaded {
-                EmptyView()
+                AgentChatPanelNote("Unavailable")
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
         }
         .font(AgentChatTheme.smallFont)
         .padding(14)
-        .frame(width: 360, alignment: .leading)
+        .agentChatPanelWidth(360)
         .background(AgentChatTheme.raised)
         .task {
             if case .stats(let stats)? = await perform(.stats) {
@@ -347,28 +410,29 @@ struct AgentChatSavedPermissionsPanel: View {
     let perform: (ConversationAction) async -> ConversationActionResult?
 
     @State private var rules: [ConversationSavedPermission]?
+    @State private var failed = false
     @State private var revoking: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             AgentChatPanelTitle(["Saved permissions", project].compactMap { $0 }.joined(separator: " · "))
-            if let rules {
-                if rules.isEmpty {
-                    Text("None saved.").font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textTertiary)
-                }
+            if failed {
+                AgentChatPanelNote("Unavailable")
+            } else if let rules {
+                if rules.isEmpty { AgentChatPanelNote("None saved.") }
                 ForEach(rules) { rule in row(rule) }
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
         }
         .padding(14)
-        .frame(width: 360, alignment: .leading)
+        .agentChatPanelWidth(360)
         .background(AgentChatTheme.raised)
         .task {
             if case .savedPermissions(let list)? = await perform(.savedPermissions) {
                 rules = list
             } else {
-                rules = []
+                failed = true
             }
         }
     }
@@ -434,8 +498,25 @@ struct AgentChatShellsChip: View {
     }
 }
 
-/// Background shells, each with Stop. A row leaves only when the agent's task list changes.
+/// Background shells in their own popover.
 struct AgentChatShellsPanel: View {
+    let snapshot: ConversationSnapshot
+    let perform: ((ConversationAction) async -> ConversationActionResult?)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AgentChatPanelTitle("Background shells")
+            AgentChatShellsList(snapshot: snapshot, perform: perform)
+        }
+        .padding(14)
+        .agentChatPanelWidth(400)
+        .background(AgentChatTheme.raised)
+    }
+}
+
+/// Background shells, each with Stop. A row leaves only when the agent's task list changes.
+/// The iPhone shows them in the Usage sheet under "Background shells".
+struct AgentChatShellsList: View {
     let snapshot: ConversationSnapshot
     let perform: ((ConversationAction) async -> ConversationActionResult?)?
 
@@ -445,13 +526,9 @@ struct AgentChatShellsPanel: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let shells = AgentChatShells(snapshot: snapshot, nowMs: Int64(context.date.timeIntervalSince1970 * 1000))
             VStack(alignment: .leading, spacing: 8) {
-                AgentChatPanelTitle("Background shells")
                 ForEach(shells.rows) { row in self.row(row) }
             }
         }
-        .padding(14)
-        .frame(width: 400, alignment: .leading)
-        .background(AgentChatTheme.raised)
         .onChange(of: snapshot.session.backgroundTasks) { _, _ in stopping = [] }
     }
 
@@ -631,5 +708,16 @@ struct AgentChatMcpRows: View {
             }
             if result == nil { busy.remove(row.name) }
         }
+    }
+}
+
+/// A panel's quiet one-line state: "None", "None saved.", "Unavailable".
+struct AgentChatPanelNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textTertiary)
     }
 }

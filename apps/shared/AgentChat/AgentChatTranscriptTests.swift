@@ -860,6 +860,23 @@ final class AgentChatRewindTests: XCTestCase {
         XCTAssertNil(AgentChatUndo.after(undoing: "u1", with: undo, snapshot: noRedo))
     }
 
+    func testGivenTheAgentRemovesTheUndoneItemsShouldDropThemAndKeepRedo() throws {
+        let s = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, items: conversation)
+        let option = try XCTUnwrap(AgentChatRewindMenu(item: s.items[3], snapshot: s, agentName: "OpenCode")).options[0]
+        // Counted before the removal arrives: the menu acts on the transcript the user saw.
+        let undone = try XCTUnwrap(AgentChatUndo.after(undoing: "u2", with: option, snapshot: s))
+        XCTAssertEqual(undone.label, "Undid 3 messages", "u2, a2, u3")
+
+        var after = s
+        after.apply(try JSONDecoder().decode(
+            ConversationEvent.self, from: Data(#"{"type":"items_removed","item_ids":["u2","a2","u3"]}"#.utf8)))
+        XCTAssertEqual(after.items.map(\.id), ["u1", "a1", "c1"], "the message nested under a2 goes with it")
+        XCTAssertTrue(undone.isCurrent(in: after), "Redo stays until a new turn starts")
+        XCTAssertNotNil(
+            AgentChatRewindMenu(item: after.items[0], snapshot: after, agentName: "OpenCode"),
+            "the remaining message can still be rewound")
+    }
+
     func testRedoLastsUntilTheNextTurnStarts() {
         let s = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, items: conversation)
         let undo = AgentChatUndo(count: 2, turnId: "t1")

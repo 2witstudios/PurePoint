@@ -808,19 +808,11 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertEqual(AgentChatLimits(windows: limitedNoUse, nowMs: noon).chipText, "Limit")
     }
 
-    func testResetAndAgeFormats() {
+    func testResetAndDurationFormats() {
         XCTAssertEqual(
             clean(AgentChatFormat.resets(atMs: noon + 8 * 86_400_000, nowMs: noon, locale: us, timeZone: utc)),
             "Resets Dec 11, 12:00 PM")
         XCTAssertNil(AgentChatFormat.resets(atMs: noon - 1, nowMs: noon), "passed")
-        func age(_ ago: Int64) -> String? { AgentChatFormat.age(ms: noon - ago, nowMs: noon, locale: us, timeZone: utc) }
-        XCTAssertEqual(age(20_000), "now")
-        XCTAssertEqual(age(40 * 60_000), "40 min ago")
-        XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
-        XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
-        XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
-        XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
-        XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
         XCTAssertEqual(AgentChatFormat.duration(sinceMs: noon - 12 * 60_000, nowMs: noon), "12 min")
     }
 
@@ -900,17 +892,21 @@ final class AgentChatHeaderParityTests: XCTestCase {
                 .isEmpty)
     }
 
-    func testSessionRowsAreNewestFirstWithThisChatCurrent() {
+    func testSessionRowsKeepTheAgentsOrderWithThisChatCurrent() {
         let sessions = decode([ConversationNativeSession].self, """
-            [{"id":"old","title":"Windows quiet scrollbars","updated_at_ms":\(noon - 86_400_000)},
-             {"id":"cur","title":"Fix stale daemon","updated_at_ms":\(noon - 10_000)},
-             {"id":"mid","title":"  ","created_at_ms":\(noon - 2 * 3_600_000)}]
+            [{"id":"old","cwd":"/w","label":"Windows quiet scrollbars"},
+             {"id":"cur","cwd":"/w","label":"Fix stale daemon"},
+             {"id":"blank","cwd":"/w","label":"  "},
+             {"id":"first","cwd":"/w","label":"Look at the build\\nIt fails on CI"},
+             {"id":"bare"}]
             """)
-        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur", nowMs: noon, locale: us, timeZone: utc)
-        XCTAssertEqual(rows.map(\.id), ["cur", "mid", "old"])
-        XCTAssertEqual(rows.map(\.title), ["Fix stale daemon", "Untitled", "Windows quiet scrollbars"])
-        XCTAssertEqual(rows.map(\.age), ["now", "2 h ago", "Yesterday"])
-        XCTAssertEqual(rows.map(\.isCurrent), [true, false, false])
+        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur")
+        XCTAssertEqual(rows.map(\.id), ["old", "cur", "blank", "first", "bare"])
+        XCTAssertEqual(
+            rows.map(\.title),
+            ["Windows quiet scrollbars", "Fix stale daemon", "Untitled", "Look at the build", "Untitled"])
+        XCTAssertEqual(rows.map(\.isCurrent), [false, true, false, false, false])
+        XCTAssertFalse(AgentChatSessionRow.rows(sessions, currentId: nil).contains(where: \.isCurrent))
     }
 
     func testStatsSummaryShowsOnlyWhatTheAgentReported() {

@@ -533,7 +533,8 @@ struct AgentChatUserBubble: View {
                         .lineSpacing(AgentChatTheme.bodyLineSpacing)
                         .foregroundStyle(AgentChatTheme.textPrimary)
                         .textSelection(.enabled)
-                        .modifier(AgentChatMessageActions(text: text, isUserMessage: true))
+                        .modifier(AgentChatMessageActions(
+                            text: text, isUserMessage: true, rewind: rewind, onRewind: onRewind))
                 }
             }
                 .padding(.horizontal, AgentChatTheme.space16)
@@ -544,11 +545,6 @@ struct AgentChatUserBubble: View {
                 }
         }
         .onHover { hovering = $0 }
-        .contextMenu {
-            if let rewind {
-                Section(AgentChatRewindMenu.title) { rewindItems(rewind) }
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(item.sender?.label ?? "You")
     }
@@ -576,17 +572,8 @@ struct AgentChatUserBubble: View {
         .accessibilityLabel(AgentChatRewindMenu.buttonLabel)
     }
 
-    @ViewBuilder
     private func rewindItems(_ rewind: AgentChatRewindMenu) -> some View {
-        ForEach(rewind.options) { option in
-            Button {
-                onRewind(option)
-            } label: {
-                Text(option.label)
-                Text(option.description)
-            }
-            .disabled(option.isDisabled)
-        }
+        AgentChatRewindItems(rewind: rewind, onRewind: onRewind)
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.
@@ -690,9 +677,30 @@ struct AgentChatWorkingIndicator: View {
     }
 }
 
+/// The rewind options as menu items, each with its one-line description.
+struct AgentChatRewindItems: View {
+    let rewind: AgentChatRewindMenu
+    let onRewind: (AgentChatRewindMenu.Option) -> Void
+
+    var body: some View {
+        ForEach(rewind.options) { option in
+            Button {
+                onRewind(option)
+            } label: {
+                Text(option.label)
+                Text(option.description)
+            }
+            .disabled(option.isDisabled)
+        }
+    }
+}
+
 private struct AgentChatMessageActions: ViewModifier {
     let text: String
     var isUserMessage = false
+    /// A user message's rewind options, after Copy in its context menu (long-press on iPhone).
+    var rewind: AgentChatRewindMenu? = nil
+    var onRewind: (AgentChatRewindMenu.Option) -> Void = { _ in }
     @State private var hovering = false
     @State private var copied = false
     @FocusState private var copyFocused: Bool
@@ -708,9 +716,19 @@ private struct AgentChatMessageActions: ViewModifier {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            if let rewind {
+                Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
+            }
         }
         .accessibilityAction(named: Text("Copy message")) {
             AgentChatPasteboard.copy(text)
+        }
+        .accessibilityActions {
+            if let rewind {
+                ForEach(rewind.options.filter { !$0.isDisabled }) { option in
+                    Button(option.label) { onRewind(option) }
+                }
+            }
         }
         .task(id: copied) {
             guard copied else { return }
