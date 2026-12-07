@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::collections::{HashMap, VecDeque};
 #[cfg(unix)]
 use std::ffi::CString;
@@ -164,15 +165,6 @@ pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
     children
 }
 
-#[cfg(windows)]
-pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
-    tokio::task::spawn_blocking(crate::win_proc::process_tree)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
 /// Walk `tree` (parent→children map) from `root_pid` and return all
 /// descendant PIDs, excluding `root_pid` itself.
 ///
@@ -180,7 +172,9 @@ pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
 /// any process that called `setsid()` or `setpgid()` (e.g. an npm dev
 /// server spawned with `detached: true`) creates its own process group and
 /// escapes it. Traversing by PPID finds those processes so they can be
-/// killed by PID directly.
+/// killed by PID directly. (Windows walks its own Toolhelp32 table, with
+/// creation times, in `conpty`.)
+#[cfg(unix)]
 pub(crate) fn descendants_from_tree(tree: &HashMap<i32, Vec<i32>>, root_pid: i32) -> Vec<i32> {
     let mut result = Vec::new();
     let mut queue = VecDeque::new();
