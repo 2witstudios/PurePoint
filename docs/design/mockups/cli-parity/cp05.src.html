@@ -1,0 +1,321 @@
+<style>
+/*@BASE_CSS*/
+:root{--bezel:#1c1c1f;--kbd:#d1d3d9;--key:#ffffff;--keyalt:#adb1bb;--keytext:#111;--island:#000;--sheetbg:#f2f2f7;--rowbg:#ffffff;--blur:rgba(255,255,255,.55)}
+.dark{--bezel:#2a2a2e;--kbd:#2b2b2f;--key:#5a5a5f;--keyalt:#3d3d42;--keytext:#fff;--island:#000;--sheetbg:#1c1c20;--rowbg:#26262c;--blur:rgba(20,20,22,.55)}
+.phones{display:grid;grid-template-columns:auto 330px;gap:28px;padding:16px 24px;align-items:start}
+.pgrid{display:grid;grid-template-columns:repeat(3,auto);gap:14px 26px;align-items:start}
+.pgrid .phone{zoom:.86}
+.ncol{display:flex;flex-direction:column;gap:14px;position:sticky;top:64px}
+.ncol .nh{font-size:11.5px;color:var(--t1);font-weight:600;margin-bottom:3px}
+.ncol .note{font-size:12px}
+.phone{width:390px;height:844px;border-radius:50px;background:var(--bg);box-shadow:0 0 0 10px var(--bezel),0 18px 50px rgba(0,0,0,.35);position:relative;overflow:hidden;display:flex;flex-direction:column;margin:10px;font-size:15px}
+.sbar{height:50px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 30px 0 36px;font-size:15px;font-weight:600;position:relative}
+.sbar .isl{position:absolute;left:50%;top:11px;transform:translateX(-50%);width:122px;height:35px;border-radius:20px;background:var(--island)}
+.sbar .sig{display:flex;gap:5px;align-items:center}
+.sbar .sig i{display:block;width:3px;background:var(--t1);border-radius:1px}
+.sbar .bat{width:25px;height:12px;border:1.5px solid var(--t2);border-radius:4px;padding:1px}
+.sbar .bat b{display:block;height:100%;width:70%;background:var(--t1);border-radius:1.5px}
+.ph1{height:44px;flex:none;display:grid;grid-template-columns:44px 1fr 44px;align-items:center;padding:0 6px}
+.ph1 .lab{text-align:center;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t1)}
+.ph1 .lab span{color:var(--t3);font-weight:400}
+.pbtn{width:44px;height:44px;border:0;background:transparent;color:var(--accenttext);display:flex;align-items:center;justify-content:center;border-radius:12px}
+.pbtn:active{background:var(--chip)}
+.hair{height:1px;background:var(--border);position:relative;flex:none;border:0;padding:0;width:100%;display:block;cursor:pointer}
+.hair i{position:absolute;left:0;top:0;bottom:0;background:var(--t3)}
+.tabs{height:42px;flex:none;display:flex;align-items:stretch;border-bottom:1px solid var(--border)}
+.tabscroll{flex:1;display:flex;overflow-x:auto;scrollbar-width:none;gap:2px;padding:0 6px}
+.tabscroll::-webkit-scrollbar{display:none}
+.ptab{border:0;background:transparent;white-space:nowrap;padding:0 12px;font-size:13px;color:var(--t3);position:relative}
+.ptab[aria-selected="true"]{color:var(--t1);font-weight:500}
+.ptab[aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px;background:var(--accent)}
+.newtab{width:42px;border:0;border-left:1px solid var(--border);background:transparent;color:var(--t2);display:flex;align-items:center;justify-content:center}
+.ptr{flex:1;overflow:auto;padding:16px 16px 10px;display:flex;flex-direction:column;gap:16px;scrollbar-width:none}
+.ptr::-webkit-scrollbar{display:none}
+.ptr .ubub{font-size:15px;max-width:86%;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;transition:transform .2s}
+.ptr .ubub.pressing{transform:scale(.97)}
+.ptr .atext{font-size:15px;line-height:1.6}
+.pcomp{flex:none;padding:6px 10px 8px}
+.pcomp .composer{border-radius:20px;padding:10px 8px 8px 14px;gap:8px;box-shadow:none}
+.pcomp textarea{font-size:16px}
+.pcrow{display:flex;align-items:center;gap:4px;min-width:0}
+.cscroll{flex:1;min-width:0;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent)}
+.cscroll.mid{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 20px,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,transparent 0,#000 20px,#000 calc(100% - 28px),transparent)}
+.cscroll.end{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 20px);mask-image:linear-gradient(to right,transparent 0,#000 20px)}
+.cscroll::-webkit-scrollbar{display:none}
+.cscroll .chip{height:34px;font-size:13px;scroll-snap-align:start;flex:none}
+.cscroll .chip.iconchip{width:34px}
+.pcomp .send{width:34px;height:34px;margin-left:4px}
+.pcomp .attach{width:34px;height:34px}
+.home{height:22px;flex:none;display:flex;align-items:center;justify-content:center}
+.home i{width:134px;height:5px;border-radius:3px;background:var(--t1);opacity:.85}
+.kbd{flex:none;background:var(--kbd);padding:8px 3px 0;display:flex;flex-direction:column;gap:11px}
+.kbd .kr{display:flex;gap:6px;justify-content:center}
+.kbd .k{height:42px;flex:0 0 32px;border-radius:5px;background:var(--key);color:var(--keytext);font-size:21px;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 0 rgba(0,0,0,.3)}
+.kbd .k.w{flex-basis:42px;background:var(--keyalt);font-size:14px}
+.kbd .k.sp{flex:1 1 auto;font-size:15px}
+.kbd .k.rt{flex-basis:88px;background:var(--keyalt);font-size:15px}
+.kbd .hm{height:28px}
+.hwbar{flex:none;margin:0 auto 4px;display:flex;align-items:center;gap:10px;padding:6px 14px;border-radius:14px;background:var(--sheetbg);border:1px solid var(--border);font-size:12px;color:var(--t2)}
+.scrim{position:absolute;inset:0;background:var(--scrim);z-index:20;opacity:0;transition:opacity .2s}
+.scrim.on{opacity:1}
+.sheet{position:absolute;left:0;right:0;bottom:0;z-index:21;background:var(--sheetbg);border-radius:14px 14px 0 0;display:flex;flex-direction:column;transition:height .25s ease,transform .25s ease;box-shadow:0 -8px 30px rgba(0,0,0,.25)}
+.sheet.med{height:52%}.sheet.lg{height:calc(100% - 58px)}
+.grabber{height:18px;flex:none;border:0;background:transparent;display:flex;align-items:center;justify-content:center;padding:0;width:100%;cursor:grab}
+.grabber i{width:36px;height:5px;border-radius:3px;background:var(--borderbtn)}
+.shead{flex:none;display:grid;grid-template-columns:70px 1fr 70px;align-items:center;padding:0 12px 8px}
+.shead b{text-align:center;font-size:16px;font-weight:600}
+.shead .done{border:0;background:none;color:var(--accenttext);font-size:16px;font-weight:600;text-align:right;padding:6px 4px}
+.shead .done.l{text-align:left;font-weight:400}
+.sbody{flex:1;overflow:auto;padding:4px 16px 24px;display:flex;flex-direction:column;gap:18px;scrollbar-width:none}
+.sbody::-webkit-scrollbar{display:none}
+.sbody>*{flex-shrink:0}
+.grpl{font-size:12.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.03em;padding:0 14px 6px}
+.ilist{border-radius:12px;background:var(--rowbg);overflow:hidden}
+.irow{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:10px 14px;border:0;background:transparent;text-align:left;font-size:15px;color:var(--t1);position:relative}
+.irow+.irow::before{content:"";position:absolute;left:14px;right:0;top:0;height:1px;background:var(--border)}
+button.irow:active{background:var(--hl)}
+.irow .grow{flex:1;min-width:0}
+.irow .desc{display:block;font-size:12.5px;color:var(--t3);margin-top:2px;line-height:1.35}
+.irow .val{color:var(--t3);font-size:14px;font-variant-numeric:tabular-nums}
+.irow .chk{color:var(--accenttext);width:18px;flex:none}
+.irow .chk svg{width:16px;height:16px}
+.irow[aria-disabled="true"]{color:var(--muted)}
+.irow .act{border:0;background:var(--chip);color:var(--accenttext);border-radius:999px;padding:5px 12px;font-size:13px;font-weight:500}
+.irow .act.red{color:var(--red)}
+.psegc{display:flex;padding:2px;border-radius:9px;background:var(--chip);gap:2px;width:100%}
+.psegc button{flex:1;border:0;background:transparent;border-radius:7px;padding:7px 4px;font-size:13px;color:var(--t2)}
+.psegc button[aria-checked="true"]{background:var(--rowbg);color:var(--t1);font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.asheet{position:absolute;left:8px;right:8px;bottom:30px;z-index:21;display:flex;flex-direction:column;gap:8px;transition:transform .25s}
+.ablock{border-radius:14px;background:var(--sheetbg);overflow:hidden}
+.ahead{padding:12px 16px;text-align:center;font-size:13px;color:var(--t3);line-height:1.45;border-bottom:1px solid var(--border)}
+.ahead b{color:var(--t1);font-weight:600;font-size:13px}
+.abtn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:54px;border:0;background:transparent;color:var(--accenttext);font-size:17px;position:relative}
+.abtn+.abtn::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:var(--border)}
+.abtn:active{background:var(--hl)}
+.abtn.red{color:var(--red)}
+.abtn.bold{font-weight:600}
+.abtn .tagx{font-size:11px;color:var(--t3);font-weight:400}
+.ablock .sub{font-size:12px;color:var(--t3);margin-left:4px}
+.ctx{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:flex-end;padding:120px 16px 0;gap:10px;background:var(--blur);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.ctx .ubub{transform:scale(1.03);box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.cmenu{width:280px;border-radius:14px;background:var(--sheetbg);box-shadow:0 10px 40px rgba(0,0,0,.35);overflow:hidden}
+.crow2{display:flex;gap:10px;align-items:flex-start;width:100%;padding:11px 14px;border:0;background:transparent;text-align:left;color:var(--t1);font-size:15px;position:relative}
+.crow2+.crow2::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:var(--border)}
+.crow2.thick{border-top:7px solid var(--border)}
+.crow2 .grow{flex:1}
+.crow2 .desc{display:block;font-size:12.5px;color:var(--t3);margin-top:2px;line-height:1.35}
+.crow2 svg{margin-top:3px}
+.crow2[aria-disabled="true"]{color:var(--muted)}
+.crow2:active,.crow2:focus-visible{background:var(--hl);outline:none}
+.alertbox{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);z-index:31;width:270px;border-radius:14px;background:var(--sheetbg);text-align:center;overflow:hidden}
+.alertbox h3{margin:18px 16px 4px;font-size:17px}
+.alertbox input{margin:10px 16px 16px;width:calc(100% - 32px);height:32px;border-radius:8px;border:1px solid var(--borderstrong);background:var(--rowbg);padding:0 8px;font-size:14px}
+.alertbox .ab2{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--border)}
+.alertbox .ab2 button{height:44px;border:0;background:transparent;color:var(--accenttext);font-size:17px}
+.alertbox .ab2 button+button{border-left:1px solid var(--border);font-weight:600}
+.resrow{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t3)}
+.resrow .lnk{font-size:13px}
+.pnote{width:390px;margin:10px;display:flex;flex-direction:column;gap:10px}
+.pnote .note{font-size:12px}
+.capbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--label);max-width:410px}
+.capbar b{color:var(--t1);font-weight:600}
+.capbar .btn.sm{height:24px;font-size:11.5px}
+.ubarstack{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--chip)}
+.ubarstack i{display:block;height:100%}
+.legend{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px;color:var(--t2);margin-top:8px}
+.legend span:nth-child(odd)::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px;background:var(--c)}
+.legend span:nth-child(even){text-align:right;color:var(--t1);font-variant-numeric:tabular-nums}
+.limit{display:flex;flex-direction:column;gap:6px;padding:12px 14px}
+.limit+.limit{border-top:1px solid var(--border)}
+.limit .top{display:flex;justify-content:space-between;font-size:15px}
+.limit .top span:last-child{font-variant-numeric:tabular-nums}
+.limit .rs{font-size:12.5px;color:var(--t3)}
+.simbar2{display:flex;gap:14px;align-items:center;font-size:12px;color:var(--note);padding:12px 24px 0}
+.simbar2 label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.simbar2 input{accent-color:var(--accent)}
+.kbdk{display:inline-block;min-width:18px;padding:0 5px;border-radius:5px;border:1px solid var(--borderbtn);font-size:11px;line-height:17px;text-align:center;color:var(--t2);background:var(--surface)}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP05 — iPhone adaptations</h1>
+    <span class="sub">Adapts the agreed controls <span class="tag agreed">Round 1 · agreed</span> to iPhone <span class="tag r2">Round 2 · proposal</span> · iPad keeps popovers</span>
+    <span class="spacer"></span>
+    <div class="seg" id="harness" role="group" aria-label="Harness">
+      <button data-harness="claude">Claude Code</button><button data-harness="codex">Codex</button><button data-harness="opencode">OpenCode</button>
+    </div>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+  <div class="simbar2">
+    <label><input type="checkbox" id="simRun"> turn running</label>
+    <span>Tap chips, the context hairline, ⋯ and the bubble. Sheets: tap the grabber to switch between medium and large, tap the dimmed area or Done to close.</span>
+  </div>
+  <div class="phones" id="phones"></div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">VoiceOver announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/*@BASE_JS*/
+const L5=['Low','Medium','High','Extra high','Max'];
+const DATA={
+  claude:{agent:'Claude',tab:'Claude · daemon fix',models:[{n:'Opus 5.5',e:L5,fast:1},{n:'Sonnet 5.5',e:L5},{n:'Haiku 5.5',e:L5},{n:'Opus 4.6',e:['Low','Medium','High','Max']},{n:'Haiku 4.5',e:null}]},
+  codex:{agent:'Codex',tab:'Codex · daemon fix',models:[{n:'GPT-6.2-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6.1-Sol',e:[...L5,'Ultra'],fast:1},{n:'GPT-6-Luna',e:L5}]},
+  opencode:{agent:'OpenCode',tab:'OpenCode · daemon fix',models:[{n:'Claude Sonnet 5.5',e:['Default','Low','Medium','High','Xhigh','Max']},{n:'Kimi K3',e:['Default','Low','High','Max']},{n:'Qwen3 Coder',e:null}]}
+};
+const MODES={claude:['Ask first','Accept edits','Plan','Auto'],codex:['Ask first','Auto','Plan'],opencode:['Build','Plan','Reviewer']};
+const S={claude:{mode:'Ask first',model:'Opus 5.5',effort:'Extra high'},codex:{mode:'Ask first',last:'Ask first',model:'GPT-6.2-Sol',effort:'High'},opencode:{mode:'Build',model:'Claude Sonnet 5.5',effort:'High'}};
+const OPT={claude:{style:'Default',fast:false},codex:{sandbox:'Workspace write',speed:'Standard',summary:'Auto'}};
+const running=()=>$('#simRun').checked;
+const model=h=>DATA[h].models.find(m=>m.n===S[h].model);
+const REWIND={
+  claude:[['Restore files','Puts files back as they were before this message. The conversation is kept.','restore'],['Rewind conversation','Claude forgets this message and everything after it. Files are kept.','rewind']],
+  codex:[['Rewind chat','Codex forgets this message and everything after it. Files are not changed.','rewind']],
+  opencode:[['Undo to here','Removes this message and later ones and undoes their tracked file changes. You can redo.','undo']]
+};
+const LIMITS={claude:[['5-hour',86,'Resets 4:00 PM'],['Weekly',41,'Resets Tue 9:00 AM']],codex:[['5-hour',86,'Resets 4:10 PM'],['Weekly',63,'Resets Thu 10:46 PM']]};
+const USAGE={
+  claude:{used:'76k',win:'200k',pct:38,rows:[['Input','48.2k'],['Cached','21.6k'],['Output','6.1k'],['Cost this chat','$0.42']],model:'Opus 5.5',acct:'Max plan',mcp:[['pagespace','Connected'],['sentry','Connected'],['linear','Sign in']]},
+  codex:{used:'112k',win:'272k',pct:41,rows:[['Input','98.4k'],['Cached','61.0k'],['Output','9.7k'],['Reasoning','4.1k']],model:'GPT-6.2-Sol',acct:'ChatGPT Pro',mcp:[['pagespace','Connected'],['github','Reconnect']]},
+  opencode:{used:'41k',win:'200k',pct:21,rows:[['Input','182k'],['Cached','96k'],['Output','14.3k'],['Reasoning','3.2k'],['Cost this session','$1.18']],model:'Claude Sonnet 5.5',acct:'',mcp:[['linear-test','Sign in']]}
+};
+const BREAK=[['Messages','52.9k','var(--accent)',52.9],['System tools','11.8k','var(--info)',11.8],['MCP tools','4.2k','var(--green)',4.2],['System prompt','3.1k','var(--warn)',3.1],['Memory files','2.6k','var(--red)',2.6],['Skills','1.4k','var(--t3)',1.4]];
+const SESS=[['Fix stale daemon after update','now',1],['Effort chip on iPhone','2h',0],['Port chat tokens to Windows','Yesterday',0],['Review PR #351','3d',0]];
+const STATS=[['Sessions','34'],['Prompts','212'],['Steps','1,904'],['Tokens','18.2M in · 1.1M out'],['Tool calls','3,412 · 97 failed'],['Cost','$41.20'],['Active days','19 · streak 6']];
+const PERMS=[['shell','echo *'],['shell','cargo test *'],['edit','docs/**']];
+const rewound={};
+
+const statusBar=()=>`<div class="sbar" aria-hidden="true"><span>9:41</span><span class="isl"></span><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:10px"></i><span class="bat"><b></b></span></span></div>`;
+function header(h){const u=USAGE[h];return `<div class="ph1"><button class="pbtn" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <div class="lab" aria-label="Project purepoint, branch pu/daemon-restart, machine Mac Studio">purepoint <span>· pu/daemon-restart · Mac Studio</span></div>
+  <button class="pbtn" data-open="more" aria-label="More">${IC.dots}</button></div>
+  <button class="hair" data-open="usage" aria-label="Context used: ${u.pct} percent of ${u.win} tokens"><i style="width:${u.pct}%"></i></button>
+  <div class="tabs"><div class="tabscroll" role="tablist" aria-label="Tabs"><button class="ptab" role="tab" aria-selected="true">${DATA[h].tab}</button><button class="ptab" role="tab" aria-selected="false">Terminal</button><button class="ptab" role="tab" aria-selected="false">Point Guard</button><button class="ptab" role="tab" aria-selected="false">AGENTS.md</button></div><button class="newtab" aria-label="New Tab">${IC.plus}</button></div>`}
+function transcript(h,fid){const r=rewound[fid+h];
+  if(r==='rewind')return `<div class="ptr"><div class="ubub">Where does the app decide to restart the daemon?</div><p class="atext">In <code>DaemonSupervisor.swift</code>: it compares the engine file’s mtime with the PID file and restarts only when the engine is newer.</p></div>`;
+  return `<div class="ptr"><div class="ubub">Where does the app decide to restart the daemon?</div><p class="atext">In <code>DaemonSupervisor.swift</code>: it compares the engine file’s mtime with the PID file and restarts only when the engine is newer.</p>
+   <div class="ubub" data-lp="1" tabindex="0" aria-label="Your message: Make it compare the protocol version instead. Actions available">Make it compare the protocol version instead, and stop the CLI restarting it.</div>
+   ${r==='undo'?`<div class="resrow">${IC.rewind}<span>Undid 2 messages</span><span>·</span><button class="lnk" data-redo="1">Redo</button></div>`:`<p class="atext">Done. The app now restarts when the running protocol differs from its own, and <code>pu</code> defers to a running app.</p>
+   <button class="tline" style="font-size:13px">Edited 2 files <span class="add">+38</span> <span class="del">−11</span> ${IC.right}</button>`}
+   ${r==='restore'?`<div class="resrow">${IC.check}<span>Restored 2 files to before this message</span></div>`:''}</div>`}
+function chipsRow(h,fid){const m=model(h),st=S[h],run=running();
+  const chips=`<button class="chip${h==='codex'&&run?' dis':''}" id="${fid}-mode" data-open="mode" aria-label="Mode: ${st.mode}">${st.mode==='Plan'?IC.plan:IC.shield}<span>${st.mode}</span>${IC.chev}</button>
+   <button class="chip" data-open="model" aria-label="Model: ${m.n}"><span>${m.n}</span>${IC.chev}</button>
+   ${m.e?`<button class="chip" data-open="effort" aria-label="Effort: ${st.effort}">${IC.gauge}<span>${st.effort}</span>${IC.chev}</button>`:''}
+   ${h!=='opencode'?`<button class="chip iconchip" data-open="options" aria-label="Options">${IC.gear}</button>`:''}`;
+  return `<div class="pcrow"><button class="attach" aria-label="Attach files or images">${IC.plus}</button><div class="cscroll" role="group" aria-label="Chat settings">${chips}</div>${run?`<button class="send stop" aria-label="Stop ${DATA[h].agent}">${IC.stop}</button>`:`<button class="send" aria-label="Send message">${IC.up}</button>`}</div>`}
+function composer(h,fid,val=''){return `<div class="pcomp"><div class="composer"><label class="sr" for="${fid}-ta">Message ${DATA[h].agent}</label><textarea id="${fid}-ta" rows="1" placeholder="Message ${DATA[h].agent}">${esc(val)}</textarea>${chipsRow(h,fid)}</div></div>`}
+const keyboard=()=>`<div class="kbd" aria-hidden="true">${['qwertyuiop','asdfghjkl','⇧zxcvbnm⌫'].map((r,i)=>`<div class="kr">${[...r].map(k=>`<span class="k${'⇧⌫'.includes(k)?' w':''}">${k}</span>`).join('')}</div>`).join('')}<div class="kr"><span class="k w">123</span><span class="k w">☺</span><span class="k sp">space</span><span class="k rt">return</span></div><div class="hm"></div></div>`;
+
+/* Sheet / overlay content */
+function sheetContent(h,kind,fid){const st=S[h],m=model(h);
+  const list=(items,cur,attr,descs)=>`<div class="ilist" role="menu">${items.map(x=>`<button class="irow" role="menuitemradio" aria-checked="${x===cur}" ${attr}="${x}"><span class="chk">${x===cur?IC.check:''}</span><span class="grow">${x}${descs&&descs[x]?`<span class="desc">${descs[x]}</span>`:''}</span></button>`).join('')}</div>`;
+  if(kind==='mode')return ['Mode',list(MODES[h],st.mode,'data-setmode',h==='opencode'?{Build:'The default agent. Executes tools based on configured permissions.',Plan:'Read-only agent for exploring the codebase and planning work before implementation.',Reviewer:'Custom agent · .opencode/agent/reviewer.md'}:null)];
+  if(kind==='model')return ['Model',list(DATA[h].models.map(x=>x.n),st.model,'data-setmodel')];
+  if(kind==='effort')return ['Effort',`<div><div class="grpl">${m.n}</div>${list(m.e,st.effort,'data-seteffort')}</div>`];
+  if(kind==='options'){const o=OPT[h];const seg=(k,vals,lab)=>`<div class="psegc" role="radiogroup" aria-label="${lab}">${vals.map(v=>`<button role="radio" aria-checked="${o[k]===v}" data-opt="${k}" data-val="${v}">${v}</button>`).join('')}</div>`;
+    if(h==='claude')return ['Options',`<div><div class="grpl">Output style</div><div class="ilist">${['Default','Proactive','Concise','Explanatory','Learning'].map(v=>`<button class="irow" role="menuitemradio" aria-checked="${o.style===v}" data-opt="style" data-val="${v}"><span class="chk">${o.style===v?IC.check:''}</span><span class="grow">${v}</span></button>`).join('')}</div></div>
+      ${m.fast?`<div class="ilist"><div class="irow"><span class="grow">Fast mode</span><button class="tog" role="switch" aria-checked="${o.fast}" aria-label="Fast mode" data-tog="fast"></button></div></div>`:''}`];
+    return ['Options',`<div><div class="grpl">Sandbox</div>${seg('sandbox',['Read only','Workspace write','Full access'],'Sandbox')}</div>${m.fast?`<div><div class="grpl">Speed</div>${seg('speed',['Standard','Fast'],'Speed')}</div>`:''}<div><div class="grpl">Reasoning summary</div>${seg('summary',['Auto','Concise','Detailed','None'],'Reasoning summary')}</div>`]}
+  if(kind==='usage'){const u=USAGE[h];
+    return ['Usage',`<div class="ilist"><div class="irow">${ring(u.pct,40,4,'var(--accent)')}<span class="grow"><b style="font-weight:600">${u.used} of ${u.win}</b><span class="desc">context used</span></span></div></div>
+    ${h==='claude'?`<div><div class="grpl">Context · of 200k</div><div class="ilist" style="padding:12px 14px"><div class="ubarstack">${BREAK.map(b=>`<i style="width:${b[3]/2}%;background:${b[2]}"></i>`).join('')}</div><div class="legend">${BREAK.map(b=>`<span style="--c:${b[2]}">${b[0]}</span><span>${b[1]}</span>`).join('')}</div></div></div>`:''}
+    ${LIMITS[h]?`<div><div class="grpl">Limits</div><div class="ilist">${LIMITS[h].map(l=>`<div class="limit"><div class="top"><span>${l[0]}</span><span style="color:${l[1]>=80?'var(--warn)':'var(--t1)'}">${l[1]}%</span></div><div class="bar${l[1]>=80?' warn':''}"><i style="width:${l[1]}%"></i></div><div class="rs">${l[2]}</div></div>`).join('')}</div></div>`:''}
+    <div><div class="grpl">${h==='opencode'?'Session totals':'This chat'}</div><div class="ilist">${u.rows.map(r=>`<div class="irow"><span class="grow">${r[0]}</span><span class="val">${r[1]}</span></div>`).join('')}</div></div>
+    <div><div class="grpl">MCP</div><div class="ilist">${u.mcp.map(r=>`<div class="irow"><span class="grow">${r[0]}</span>${r[1]==='Connected'?`<span class="val"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px"></span>Connected</span>`:`<button class="act" aria-label="${r[1]} ${r[0]}">${r[1]}</button>`}</div>`).join('')}</div></div>
+    <div class="ilist"><div class="irow"><span class="grow">Model</span><span class="val">${u.model}</span></div>${u.acct?`<div class="irow"><span class="grow">Account</span><span class="val">${u.acct}</span></div>`:''}</div>
+    <div class="ilist"><button class="irow" style="justify-content:center;color:var(--accenttext)">Compact now</button></div>`]}
+  if(kind==='sessions')return ['Sessions',`<div class="ilist">${SESS.map(s=>`<div class="irow"><span class="grow">${s[0]}<span class="desc">${s[2]?'This chat · ':''}${s[1]}</span></span>${s[2]?`<span class="chk" aria-label="Current">${IC.check}</span>`:`<button class="act" aria-label="Open ${s[0]}">Open</button>`}<button class="act" aria-label="Fork ${s[0]}">Fork</button></div>`).join('')}</div>`];
+  if(kind==='review')return ['Review',`<div class="ilist" role="menu">${[['Uncommitted changes','12 files'],['Against base branch','pu/driver-gaps (recorded base)'],['A commit','Search recent commits'],['Custom instructions','']].map((r,i)=>`<button class="irow" role="menuitemradio" aria-checked="${i===1}"><span class="chk">${i===1?IC.check:''}</span><span class="grow">${r[0]}${r[1]?`<span class="desc">${r[1]}</span>`:''}</span></button>`).join('')}</div><button class="btn primary" style="height:46px;font-size:16px;border-radius:12px">Start review</button>`];
+  if(kind==='stats')return ['Stats',`<div class="grpl">This project · last 30 days</div><div class="ilist">${STATS.map(r=>`<div class="irow"><span class="grow">${r[0]}</span><span class="val">${r[1]}</span></div>`).join('')}</div>`];
+  if(kind==='perms')return ['Saved permissions',`<div class="ilist">${PERMS.map(p=>`<div class="irow"><span class="grow"><span class="mono" style="font-size:13.5px">${p[1]}</span><span class="desc">${p[0]} · always allowed</span></span><button class="act red" data-revoke aria-label="Revoke ${p[0]} ${p[1]}">Revoke</button></div>`).join('')}</div>`];
+}
+function moreSheet(h){const u=USAGE[h],run=running();
+  const acts=[['Sessions…','sessions'],['Fork this chat','fork'],['Rename…','rename'],...(h==='codex'?[['Review…','review']]:[]),...(h==='opencode'?[['Stats','stats'],['Saved permissions','perms']]:[]),['Usage','usage']];
+  return `<div class="ablock"><div class="ahead"><b>purepoint · pu/daemon-restart · Mac Studio</b><br>${DATA[h].agent} · ${run?'Working · 0:48':'Ready'} · ${u.pct}% context${h!=='codex'?' · '+(h==='claude'?'$0.42':'$1.18'):''}</div>
+   ${acts.map(a=>`<button class="abtn" data-act="${a[1]}">${a[0]}</button>`).join('')}</div>
+   <div class="ablock"><button class="abtn" data-act="x">New Tab</button><button class="abtn" data-act="x">Split Below</button><button class="abtn" data-act="x">New Agent</button><button class="abtn red" data-act="x">Stop Agent</button></div>
+   <div class="ablock"><button class="abtn bold" data-act="cancel">Cancel</button></div>`}
+
+/* Frames */
+const FR=[
+  {id:'f1',title:'1 · Composer, software keyboard',tag:'agreed chips · proposal scroll',kbd:'soft',note:'The chip row scrolls sideways under a trailing fade; attach and Send stay fixed. With the software keyboard there is no Shift+Tab: the Mode chip is the way to change mode.'},
+  {id:'f2',title:'2 · Popovers become sheets',tag:'proposal',open:'effort',note:'Mode, Model, Effort and ⚙ Options open bottom sheets with a grabber, medium and large detents, and Done. Rows are the same as the desktop menus.'},
+  {id:'f3',title:'3 · Usage as a sheet',tag:'agreed content · proposal sheet',open:'usage',note:'Opened from the context hairline or from More → Usage. Same sections as the desktop popover: context (Claude breakdown), Limits, totals, MCP with Reconnect / Sign in, Model, Account, Compact now.'},
+  {id:'f4',title:'4 · ⋯ More as an action sheet',tag:'proposal',open:'more',note:'REQ-CHATUI-064 context on top (workspace, status, usage), then the agreed ⋯ items per harness, then the existing tab and agent actions. Sessions…, Review…, Stats and Saved permissions open sheets; Rename… an alert.'},
+  {id:'f5',title:'5 · Rewind by long-press',tag:'proposal',lp:1,note:'Long-press your message (hold ≥ 0.5 s): the bubble lifts and the harness’s rewind options appear with their one-line descriptions, under Copy. Disabled while a turn runs for OpenCode.'},
+  {id:'f6',title:'6 · Hardware keyboard',tag:'agreed Shift+Tab',kbd:'hw',note:'With a hardware keyboard attached, Shift+Tab in the focused composer steps the mode exactly as on desktop (Codex refuses while a turn runs). ⌃⇧⇥ leaves the composer.'}
+];
+const sheetState={};
+function renderPhones(){const h=H;
+  $('#phones').innerHTML=`<div class="pgrid">`+FR.map(f=>`<div class="art"><div class="capbar"><b>${f.title}</b><span class="tag ${f.tag.includes('proposal')?'r2':'agreed'}">${f.tag}</span>${f.lp?'<button class="btn sm" id="lpHint">Long-press</button>':''}</div>
+   <div class="phone" id="${f.id}">${statusBar()}${header(h)}${transcript(h,f.id)}${composer(h,f.id,f.id==='f6'?'Run the daemon tests next':'')}${f.kbd==='soft'?keyboard():f.kbd==='hw'?`<div class="hwbar" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>Hardware keyboard</div><div class="home"><i></i></div>`:'<div class="home"><i></i></div>'}</div></div>`).join('')+
+   `</div><div class="ncol">${FR.map(f=>`<div><div class="nh">${f.title}</div><div class="note">${f.note}</div></div>`).join('')}
+   <div><div class="nh">iPad <span class="tag">unchanged</span></div><div class="note"><b>iPad keeps popovers</b> (regular width, pointer hover, hardware keyboard shortcuts as on macOS, REQ-CHATUI-056). In compact width and Slide Over it uses these iPhone sheets. <b>Rewind</b> on iPad: the ↺ button on hover/focus, plus the same long-press menu by touch.</div></div>
+   <div><div class="nh">Grants</div><div class="note">With view-only access (REQ-CHATUI-058) the chips, rewind items, Fork, Rename, Review, Revoke and Compact now are hidden; Sessions, Usage and Stats stay readable.</div></div></div>`;
+  FR.forEach(f=>{if(f.open)openOverlay(f.id,f.open,true)});
+  wirePhones();
+}
+function closeOverlay(fid){const ph=document.getElementById(fid);$$('.scrim,.sheet,.asheet,.ctx,.alertbox',ph).forEach(x=>x.remove());delete sheetState[fid]}
+function openOverlay(fid,kind,quiet){const h=H,ph=document.getElementById(fid);closeOverlay(fid);sheetState[fid]=kind;
+  const scrim=document.createElement('div');scrim.className='scrim on';scrim.onclick=()=>{closeOverlay(fid);if(!quiet)announce('Closed')};ph.append(scrim);
+  if(kind==='more'){const a=document.createElement('div');a.className='asheet';a.setAttribute('role','dialog');a.setAttribute('aria-label','More');a.innerHTML=moreSheet(h);ph.append(a);
+    $$('[data-act]',a).forEach(b=>b.onclick=()=>{const k=b.dataset.act;if(k==='cancel'||k==='x'){closeOverlay(fid);return}if(k==='fork'){closeOverlay(fid);announce('Forked into a new chat tab');return}if(k==='rename'){openRename(fid);return}openOverlay(fid,k)});
+    if(!quiet)a.querySelector('button').focus();return}
+  const [title,body]=sheetContent(h,kind,fid);const big=['usage','sessions','stats'].includes(kind)?'lg':'med';
+  const s=document.createElement('div');s.className='sheet '+big;s.setAttribute('role','dialog');s.setAttribute('aria-label',title);
+  s.innerHTML=`<button class="grabber" aria-label="Resize sheet"><i></i></button><div class="shead"><span></span><b>${title}</b><button class="done">Done</button></div><div class="sbody">${body}</div>`;ph.append(s);
+  $('.grabber',s).onclick=()=>{const lg=s.classList.toggle('lg');s.classList.toggle('med',!lg);announce(lg?'Sheet expanded':'Sheet half height')};
+  $('.done',s).onclick=()=>{closeOverlay(fid);announce('Done')};
+  wireSheet(s,fid,kind);if(!quiet){(s.querySelector('[aria-checked="true"]')||s.querySelector('.done')).focus();announce(title)}
+}
+function openRename(fid){const ph=document.getElementById(fid);$$('.asheet',ph).forEach(x=>x.remove());const a=document.createElement('div');a.className='alertbox';a.setAttribute('role','alertdialog');a.setAttribute('aria-label','Rename chat');
+  a.innerHTML=`<h3>Rename chat</h3><label class="sr" for="${fid}-rn">Chat name</label><input id="${fid}-rn" value="Fix stale daemon after update"><div class="ab2"><button data-c>Cancel</button><button data-r>Rename</button></div>`;ph.append(a);
+  $('[data-c]',a).onclick=()=>closeOverlay(fid);$('[data-r]',a).onclick=()=>{const v=$('input',a).value;closeOverlay(fid);announce('Renamed to '+v)};$('input',a).focus();$('input',a).select()}
+function wireSheet(s,fid,kind){const h=H;
+  const rerender=()=>{renderPhones();FR.forEach(f=>{});openOverlay(fid,kind,true)};
+  $$('[data-setmode]',s).forEach(b=>b.onclick=()=>{if(h==='codex'&&running()){announce('Mode can’t change while Codex is working');return}setMode(h,b.dataset.setmode);closeOverlay(fid)});
+  $$('[data-setmodel]',s).forEach(b=>b.onclick=()=>{setModel(h,b.dataset.setmodel);closeOverlay(fid)});
+  $$('[data-seteffort]',s).forEach(b=>b.onclick=()=>{S[h].effort=b.dataset.seteffort;renderPhones();announce('Effort: '+S[h].effort)});
+  $$('[data-opt]',s).forEach(b=>b.onclick=()=>{OPT[h][b.dataset.opt]=b.dataset.val;renderPhones();openOverlay(fid,kind,true);announce((b.closest('[role=radiogroup]')?.getAttribute('aria-label')||'Output style')+': '+b.dataset.val)});
+  $$('[data-tog]',s).forEach(t=>t.onclick=()=>{OPT[h].fast=!OPT[h].fast;renderPhones();openOverlay(fid,kind,true);announce('Fast mode: '+(OPT[h].fast?'On':'Off'))});
+  $$('[data-revoke]',s).forEach(b=>b.onclick=()=>{const row=b.closest('.irow');announce('Revoked '+row.querySelector('.mono').textContent);row.remove()});
+}
+function setMode(h,m){if(h==='codex'&&m!=='Plan')S[h].last=m;S[h].mode=m;renderPhones();announce('Mode: '+m)}
+function setModel(h,n){const st=S[h];st.model=n;const m=model(h);const order=['Default','Low','Medium','High','Extra high','Xhigh','Max','Ultra'];
+  if(m.e&&!m.e.includes(st.effort)){const below=m.e.filter(l=>order.indexOf(l)<=order.indexOf(st.effort));st.effort=h==='opencode'?'Default':below[below.length-1]}
+  renderPhones();announce('Model: '+n+(m.e?'. Effort: '+st.effort:'. Effort unavailable'))}
+function openCtx(fid,bub){const h=H,ph=document.getElementById(fid);closeOverlay(fid);sheetState[fid]='ctx';
+  const c=document.createElement('div');c.className='ctx';c.setAttribute('role','dialog');c.setAttribute('aria-label','Message actions');
+  const dis=h==='opencode'&&running();
+  c.innerHTML=`<div class="ubub">${bub.textContent}</div><div class="cmenu" role="menu"><button class="crow2" role="menuitem" data-c="copy"><span class="grow">Copy</span><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
+   ${REWIND[h].map((r,i)=>`<button class="crow2${i===0?' thick':''}" role="menuitem" data-c="${r[2]}"${dis?' aria-disabled="true"':''}><span class="grow">${r[0]}<span class="desc">${dis?'Available when OpenCode finishes this turn.':r[1]}</span></span>${IC.rewind}</button>`).join('')}</div>`;
+  ph.append(c);c.onclick=e=>{if(e.target===c)closeOverlay(fid)};
+  $$('[data-c]',c).forEach(b=>b.onclick=e=>{e.stopPropagation();if(b.getAttribute('aria-disabled')==='true')return;const k=b.dataset.c;closeOverlay(fid);
+    if(k==='copy'){announce('Copied');return}
+    rewound[fid+h]=k;renderPhones();
+    if(k==='rewind'){$('#'+fid+'-ta').value=bub.textContent;announce(h==='codex'?'Chat rewound. Message returned to the composer':'Conversation rewound. Message returned to the composer')}
+    else if(k==='restore')announce('Restored 2 files');else announce('Undid 2 messages. Redo available')});
+  $('[role=menuitem]',c).focus();announce('Message actions')}
+function wirePhones(){const h=H;
+  $$('.phone').forEach(ph=>{const fid=ph.id;
+    $$('[data-open]',ph).forEach(b=>b.onclick=()=>{const k=b.dataset.open;if(k==='mode'&&h==='codex'&&running()){b.classList.remove('shake');void b.offsetWidth;b.classList.add('shake');announce('Mode can’t change while Codex is working');return}openOverlay(fid,k)});
+    $$('.cscroll',ph).forEach(sc=>{const upd=()=>{const end=sc.scrollLeft+sc.clientWidth>=sc.scrollWidth-2,start=sc.scrollLeft<=1;sc.classList.toggle('mid',!start&&!end);sc.classList.toggle('end',end&&!start)};sc.onscroll=upd;upd()});
+    $$('[data-redo]',ph).forEach(b=>b.onclick=()=>{delete rewound[fid+h];renderPhones();announce('Redone')});
+    $$('[data-lp]',ph).forEach(bub=>{let t;const start=e=>{bub.classList.add('pressing');t=setTimeout(()=>{bub.classList.remove('pressing');openCtx(fid,bub)},500)};const cancel=()=>{clearTimeout(t);bub.classList.remove('pressing')};
+      bub.addEventListener('pointerdown',start);['pointerup','pointerleave','pointercancel'].forEach(ev=>bub.addEventListener(ev,cancel));bub.addEventListener('contextmenu',e=>e.preventDefault());
+      bub.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '||(e.shiftKey&&e.key==='F10')){e.preventDefault();openCtx(fid,bub)}})});
+    const ta=$('textarea',ph);
+    ta.addEventListener('keydown',e=>{if(e.key==='Escape'&&sheetState[fid]){closeOverlay(fid);return}
+      if(fid!=='f6'||e.key!=='Tab'||!e.shiftKey)return;
+      if(e.ctrlKey){e.preventDefault();$('.attach',ph).focus();announce('Left the message box');return}
+      e.preventDefault();const chip=$('#f6-mode');
+      if(h==='codex'&&running()){chip.classList.remove('shake');void chip.offsetWidth;chip.classList.add('shake');announce('Mode can’t change while Codex is working');return}
+      const ms=MODES[h],st=S[h];const next=h==='codex'?(st.mode==='Plan'?st.last:'Plan'):ms[(ms.indexOf(st.mode)+1)%ms.length];setMode(h,next);
+      const t2=$('#f6-ta');t2.focus();t2.setSelectionRange(t2.value.length,t2.value.length);const c2=$('#f6-mode');c2.classList.add('flash');setTimeout(()=>c2.classList.remove('flash'),700)});
+  });
+  const lp=$('#lpHint');if(lp)lp.onclick=()=>openCtx('f5',$('#f5 [data-lp]'));
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){for(const fid in sheetState){closeOverlay(fid)}}});
+$('#simRun').onchange=()=>{renderPhones();announce(running()?AGENT[H]+' is working':AGENT[H]+' finished')};
+onHarness(()=>renderPhones());
+fillIcons();wireTheme();wireDisclosures();wireHarness('claude');
+</script>

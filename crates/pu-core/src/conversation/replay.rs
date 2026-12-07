@@ -152,8 +152,17 @@ impl Replay {
                     line["frame"]
                 )
             });
+            let mut expected = line["frame"].clone();
+            if expected["method"] == "initialize"
+                && let Some(capabilities) = expected.pointer_mut("/params/clientCapabilities")
+                && capabilities.get("terminal").is_some()
+            {
+                // ACP client capabilities declared since these captures: form
+                // questions (OpenCode asks none without it).
+                capabilities["elicitation"] = serde_json::json!({"form": {}});
+            }
             assert_eq!(
-                written, line["frame"],
+                written, expected,
                 "the driver sent a different frame than the recorded client"
             );
         } else {
@@ -1331,9 +1340,86 @@ const LIVE: [(&str, DriverKind, &str); 27] = [
     ),
 ];
 
+/// OpenCode 2.1.3 captures for the CLI-parity work
+/// (`docs/research/cli-parity-audits/opencode-acp-captures.md`). Most open
+/// with the cold-service `session/new` failure that the driver does not retry
+/// yet, so they are checked for shape and scrubbing only until it does.
+const LIVE_PARITY: [(&str, DriverKind, &str); 14] = [
+    (
+        "opencode-question",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-question.ndjson"),
+    ),
+    (
+        "opencode-subagent",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent.ndjson"),
+    ),
+    (
+        "opencode-subagent-no-opt-in",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent-no-opt-in.ndjson"),
+    ),
+    (
+        "opencode-edit-no-lsp",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-edit-no-lsp.ndjson"),
+    ),
+    (
+        "opencode-lsp-configured-edit",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-lsp-configured-edit.ndjson"),
+    ),
+    (
+        "opencode-lsp-configured-write",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-lsp-configured-write.ndjson"),
+    ),
+    (
+        "opencode-retry",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-retry.ndjson"),
+    ),
+    (
+        "opencode-errors",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-errors.ndjson"),
+    ),
+    (
+        "opencode-retry-cancel",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-retry-cancel.ndjson"),
+    ),
+    (
+        "opencode-sessions",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-sessions.ndjson"),
+    ),
+    (
+        "opencode-title",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title.ndjson"),
+    ),
+    (
+        "opencode-title-id",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title-id.ndjson"),
+    ),
+    (
+        "opencode-fork",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-fork.ndjson"),
+    ),
+    (
+        "opencode-skills",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-skills.ndjson"),
+    ),
+];
+
 #[test]
 fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_account_details() {
-    for (name, _, text) in LIVE {
+    for (name, _, text) in LIVE.iter().chain(LIVE_PARITY.iter()) {
         for (n, line) in text.lines().enumerate() {
             // given
             let value: Value = serde_json::from_str(line)

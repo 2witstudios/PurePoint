@@ -1,0 +1,303 @@
+<style>
+/*@BASE_CSS*/
+.rcol{display:flex;flex-direction:column;gap:20px}
+.chatframe{width:760px;display:flex;flex-direction:column;background:var(--bg);border-radius:12px}
+.chatframe .transcript{padding-bottom:8px}
+.compwrap{padding:0 24px 20px;position:relative}
+.simbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--note);padding:2px 2px 0}
+.simbar label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.simbar input{accent-color:var(--accent)}
+.kbdk{display:inline-block;min-width:18px;padding:0 5px;border-radius:5px;border:1px solid var(--borderbtn);font-size:11px;line-height:17px;text-align:center;color:var(--t2);background:var(--surface)}
+.hlabel{font-size:12px;padding:4px 10px;border-radius:8px;background:var(--chip);color:var(--t1);font-weight:500}
+.plancard{border-radius:16px;background:var(--surface);border:1px solid var(--borderstrong);padding:16px;display:flex;flex-direction:column;gap:12px}
+.plancard ol{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.55;color:var(--body)}
+.plancard ol li::marker{color:var(--muted)}
+.plancard .acts{display:flex;gap:8px;flex-wrap:wrap}
+.plancard .state{font-size:12.5px;color:var(--t3);display:flex;gap:6px;align-items:center}
+.plancard.done{opacity:.85}
+.chip.flash{background:var(--accentsoft);color:var(--accenttext);box-shadow:0 0 0 2px var(--accentring)}
+.thinking{display:inline-flex;align-items:center;gap:8px;color:var(--t3);font-size:13px}
+.thinking i{width:6px;height:6px;border-radius:50%;background:var(--accent);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+/* picker */
+.pickframe{width:640px;background:var(--bg);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.picker{border-radius:14px;background:var(--raised);border:1px solid var(--borderstrong);box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:8px}
+.picker.flashed{box-shadow:0 0 0 2px var(--accentring),var(--shadow)}
+.picker h2{margin:0 0 4px;font-size:14px;font-weight:600}
+.tgt{border-radius:12px;border:1px solid var(--borderstrong);padding:10px 12px;display:flex;flex-direction:column;gap:8px;cursor:pointer}
+.tgt[aria-checked="true"]{border-color:var(--accentring);background:var(--accentsoft)}
+.tgt .row{display:flex;gap:10px;align-items:center}
+.tgt .dot{width:16px;height:16px;border-radius:50%;border:2px solid var(--borderbtn);flex:none;display:inline-flex;align-items:center;justify-content:center}
+.tgt[aria-checked="true"] .dot{border-color:var(--accent)}
+.tgt[aria-checked="true"] .dot::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.tgt .lab{font-size:13.5px;color:var(--t1)}
+.tgt .meta{font-size:12px;color:var(--t3);margin-left:auto;white-space:nowrap}
+.tgt .more{padding-left:26px;display:flex;flex-direction:column;gap:6px}
+.inp{height:32px;border-radius:8px;border:1px solid var(--borderstrong);background:var(--surface);color:var(--t1);padding:0 10px;font-size:13px;width:100%}
+.inpw{position:relative}.inpw .ic{position:absolute;left:9px;top:9px;color:var(--muted)}.inpw .inp{padding-left:28px}
+.ta{border-radius:8px;border:1px solid var(--borderstrong);background:var(--surface);color:var(--t1);padding:8px 10px;font-size:13px;width:100%;min-height:64px;resize:vertical;line-height:1.45}
+.clist{display:flex;flex-direction:column;max-height:196px;overflow:auto;border-radius:10px;border:1px solid var(--border);padding:4px;background:var(--surface)}
+.crow2{display:flex;gap:10px;align-items:center;padding:6px 8px;border-radius:8px;border:0;background:transparent;text-align:left;font-size:12.5px;color:var(--t1);width:100%}
+.crow2 .sha{font-family:var(--monofont);font-size:12px;color:var(--accenttext);flex:none}
+.crow2 .tt{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crow2 .age{font-size:11.5px;color:var(--muted);flex:none}
+.crow2.hl{background:var(--hl)}
+.crow2[aria-selected="true"] .tt{font-weight:600}
+.pfoot{display:flex;gap:8px;align-items:center;margin-top:4px}
+.pfoot .why{font-size:12px;color:var(--muted);margin-right:auto}
+/* review result */
+.revframe{width:640px;background:var(--bg);border-radius:12px;padding:16px 20px;display:flex;flex-direction:column;gap:12px}
+.findings{max-height:250px;overflow:auto}
+.revnote{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--t3)}
+.revnote .spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;animation:spin 1s linear infinite;flex:none}
+.revhead{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600}
+.revhead .meta{font-size:12px;color:var(--t3);font-weight:400}
+.findings{display:flex;flex-direction:column;border-top:1px solid var(--border)}
+.find{border-bottom:1px solid var(--border)}
+.find>button{width:100%;display:flex;align-items:flex-start;gap:10px;padding:10px 2px;border:0;background:transparent;text-align:left;color:var(--t1)}
+.find>button:hover .ft{color:var(--accenttext)}
+.prio{font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px;flex:none;margin-top:1px;font-variant-numeric:tabular-nums}
+.prio.p0{background:var(--errbg);color:var(--err);box-shadow:inset 0 0 0 1px var(--errborder)}
+.prio.p1{background:var(--warnbg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warnborder)}
+.prio.p2{background:var(--infosoft);color:var(--info)}
+.prio.p3{background:var(--chip);color:var(--t3)}
+.ft{font-size:13.5px;line-height:1.45;flex:1 1 auto;min-width:0}
+.floc{display:block;font-family:var(--monofont);font-size:12px;color:var(--t3);margin-top:2px}
+.find .chev{width:10px;height:10px;margin-top:6px;transition:transform .15s;color:var(--t3)}
+.find>button[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.fbody{padding:0 2px 12px 44px;font-size:13.5px;line-height:1.6;color:var(--body)}
+.fbody a{font-family:var(--monofont);font-size:12.5px}
+.raw{font-family:var(--monofont);font-size:11.5px;color:var(--t3);background:var(--code);border:1px solid var(--codeborder);border-radius:10px;padding:10px 12px;white-space:pre-wrap;margin:0}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP04 — Codex plan and review</h1>
+    <span class="sub">Plan card reuses REQ-CHATUI-027 · Implement step, Review… picker and findings <span class="tag r2">Round 2 · proposal</span></span>
+    <span class="spacer"></span>
+    <span class="hlabel" aria-label="Harness: Codex">Codex</span>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+
+  <div class="artboards">
+    <!-- A. Plan turn -->
+    <div class="art">
+      <div class="cap"><b>A · Plan-mode turn</b> ends in the Plan card · try <b>Implement plan</b> and <b>Keep planning</b></div>
+      <div class="frame chatframe">
+        <div class="chathead">
+          <div class="ttl"><b>Show Codex’s whole-turn diff</b><span>Codex · purepoint · pu/driver-gaps</span></div>
+          <div class="hactions">
+            <span class="pill ready" id="pillA"><span class="d"></span><span id="pillAtxt">Ready</span></span>
+            <button class="hbtn" id="ctxA" aria-label="Context used: 22 percent of 400k tokens">22%</button>
+            <button class="iconbtn" data-pop="moreA" aria-haspopup="menu" aria-expanded="false" aria-label="More"><span data-ic="dots"></span></button>
+            <div class="pop menu" id="moreA" role="menu" aria-label="More" hidden style="right:0;top:40px;width:200px">
+              <button class="mi" role="menuitem">Sessions…</button>
+              <button class="mi" role="menuitem">Fork this chat</button>
+              <button class="mi" role="menuitem">Rename…</button>
+              <button class="mi" role="menuitem" id="miReview">Review…</button>
+            </div>
+          </div>
+        </div>
+        <div class="transcript" id="tA">
+          <div class="ubub">Plan how to show the whole-turn diff as one “Changes in this turn” row. Don’t change code yet.</div>
+          <button class="tline" data-disc="a-read">Thought 14s, read 5 files, searched 2 <span data-ic="right"></span></button>
+          <div class="tbody" id="a-read" hidden>
+            <div class="trow"><span class="v">Read</span><span class="tg">crates/pu-core/src/conversation/drivers/codex.rs</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">crates/pu-core/src/conversation/items.rs</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">apps/shared/AgentChat/TranscriptViews.swift</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">apps/purepoint-windows/ui/src/views/chat/Transcript.tsx</span></div>
+            <div class="trow"><span class="v">Read</span><span class="tg">docs/research/cli-parity-audits/codex-captures.md</span></div>
+            <div class="trow"><span class="v">Searched</span><span class="tg">turn/diff/updated</span></div>
+            <div class="trow"><span class="v">Searched</span><span class="tg">parse_hunks</span></div>
+          </div>
+          <p class="atext"><code>turn/diff/updated</code> already carries the turn’s whole unified diff and each update replaces the last, so the driver only has to keep the latest one per turn.</p>
+          <div class="plancard" id="planCard">
+            <div class="cardh"><img class="logo" src="@LOGO@" alt=""><span>Plan</span></div>
+            <ol>
+              <li>Keep the latest <code class="icode">turn/diff/updated</code> per turn as one <code class="icode">TurnDiff</code> item in <code class="icode">codex.rs</code>.</li>
+              <li>Split it per file on <code class="icode">diff --git</code> and reuse <code class="icode">parse_hunks</code> for line numbers.</li>
+              <li>Fold <code class="icode">TurnDiff</code> identically in Rust, Swift and TypeScript; add a fixture from <code class="icode">codex-plan.ndjson</code>.</li>
+              <li>Render “Changes in this turn · N files +a −b” at the end of the turn, opening to per-file diffs.</li>
+              <li>Run <code class="icode">cargo test -p pu-core conversation::</code> and the Windows chat tests.</li>
+            </ol>
+            <div class="acts" id="planActs">
+              <button class="btn primary" id="btnImpl">Implement plan</button>
+              <button class="btn" id="btnKeep">Keep planning</button>
+            </div>
+          </div>
+        </div>
+        <div class="compwrap">
+          <div class="composer">
+            <label class="sr" for="taA">Message Codex</label>
+            <textarea id="taA" rows="1" placeholder="Message Codex"></textarea>
+            <div class="crow">
+              <button class="attach" aria-label="Attach files or images"><span data-ic="plus"></span></button>
+              <div class="chips">
+                <button class="chip" id="modeChip" aria-label="Mode: Plan"><span id="modeIc"></span><span id="modeTxt">Plan</span><span data-ic="chev"></span></button>
+                <button class="chip" aria-label="Model: GPT-6.2-Sol">GPT-6.2-Sol<span data-ic="chev"></span></button>
+                <button class="chip" aria-label="Effort: High"><span data-ic="gauge"></span>High<span data-ic="chev"></span></button>
+                <button class="chip iconchip" aria-label="Options"><span data-ic="gear"></span></button>
+              </div>
+              <button class="send" id="sendA" aria-label="Send message"><span data-ic="up"></span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="simbar">
+        <button class="btn sm" id="resetA">Reset to the Plan card</button>
+        <span>Mode before Plan: <select class="sel" id="prevMode" aria-label="Mode before Plan"><option>Ask first</option><option>Auto</option></select></span>
+        <span>Type <code class="icode">/review</code> and <span class="kbdk">Enter</span> in the composer, or ⋯ › Review…, to open the picker (B)</span>
+      </div>
+      <div class="note" style="max-width:760px"><b>Implement plan</b> = what Codex’s TUI does for “Yes, implement this plan”: the mode returns to the mode used before Plan (announced “Mode: Ask first”), PurePoint sends the literal message <b>“Implement the plan.”</b> with <code class="icode">collaborationMode: default</code>, and a turn starts. The card stays in the transcript without its buttons. <b>Keep planning</b> sends nothing, keeps Plan and puts focus in the composer. Both buttons hide once the next turn starts.</div>
+    </div>
+
+    <div class="rcol">
+    <!-- B. Review picker -->
+    <div class="art">
+      <div class="cap"><b>B · Review…</b> from ⋯ › Review… and <code>/review</code> · <span class="kbdk">↑</span><span class="kbdk">↓</span> choose target · <span class="kbdk">Esc</span> closes</div>
+      <div class="frame pickframe">
+        <div class="picker" id="picker" role="dialog" aria-labelledby="pkTitle">
+          <h2 id="pkTitle">Review</h2>
+          <div role="radiogroup" aria-label="Review target" id="targets" style="display:flex;flex-direction:column;gap:8px">
+            <div class="tgt" role="radio" data-t="uncommitted" aria-checked="false" tabindex="-1">
+              <div class="row"><span class="dot"></span><span class="lab">Uncommitted changes</span><span class="meta">4 files <span class="add">+112</span> <span class="del">−9</span></span></div>
+            </div>
+            <div class="tgt" role="radio" data-t="base" aria-checked="true" tabindex="0">
+              <div class="row"><span class="dot"></span><span class="lab">Against base branch</span><span class="meta">6 commits ahead</span></div>
+              <div class="more" data-more="base">
+                <select class="sel" id="baseSel" aria-label="Base branch" style="width:100%">
+                  <option value="pu/driver-gaps">pu/driver-gaps (recorded base)</option>
+                  <option value="main">main</option>
+                  <option value="pu/cli-codex">pu/cli-codex</option>
+                  <option value="pu/cli-ocserver">pu/cli-ocserver</option>
+                  <option value="pu/opencode-features">pu/opencode-features</option>
+                </select>
+              </div>
+            </div>
+            <div class="tgt" role="radio" data-t="commit" aria-checked="false" tabindex="-1">
+              <div class="row"><span class="dot"></span><span class="lab">A commit</span><span class="meta" id="commitMeta"></span></div>
+              <div class="more" data-more="commit" hidden>
+                <div class="inpw"><span data-ic="search"></span><input class="inp" id="cSearch" placeholder="Search commits" aria-label="Search commits" role="combobox" aria-expanded="true" aria-controls="clist" autocomplete="off"></div>
+                <div class="clist" id="clist" role="listbox" aria-label="Recent commits"></div>
+              </div>
+            </div>
+            <div class="tgt" role="radio" data-t="custom" aria-checked="false" tabindex="-1">
+              <div class="row"><span class="dot"></span><span class="lab">Custom instructions</span></div>
+              <div class="more" data-more="custom" hidden>
+                <textarea class="ta" id="customTa" aria-label="Review instructions">Check the Codex driver changes for turn-state races: anything sent while a turn runs.</textarea>
+              </div>
+            </div>
+          </div>
+          <div class="pfoot">
+            <span class="why" id="whyDis"></span>
+            <button class="btn ghost" id="pkCancel">Cancel</button>
+            <button class="btn primary" id="pkStart">Start review</button>
+          </div>
+        </div>
+        <div class="note">Opens as a popover from the header (sheet on iPhone, CP05). <b>Against base branch</b> is preselected with the worktree’s recorded base (<code class="icode">pu worktree-base</code>), labelled “(recorded base)”; other branches are in the menu. <b>A commit</b> lists the 50 most recent commits on this branch, filtered by sha or title as you type. <b>Start review</b> sends Codex <code class="icode">review/start</code> with the matching target. While a turn runs it is disabled with “After this turn” (Codex refuses <code class="icode">/review</code> during a task) — try <b>Implement plan</b> in A, then come back.</div>
+      </div>
+    </div>
+
+    <!-- C. Review progress + findings -->
+    <div class="art">
+      <div class="cap"><b>C · Review in progress → findings</b> structured rows parsed from Codex’s result · click a row to expand <button class="btn sm" id="replayRev" style="margin-left:auto">Replay review</button></div>
+      <div class="frame revframe" id="revFrame"></div>
+    </div>
+    </div>
+  </div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">Screen reader announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/*@BASE_JS*/
+document.body.dataset.h='codex';
+/* ── A: plan turn ── */
+let mode='Plan',running=false;
+function paintMode(){$('#modeTxt').textContent=mode;$('#modeIc').innerHTML=mode==='Plan'?IC.plan:IC.shield;$('#modeChip').setAttribute('aria-label','Mode: '+mode)}
+function flashMode(){const c=$('#modeChip');c.classList.add('flash');setTimeout(()=>c.classList.remove('flash'),700)}
+function setRunning(r){running=r;const p=$('#pillA');p.className='pill '+(r?'working':'ready');$('#pillAtxt').innerHTML=r?'Working · <span data-tick="0">0:00</span>':'Ready';
+  $('#sendA').className='send'+(r?' stop':'');$('#sendA').innerHTML=r?IC.stop:IC.up;$('#sendA').setAttribute('aria-label',r?'Stop Codex':'Send message');paintPicker()}
+function doImpl(){
+  mode=$('#prevMode').value;paintMode();flashMode();announce('Mode: '+mode);
+  $('#planActs').innerHTML='';$('#planCard').classList.add('done');
+  const t=$('#tA');const ub=document.createElement('div');ub.className='ubub';ub.textContent='Implement the plan.';t.append(ub);
+  setTimeout(()=>{const th=document.createElement('div');th.className='thinking';th.innerHTML='<i></i>Thinking';t.append(th);setRunning(true);setTimeout(()=>announce('Codex is working'),900)},450);
+}
+function doKeep(){mode='Plan';paintMode();$('#taA').focus();announce('Mode: Plan')}
+$('#btnImpl').onclick=doImpl;$('#btnKeep').onclick=doKeep;
+$('#resetA').onclick=()=>{location.hash='';const t=$('#tA');$$('.ubub',t).slice(1).forEach(x=>x.remove());$$('.thinking',t).forEach(x=>x.remove());
+  $('#planCard').classList.remove('done');$('#planActs').innerHTML='<button class="btn primary" id="btnImpl2">Implement plan</button><button class="btn" id="btnKeep2">Keep planning</button>';
+  $('#btnImpl2').onclick=doImpl;$('#btnKeep2').onclick=doKeep;mode='Plan';paintMode();setRunning(false);announce('Codex finished')};
+$('#sendA').onclick=()=>{if(running){setRunning(false);announce('Stopped Codex')}};
+$('#taA').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if($('#taA').value.trim()==='/review'){$('#taA').value='';openPicker()}}
+  if(e.key==='Tab'&&e.shiftKey&&!e.ctrlKey){e.preventDefault();if(running){const c=$('#modeChip');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');announce('Mode can’t change while Codex is working');return}
+    mode=mode==='Plan'?$('#prevMode').value:'Plan';paintMode();flashMode();announce('Mode: '+mode)}};
+$('#miReview').onclick=()=>{closePops();openPicker()};
+function openPicker(){const p=$('#picker');p.classList.add('flashed');setTimeout(()=>p.classList.remove('flashed'),900);p.scrollIntoView({block:'nearest',behavior:'smooth'});$('#targets [aria-checked="true"]').focus();announce('Review, dialog')}
+
+/* ── B: picker ── */
+const COMMITS=[
+ ['071d8d16','fix(engine): import the OpenCode server layer from its new pu-core path','14 min'],
+ ['e9072446','docs(chat): record share removal and the diagnostics source for OpenCode 2.1.3','16 min'],
+ ['6a03163a','test(chat): live Claude 2.1.335 captures for the CLI-parity items','17 min'],
+ ['4e216076','docs(design): add the CLI parity UI design brief','2 h'],
+ ['25371a61','docs(chat): Codex 0.173 capture findings, slash inventory and port notes','3 h'],
+ ['cc8ea85b','feat(engine): manage the opencode serve sidecar per worktree (OC-F)','5 h'],
+ ['9e943e7e','feat(chat): add the pure OpenCode server-API layer (OC-F)','6 h'],
+ ['1655c5c4','docs(chat): capture the opencode serve sidecar next to ACP','yesterday'],
+ ['bbdbd9a2','docs(chat): add the three CLI parity audits and the completion checklist','yesterday'],
+ ['ec862d40','docs(chat): correct the elicitation finding (QFORM)','2 days'],
+ ['e561b1a5','docs(chat): specify reasoning effort controls for ACP and Codex (EFF-1)','2 days'],
+ ['2251b425','docs(chat): record ACP OpenCode feature gaps from live probes','3 days']];
+let target='base',cHl=0,cSel=null;
+function filtered(){const q=$('#cSearch').value.trim().toLowerCase();return COMMITS.filter(c=>!q||c[0].startsWith(q)||c[1].toLowerCase().includes(q))}
+function paintCommits(){const f=filtered();if(cHl>=f.length)cHl=Math.max(0,f.length-1);
+  $('#clist').innerHTML=f.length?f.map((c,i)=>`<button class="crow2${i===cHl?' hl':''}" role="option" id="co${i}" aria-selected="${cSel===c[0]}" data-sha="${c[0]}" tabindex="-1"><span class="sha">${c[0].slice(0,7)}</span><span class="tt">${esc(c[1])}</span><span class="age">${c[2]}</span>${cSel===c[0]?IC.check:''}</button>`).join(''):'<div class="crow2" style="color:var(--muted)">No matching commits</div>';
+  $('#cSearch').setAttribute('aria-activedescendant',f.length?'co'+cHl:'');
+  $$('#clist [data-sha]').forEach(b=>b.onclick=()=>{cSel=b.dataset.sha;paintCommits();paintPicker();announce('Commit '+cSel.slice(0,7)+' selected')});
+  $('#co'+cHl)?.scrollIntoView({block:'nearest'});
+  $('#commitMeta').textContent=cSel?cSel.slice(0,7):'';}
+function paintPicker(){$$('#targets .tgt').forEach(t=>{const on=t.dataset.t===target;t.setAttribute('aria-checked',on);t.tabIndex=on?0:-1;const m=$('.more',t);if(m)m.hidden=!on});
+  const blocked=running,needCommit=target==='commit'&&!cSel,needText=target==='custom'&&!$('#customTa').value.trim();
+  $('#pkStart').disabled=blocked||needCommit||needText;$('#whyDis').textContent=blocked?'After this turn':'';}
+function pick(t,focus){target=t;paintPicker();if(focus)$(`#targets [data-t="${t}"]`).focus();announce({uncommitted:'Uncommitted changes',base:'Against base branch',commit:'A commit',custom:'Custom instructions'}[t]+', selected')}
+$$('#targets .tgt').forEach(t=>{t.addEventListener('click',e=>{if(e.target.closest('select,input,textarea,.clist'))return;pick(t.dataset.t,true)});
+  t.addEventListener('keydown',e=>{if(e.target!==t)return;const ts=$$('#targets .tgt'),i=ts.indexOf(t);
+    if(e.key==='ArrowDown'||e.key==='ArrowRight'){e.preventDefault();pick(ts[(i+1)%ts.length].dataset.t,true)}
+    if(e.key==='ArrowUp'||e.key==='ArrowLeft'){e.preventDefault();pick(ts[(i-1+ts.length)%ts.length].dataset.t,true)}
+    if(e.key===' '){e.preventDefault();pick(t.dataset.t,true)}})});
+$('#cSearch').oninput=()=>{cHl=0;paintCommits()};
+$('#cSearch').onkeydown=e=>{const f=filtered();if(e.key==='ArrowDown'){e.preventDefault();cHl=Math.min(cHl+1,f.length-1);paintCommits()}if(e.key==='ArrowUp'){e.preventDefault();cHl=Math.max(cHl-1,0);paintCommits()}if(e.key==='Enter'&&f[cHl]){e.preventDefault();cSel=f[cHl][0];paintCommits();paintPicker();announce('Commit '+cSel.slice(0,7)+' selected')}};
+$('#customTa').oninput=paintPicker;
+$('#baseSel').onchange=()=>announce('Base branch: '+$('#baseSel').value);
+$('#picker').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();$('#taA').focus();announce('Review closed')}});
+$('#pkCancel').onclick=()=>{$('#taA').focus();announce('Review closed')};
+$('#pkStart').onclick=()=>{const lbl=target==='base'?`changes against '${$('#baseSel').value}'`:target==='uncommitted'?'uncommitted changes':target==='commit'?`commit ${cSel.slice(0,7)}`:'with custom instructions';runReview(lbl)};
+
+/* ── C: review progress + findings ── */
+const FIND=[
+ {p:0,t:'Implement plan can send before the Plan turn’s settings land',loc:'crates/pu-core/src/conversation/drivers/codex.rs:2214-2231',b:'<code class="icode">implement_plan</code> sends <code class="icode">turn/start</code> with <code class="icode">collaborationMode: default</code> without waiting for <code class="icode">thread/settings/updated</code> from the Plan turn. If the person clicks Implement while the final <code class="icode">plan</code> item is still streaming, the turn is refused with <code class="icode">-32600 turn already running</code> and the card loses its buttons. Gate the action on <code class="icode">turn/completed</code>.'},
+ {p:1,t:'Turn diff keeps files a later update dropped',loc:'crates/pu-core/src/conversation/drivers/codex.rs:1880-1894',b:'Each <code class="icode">turn/diff/updated</code> replaces the last, but the fold merges per-file entries into the existing <code class="icode">TurnDiff</code>. A file reverted later in the turn stays in “Changes in this turn” with its old counts. Replace the item’s files wholesale on every update.'},
+ {p:2,t:'Review target label truncates branch names with slashes',loc:'apps/purepoint-windows/ui/src/views/chat/ChatHeader.tsx:142-150',b:'<code class="icode">label.split(\'/\').pop()</code> turns <code class="icode">pu/driver-gaps</code> into <code class="icode">driver-gaps</code>, so the notice reads “against &#39;driver-gaps&#39;” while Codex reviewed <code class="icode">pu/driver-gaps</code>. Show the branch name as Codex reports it.'},
+ {p:3,t:'Missing fixture for an empty whole-turn diff',loc:'crates/pu-core/tests/fixtures/conversation/live/codex-plan.ndjson:67-74',b:'A turn that touched no files still emits <code class="icode">turn/diff/updated</code> with an empty <code class="icode">diff</code>. Add a case so the row is not rendered with “0 files”.'}];
+const OVERALL='The driver changes are mostly sound, but Implement plan can race the end of the Plan turn, and the whole-turn diff fold accumulates files instead of replacing them. Two smaller issues in the Windows label and the fixtures.';
+let revTimer=null,lastLabel="changes against 'pu/driver-gaps'";
+function runReview(label){lastLabel=label;clearTimeout(revTimer);
+  $('#revFrame').innerHTML=`<div class="ubub" style="font-size:14px">/review ${label.startsWith('changes against')?'base '+label.match(/'(.+)'/)[1]:label.startsWith('commit')?label:''}</div>
+    <div class="revnote" role="status"><span class="spin"></span>Reviewing ${esc(label)}</div>
+    <div class="note">Codex’s <code class="icode">enteredReviewMode</code> shows as this status line, with the header pill on “Working”. Nothing else is drawn until <code class="icode">exitedReviewMode</code> arrives.</div>`;
+  announce('Reviewing '+label);
+  revTimer=setTimeout(showFindings,2600)}
+function showFindings(){
+  $('#revFrame').innerHTML=`<div class="revnote">Reviewed ${esc(lastLabel)} · 1m 52s</div>
+   <div class="revhead">Review<span class="meta">${FIND.length} findings</span></div>
+   <p class="atext" style="font-size:14px;line-height:1.55">${OVERALL}</p>
+   <div class="findings">${FIND.map((f,i)=>{const [path,range]=f.loc.split(':');const start=range.split('-')[0];return `<div class="find"><button aria-expanded="false" aria-controls="fb${i}" aria-label="P${f.p}, ${esc(f.t)}, ${path.split('/').pop()} line ${start}"><span class="prio p${f.p}">P${f.p}</span><span class="ft">${esc(f.t)}<span class="floc">${path.split('/').pop()}:${range}</span></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><div class="fbody" id="fb${i}" hidden><p style="margin:0 0 6px">${f.b}</p><a href="#" data-open="${f.loc}">${f.loc}</a></div></div>`}).join('')}</div>
+   <details><summary class="note" style="cursor:pointer">Parsed from Codex’s result</summary><pre class="raw" style="margin-top:8px">${esc(OVERALL)}\n\nReview comment:\n\n${FIND.map(f=>`- [P${f.p}] ${f.t} — ${f.loc}\n  ${f.b.replace(/<[^>]+>/g,'').replace(/&#39;/g,"'").slice(0,72)}…`).join('\n')}</pre></details>
+   <div class="note"><b>Rows</b>: priority badge (P0 red, P1 amber, P2 blue, P3 grey), title, file:lines; the body opens in place. The file:lines link opens the file in the app’s editor at that line (macOS, iPad, Windows); plain text on iPhone. Unparseable text falls back to the result as ordinary agent text.</div>`;
+  $$('#revFrame .find>button').forEach(b=>b.onclick=()=>{const o=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',o);document.getElementById(b.getAttribute('aria-controls')).hidden=!o});
+  $$('#revFrame [data-open]').forEach(a=>a.onclick=e=>{e.preventDefault();announce('Opened '+a.dataset.open.split('/').pop())});
+  announce('Review finished, '+FIND.length+' findings')}
+$('#replayRev').onclick=()=>runReview(lastLabel);
+
+fillIcons();$('#ctxA').innerHTML=ring(22)+'22%';paintMode();paintCommits();paintPicker();showFindings();wireTheme();wireDisclosures();
+</script>

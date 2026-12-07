@@ -33,7 +33,7 @@ pub fn tested_version(agent_type: &str) -> Option<&'static str> {
     match agent_type {
         "claude" => Some("2.1.332"),
         "codex" => Some("0.172.0"),
-        "opencode" => Some("1.19.6"),
+        "opencode" => Some("2.1.3"),
         _ => None,
     }
 }
@@ -187,6 +187,13 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_opencode_should_report_the_version_its_chat_was_last_captured_with() {
+        // The OpenCode ACP captures under tests/fixtures/conversation/live
+        // (opencode-question onwards) are of 2.1.3.
+        assert_eq!(tested_version("opencode"), Some("2.1.3"));
+    }
 
     #[test]
     fn given_the_newer_item_bodies_should_project_onto_read_records() {
