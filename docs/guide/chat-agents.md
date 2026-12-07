@@ -131,6 +131,24 @@ you picked in it; the setting starts new conversations.
 
 What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
 
+### Claude Code Artifacts
+
+A Claude Code chat starts with Claude Code Artifacts on, so `/design` and the
+`mcp__claude-artifacts__*` tools work in it. To turn Artifacts off, set
+`CLAUDE_CODE_ARTIFACT=0` in your shell profile or in the `env` block of Claude
+Code's `settings.json`. Codex and OpenCode chats are not affected.
+
+Links to private artifacts open on claude.ai. To open them signed in from
+PurePoint's browser, sign in there once for each project:
+
+1. Run `pu browser open https://claude.ai --show` from the project.
+2. In the browser pane, pass Cloudflare's "Performing security verification"
+   check and sign in to your Claude account.
+
+The project's browser profile keeps the sign-in, so later
+`claude.ai/…/artifact/…` links open signed in. An agent can't do this step for you: the
+security check stops a browser it drives.
+
 ## Good to know
 
 - Opening a chat starts its agent in the background without sending a message. After 15 idle minutes, a chat that can reopen its session or has never run a turn stops its process and keeps its controls. The next message or model or mode change starts the agent again.
