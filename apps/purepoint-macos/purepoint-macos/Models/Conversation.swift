@@ -765,11 +765,11 @@ nonisolated struct ConversationRateLimit: Decodable, Equatable, Sendable {
 
 extension ConversationRateLimit {
     /// Utilization at or above which a window warns when the agent gives no status.
-    static let warningAt = 0.8
+    nonisolated static let warningAt = 0.8
 
     /// The status to show: the agent's own, else derived from utilization
     /// (`RateLimitStatus::derive` in the daemon).
-    static func status(reported: String?, utilization: Double?) -> String {
+    nonisolated static func status(reported: String?, utilization: Double?) -> String {
         let derived: String
         switch utilization {
         case let used? where used >= 1: derived = "limited"
@@ -781,7 +781,7 @@ extension ConversationRateLimit {
     }
 
     /// The single limit older views show: the most constrained window.
-    static func mostConstrained(_ windows: [ConversationRateLimitWindow]) -> ConversationRateLimit? {
+    nonisolated static func mostConstrained(_ windows: [ConversationRateLimitWindow]) -> ConversationRateLimit? {
         func severity(_ status: String) -> Int { status == "limited" ? 2 : status == "warning" ? 1 : 0 }
         let worst = windows.max { a, b in
             if severity(a.status) != severity(b.status) { return severity(a.status) < severity(b.status) }
