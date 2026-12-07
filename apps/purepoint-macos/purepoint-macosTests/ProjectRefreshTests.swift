@@ -164,3 +164,58 @@ struct ProjectRefreshTests {
         await waitUntil { !project.isRefreshing }
     }
 }
+
+#if os(macOS)
+// A manifest write used to ask for a status load every time, even though the status stream had
+// already pushed the same state. While the stream is live the write loads nothing; with the
+// stream down, it falls back to the load.
+@Suite(.serialized)
+@MainActor
+struct ManifestWriteRefreshTests {
+
+    @Test func givenNoLiveStatusStreamAManifestWriteLoadsStatus() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        #expect(!project.isStatusStreamLive)
+
+        project.manifestDidChange()
+
+        await waitUntil { service.waiting == 1 }
+        #expect(service.loads == 1)
+        service.releaseAll()
+        await waitUntil { !project.isRefreshing }
+    }
+
+    @Test func givenALiveStatusStreamAManifestWriteSendsNoSecondStatusRequest() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+        #expect(project.isStatusStreamLive)
+
+        project.manifestDidChange()
+        project.manifestDidChange()
+        await settle()
+
+        #expect(service.loads == 0)
+        #expect(!project.isRefreshing)
+    }
+
+    @Test func givenTheStatusStreamStoppedAManifestWriteLoadsStatusAgain() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+
+        project.stopWatching()
+        #expect(!project.isStatusStreamLive)
+        project.manifestDidChange()
+
+        await waitUntil { service.waiting == 1 }
+        #expect(service.loads == 1)
+        service.releaseAll()
+        await waitUntil { !project.isRefreshing }
+    }
+}
+#endif
