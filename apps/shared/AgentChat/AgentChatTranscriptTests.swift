@@ -1174,6 +1174,31 @@ final class AgentChatPlanCardTests: XCTestCase {
 // MARK: - Codex review (CP04)
 
 final class AgentChatReviewTests: XCTestCase {
+    /// CX-D on iPhone: Review… lists what the daemon reports (`conversation_review_sources`,
+    /// the shape `pu-core` exports), each commit aged from its time.
+    func testTheDaemonsReviewSourcesFillThePicker() throws {
+        let reply = try JSONDecoder().decode(AgentChatReviewSourcesReply.self, from: Data(#"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+             "base_branch":"main","branches":["main","origin/main"],
+             "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+            """#.utf8))
+        let source = reply.source(
+            nowMs: 1_796_615_396_000 + 2 * 3_600_000, locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "UTC")!)
+        XCTAssertEqual(source.recordedBase, "main")
+        XCTAssertEqual(source.commits.map(\.shortSha), ["fb71e83"])
+        XCTAssertEqual(source.commits.first?.age, "2 h ago")
+        var picker = AgentChatReviewPicker(source: source)
+        XCTAssertEqual(picker.kinds, [.uncommitted, .baseBranch, .commit, .custom])
+        XCTAssertEqual(picker.branchOptions, ["main", "origin/main"])
+        XCTAssertEqual(picker.uncommittedDetail, "2 files · +10 −3")
+        picker.kind = .commit
+        XCTAssertEqual(picker.target, .commit(sha: "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", title: "Change add"))
+        let bare = try JSONDecoder().decode(AgentChatReviewSourcesReply.self, from: Data(#"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}
+            """#.utf8))
+        XCTAssertEqual(AgentChatReviewPicker(source: bare.source(nowMs: 0)).kinds, [.uncommitted, .custom])
+    }
+
     private let codexResult = """
         add() is broken.
 

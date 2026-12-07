@@ -559,6 +559,19 @@ final class PhoneConversation: AgentConversationControls {
         return ConversationAttachment(path: path, mime: mime, name: file.name)
     }
 
+    /// What Review… lists, from the daemon (`conversation_review_sources`); nil (Uncommitted
+    /// changes and Custom instructions only) when it cannot say.
+    func reviewSource() async -> AgentChatReviewSource? {
+        guard canAct else { return nil }
+        do {
+            let reply = try await request("conversation_review_sources", ["machine": scope.machine, "agent_id": scope.agent])
+            guard reply["type"].text == "conversation_review_sources" else { return nil }
+            return try reply.decode(AgentChatReviewSourcesReply.self).source(nowMs: ConversationSnapshot.nowMs())
+        } catch {
+            return nil
+        }
+    }
+
     /// The agent's files from the bridge's read-only index (`conversation_files`), loaded once.
     /// Empty when the bridge has none (an older bridge), which hides the `@` menu.
     func listFiles() async -> [ConversationFileEntry] {

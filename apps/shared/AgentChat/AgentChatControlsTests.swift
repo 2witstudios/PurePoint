@@ -1394,6 +1394,10 @@ private final class RecordingControls: AgentConversationControls {
     func upload(name: String, mime: String, data: Data) async throws -> ConversationAttachment { throw CancellationError() }
     func listFiles() async -> [ConversationFileEntry] { [] }
     func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+    func reviewSource() async -> AgentChatReviewSource? {
+        calls.append("review sources")
+        return AgentChatReviewSource(recordedBase: "main")
+    }
 }
 
 @MainActor
@@ -1436,6 +1440,13 @@ final class AgentChatSettingSendTests: XCTestCase {
             "setting output_style=explanatory", "setting fast_mode=true", "setting sandbox=danger-full-access",
             "setting service_tier=fast",
         ])
+    }
+
+    func testReviewListsWhatTheConversationsHostReports() async {
+        let controls = RecordingControls()
+        let source = await AgentChatActions(controls: controls).reviewSource?()
+        XCTAssertEqual(source?.recordedBase, "main")
+        XCTAssertEqual(controls.calls, ["review sources"], "git on the Mac, conversation_review_sources on iPhone")
     }
 
     func testAModeChangeReachesTheConversationAndItsRefusalIsTheError() async {

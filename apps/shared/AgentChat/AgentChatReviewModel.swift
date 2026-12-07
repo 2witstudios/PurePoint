@@ -32,6 +32,50 @@ nonisolated struct AgentChatReviewSource: Equatable, Sendable {
     static let empty = AgentChatReviewSource()
 }
 
+/// The daemon's `conversation_review_sources` reply (protocol 20), for hosts without git in the
+/// agent's folder (the iPhone, through the bridge).
+nonisolated struct AgentChatReviewSourcesReply: Decodable, Sendable {
+    struct Sources: Decodable, Sendable {
+        struct Uncommitted: Decodable, Sendable {
+            let files: Int
+            let added: Int
+            let removed: Int
+        }
+
+        struct Commit: Decodable, Sendable {
+            let sha: String
+            let title: String
+            var atMs: Int64?
+            private enum CodingKeys: String, CodingKey {
+                case sha, title
+                case atMs = "at_ms"
+            }
+        }
+
+        let uncommitted: Uncommitted
+        var baseBranch: String?
+        var branches: [String] = []
+        var commits: [Commit] = []
+
+        private enum CodingKeys: String, CodingKey {
+            case uncommitted, branches, commits
+            case baseBranch = "base_branch"
+        }
+    }
+
+    let sources: Sources
+
+    /// What the picker lists; each commit's age from its time.
+    func source(nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current) -> AgentChatReviewSource {
+        AgentChatReviewSource(
+            recordedBase: sources.baseBranch, branches: sources.branches,
+            commits: sources.commits.map {
+                .init(sha: $0.sha, title: $0.title, age: AgentChatFormat.age(ms: $0.atMs, nowMs: nowMs, locale: locale, timeZone: timeZone))
+            },
+            uncommitted: .init(files: sources.uncommitted.files, added: sources.uncommitted.added, removed: sources.uncommitted.removed))
+    }
+}
+
 /// The Review… dialog's state: one of four targets.
 nonisolated struct AgentChatReviewPicker: Equatable, Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
