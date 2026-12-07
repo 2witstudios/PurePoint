@@ -527,26 +527,37 @@ impl Engine {
         let engine = std::sync::Arc::clone(self);
         tokio::spawn(async move { engine.sweep_worktree_trash().await });
     }
-    /// Start [`Self::sweep_orphan_worktrees`] in the background at startup,
-    /// for worktrees made before now.
+    /// Start [`Self::sweep_orphan_worktrees`] in the background at startup.
     pub fn start_orphan_worktree_sweep(self: &std::sync::Arc<Self>) {
         let before = std::time::SystemTime::now();
         let engine = std::sync::Arc::clone(self);
         tokio::spawn(async move { engine.sweep_orphan_worktrees(before).await });
     }
 
-    /// Removes worktrees a spawn added but never published (the daemon
-    /// stopped in between): managed checkouts on a `pu/` branch that the
-    /// manifest does not list, made before `before` so no spawn of this
-    /// daemon can still be preparing them. Only a clean checkout whose branch
-    /// holds no commit found on no other branch, tag or remote is removed,
-    /// with its branch; anything else is left for the user.
-    pub async fn sweep_orphan_worktrees(&self, before: std::time::SystemTime) {
+    /// Removes worktrees a spawn added but never published, because the
+    /// daemon stopped in between. A worktree is removed, with its branch,
+    /// only when every rule holds:
+    ///
+    /// - it is a linked checkout directly in the project's `.pu/worktrees/`,
+    ///   on a `pu/` branch;
+    /// - the manifest does not list it, by id or by path, read again under
+    ///   the repository's worktree-git lock right before removing it;
+    /// - its `.git` is older than `started` less [`ORPHAN_MIN_AGE`], so it is
+    ///   no spawn still preparing, here or in another daemon on another
+    ///   socket;
+    /// - it has no `.gitmodules` (submodules keep their own work);
+    /// - it holds no work: no changes, no untracked files, and no ignored
+    ///   files outside the usual build directories;
+    /// - every commit on its branch is also on another branch, a tag or a
+    ///   remote-tracking ref.
+    ///
+    /// Anything else is logged and left for the user.
+    pub async fn sweep_orphan_worktrees(&self, started: std::time::SystemTime) {
+        let cut_off = started
+            .checked_sub(ORPHAN_MIN_AGE)
+            .unwrap_or(std::time::UNIX_EPOCH);
         for project in self.registered_projects() {
             let root = Path::new(&project);
-            let Ok(manifest) = self.read_manifest_async(&project).await else {
-                continue;
-            };
             let Ok(managed) = paths::pu_dir(root).join("worktrees").canonical() else {
                 continue;
             };
@@ -562,14 +573,29 @@ impl Engine {
                 };
                 let in_managed =
                     path.parent().and_then(|p| p.canonical().ok()).as_ref() == Some(&managed);
-                let made_before = std::fs::metadata(path.join(".git"))
+                let old_enough = std::fs::metadata(path.join(".git"))
                     .and_then(|m| m.modified())
-                    .is_ok_and(|made| made < before);
-                if !in_managed || !made_before || manifest.worktrees.contains_key(id) {
+                    .is_ok_and(|made| made < cut_off);
+                if !in_managed || !old_enough || path.join(".gitmodules").exists() {
                     continue;
                 }
                 let _git = self.lock_worktree_git(root).await;
-                if !git::is_clean(&path).await.unwrap_or(false)
+                let Ok(manifest) = self.read_manifest_async(&project).await else {
+                    break;
+                };
+                let real = path.canonical().ok();
+                let published = manifest.worktrees.contains_key(id)
+                    || manifest.worktrees.values().any(|wt| {
+                        Path::new(&wt.path)
+                            .canonical()
+                            .ok()
+                            .is_some_and(|p| Some(&p) == real.as_ref())
+                            || Path::new(&wt.path) == path
+                    });
+                if published {
+                    continue;
+                }
+                if !git::holds_no_work(&path).await.unwrap_or(false)
                     || !git::branch_is_contained(root, &branch)
                         .await
                         .unwrap_or(false)
@@ -594,6 +620,11 @@ impl Engine {
         }
     }
 }
+
+/// How old an unpublished worktree must be before the orphan sweep may
+/// remove it: older than any spawn still preparing, in this daemon or in
+/// another one on another socket.
+const ORPHAN_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Move a worktree directory into the project's trash (same volume, so a
 /// rename) under a unique name. The trash ignores itself in git. Fails
@@ -1686,9 +1717,10 @@ mod orphan_sweep_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn given_unpublished_worktrees_should_remove_only_clean_ones_without_their_own_commits() {
-        // given: a published worktree, and worktrees git has but the manifest
-        // does not: one clean, one with a commit, one with an untracked file,
-        // and one made after the sweep's cut-off
+        // given: a published worktree, one the manifest records under another
+        // key, and worktrees it does not list: one clean but for build output,
+        // one with an ignored secret, one with a commit, one with an untracked
+        // file, and one too young to sweep
         let (engine, pr, _tmp) = fake_claude_project(0).await;
         let root = Path::new(&pr);
         let published = engine
@@ -1707,18 +1739,55 @@ mod orphan_sweep_tests {
         else {
             panic!("{published:?}");
         };
+        let exclude = root.join(".git/info/exclude");
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        std::fs::write(&exclude, "target/\n*.secret\n").unwrap();
         let clean = add_orphan(root, "wt-clean");
+        std::fs::create_dir_all(clean.join("target/debug")).unwrap();
+        std::fs::write(clean.join("target/debug/out"), "build output").unwrap();
+        let secret = add_orphan(root, "wt-secret");
+        std::fs::write(secret.join("local.secret"), "api key").unwrap();
+        let listed = add_orphan(root, "wt-listed");
+        let listed_path = listed.display().to_string();
+        let pr_for_manifest = pr.clone();
+        tokio::task::spawn_blocking(move || {
+            pu_core::manifest::update_manifest(Path::new(&pr_for_manifest), move |mut m| {
+                // Recorded under another key: matched by its path.
+                m.worktrees.insert(
+                    "wt-other-key".into(),
+                    pu_core::types::WorktreeEntry {
+                        id: "wt-other-key".into(),
+                        name: "listed".into(),
+                        path: listed_path,
+                        branch: "pu/wt-listed".into(),
+                        base_branch: None,
+                        parent_worktree_id: None,
+                        status: pu_core::types::WorktreeStatus::Active,
+                        agents: Default::default(),
+                        created_at: chrono::Utc::now(),
+                        merged_at: None,
+                        error: None,
+                    },
+                );
+                m
+            })
+            .unwrap();
+        })
+        .await
+        .unwrap();
         let committed = add_orphan(root, "wt-committed");
         git(&committed, &["commit", "-q", "--allow-empty", "-m", "work"]);
         let dirty = add_orphan(root, "wt-dirty");
         std::fs::write(dirty.join("notes.txt"), "unsaved").unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let cut_off = std::time::SystemTime::now();
+        // As if the daemon started 10 minutes from now: everything so far is
+        // old enough, and anything made after this is not.
+        let started = std::time::SystemTime::now() + super::ORPHAN_MIN_AGE;
         tokio::time::sleep(Duration::from_millis(20)).await;
         let late = add_orphan(root, "wt-late");
 
         // when
-        engine.sweep_orphan_worktrees(cut_off).await;
+        engine.sweep_orphan_worktrees(started).await;
 
         // then
         let branches = git(root, &["branch", "--list", "pu/*"]);
@@ -1728,6 +1797,8 @@ mod orphan_sweep_tests {
             &committed,
             &dirty,
             &late,
+            &secret,
+            &listed,
             &paths::worktree_path(root, &published),
         ] {
             assert!(kept.exists(), "{} was removed", kept.display());
