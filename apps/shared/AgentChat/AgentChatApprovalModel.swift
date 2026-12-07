@@ -186,6 +186,28 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         }
         return [label]
     }
+
+    /// The free-text field under a question: a lone unlabelled-choice question uses its own
+    /// label as the prompt, others offer "Something else…". A secret question (a password or
+    /// key) masks what is typed.
+    struct TypedAnswer: Equatable {
+        let placeholder: String
+        let accessibilityLabel: String
+        let masked: Bool
+
+        init(placeholder: String, accessibilityLabel: String, masked: Bool) {
+            self.placeholder = placeholder
+            self.accessibilityLabel = accessibilityLabel
+            self.masked = masked
+        }
+
+        init(_ question: ConversationQuestion, label: String?) {
+            let ownLabel = question.options.isEmpty ? label : nil
+            placeholder = ownLabel ?? "Something else…"
+            accessibilityLabel = ownLabel ?? "Something else"
+            masked = question.secret
+        }
+    }
 }
 
 /// One line of an edit approval's preview.
