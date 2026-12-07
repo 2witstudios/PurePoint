@@ -1145,25 +1145,45 @@ mod tests {
         });
         holding.recv().unwrap();
 
+        // The feed lists the worktree before the delete.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let listed = status.borrow_and_update().as_ref().is_some_and(|frame| {
+                    String::from_utf8_lossy(&frame.line).contains(&worktree_id)
+                });
+                if listed {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a status frame listing the worktree");
+
         let started = std::time::Instant::now();
         let removal = tokio::spawn({
             let engine = engine.clone();
             let request = remove_local(&root, &worktree_id);
             async move { engine.handle_request(request).await }
         });
-        tokio::time::timeout(Duration::from_secs(5), status.recv())
-            .await
-            .expect("a status update")
-            .unwrap();
+        // The first status frame published without the worktree's row.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let gone = status.borrow_and_update().as_ref().is_some_and(|frame| {
+                    !String::from_utf8_lossy(&frame.line).contains(&worktree_id)
+                });
+                if gone {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a status frame without the row");
         let row_gone = started.elapsed();
-        let listed = manifest::read_manifest(&root_path)
-            .unwrap()
-            .worktrees
-            .contains_key(&worktree_id);
         let result = removal.await.unwrap();
         let replied = started.elapsed();
 
-        assert!(!listed, "the row was still listed when status changed");
         assert!(
             matches!(
                 result,
