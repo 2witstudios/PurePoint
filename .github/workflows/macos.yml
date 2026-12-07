@@ -319,7 +319,9 @@ jobs:
             DEVELOPMENT_TEAM=""
 
       - name: Execute compiled tests
-        timeout-minutes: 8
+        # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks;
+        # NavPerfUITests: the NAV budgets, two more scripted fixture runs).
+        timeout-minutes: 15
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \
@@ -334,6 +336,17 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
+
+      - name: Report perf metrics
+        # PERF lines for every perf budget measured above (PERF-MEASURE-2):
+        # read them with `gh run view --log` or in the job summary.
+        if: always()
+        run: |
+          python3 apps/purepoint-macos/verification/report-perf-metrics.py --self-test
+          python3 apps/purepoint-macos/verification/perf-log-summary.py --self-test
+          python3 apps/purepoint-macos/verification/report-perf-metrics.py \
+            "$RUNNER_TEMP/macos-diagnostics/tests.xcresult" \
+            "$RUNNER_TEMP/macos-diagnostics/test/xcode.log"
 
       - name: Export Point Guard comparison images
         run: |

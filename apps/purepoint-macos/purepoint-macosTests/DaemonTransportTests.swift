@@ -747,6 +747,49 @@ private struct FailingConnectTransport: DaemonTransport {
     }
 }
 
+// MARK: - Request decoding off the main actor (PERF-LAUNCH-1, L9)
+
+/// Records whether `DaemonClient` opened its stream on the main thread, and answers a health
+/// request. Its `openStream` runs on whatever executor `send` runs on.
+private final class ThreadRecordingTransport: DaemonTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened: [Bool] = []
+
+    var openedOnMainThread: [Bool] { lock.withLock { opened } }
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        let onMain = pthread_main_np() != 0
+        lock.withLock { opened.append(onMain) }
+        let (client, server) = InMemoryByteStream.pair()
+        Task {
+            _ = try? await server.receive()
+            let reply = #"{"type":"health_report","pid":1,"uptime_seconds":0,"protocol_version":1,"agent_count":0}"#
+            try? await server.send(Data((reply + "\n").utf8))
+        }
+        return client
+    }
+}
+
+struct DaemonClientExecutorTests {
+    @MainActor
+    @Test func givenMainActorCallerShouldEncodeAndDecodeTheRequestOffTheMainThread() async throws {
+        // given
+        let transport = ThreadRecordingTransport()
+        let client = DaemonClient(socketPath: "/tmp/unused.sock", transport: transport)
+
+        // when
+        let response = try await client.send(.health)
+
+        // then
+        guard case .healthReport(let pid, _, _, _) = response else {
+            Issue.record("expected healthReport, got \(response)")
+            return
+        }
+        #expect(pid == 1)
+        #expect(transport.openedOnMainThread == [false])
+    }
+}
+
 // MARK: - Feeding the terminal (PERF-NAV-6)
 
 struct DaemonAttachFeedTests {

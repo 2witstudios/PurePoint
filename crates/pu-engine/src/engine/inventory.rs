@@ -248,6 +248,13 @@ impl Engine {
         }
     }
 
+    /// Waits out any process creation or removal holding the project lock,
+    /// then reports whether the project has been removed.
+    pub(super) async fn project_removed_after_activity(&self, root: &str) -> Option<Response> {
+        let _activity = self.lock_project(root).await;
+        self.project_removed(root)
+    }
+
     pub(super) fn project_removed(&self, root: &str) -> Option<Response> {
         let key = project_key(root);
         let removed = self

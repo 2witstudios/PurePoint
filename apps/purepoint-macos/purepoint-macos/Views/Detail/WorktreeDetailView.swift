@@ -58,7 +58,7 @@ struct WorktreeDetailView: View {
             // The cached review keeps its last result and refreshes in place while shown;
             // switching away (or leaving) cancels this task and pauses it.
             let review = diffState
-            review.loadForWorktree(worktree)
+            review.loadForWorktree(worktree, reviewInterval: AppPerf.begin(.navWorktreeReview))
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
             review.stopWatching()
         }

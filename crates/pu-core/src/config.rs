@@ -156,6 +156,14 @@ pub fn load_config(project_root: &Path) -> Config {
     load_config_result(project_root).unwrap_or_default()
 }
 
+/// The agents this machine knows outside any project: the built-in ones
+/// with the machine's commands and settings applied.
+pub fn machine_config() -> Result<Config, PuError> {
+    let mut config = Config::default();
+    apply_global_agent_settings(&mut config, &load_global_agent_settings()?);
+    Ok(config)
+}
+
 pub fn load_config_strict(project_root: &Path) -> Result<Config, PuError> {
     load_config_result(project_root)
 }

@@ -53,7 +53,13 @@ struct PaneCellView: View {
     private var content: some View {
         switch activeTab?.content {
         case .agent(let agentId):
-            if let agent = appState.observedAgent(byId: agentId) {
+            if let project = appState.projectAwaitingDaemon(agentId: agentId) {
+                // Drawn from last session's files: the daemon has not confirmed this agent yet,
+                // so attaching now would find no terminal. The pane holds until it does.
+                AwaitingDaemonView(failure: project.daemonWaitFailure)
+                    .background(Color(nsColor: TerminalTheme.background))
+                    .onTapGesture(perform: focus)
+            } else if let agent = appState.observedAgent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(
@@ -106,7 +112,8 @@ struct PaneCellView: View {
             }
         case .browser(let tabId, let url):
             if let surface = activeTab,
-                let project = appState.projectState(forWorkspace: workspaceId, registry: registry)
+                let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                !project.isProvisional
             {
                 // The project's daemon runs the browser, so a remote project's pane shows its
                 // machine's browser through the same connection as its terminals.
@@ -115,6 +122,13 @@ struct PaneCellView: View {
                     projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry, onFocus: focus
                 )
                 .id(surface.id)
+            } else if let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                project.isProvisional
+            {
+                // The daemon that runs the browser has not confirmed the project yet.
+                AwaitingDaemonView(failure: project.daemonWaitFailure)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: focus)
             } else {
                 Text("The project is not connected")
                     .foregroundStyle(.secondary)
@@ -176,6 +190,31 @@ struct PaneCellView: View {
         #else
         return nil
         #endif
+    }
+}
+
+/// A pane of a project drawn from the last session's files (PERF-LAUNCH-1): waiting for the
+/// daemon to confirm it, or not connected once that failed.
+private struct AwaitingDaemonView: View {
+    let failure: String?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let failure {
+                Text("The project is not connected")
+                    .foregroundStyle(.secondary)
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Waiting for daemon…")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

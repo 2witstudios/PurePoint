@@ -50,6 +50,51 @@ final class ProjectState: Identifiable {
     private(set) var hasLoadedWorktrees = false
     private(set) var worktreeMigrationMessage: String?
 
+    /// Shown from what the last session left on disk (its manifest and layout) because the
+    /// daemon has not reported this project yet (PERF-LAUNCH-1). Agent status may be stale,
+    /// so anything that needs the live daemon (attaching a terminal, killing, removing) waits
+    /// until the daemon's first status replaces it.
+    private(set) var isProvisional = false
+    /// Why the daemon has not confirmed this provisional project: it could not be started, or
+    /// it did not report the project within `provisionalBudget`. Shown on the project's rows
+    /// and panes as not connected; the daemon's first report still confirms the project.
+    private(set) var daemonWaitFailure: String?
+    @ObservationIgnored private var provisionalTimeout: Task<Void, Never>?
+
+    /// A daemon start this open may rely on instead of confirming the daemon again: the app's
+    /// launch confirms the local daemon once for every project it opens (PERF-LAUNCH-1).
+    /// Used by the next `startWatching` only; a reopen after the daemon was lost checks again.
+    @ObservationIgnored var confirmedDaemon: Task<Void, Error>?
+
+    #if os(macOS)
+    /// How long a provisional project waits for the daemon before it shows as not connected:
+    /// the daemon's startup budget, then the wait for the project's first status.
+    nonisolated static var provisionalBudget: Duration { DaemonStartupPolicy.startupBudget + firstStatusFallback }
+
+    /// Show the last session's worktrees, agents and layout until the daemon reports its own.
+    func showProvisional(
+        _ snapshot: WorkspaceSnapshot?, layout: LaunchSnapshot.Layout?, waitingAtMost budget: Duration = provisionalBudget
+    ) {
+        isProvisional = true
+        daemonWaitFailure = nil
+        provisionalTimeout?.cancel()
+        provisionalTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: budget) } catch { return }
+            self?.noteDaemonWaitFailed("The daemon did not report this project within \(budget.components.seconds) seconds.")
+        }
+        registry?.showProvisionally(projectRoot: projectId, layout: layout?.workspaces, modifiedMs: layout?.modifiedMs)
+        guard let snapshot else { return }
+        apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+    }
+
+    /// While the project is provisional, show it as not connected for `reason`. Keeps the
+    /// first reason: a later retry failing says the same thing less precisely.
+    private func noteDaemonWaitFailed(_ reason: String) {
+        guard isProvisional, daemonWaitFailure == nil else { return }
+        daemonWaitFailure = reason
+    }
+    #endif
+
     /// Marks the snapshot as applied. Production sets it where the snapshot is read; tests
     /// use this to stand in for the daemon, which unit tests cannot run.
     func markWorktreesLoadedForTesting() {
@@ -182,6 +227,8 @@ final class ProjectState: Identifiable {
         let registration = registrationRequest
         registrationRequest = nil
         isRegistering = registration != nil
+        var confirmedDaemon = self.confirmedDaemon
+        self.confirmedDaemon = nil
         openTask?.cancel()
         cancelRefresh()
         manifestWatcher?.stop()
@@ -201,12 +248,20 @@ final class ProjectState: Identifiable {
             var attempt = 0
             while true {
                 do {
-                    try await DaemonLifecycle.ensureDaemon()
+                    if let confirmed = confirmedDaemon {
+                        // Confirmed for every project opening at launch; a failure retries below.
+                        confirmedDaemon = nil
+                        try await confirmed.value
+                    } else {
+                        try await DaemonLifecycle.ensureDaemon()
+                    }
                     break
                 } catch is CancellationError {
                     return
                 } catch {
                     attempt += 1
+                    // Rows drawn from the last session say why they are not confirmed.
+                    self?.noteDaemonWaitFailed("Could not start the daemon: \(error.localizedDescription)")
                     guard ContinuousClock.now < deadline else {
                         DaemonLog.background(error, context: "opening \(root), giving up after \(attempt) attempts")
                         return
@@ -258,24 +313,16 @@ final class ProjectState: Identifiable {
 
             self.channel.startBackground()
             self.startGridSubscription()
-            self.startStatusSubscription()
+            let firstStatus = self.startStatusSubscription()
             // Resume from the snapshot taken after init, not after a fixed delay: a
             // slow first load would otherwise resume against the agents from before
             // init (or a daemon restart) and leave the newly suspended ones paused.
-            do {
-                let snapshot = try await svc.loadWorkspace(projectRoot: root)
-                guard !Task.isCancelled else { return }
-                if self.registrationRequest != nil {
-                    // Migration may have completed before the watcher was installed.
-                    self.startWatching()
-                    return
-                }
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
-            } catch {
-                self.captureWorktreeMigration(error)
-                // The manifest watcher and the status stream load it again.
-                DaemonLog.background(error, context: "loading \(root) after opening it")
+            // The status stream's first event is that snapshot, so the project's status
+            // is computed once (PERF-LAUNCH-1).
+            guard await self.loadFirstStatus(firstStatus, context: "loading \(root) after opening it") else { return }
+            if self.registrationRequest != nil {
+                // Migration may have completed before the watcher was installed.
+                self.startWatching()
                 return
             }
             if !keepsSuspendedAgents { self.resumeSuspendedAgents() }
@@ -289,9 +336,7 @@ final class ProjectState: Identifiable {
     /// connection owns reachability, and the project is already registered there. Load the
     /// layout through the host, then follow status and grid like a local project.
     private func startWatchingRemote() {
-        let root = projectRoot
         let projectId = self.projectId
-        let svc = service
         openTask?.cancel()
         cancelRefresh()
         resubscribeTask?.cancel()
@@ -309,17 +354,9 @@ final class ProjectState: Identifiable {
             guard let self, !Task.isCancelled else { return }
             if !self.isMachineHome { self.channel.startBackground() }
             self.startGridSubscription()
-            self.startStatusSubscription()
-            do {
-                let snapshot = try await svc.loadWorkspace(projectRoot: root)
-                guard !Task.isCancelled else { return }
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
-            } catch {
-                self.captureWorktreeMigration(error)
-                // The machine row reports reachability; the status stream retries on its own.
-                DaemonLog.background(error, context: "loading remote project \(projectId)")
-            }
+            let firstStatus = self.startStatusSubscription()
+            // The machine row reports reachability; the status stream retries on its own.
+            _ = await self.loadFirstStatus(firstStatus, context: "loading remote project \(projectId)")
         }
     }
 
@@ -396,6 +433,8 @@ final class ProjectState: Identifiable {
         cancelRefresh()
         gridSubscriptionTask?.cancel()
         statusSubscriptionTask?.cancel()
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
         let currentGrid = gridSubscription
         let currentStatus = statusSubscription
         gridSubscription = nil
@@ -475,7 +514,7 @@ final class ProjectState: Identifiable {
     func applyStatusEvent(rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
         isStatusStreamLive = true
         lastStatusEventAt = ContinuousClock.now
-        apply(rootAgents: rootAgents, worktrees: worktrees)
+        applyStatus(rootAgents: rootAgents, worktrees: worktrees)
     }
 
     /// Load the project's status and apply it.
@@ -512,8 +551,7 @@ final class ProjectState: Identifiable {
                     return
                 }
                 #endif
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
+                self.applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
             } catch {
                 if !Task.isCancelled { self?.captureWorktreeMigration(error) }
                 // The next manifest write or status event loads it again.
@@ -1088,18 +1126,104 @@ final class ProjectState: Identifiable {
         }
     }
 
-    private func startStatusSubscription() {
+    /// How long an opening project waits for the status stream's first event before asking
+    /// for its status directly. The stream sends nothing when the daemon cannot read the
+    /// manifest (for example one that needs migrating), and the request reports why.
+    static let firstStatusFallback: Duration = .seconds(3)
+
+    /// Wait for the status stream's first event, which applied the project's status; if it
+    /// does not come within `firstStatusFallback`, load the status once directly. False when
+    /// the project has no status (the reason is recorded) or the open was cancelled.
+    private func loadFirstStatus(_ firstStatus: AsyncStream<Void>, context: String) async -> Bool {
+        let service = self.service
+        let root = projectRoot
+        let outcome = await Self.firstStatus(from: firstStatus, fallbackAfter: Self.firstStatusFallback) {
+            try await service.loadWorkspace(projectRoot: root)
+        }
+        guard !Task.isCancelled else { return false }
+        switch outcome {
+        case .streamed:
+            return true
+        case .loaded(let snapshot):
+            applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+            return true
+        case .failed(let error):
+            captureWorktreeMigration(error)
+            // The manifest watcher and the status stream load it again.
+            DaemonLog.background(error, context: context)
+            return false
+        }
+    }
+
+    enum FirstStatus {
+        /// The status stream delivered (and applied) the first status.
+        case streamed
+        /// The stream stayed silent; this is the status loaded instead.
+        case loaded(WorkspaceSnapshot)
+        case failed(Error)
+    }
+
+    /// The project's first status: the stream's first event, or after `fallbackAfter`
+    /// without one, a single `load`. Either way the status is computed once when the stream
+    /// works, which is every open but one whose manifest the daemon cannot read.
+    nonisolated static func firstStatus(
+        from stream: AsyncStream<Void>, fallbackAfter: Duration,
+        load: @escaping @Sendable () async throws -> WorkspaceSnapshot
+    ) async -> FirstStatus {
+        let streamed = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream { return true }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: fallbackAfter)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if streamed { return .streamed }
+        do {
+            try Task.checkCancellation()
+            return .loaded(try await load())
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    /// Apply a status the daemon reported: the project is then current, not provisional.
+    private func applyStatus(rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
+        // Confirmed first, so this reconcile loads and saves the layout as any other does.
+        registry?.confirmProject(projectId)
+        // Written only on a change: every status event lands here, and an equal write would
+        // still invalidate each view that reads the flag.
+        if isProvisional { isProvisional = false }
+        if daemonWaitFailure != nil { daemonWaitFailure = nil }
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
+        apply(rootAgents: rootAgents, worktrees: worktrees)
+        if !hasLoadedWorktrees { hasLoadedWorktrees = true }
+    }
+
+    /// Start following the project's status. The returned stream yields once, after the
+    /// first event was applied.
+    @discardableResult
+    private func startStatusSubscription() -> AsyncStream<Void> {
         statusSubscriptionTask?.cancel()
         let previousStatus = statusSubscription
         Task { await previousStatus?.stop() }
         let sub = DaemonStatusSubscription(projectRoot: projectRoot, client: client)
         statusSubscription = sub
+        let (firstStatus, firstStatusContinuation) = AsyncStream<Void>.makeStream()
         isStatusStreamLive = false
         statusSubscriptionTask = Task { [weak self] in
             await sub.start(
                 onEvent: { worktrees, agents in
                     guard let self, self.statusSubscription === sub else { return }
                     self.applyStatusEvent(rootAgents: agents, worktrees: worktrees)
+                    firstStatusContinuation.yield()
+                    firstStatusContinuation.finish()
                 },
                 // The daemon is gone (crashed, or exited with the app instance
                 // that launched it). startWatching ensures a daemon, then inits and
@@ -1124,10 +1248,12 @@ final class ProjectState: Identifiable {
                     }
                 }
             )
+            firstStatusContinuation.finish()
             // However it ended, manifest writes load status again until a new stream delivers.
             guard let self, self.statusSubscription === sub else { return }
             self.isStatusStreamLive = false
         }
+        return firstStatus
     }
 
     private func startGridSubscription() {
