@@ -244,6 +244,17 @@ final class DiffState {
         }
     }
 
+    /// Waits for the refresh in flight: the local review, then (unless `localOnly`) the PR list
+    /// and any PR or commit diff it started. Tests await this rather than polling the flags.
+    func settled(localOnly: Bool = false) async {
+        await localTask?.value
+        if localOnly { return }
+        await prAfterLocalTask?.value
+        await prTask?.value
+        await prDiffTask?.value
+        await commitTask?.value
+    }
+
     private func refreshLocal() {
         guard let path, localTask == nil else { return }
         let token = generation, base = requestedBase

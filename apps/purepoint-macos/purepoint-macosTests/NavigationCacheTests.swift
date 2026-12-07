@@ -52,14 +52,6 @@ private func makeRepo(files: [String: String] = [:]) throws -> String {
 
 #endif
 
-@MainActor
-private func waitUntil(timeout: Duration = .seconds(5), _ predicate: () -> Bool) async throws {
-    let clock = ContinuousClock()
-    let deadline = clock.now + timeout
-    while !predicate() && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(predicate())
-}
-
 // MARK: - LRU
 
 @MainActor
@@ -220,13 +212,12 @@ struct WorkspaceFilesCacheTests {
         let state = cache.state(rootPath: root, host: LocalProjectHost.shared)
         state.mode = .files
         state.loadTreeIfNeeded()
-        try await waitUntil { !state.fileTree.rootNodes.isEmpty }
+        await state.fileTree.refresh().value
         state.toggleFolder(try #require(state.fileTree.rootNodes.first { $0.name == "Sources" }))
         await state.fileTree.refresh().value
 
         // Leaving the workspace unmounts its sidebar, which stops observing.
         let mounted = Task { await state.observe() }
-        try await Task.sleep(for: .milliseconds(50))
         mounted.cancel()
         await mounted.value
 
@@ -322,19 +313,13 @@ struct WorktreeReviewCacheTests {
         return root
     }
 
-    private func settle(_ state: DiffState) async throws {
-        try await waitUntil(timeout: .seconds(10)) {
-            !state.isLoadingBranch && !state.isLoadingUnstaged && !state.isLoadingPRs && !state.isLoadingPRDiff
-        }
-    }
-
     @Test func givenARevisitShouldShowTheLastReviewAtOnceAndRefreshInPlace() async throws {
         let root = try featureRepo()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let model = worktree("review", path: root)
         let state = DiffState(gitService: GitService(ghPath: "/usr/bin/false"), observeChanges: false)
         state.loadForWorktree(model)
-        try await settle(state)
+        await state.settled()
         #expect(state.commits.count == 2)
         #expect(Set(state.branchDiff.map(\.filename)) == ["first.txt", "second.txt"])
         #expect(state.untrackedDiff.map(\.filename) == ["local.txt"])
@@ -347,7 +332,7 @@ struct WorktreeReviewCacheTests {
             _ = state.isInitiallyLoadingBranch; _ = state.isInitiallyLoadingUnstaged; _ = state.localError
         }) {
             state.refresh()
-            try await settle(state)
+            await state.settled()
         }
         #expect(!quiet)
 
@@ -359,27 +344,38 @@ struct WorktreeReviewCacheTests {
         #expect(!state.isInitiallyLoadingBranch)
         #expect(!state.isInitiallyLoadingUnstaged)
         #expect(state.activeTab == .commits)
+        await state.settled()
+        #expect(state.commits.count == 2)
 
         try "third\n".write(toFile: root + "/third.txt", atomically: true, encoding: .utf8)
         try git(["add", "third.txt"], at: root)
         try git(["commit", "-q", "-m", "third"], at: root)
-        try await settle(state)
+        state.refresh()
+        await state.settled()
         #expect(state.commits.count == 3)
     }
 
     @Test func givenAFirstVisitShouldPublishTheLocalReviewWithoutWaitingForThePRList() async throws {
         let root = try featureRepo()
         defer { try? FileManager.default.removeItem(atPath: root) }
-        let slowGh = root + "/slow-gh"
-        try "#!/bin/sh\nsleep 10\necho '[]'\n".write(toFile: slowGh, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowGh)
-        let state = DiffState(gitService: GitService(ghPath: slowGh), observeChanges: false)
+        // A gh that answers only once the test opens its gate.
+        let gate = root + "/.git/release-gh"
+        let gatedGh = root + "/.git/gated-gh"
+        try "#!/bin/sh\nwhile [ ! -f '\(gate)' ]; do sleep 0.05; done\necho '[]'\n"
+            .write(toFile: gatedGh, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gatedGh)
+        let state = DiffState(gitService: GitService(ghPath: gatedGh), observeChanges: false)
         state.loadForWorktree(worktree("first-visit", path: root))
-        try await waitUntil(timeout: .seconds(8)) { !state.isLoadingBranch && !state.isLoadingUnstaged }
+        await state.settled(localOnly: true)
         #expect(state.commits.count == 2)
-        #expect(state.untrackedDiff.map(\.filename).contains("local.txt"))
-        // The PR list is still on its way.
+        #expect(state.untrackedDiff.map(\.filename) == ["local.txt"])
+        // The local review published while the PR list is still on its way.
         #expect(state.isLoadingPRs)
+        #expect(state.pullRequests.isEmpty)
+
+        FileManager.default.createFile(atPath: gate, contents: nil)
+        await state.settled()
+        #expect(!state.isLoadingPRs)
         state.stopWatching()
     }
 }
