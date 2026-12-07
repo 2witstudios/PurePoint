@@ -423,12 +423,17 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case image(ConversationItem)
     /// The plan the agent proposes (Codex Plan mode): Implement plan / Keep planning.
     case planProposal(ConversationItem)
+    /// "Reviewing changes against 'main'": Codex's review-mode notice in a review turn.
+    case reviewStart(ConversationItem)
+    /// "Review · 2 findings": a review's result, parsed into findings.
+    case reviewResult(ConversationItem, AgentChatReviewResult)
 
     var id: String {
         switch self {
         case .activity(let id, _): return "group-" + id
         case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
-            .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item):
+            .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item),
+            .reviewStart(let item), .reviewResult(let item, _):
             return item.id
         }
     }
@@ -453,7 +458,7 @@ nonisolated enum AgentChatEntry: Equatable, Identifiable, Sendable {
 nonisolated enum AgentChatTranscriptBuilder {
     /// The transcript for `items` (CHATUI-005: the client groups, the daemon sends one item per
     /// thing the agent did). Items done under a subagent appear only in its card (REQ-CHATUI-014).
-    static func entries(_ items: [ConversationItem]) -> [AgentChatEntry] {
+    static func entries(_ items: [ConversationItem], projectRoot: String? = nil) -> [AgentChatEntry] {
         let ids = Set(items.map(\.id))
         var children: [String: [ConversationItem]] = [:]
         var top: [ConversationItem] = []
@@ -469,10 +474,14 @@ nonisolated enum AgentChatTranscriptBuilder {
         var entries: [AgentChatEntry] = []
         var section: [ConversationItem] = []
         var sectionTurn: String?
+        // After a review request, until the next message: Codex's review-mode items.
+        var inReview = false
 
         func flush() {
             guard let first = section.first else { return }
-            let blocks = self.blocks(section, children: children)
+            let blocks = inReview
+                ? reviewBlocks(section, children: children, projectRoot: projectRoot)
+                : self.blocks(section, children: children)
             if !blocks.isEmpty { entries.append(.agent(id: first.id, blocks: blocks)) }
             section = []
             sectionTurn = nil
@@ -481,8 +490,9 @@ nonisolated enum AgentChatTranscriptBuilder {
         for item in top {
             if isHiddenThought(item) { continue }
             switch item.body {
-            case .userMessage:
+            case .userMessage(let text):
                 flush()
+                inReview = AgentChatReviewResult.isReviewRequest(text)
                 entries.append(.user(item))
             case .compaction:
                 flush()
@@ -551,6 +561,43 @@ nonisolated enum AgentChatTranscriptBuilder {
         }
         closeRun()
         return blocks
+    }
+
+    /// A review turn's blocks: Codex's first review-mode notice is the target line, and its result
+    /// (the closing notice, repeated as the agent's message) is one card when findings parse.
+    static func reviewBlocks(
+        _ items: [ConversationItem], children: [String: [ConversationItem]], projectRoot: String?
+    ) -> [AgentChatBlock] {
+        let said = Set(items.compactMap { item -> String? in
+            if case .assistantMessage(let text) = item.body { return text }
+            return nil
+        })
+        var startId: String?
+        var kept: [ConversationItem] = []
+        var results: [String: AgentChatReviewResult] = [:]
+        for item in items {
+            switch item.body {
+            case .notice("info", let text) where said.contains(text):
+                continue
+            case .notice("info", let text) where startId == nil && !text.isEmpty:
+                startId = item.id
+            case .notice("info", let text), .assistantMessage(let text):
+                if let result = AgentChatReviewResult.parse(text, projectRoot: projectRoot) { results[item.id] = result }
+            default:
+                break
+            }
+            kept.append(item)
+        }
+        return blocks(kept, children: children).map { block in
+            switch block {
+            case .notice(let item) where item.id == startId:
+                return .reviewStart(item)
+            case .notice(let item), .text(let item):
+                return results[item.id].map { .reviewResult(item, $0) } ?? block
+            default:
+                return block
+            }
+        }
     }
 
     static func isInlineActivity(_ item: ConversationItem) -> Bool {

@@ -51,7 +51,7 @@ struct AgentChatTranscriptItems: View {
 
     var body: some View {
         Group {
-            ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
+            ForEach(AgentChatTranscriptBuilder.entries(items, projectRoot: context.projectRoot)) { entry in
                 switch entry {
                 case .user(let item):
                     AgentChatUserBubble(
@@ -786,6 +786,14 @@ struct AgentChatBlockView: View {
     let block: AgentChatBlock
     let context: AgentChatTranscriptContext
 
+    /// The text of a message or notice.
+    static func text(of item: ConversationItem) -> String {
+        switch item.body {
+        case .assistantMessage(let text), .notice(_, let text): return text
+        default: return ""
+        }
+    }
+
     var body: some View {
         switch block {
         case .text(let item):
@@ -844,6 +852,15 @@ struct AgentChatBlockView: View {
             }
         case .planProposal(let item):
             AgentChatPlanProposalCard(item: item, actions: context.rewind, turn: context.turn)
+        case .reviewStart(let item):
+            if case .notice(_, let text) = item.body {
+                AgentChatReviewStartLine(
+                    target: text, running: context.turn?.status == "running" && item.turnId == context.turn?.id)
+            }
+        case .reviewResult(let item, let review):
+            AgentChatReviewCard(
+                item: item, review: review, rawText: Self.text(of: item), turn: context.turn,
+                onOpenFile: context.onOpenFile)
         }
     }
 }

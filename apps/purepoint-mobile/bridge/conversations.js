@@ -93,8 +93,13 @@ const itemStringBytes = 64 * 1024;
 const queuePreviewBytes = 256 * 1024;
 const queuePreviewRows = 64;
 const queueTextBytes = 512;
-export const conversationProtocolVersion = 19;
-const conversationCompatibleVersions = new Set([17, 18, conversationProtocolVersion]);
+export const conversationProtocolVersion = 20;
+const conversationCompatibleVersions = new Set([17, 18, 19, conversationProtocolVersion]);
+/** Requests a daemon before protocol 20 cannot parse. */
+const chatControlOperations = new Set([
+  "conversation_set_effort", "conversation_set_setting", "conversation_action",
+]);
+const chatControlsProtocolVersion = 20;
 const loginCommands = new Map([
   ["claude", "claude auth login"],
   ["codex", "codex login"],
@@ -338,7 +343,8 @@ export async function relayConversation(r, { daemons, signal, check }) {
     return reply;
   };
   const health = await ask({ type: "health" }, { timeout: 5000 });
-  if (health.type !== "health_report" || !conversationCompatibleVersions.has(health.protocol_version)) {
+  if (health.type !== "health_report" || !conversationCompatibleVersions.has(health.protocol_version) ||
+      (chatControlOperations.has(r.op) && health.protocol_version < chatControlsProtocolVersion)) {
     throw Object.assign(
       new Error(`Conversation protocol incompatible. Update the phone or computer (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`),
       { daemonCode: "PROTOCOL_MISMATCH" },

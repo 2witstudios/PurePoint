@@ -105,6 +105,12 @@ protocol AgentConversationControls: AnyObject {
     func listFiles() async -> [ConversationFileEntry]
     /// Saved prompts for the `/` menu; empty when the host has none.
     func listSavedPrompts() async -> [ConversationSavedPrompt]
+    /// What Review… lists (Codex); nil offers only Uncommitted changes and Custom instructions.
+    func reviewSource() async -> AgentChatReviewSource?
+}
+
+extension AgentConversationControls {
+    func reviewSource() async -> AgentChatReviewSource? { nil }
 }
 
 extension ConversationSnapshot {

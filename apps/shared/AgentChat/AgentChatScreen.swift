@@ -30,6 +30,8 @@ struct AgentChatActions {
     var perform: ((ConversationAction) async -> ConversationActionResult?)?
     /// Opens a chat agent the daemon just started (Open, Fork) as a new tab beside this one.
     var openAgent: ((String) -> Void)?
+    /// What Review… lists: the recorded base, branches, this branch's commits, uncommitted counts.
+    var reviewSource: (() async -> AgentChatReviewSource?)?
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
@@ -44,7 +46,8 @@ struct AgentChatActions {
         listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil,
         setEffort: ((String) -> Void)? = nil, setSetting: ((String, String) -> Void)? = nil,
         perform: ((ConversationAction) async -> ConversationActionResult?)? = nil,
-        openAgent: ((String) -> Void)? = nil
+        openAgent: ((String) -> Void)? = nil,
+        reviewSource: (() async -> AgentChatReviewSource?)? = nil
     ) {
         self.send = send
         self.queueNextTurn = queueNextTurn
@@ -64,6 +67,7 @@ struct AgentChatActions {
         self.setSetting = setSetting
         self.perform = perform
         self.openAgent = openAgent
+        self.reviewSource = reviewSource
     }
 
     /// Every action, from the conversation.
@@ -95,7 +99,8 @@ struct AgentChatActions {
             setEffort: { [weak controls] in controls?.setEffort($0) },
             setSetting: { [weak controls] in controls?.setSetting($0, value: $1) },
             perform: { [weak controls] in await controls?.perform($0) },
-            openAgent: openAgent)
+            openAgent: openAgent,
+            reviewSource: { [weak controls] in await controls?.reviewSource() })
     }
 }
 

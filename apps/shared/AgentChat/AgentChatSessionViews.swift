@@ -25,8 +25,10 @@ struct AgentChatMoreMenu: View {
         guard actions.perform != nil else { return [] }
         return AgentChatMoreItem.items(
             capabilities: snapshot.capabilities, canAct: canAct, canOpenAgent: actions.openAgent != nil,
-            canReview: false)
+            canReview: true)
     }
+
+    private var running: Bool { snapshot.isRunning }
 
     var body: some View {
         let items = self.items
@@ -34,7 +36,14 @@ struct AgentChatMoreMenu: View {
             Menu {
                 ForEach(items) { item in
                     if item.startsGroup { Divider() }
-                    Button(item.title) { choose(item) }
+                    if let reason = item.disabledReason(running: running) {
+                        // Codex refuses /review during a task: the item says when it can run.
+                        Button {} label: { Text(item.title); Text(reason) }
+                            .disabled(true)
+                            .accessibilityLabel("\(item.title) \(reason)")
+                    } else {
+                        Button(item.title) { choose(item) }
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -62,7 +71,8 @@ struct AgentChatMoreMenu: View {
         if let perform = actions.perform, let panel {
             AgentChatMorePanelView(
                 panel: panel, snapshot: snapshot, title: title, agentName: agentName, project: project, canAct: canAct,
-                perform: perform, openAgent: actions.openAgent, isSheet: isSheet, dismiss: { self.panel = nil })
+                perform: perform, openAgent: actions.openAgent, reviewSource: actions.reviewSource, isSheet: isSheet,
+            dismiss: { self.panel = nil })
         }
     }
 
@@ -75,9 +85,9 @@ struct AgentChatMoreMenu: View {
     }
 }
 
-/// What a ⋯ menu item opens; Fork this chat acts at once and Review… waits for round 2.
+/// What a ⋯ menu item opens; Fork this chat acts at once.
 enum AgentChatMorePanel: String, Identifiable {
-    case sessions, rename, stats, savedPermissions
+    case sessions, rename, review, stats, savedPermissions
     var id: String { rawValue }
 }
 
@@ -88,7 +98,8 @@ extension AgentChatMoreItem {
         case .rename: return .rename
         case .stats: return .stats
         case .savedPermissions: return .savedPermissions
-        case .fork, .review: return nil
+        case .review: return .review
+        case .fork: return nil
         }
     }
 }
@@ -103,6 +114,7 @@ struct AgentChatMorePanelView: View {
     let canAct: Bool
     let perform: (ConversationAction) async -> ConversationActionResult?
     var openAgent: ((String) -> Void)?
+    var reviewSource: (() async -> AgentChatReviewSource?)?
     var isSheet = false
     let dismiss: () -> Void
 
@@ -115,6 +127,9 @@ struct AgentChatMorePanelView: View {
                     perform: perform, openAgent: canAct ? openAgent : nil, dismiss: dismiss)
             case .rename:
                 AgentChatRenamePanel(title: title, perform: perform, dismiss: dismiss)
+            case .review:
+                AgentChatReviewPanel(
+                    running: snapshot.isRunning, loadSource: reviewSource, perform: perform, dismiss: dismiss)
             case .stats:
                 AgentChatStatsPanel(project: project, perform: perform)
             case .savedPermissions:
@@ -163,11 +178,11 @@ private struct AgentChatPanelWidth: ViewModifier {
 }
 
 extension View {
-    fileprivate func agentChatPanelWidth(_ width: CGFloat) -> some View { modifier(AgentChatPanelWidth(width: width)) }
+    func agentChatPanelWidth(_ width: CGFloat) -> some View { modifier(AgentChatPanelWidth(width: width)) }
 }
 
 /// The popover's title row.
-private struct AgentChatPanelTitle: View {
+struct AgentChatPanelTitle: View {
     let text: String
 
     init(_ text: String) { self.text = text }
