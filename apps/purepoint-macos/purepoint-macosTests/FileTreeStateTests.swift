@@ -30,14 +30,15 @@ struct FileTreeStateTests {
 
     // MARK: - Dot file visibility
 
-    @Test func givenDotFileShouldIncludeInTree() throws {
+    @Test func givenDotFileShouldIncludeInTree() async throws {
         // given
         let root = try makeTempDir(files: [".gitignore", ".env.example", "README.md"])
         defer { cleanup(root) }
         let state = FileTreeState()
 
         // when
-        state.load(worktreePath: root)
+        await state.load(worktreePath: root).value
+        state.stopWatching()
 
         // then
         let names = state.rootNodes.map(\.name)
@@ -46,14 +47,15 @@ struct FileTreeStateTests {
         #expect(names.contains("README.md"))
     }
 
-    @Test func givenDotDirectoryShouldIncludeInTree() throws {
+    @Test func givenDotDirectoryShouldIncludeInTree() async throws {
         // given
         let root = try makeTempDir(files: [], dirs: [".claude", ".pu"])
         defer { cleanup(root) }
         let state = FileTreeState()
 
         // when
-        state.load(worktreePath: root)
+        await state.load(worktreePath: root).value
+        state.stopWatching()
 
         // then
         let names = state.rootNodes.map(\.name)
@@ -63,14 +65,15 @@ struct FileTreeStateTests {
 
     // MARK: - Hidden names still excluded
 
-    @Test func givenGitDirectoryShouldExcludeFromTree() throws {
+    @Test func givenGitDirectoryShouldExcludeFromTree() async throws {
         // given
         let root = try makeTempDir(files: [".DS_Store"], dirs: [".git", ".build"])
         defer { cleanup(root) }
         let state = FileTreeState()
 
         // when
-        state.load(worktreePath: root)
+        await state.load(worktreePath: root).value
+        state.stopWatching()
 
         // then
         let names = state.rootNodes.map(\.name)
@@ -79,14 +82,15 @@ struct FileTreeStateTests {
         #expect(!names.contains(".build"))
     }
 
-    @Test func givenNonDotHiddenNamesShouldExcludeFromTree() throws {
+    @Test func givenNonDotHiddenNamesShouldExcludeFromTree() async throws {
         // given
         let root = try makeTempDir(files: [], dirs: ["node_modules", "DerivedData", "xcuserdata", "__pycache__"])
         defer { cleanup(root) }
         let state = FileTreeState()
 
         // when
-        state.load(worktreePath: root)
+        await state.load(worktreePath: root).value
+        state.stopWatching()
 
         // then
         let names = state.rootNodes.map(\.name)
@@ -98,7 +102,7 @@ struct FileTreeStateTests {
 
     // MARK: - Mixed content
 
-    @Test func givenMixedContentShouldShowDotFilesButNotHiddenNames() throws {
+    @Test func givenMixedContentShouldShowDotFilesButNotHiddenNames() async throws {
         // given
         let root = try makeTempDir(
             files: [".gitignore", ".env", ".DS_Store", "main.swift"],
@@ -108,7 +112,8 @@ struct FileTreeStateTests {
         let state = FileTreeState()
 
         // when
-        state.load(worktreePath: root)
+        await state.load(worktreePath: root).value
+        state.stopWatching()
 
         // then
         let names = Set(state.rootNodes.map(\.name))
@@ -144,8 +149,10 @@ struct FileTreeStateTests {
         try "keep\n".write(toFile: root + "/Sources/keep.swift", atomically: true, encoding: .utf8)
         let state = FileTreeState()
         defer { state.stopWatching() }
-        state.load(worktreePath: root)
-        try await waitUntil { !state.rootNodes.contains { $0.name == "root.ignore" } }
+        // The first rows arrive already filtered, from a listing made off the main thread.
+        await state.load(worktreePath: root).value
+        #expect(state.rootNodes.contains { $0.name == "keep.txt" })
+        #expect(!state.rootNodes.contains { $0.name == "root.ignore" })
         state.expandNode(try #require(state.rootNodes.first { $0.name == "Sources" }))
         try await waitUntil {
             let children = state.rootNodes.first { $0.name == "Sources" }?.children ?? []

@@ -5,12 +5,42 @@ use pu_core::read::{
     ReadError, ReadRecord, ReadReport, RecordKind, Runtime, SourceKind, Transcript, paginate,
 };
 
+use std::sync::Arc;
+
 use crate::read_source::{
-    SourceError, commit_binding, discover_codex, load_binding, read_jsonl, read_opencode,
+    Binding, SourceError, commit_binding, discover_codex, load_binding, read_jsonl, read_opencode,
     resolve_exact,
 };
 
 use super::Engine;
+
+/// Records an agent's native session in the manifest, then tells status
+/// subscribers: the session id is on the agent's status report, and nothing
+/// else would push it.
+async fn commit_binding_notifying(
+    notify: Arc<dyn Fn() + Send + Sync>,
+    root: String,
+    agent: String,
+    expected_pid: Option<u32>,
+    expected_session: Option<String>,
+    binding: Binding,
+) -> Result<(), SourceError> {
+    let result = tokio::task::spawn_blocking(move || {
+        commit_binding(
+            Path::new(&root),
+            &agent,
+            expected_pid,
+            expected_session.as_deref(),
+            &binding,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(SourceError::Io(std::io::Error::other(e))));
+    if result.is_ok() {
+        notify();
+    }
+    result
+}
 
 impl Engine {
     pub(super) async fn watch_codex_binding(
@@ -45,6 +75,7 @@ impl Engine {
             );
             return;
         };
+        let notify = self.status_notifier(&project_root);
         tokio::spawn(async move {
             let mut captured = None;
             loop {
@@ -75,17 +106,19 @@ impl Engine {
                     }
                 }
                 if let Some(binding) = &captured {
-                    let root = project_root.clone();
-                    let agent = agent_id.clone();
-                    let binding = binding.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        commit_binding(Path::new(&root), &agent, Some(pid), None, &binding)
-                    })
+                    let result = commit_binding_notifying(
+                        notify.clone(),
+                        project_root.clone(),
+                        agent_id.clone(),
+                        Some(pid),
+                        None,
+                        binding.clone(),
+                    )
                     .await;
                     match result {
-                        Ok(Ok(())) => break,
+                        Ok(()) => break,
                         // Manifest publication can lag the first owned rollout descriptor.
-                        Ok(Err(SourceError::IdentityUnavailable)) if owned => {}
+                        Err(SourceError::IdentityUnavailable) if owned => {}
                         _ => {
                             tracing::warn!(
                                 agent_id,
@@ -290,22 +323,17 @@ impl Engine {
         match transcript {
             Ok(Ok(transcript)) => {
                 if needs_bind && !project_root.is_empty() {
-                    let root = project_root.to_owned();
-                    let agent = agent_id.to_owned();
-                    let result = tokio::task::spawn_blocking(move || {
-                        commit_binding(
-                            Path::new(&root),
-                            &agent,
-                            expected_pid,
-                            expected_session.as_deref(),
-                            &persist_binding,
-                        )
-                    })
+                    let result = commit_binding_notifying(
+                        self.status_notifier(project_root),
+                        project_root.to_owned(),
+                        agent_id.to_owned(),
+                        expected_pid,
+                        expected_session,
+                        persist_binding,
+                    )
                     .await;
-                    match result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => return read_error(e),
-                        Err(e) => return read_error(SourceError::Io(std::io::Error::other(e))),
+                    if let Err(e) = result {
+                        return read_error(e);
                     }
                 }
                 match paginate(&source, &transcript, since, limit) {
@@ -605,5 +633,62 @@ Start-Sleep 60
             }
             other => panic!("expected read result, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn given_a_committed_binding_should_tell_status_subscribers_and_not_on_a_mismatch() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join(".pu")).unwrap();
+        let mut m = pu_core::types::Manifest::new(temp.path().to_string_lossy().into_owned());
+        m.agents.insert(
+            "ag-one".into(),
+            serde_json::from_value(serde_json::json!({
+                "id": "ag-one", "name": "one", "agentType": "codex",
+                "status": "running", "startedAt": "2026-10-10T00:00:00Z", "pid": 22,
+            }))
+            .unwrap(),
+        );
+        pu_core::manifest::write_manifest(temp.path(), &m).unwrap();
+        let binding = Binding {
+            version: 1,
+            runtime: pu_core::read::Runtime::Codex,
+            session_id: "s-1".into(),
+            path: temp.path().join("s-1.jsonl"),
+            cwd: temp.path().to_string_lossy().into_owned(),
+        };
+        let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let notify: std::sync::Arc<dyn Fn() + Send + Sync> = {
+            let told = told.clone();
+            std::sync::Arc::new(move || {
+                told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let root = temp.path().to_string_lossy().into_owned();
+
+        let mismatch = super::commit_binding_notifying(
+            notify.clone(),
+            root.clone(),
+            "ag-one".into(),
+            Some(11),
+            None,
+            binding.clone(),
+        )
+        .await;
+        assert!(mismatch.is_err());
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        super::commit_binding_notifying(notify, root, "ag-one".into(), Some(22), None, binding)
+            .await
+            .unwrap();
+        // The session id is on the agent's status report.
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            pu_core::manifest::read_manifest(temp.path())
+                .unwrap()
+                .agents["ag-one"]
+                .session_id
+                .as_deref(),
+            Some("s-1")
+        );
     }
 }

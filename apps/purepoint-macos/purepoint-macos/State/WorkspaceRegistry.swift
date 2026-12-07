@@ -449,7 +449,8 @@ final class WorkspaceRegistry {
     /// the user clicks a sidebar row: a single-pane workspace opens straight into its terminal
     /// with no second click. Which tab each pane shows is left alone.
     func activate(workspaceId: String) {
-        activeWorkspaceId = workspaceId
+        // An unchanged write would still invalidate every observer of the active workspace.
+        if activeWorkspaceId != workspaceId { activeWorkspaceId = workspaceId }
         guard let target = workspace(id: workspaceId), !target.isPointGuard, target.focusedAgentId == nil,
             let leafId = target.root.allLeafIds.first(where: { target.panes[$0]?.activeTab?.content.agentId != nil })
         else { return }

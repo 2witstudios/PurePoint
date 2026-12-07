@@ -173,7 +173,8 @@ struct SidebarOutlineViewControllerTests {
         #expect(channel.unreadCount == 1)
         controller.rebuildNodes(projects: [project])
         let unreadNode = try #require(controller.projectNodes.first)
-        #expect(unreadNode !== initialNode)
+        // Only the row's content changed, so the row keeps its node (and its place on screen).
+        #expect(unreadNode === initialNode)
         #expect(unreadNode.children.isEmpty)
         let cell = try #require(controller.outlineView(controller.outlineView, viewFor: nil, item: unreadNode))
         let badge = try #require(
@@ -184,7 +185,7 @@ struct SidebarOutlineViewControllerTests {
         channel.markRead()
         controller.rebuildNodes(projects: [project])
         let readNode = try #require(controller.projectNodes.first)
-        #expect(readNode !== unreadNode)
+        #expect(readNode === unreadNode)
         let readCell = try #require(controller.outlineView(controller.outlineView, viewFor: nil, item: readNode))
         #expect(!readCell.subviews.flatMap { $0.subviews }.contains { $0.identifier?.rawValue == "channelUnreadCount" })
     }
@@ -455,5 +456,110 @@ extension SidebarOutlineViewControllerTests {
         let updatedWorktree = try #require(updatedProject.children.first)
         #expect(!outline.isItemExpanded(updatedWorktree))
         #expect(try cell(updatedWorktree).accessibilityLabel()?.contains("Needs you") == false)
+    }
+}
+
+// MARK: - Targeted updates (PERF-NAV-5)
+
+extension SidebarOutlineViewControllerTests {
+    /// A project with `count` worktrees, each holding one agent's workspace.
+    private func signalSidebar(
+        _ controller: SidebarOutlineViewController, count: Int, now: Date
+    ) -> (project: ProjectState, workspaces: [Workspace]) {
+        let project = makeSidebarProject(root: "/tmp/sidebar-targeted-\(UUID().uuidString)", worktreeCount: count)
+        for index in 0..<count {
+            project.worktrees[index].agents = [sidebarSignalAgent("agent-\(index)", state: "working", now: now)]
+        }
+        let workspaces = (0..<count).map {
+            makeSidebarWorkspace(agentId: "agent-\($0)", in: .worktree("wt-\($0)"))
+        }
+        controller.workspacesByProject = [project.projectId: workspaces]
+        controller.rebuildNodes(projects: [project])
+        controller.outlineView.layoutSubtreeIfNeeded()
+        return (project, workspaces)
+    }
+
+    @Test func givenAWorkspaceSwitchShouldNotReloadTheOutline() throws {
+        let (controller, suite) = try makeSidebarController()
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let (project, workspaces) = signalSidebar(controller, count: 2, now: Date())
+        controller.selectNode(for: .workspace(workspaces[0].id))
+        let reloads = controller.outlineView.fullReloadCount
+        let nodes = controller.projectNodes
+
+        // A switch changes the selection and the registry's active workspace; the sidebar
+        // draws neither as content, so the update the switch causes must not reload.
+        controller.selectNode(for: .workspace(workspaces[1].id))
+        controller.rebuildNodes(projects: [project])
+
+        #expect(controller.outlineView.fullReloadCount == reloads)
+        #expect(controller.projectNodes[0] === nodes[0])
+        let selected = controller.outlineView.item(atRow: controller.outlineView.selectedRow) as? SidebarNode
+        #expect(selected?.id == workspaces[1].id)
+    }
+
+    @Test func givenOneAgentsSignalChangeShouldRedrawOnlyItsRowAndKeepScrollAndExpansion() throws {
+        let (controller, suite) = try makeSidebarController()
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        controller.view.frame = NSRect(x: 0, y: 0, width: 260, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        let now = Date()
+        let (project, _) = signalSidebar(controller, count: 30, now: now)
+        let outline = controller.outlineView
+        controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        controller.scrollView.reflectScrolledClipView(controller.scrollView.contentView)
+        outline.layoutSubtreeIfNeeded()
+        let offset = controller.scrollView.contentView.bounds.origin.y
+        #expect(offset > 0)
+        let closed = controller.projectNodes[0].children[29]
+        outline.collapseItem(closed)
+
+        let visible = outline.rows(in: outline.visibleRect)
+        let workspaceRows = (visible.location..<NSMaxRange(visible)).filter {
+            (outline.item(atRow: $0) as? SidebarNode)?.workspaceState != nil
+        }
+        try #require(workspaceRows.count >= 2)
+        let changedRow = workspaceRows[0]
+        let untouchedRow = workspaceRows[1]
+        let changed = try #require(outline.item(atRow: changedRow) as? SidebarNode)
+        guard case .workspace(let workspace) = changed.kind,
+            let index = project.worktrees.firstIndex(where: { $0.agents.first?.id == workspace.primaryAgentId })
+        else {
+            Issue.record("expected a workspace row at \(changedRow)")
+            return
+        }
+        let changedCell = try #require(outline.view(atColumn: 0, row: changedRow, makeIfNecessary: false))
+        let untouchedCell = try #require(outline.view(atColumn: 0, row: untouchedRow, makeIfNecessary: false))
+        #expect(changedCell.accessibilityLabel()?.contains("Working") == true)
+        let reloads = outline.fullReloadCount
+
+        project.worktrees[index].agents = [sidebarSignalAgent(workspace.primaryAgentId ?? "", state: "question", now: now)]
+        controller.rebuildNodes(projects: [project])
+        outline.layoutSubtreeIfNeeded()
+
+        #expect(outline.fullReloadCount == reloads)
+        #expect(controller.scrollView.contentView.bounds.origin.y == offset)
+        #expect(!outline.isItemExpanded(closed))
+        #expect(outline.item(atRow: changedRow) as? SidebarNode === changed)
+        // The changed row is redrawn in place; its neighbour is not touched at all.
+        #expect(outline.view(atColumn: 0, row: changedRow, makeIfNecessary: false) === changedCell)
+        #expect(changedCell.accessibilityLabel()?.contains("Question") == true)
+        #expect(outline.view(atColumn: 0, row: untouchedRow, makeIfNecessary: false) === untouchedCell)
+    }
+
+    @Test func givenARowAddedShouldReloadTheOutlineAndKeepTheUsersExpansion() throws {
+        let (controller, suite) = try makeSidebarController()
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let (project, workspaces) = signalSidebar(controller, count: 2, now: Date())
+        controller.outlineView.collapseItem(controller.projectNodes[0].children[0])
+        let reloads = controller.outlineView.fullReloadCount
+
+        project.worktrees.append(makeSidebarWorktree("wt-added"))
+        controller.workspacesByProject = [project.projectId: workspaces]
+        controller.rebuildNodes(projects: [project])
+
+        #expect(controller.outlineView.fullReloadCount == reloads + 1)
+        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
+        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
     }
 }

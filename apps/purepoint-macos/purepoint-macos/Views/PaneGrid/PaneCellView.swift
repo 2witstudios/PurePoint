@@ -53,12 +53,12 @@ struct PaneCellView: View {
     private var content: some View {
         switch activeTab?.content {
         case .agent(let agentId):
-            if appState.projectState(forAgentId: agentId)?.isProvisional == true {
+            if appState.isAwaitingDaemon(agentId: agentId) {
                 // Drawn from last session's files: the daemon has not confirmed this agent yet,
                 // so attaching now would find no terminal. The pane holds until it does.
                 Color(nsColor: TerminalTheme.background)
                     .onTapGesture(perform: focus)
-            } else if let agent = appState.agent(byId: agentId) {
+            } else if let agent = appState.observedAgent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(
