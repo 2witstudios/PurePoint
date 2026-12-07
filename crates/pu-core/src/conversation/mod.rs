@@ -17,13 +17,13 @@ pub use byo_agent_kit::conversation::{
     GoalState, HookOutcome, Hunk, Item, ItemBody, ItemStatus, MAX_TRANSCRIPT_ITEMS, McpServer,
     McpServerStatus, Mention, ModeOption, ModelOption, ModelUsage, NativeSession, NoticeLevel,
     OpenOptions, OptionKind, PermissionAction, PermissionMode, PlanEntry, PlanStatus,
-    PreparedAttachment, Question, QuestionOption, QueueState, QueuedMessage, RATE_LIMIT_WARNING_AT,
-    RateLimit, RateLimitStatus, RateLimitWindow, RequestKind, RequestOption, RequestStatus,
-    ReviewTarget, RewindOption, RuntimeRequest, SavedPermission, SendIds, Sender, SenderSource,
-    SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin, SessionSetting, SessionStats,
-    SettingApplies, SettingChoice, SettingKind, Snapshot, SteerOutcome, SubagentProgress, Thread,
-    TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus, Usage, UserMessage, WebResult,
-    most_constrained, version_parts,
+    PreparedAttachment, Question, QuestionOption, QuestionOutcome, QueueState, QueuedMessage,
+    RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow, RequestKind, RequestOption,
+    RequestStatus, ReviewTarget, RewindOption, RuntimeRequest, SavedPermission, SendIds, Sender,
+    SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin, SessionSetting,
+    SessionStats, SettingApplies, SettingChoice, SettingKind, Snapshot, SteerOutcome,
+    SubagentProgress, Thread, TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus, Usage,
+    UserMessage, WebResult, most_constrained, version_parts,
 };
 pub use byo_agent_kit::conversation::{acp, claude, codex};
 
@@ -36,6 +36,34 @@ pub fn tested_version(agent_type: &str) -> Option<&'static str> {
         "opencode" => Some("2.1.3"),
         _ => None,
     }
+}
+
+/// How an ended question reads in text: "Answered: Which colour? (Blue)",
+/// "Declined linear's request: Sign in". `None` for other items.
+pub fn question_line(body: &ItemBody) -> Option<String> {
+    let ItemBody::Question {
+        title,
+        server,
+        outcome,
+        summary,
+        ..
+    } = body
+    else {
+        return None;
+    };
+    let ended = match outcome {
+        QuestionOutcome::Answered => "Answered",
+        QuestionOutcome::Declined => "Declined",
+        QuestionOutcome::Cancelled => "Cancelled",
+    };
+    let mut text = match server {
+        Some(server) => format!("{ended} {server}'s request: {title}"),
+        None => format!("{ended}: {title}"),
+    };
+    if !summary.is_empty() {
+        text.push_str(&format!(" ({summary})"));
+    }
+    Some(text)
 }
 
 /// Project a conversation onto the record shape `pu read` already returns.
@@ -180,6 +208,10 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                 ),
             )),
             ItemBody::PlanProposal { text } => out.push(rec(&item.id, RecordKind::Assistant, text)),
+            ItemBody::Question { .. } => {
+                let text = question_line(&item.body).unwrap_or_default();
+                out.push(rec(&item.id, RecordKind::Notice, &text));
+            }
         }
     }
     out
@@ -307,6 +339,26 @@ mod tests {
                     text: "1. do it".into(),
                 },
             ),
+            (
+                "question:r1",
+                ItemBody::Question {
+                    title: "Which colour?".into(),
+                    server: None,
+                    page: false,
+                    outcome: QuestionOutcome::Answered,
+                    summary: "Blue".into(),
+                },
+            ),
+            (
+                "question:r2",
+                ItemBody::Question {
+                    title: "Sign in".into(),
+                    server: Some("linear".into()),
+                    page: true,
+                    outcome: QuestionOutcome::Declined,
+                    summary: String::new(),
+                },
+            ),
         ] {
             c.apply(
                 &Event::Item {
@@ -331,6 +383,8 @@ mod tests {
                 ),
                 (RecordKind::Notice, "Generated image: a cat (/tmp/a.png)"),
                 (RecordKind::Assistant, "1. do it"),
+                (RecordKind::Notice, "Answered: Which colour? (Blue)"),
+                (RecordKind::Notice, "Declined linear's request: Sign in"),
             ]
         );
     }

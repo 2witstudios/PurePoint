@@ -174,6 +174,11 @@ nonisolated enum ConversationItemBody: Equatable, Sendable {
     case generatedImage(path: String?, prompt: String?, revisedPrompt: String?)
     /// A plan the agent proposes; approving it is the `implement_plan` action.
     case planProposal(text: String)
+    /// How a question (an MCP form, or a page to open when `page`) ended,
+    /// left in the transcript once it stopped pending. `outcome` is
+    /// `answered`, `declined` or `cancelled`; `summary` is the answers,
+    /// comma-separated, or empty. The item's ID is `question:` + the request's.
+    case question(title: String, server: String?, page: Bool, outcome: String, summary: String)
     /// An item type this build does not know; shown as nothing.
     case unknown
 }
@@ -285,7 +290,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
         case query, results, summary, agent, attachments, mentions, sender, rewind, progress, event, outcome
-        case tool, reason, path, prompt
+        case tool, reason, path, prompt, server, page
         case turnId = "turn_id"
         case exitCode = "exit_code"
         case parentItemId = "parent_item_id"
@@ -374,6 +379,11 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
                 prompt: try? c.decodeIfPresent(String.self, forKey: .prompt),
                 revisedPrompt: try? c.decodeIfPresent(String.self, forKey: .revisedPrompt))
         case "plan_proposal": body = .planProposal(text: string(.text))
+        case "question":
+            body = .question(
+                title: string(.title), server: try? c.decodeIfPresent(String.self, forKey: .server),
+                page: (try? c.decodeIfPresent(Bool.self, forKey: .page)) ?? false,
+                outcome: string(.outcome), summary: string(.summary))
         default: body = .unknown
         }
     }
@@ -1281,7 +1291,7 @@ extension ConversationSnapshot {
                     event: event, name: name, output: output + text, exitCode: exitCode, outcome: outcome)
             case .planProposal(let old): items[index].body = .planProposal(text: old + text)
             case .fileChange, .plan, .webSearch, .compaction, .subagent, .permissionDenied, .turnDiff,
-                .generatedImage, .unknown:
+                .generatedImage, .question, .unknown:
                 break
             }
         case .request(let request):

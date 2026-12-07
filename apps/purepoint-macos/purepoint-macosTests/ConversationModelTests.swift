@@ -67,6 +67,26 @@ struct ConversationModelTests {
         #expect(session.createdAtMs == nil)
     }
 
+    @Test func givenAnEndedQuestionShouldDecodeHowItEnded() throws {
+        let answered = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r2","status":"completed","type":"question","title":"Which colour?","outcome":"answered","summary":"Blue, Large"}"#
+                    .utf8))
+        let declined = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"question:r1","status":"completed","type":"question","title":"Sign in to Linear","server":"linear","page":true,"outcome":"declined"}"#
+                    .utf8))
+
+        #expect(
+            answered.body
+                == .question(title: "Which colour?", server: nil, page: false, outcome: "answered", summary: "Blue, Large"))
+        #expect(
+            declined.body
+                == .question(title: "Sign in to Linear", server: "linear", page: true, outcome: "declined", summary: ""))
+    }
+
     @Test func givenANativeSessionWithTimesShouldDecodeThemInMilliseconds() throws {
         let session = try JSONDecoder().decode(
             ConversationNativeSession.self,
