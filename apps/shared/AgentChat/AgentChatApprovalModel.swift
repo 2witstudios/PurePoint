@@ -41,37 +41,51 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
     let title: String
     let body: Body
     let buttons: [Button]
+    /// Why the agent asks, shown under the heading in the warning colour: such as Claude's safety
+    /// check asking even in bypass permissions. Nil when the agent gives none.
+    let reason: String?
 
     init(request: ConversationRequest, items: [ConversationItem] = []) {
         if let mcp = AgentChatMcpQuestion(request) {
-            title = mcp.title
-            switch mcp.kind {
-            case .form:
-                body = .mcpForm(mcp, request.questions)
-                buttons = []
-            case .url:
-                body = .signIn(mcp, url: mcp.url)
-                buttons = request.options.map { option in
-                    Button(
-                        optionId: option.id, label: option.label,
-                        role: option.isAllow ? .primary : option.kind == "cancel" ? .deny : .secondary)
-                }
-            }
-            return
+            self.init(mcp: mcp, request: request)
+        } else {
+            self.init(approval: request, items: items)
         }
+    }
+
+    private init(mcp: AgentChatMcpQuestion, request: ConversationRequest) {
+        reason = nil
+        title = mcp.title
+        switch mcp.kind {
+        case .form:
+            body = .mcpForm(mcp, request.questions)
+            buttons = []
+        case .url:
+            body = .signIn(mcp, url: mcp.url)
+            buttons = request.options.map { option in
+                Button(
+                    optionId: option.id, label: option.label,
+                    role: option.isAllow ? .primary : option.kind == "cancel" ? .deny : .secondary)
+            }
+        }
+    }
+
+    private init(approval request: ConversationRequest, items: [ConversationItem]) {
+        let (subject, reason) = Self.reason(in: request.title)
+        self.reason = reason
         switch request.kind {
         case "question":
             let questions = request.questions
-            title = questions.count == 1 ? questions[0].question : request.title
+            title = questions.count == 1 ? questions[0].question : subject
             body = .questions(questions)
             buttons = []
             return
         case "command":
             title = "Run this command?"
-            body = .command(request.detail.isEmpty ? request.title : request.detail)
+            body = .command(request.detail.isEmpty ? subject : request.detail)
         case "file_change":
             let change = Self.fileChange(for: request, in: items)
-            let path = change?.path ?? request.title
+            let path = change?.path ?? subject
             let lines = change.map(AgentChatApprovalDiffLine.lines(for:)) ?? AgentChatApprovalDiffLine.lines(diff: request.detail)
             title = "Edit"
             body = .edit(
@@ -81,10 +95,19 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             title = "Plan"
             body = .plan(Self.planSteps(request.detail))
         default:
-            title = request.title.hasSuffix("?") ? request.title : request.title + "?"
+            title = subject.hasSuffix("?") ? subject : subject + "?"
             body = .other(detail: request.detail)
         }
         buttons = Self.buttons(for: request.options, kind: request.kind)
+    }
+
+    /// The request's title and the agent's reason for asking. The contract has no field for the
+    /// reason: a driver that gives one appends it to the title as "{tool} — {reason}".
+    static func reason(in title: String) -> (subject: String, reason: String?) {
+        guard let dash = title.range(of: " — ") else { return (title, nil) }
+        let reason = title[dash.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reason.isEmpty else { return (title, nil) }
+        return (String(title[..<dash.lowerBound]), reason)
     }
 
     // MARK: - Buttons
