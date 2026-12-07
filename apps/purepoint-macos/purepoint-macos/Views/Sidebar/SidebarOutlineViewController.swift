@@ -20,6 +20,10 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     /// The root whose files a workspace's sidebar shows, for `nav.files.content`.
     var filesRoot: ((String) -> String?)?
+    /// Callback when the pointer has rested on a workspace row: its agents' ids, to create
+    /// and attach their terminals off screen before the click.
+    var onPrewarmAgents: (([String]) -> Void)?
+    private var hoverPrewarm = SidebarHoverPrewarm()
 
     /// Callback for showing the command palette for a project+selection context.
     var onShowMachinePalette: ((MachineState?) -> Void)?
@@ -391,6 +395,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     @objc private func updateVisibleRowAppearance() {
         let hoveredRow = outlineView.hoveredRow
+        updateHoverPrewarm(hoveredRow: hoveredRow)
         let visibleRect = outlineView.visibleRect
         outlineView.enumerateAvailableRowViews { view, row in
             guard let view = view as? SidebarMacRowView, row >= 0, row < self.outlineView.numberOfRows else { return }
@@ -398,6 +403,26 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             view.isHovered = visible && row == hoveredRow
             view.cell?.isRowSelected = view.isSelected
             view.cell?.setVisible(visible, hovered: view.isHovered)
+        }
+    }
+
+    /// Starts the prewarm timer when the pointer comes to rest on a workspace row, and drops
+    /// it when the pointer leaves the row first (PERF-NAV-2).
+    private func updateHoverPrewarm(hoveredRow: Int) {
+        let node = hoveredRow >= 0 ? outlineView.item(atRow: hoveredRow) as? SidebarNode : nil
+        var key: String?
+        if let node, case .workspace(let workspace) = node.kind, !workspace.agentIds.isEmpty {
+            key = node.rowKey
+        }
+        guard let rest = hoverPrewarm.hover(key), let key else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: SidebarHoverPrewarm.delay)
+            guard let self, hoverPrewarm.fire(rest) else { return }
+            let row = outlineView.hoveredRow
+            guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode, node.rowKey == key,
+                case .workspace(let workspace) = node.kind
+            else { return }
+            onPrewarmAgents?(workspace.agentIds)
         }
     }
 

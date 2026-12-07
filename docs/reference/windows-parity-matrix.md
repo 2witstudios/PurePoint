@@ -19,6 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
+| `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 364 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 241 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerBox.swift` | 426 | `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
@@ -141,6 +142,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/ShellUtilities.swift` | 15 | `ui/src/model/shellEscape.ts`, `src-tauri/src/conversations/util.rs` (`parse_json_line`) | WIN-6.0 | ported | — |
 | `Services/SSH/SSHReconnectBackoff.swift` | 53 | `ui/src/model/machineConnectionPolicy.ts` | WIN-8.14 | ported | — |
 | `Services/SyntaxHighlightManager.swift` | 513 | `ui/src/services/syntaxHighlight.ts` (CodeMirror grammars from `codeHighlight.ts` for every tree-sitter language, plus C and Java) | WIN-8.5 | ported | — |
+| `Services/TerminalFeed.swift` | 86 | — | — | excluded | PERF-NAV-2/6: buffers a Mac/iPad SwiftTerm pane's output off the main thread and feeds it once per frame; xterm.js on Windows already batches `write()` into animation frames and draws hidden terminals lazily |
 | `Services/TranscriptParser.swift` | 222 | `src-tauri/src/conversations/transcript.rs` | WIN-8.12 | ported | — |
 | `Services/UnixSocketTransport.swift` | 204 | `src-tauri/src/daemon/client.rs` (pu-transport named pipe) | WIN-6.0 | ported | — |
 | `Services/WorkspaceService.swift` | 13 | `ui/src/services/workspaceService.ts` | WIN-6.0 | ported | — |
@@ -167,9 +169,10 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/MachineHomeState.swift` | 20 | `ui/src/state/machineHome.ts` | WIN-8.14 | ported | Home discovery and Git project registration |
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
 | `State/MachineState.swift` | 515 | `ui/src/state/machineState.ts` (`LiveMachineState`, `TauriMachineDirectory`; the project list is polled, not streamed) | WIN-8.14 | ported | — |
+| `State/OptimisticAgents.swift` | 208 | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
 | `State/PiChatModel.swift` | 827 | `ui/src/state/piChat.ts`, `src-tauri/src/pointguard/chat.rs` (WebSocket held by the backend), `src-tauri/src/pointguard/recovery.rs` | WIN-9.4 | ported | — |
 | `State/PointGuardServiceModel.swift` | 516 | `src-tauri/src/pointguard/service.rs`, `src-tauri/src/pointguard/runtime.rs`, `src-tauri/src/pointguard/admin.rs`, `ui/src/services/pointguard.ts`, `ui/src/state/pointGuardService.ts` | WIN-9.3 | ported | — |
-| `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | — |
+| `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | Not yet ported: the optimistic spawn placeholder and kill (PERF-AG-1, `State/OptimisticAgents.swift`) |
 | `State/RemoteFolderBrowser.swift` | 240 | `ui/src/state/remoteFolderBrowser.ts` | WIN-8.14 | ported | Shared folder browser |
 | `State/ScheduleState.swift` | 282 | `ui/src/state/scheduleState.ts` | WIN-8.8 | ported | — |
 | `State/SessionListState.swift` | 164 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
@@ -313,6 +316,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Terminal/TerminalContainerView.swift` | 116 | `ui/src/views/terminal/TerminalPane.tsx` (hosted in pane cells by `ui/src/views/panegrid/PaneCellView.tsx`, WIN-7.4) | WIN-7.3 | ported | — |
 | `Views/Terminal/TerminalPaneView+iOS.swift` | 247 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/TerminalPaneView.swift` | 251 | `ui/src/views/terminal/terminalPaneView.ts` | WIN-7.3 | ported | — |
+| `Views/Terminal/TerminalPrewarm.swift` | 67 | — | — | excluded | PERF-NAV-2: Mac sidebar hover prewarm of SwiftTerm panes (macOS-only perf behaviour; Windows terminals are xterm.js and have their own perf marks) |
 | `Views/Terminal/TerminalViewCache.swift` | 152 | `ui/src/views/terminal/terminalViewCache.ts`, `ui/src/views/terminal/terminals.ts` (evicts every hidden terminal 30 s after hiding, REQ-WINAPP-061) | WIN-7.3 | ported | — |
 | `Views/TitlebarClearance.swift` | 25 | `ui/src/views/shell/TitlebarClearance.tsx` | WIN-7.1 | ported | — |
 | `Views/Triggers/TriggerCreationSheet.swift` | 220 | `ui/src/views/triggers/TriggerCreationSheet.tsx` | WIN-8.9 | ported | — |
@@ -329,12 +333,16 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 |---|---|---|---|---|---|
 | `ActiveProjectRoutingTests.swift` | all | `ui/src/model/sidebarOutline.test.ts` | WIN-6.5 | ported | — |
 | `AddMachineFlowTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `AgentConversationReceiveTests.swift` | all | — | — | excluded | Tests one `@Observable` snapshot publish per batch (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `AgentIndexTests.swift` | all | — | — | excluded | Tests `State/AgentIndex.swift`, which is excluded (SwiftUI Observation only) |
 | `AgentSignalBadgeTests.swift` | all | — | — | ios-only | Badge-count rules re-expressed as new vitest cases in WIN-7.7 (`ui/src/model/agentSignalPolicy.test.ts`, `ui/src/services/agentSignalNotifications.test.ts`) |
 | `AgentsHubModelsTests.swift` | all | `ui/src/model/agentsHubModels.test.ts` | WIN-8.7 | ported | — |
 | `AgentsHubStateTests.swift` | all | `ui/src/state/agentsHubState.test.ts` | WIN-8.7 | ported | — |
 | `AppLifecycleTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` (`AppActivityTests`), though WIN-6.0 lists it; nothing to port |
 | `AppPerfTests.swift` | all | — | — | excluded | Tests macOS-only perf instrumentation (`AppPerf`, PERF-MEASURE-2); Windows has its own perf marks. |
+| `ConversationBatchApplyTests.swift` | all | — | — | excluded | Tests batched `apply(events:)` with delta-run joining against sequential apply (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
+| `ConversationEventCoalescerTests.swift` | all | — | — | excluded | Tests `ConversationEventCoalescer` (excluded). Not a parity gap: Windows polls `conversation_poll`, whose replies are already batches, so it renders once per batch without a coalescer. |
+| `ConversationItemIndexTests.swift` | all | — | — | excluded | Tests the snapshot item id index (chat-lag Fix 3). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `apps/shared/AgentChat/AgentChatControlsTests.swift` | all | `ui/src/model/agentChatComposer.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows chat control and composer behavior. |
 | `apps/shared/AgentChat/AgentChatTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows state and chat presentation. |
 | `apps/shared/AgentChat/AgentChatTranscriptTests.swift` | all | `ui/src/model/agentChatTranscript.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows transcript projection, image retrieval and history pagination. |
@@ -378,6 +386,8 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MachinesTests.swift` | all | `ui/src/model/machine.test.ts`, `ui/src/state/machineState.test.ts`, `src-tauri/src/daemon/machine.rs` and `src-tauri/src/daemon/relay.rs` (#[cfg(test)]); `ProjectKeyTests` are `ui/src/model/projectKey.test.ts`, the remote layout cases `ui/src/model/workspacePersistence.test.ts`; the forward, pid-file and `forward.lock` cases have no Windows counterpart (WINAPP-013) | WIN-8.14 | ported | — |
 | `MarkdownHTMLRendererTests.swift` | all | `ui/src/services/markdownHtml.test.ts`, `ui/src/views/filePane/MarkdownPreviewView.test.tsx` | WIN-8.6 | ported | — |
 | `NavigationCacheTests.swift` | all | — | — | excluded | Tests the macOS-only caches (PERF-NAV-3/4); see `State/LRUCache.swift`. |
+| `OptimisticAgentsTests.swift` | all | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
+| `OptimisticSpawnTests.swift` | all | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
 | `PaneTabDragIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PaneTabStackTests.swift` | all | `ui/src/state/workspaceRegistry.tabs.test.ts` | WIN-6.2 | ported | — |
 | `PointGuardAttachmentIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
@@ -406,7 +416,9 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `StreamAccumulatorTests.swift` | all | `ui/src/state/streamAccumulator.test.ts` | WIN-8.16 | ported | Timer cases use fake timers |
 | `StreamEventTests.swift` | all | `src-tauri/src/conversations/stream_event.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `TabCloseConfirmationIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `TerminalFeedTests.swift` | all | — | — | excluded | Tests `Services/TerminalFeed.swift` (excluded: SwiftTerm feed buffering; xterm.js batches writes itself) |
 | `TerminalOutputFilterTests.swift` | all | `ui/src/views/terminal/outputFilter.test.ts` | WIN-7.3 | ported | No filter ported: xterm.js implements DEC 2026 synchronized output and clamps cursor-up itself; the test runs the Swift inputs through `@xterm/headless` |
+| `TerminalPrewarmTests.swift` | all | — | — | excluded | Tests `Views/Terminal/TerminalPrewarm.swift` (excluded: Mac-only hover prewarm) |
 | `TranscriptParserTests.swift` | all | `src-tauri/src/conversations/transcript.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `WorkingTreeDiffTests.swift` | all | `src-tauri/src/git/tests/working_tree_diff.rs` | WIN-8.1 | ported | — |
 | `WorkspaceFilesStateTests.swift` | all | `ui/src/state/workspaceFilesState.test.ts` (git scripted) | WIN-8.4 | ported | — |
@@ -486,6 +498,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
 | `hand.thumbsup` | `thumbs-up` | `Views/Channel/ChannelHoverRow.swift` |
+| `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |
 | `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |

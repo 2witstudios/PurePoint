@@ -213,6 +213,22 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
+    @Test func givenTheDashboardWhilePointGuardIsActiveShouldFollowAChangedFolder() throws {
+        try withState { state, registry, root in
+            state.applySidebarSelection(.nav(.dashboard))
+            let original = try #require(registry.activeWorkspaceId)
+            #expect(registry.projectRoot(forWorkspace: original) == root)
+
+            // The folder changes while the Point Guard workspace is still active.
+            state.updatePointGuardRoot(root + "-next")
+            state.applySidebarSelection(.nav(.dashboard))
+
+            let next = try #require(registry.activeWorkspaceId)
+            #expect(next != original)
+            #expect(registry.projectRoot(forWorkspace: next) == root + "-next")
+        }
+    }
+
     @Test func changingPiFolderCreatesTheNextTabThereAndKeepsPreviousState() throws {
         try withState { state, registry, root in
             let original = try #require(state.activatePointGuardWorkspace())

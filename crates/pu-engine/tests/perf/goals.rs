@@ -393,9 +393,37 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
         if i > 0 {
             samples.push(elapsed);
         }
+        // The files are deleted in the background after the reply. Let that
+        // finish, untimed, before the next iteration: a user does not delete
+        // worktrees back to back, and a 200MB removal still running would
+        // stall the next delete's manifest fsync (F_FULLFSYNC on macOS).
+        wait_for_empty_trash(&p).await?;
     }
     d.shutdown().await?;
     Ok(vec![samples])
+}
+
+/// Wait until `project`'s worktree trash holds nothing but its `.gitignore`.
+async fn wait_for_empty_trash(project: &Path) -> Result<()> {
+    let trash = pu_core::paths::trash_dir(project);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let left = std::fs::read_dir(&trash)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.file_name() != ".gitignore")
+                    .count()
+            })
+            .unwrap_or(0);
+        if left == 0 {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{} still holds {left} entries", trash.display()));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// AG-8: an agent dies (SIGKILL from outside, so the engine learns of it the

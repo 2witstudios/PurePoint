@@ -237,7 +237,10 @@ struct DaemonTransportTests {
         let request = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(request["type"] as? String == "spawn")
         #expect(request["worktree"] as? String == worktree.id)
-        #expect(request["placement"] == nil)
+        // The new agent gets a placeholder row of its own (PERF-AG-1), never a tab of the selection.
+        let placement = try #require(request["placement"] as? [String: Any])
+        let placeholderId = try #require(placement["workspace"] as? String)
+        #expect(placeholderId != id)
         let spawned = AgentModel(
             id: "ag-new", name: "New Codex", agentType: "codex", status: .running,
             prompt: "", startedAt: "")
@@ -245,8 +248,10 @@ struct DaemonTransportTests {
             id: worktree.id, name: worktree.name, path: worktree.path,
             branch: worktree.branch, status: worktree.status, agents: [agent, spawned])
         registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [updated])
-        let spawnedWorkspace = try #require(registry.workspaceId(forAgent: spawned.id))
-        #expect(spawnedWorkspace != id)
+        // The spawn reply binds the placeholder's tab asynchronously.
+        let placements = Observations { registry.workspaceId(forAgent: spawned.id) }
+        let spawnedWorkspace = await placements.compactMap { $0 }.first { _ in true }
+        #expect(spawnedWorkspace == placeholderId)
         #expect(registry.workspace(id: id) == original)
     }
 
@@ -398,6 +403,39 @@ private final class ScriptedPresence {
         calls += 1
         return script[min(calls, script.count) - 1]
     }
+}
+
+/// An `output` line carrying `text`, hex-encoded as the daemon sends it.
+private func outputLine(_ text: String) -> String {
+    let hex = text.utf8.map { String(format: "%02x", $0) }.joined()
+    return #"{"type":"output","agent_id":"ag-1","data":""# + hex + #""}"#
+}
+
+/// Each connection reads the attach request and sends its turn's lines (the last turn
+/// repeats); `holdOpen` keeps a turn's stream open until the client closes it.
+private func streamInTurn(_ turns: [(lines: [String], holdOpen: Bool)], opens: OpenCounter) -> InMemoryTransport {
+    InMemoryTransport { server in
+        let n = opens.increment()
+        let turn = turns[min(n, turns.count) - 1]
+        _ = try await DaemonLineReader(stream: server).readLine()
+        for line in turn.lines {
+            try await server.send(Data(line.utf8) + [0x0A])
+        }
+        if turn.holdOpen { _ = try? await server.receive() }
+        server.close()
+    }
+}
+
+/// Counts calls on the main actor.
+@MainActor
+private final class MainCounter {
+    private(set) var value = 0
+    func increment() { value += 1 }
+}
+
+@MainActor
+private func firstRow(_ terminal: PlatformTerminalView) -> String {
+    terminal.getTerminal().getLine(row: 0)?.translateToString(trimRight: true) ?? ""
 }
 
 private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async {
@@ -708,6 +746,369 @@ private struct FailingConnectTransport: DaemonTransport {
         throw DaemonClientError.notRunning
     }
 }
+
+// MARK: - Feeding the terminal (PERF-NAV-6)
+
+struct DaemonAttachFeedTests {
+    private static let ready = #"{"type":"attach_ready","buffered_bytes":0}"#
+
+    @MainActor @Test func givenABurstOfOutputShouldFeedItInOrderInFewerDrawsThanChunks() async throws {
+        let opens = OpenCounter()
+        let letters = "abcdefghijklmnopqrst".map(String.init)
+        let client = DaemonClient(transport: streamInTurn(
+            [(lines: [Self.ready] + letters.map(outputLine), holdOpen: false)], opens: opens))
+        let draws = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { draws.increment() }, client: client)
+
+        await session.start()
+        await waitUntil { await MainActor.run { firstRow(terminal) } == letters.joined() }
+
+        #expect(firstRow(terminal) == letters.joined())
+        // Chunks that arrive within a frame are drawn together.
+        #expect(draws.value >= 1)
+        #expect(draws.value < letters.count)
+    }
+
+    @MainActor @Test func givenAHiddenTerminalShouldBufferOutputUntilShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn(
+            [(lines: [Self.ready, outputLine("hid"), outputLine("den")], holdOpen: false)], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client,
+            visible: false)
+
+        await session.start()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal).isEmpty)
+        // The app hears about hidden output once for the burst, not once per chunk.
+        #expect(notes.value == 1)
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "hidden" }
+        #expect(firstRow(terminal) == "hidden")
+    }
+
+    @MainActor @Test func givenMoreHiddenOutputThanFitsShouldRedrawFromAReplayWhenShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("0123456789abc")], holdOpen: true),
+            (lines: [Self.ready, outputLine("replay")], holdOpen: false),
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, visible: false, feedCapacity: 8)
+
+        let attach = Task { await session.start() }
+        await waitUntil { opens.value == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal).isEmpty)
+
+        await session.setVisible(true)
+        await attach.value
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "replay" }
+
+        #expect(opens.value == 2)
+        #expect(firstRow(terminal) == "replay")
+        #expect(await session.didStreamEnd)
+    }
+
+    @MainActor @Test func givenAFullReplayThenLiveOutputWhileHiddenShouldKeepItAllAndMarkTheTab() async throws {
+        // A prewarm or background tab of a long-running agent: the daemon replays its whole
+        // buffer, then live output follows. None of it may overflow into a second replay.
+        let cap = TerminalFeedBuffer.daemonReplayCap
+        let chunk = String(repeating: "a", count: cap / 4)
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [#"{"type":"attach_ready","buffered_bytes":\#(cap)}"#] + Array(repeating: outputLine(chunk), count: 4)
+                + [outputLine("\u{1b}[2J\u{1b}[Hlive")], holdOpen: true)
+        ], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        await waitUntil { notes.value > 0 }
+        #expect(notes.value == 1)
+        #expect(firstRow(terminal).isEmpty)
+
+        await session.setVisible(true)
+        // Drawing 4 MB takes a while in a Debug test host.
+        await waitUntil(timeout: .seconds(60)) { await MainActor.run { firstRow(terminal) } == "live" }
+        #expect(firstRow(terminal) == "live")
+        #expect(opens.value == 1)
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenHiddenOutputOverflowingAfterTheAgentEndedShouldReattachAndDrawItsFinalOutputWhenShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("0123456789abc")], holdOpen: false),
+            (lines: [Self.ready, outputLine("final")], holdOpen: false),
+        ], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client,
+            visible: false, feedCapacity: 8)
+
+        // The agent ends while its tab is hidden: the attach loop is over.
+        await session.start()
+        #expect(await session.didStreamEnd)
+        // Overflowed output still marks the tab.
+        await waitUntil { notes.value > 0 }
+        #expect(notes.value == 1)
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "final" }
+        #expect(firstRow(terminal) == "final")
+        #expect(opens.value == 2)
+    }
+
+    @MainActor @Test func givenAPtySizeShouldDrawTheBytesBeforeItFirstEvenWhenHidden() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [
+                Self.ready, outputLine("before"), #"{"type":"pty_size","cols":80,"rows":10}"#,
+                outputLine("\u{1b}[2J\u{1b}[Hafter"),
+            ], holdOpen: true)
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        // The size applies to what follows it, so what preceded it is drawn under the old size.
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "before" }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal) == "before")
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "after" }
+        #expect(firstRow(terminal) == "after")
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenAResyncShouldResetTheTerminalInOrderWithQueuedBytes() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("old"), #"{"type":"resync"}"#, outputLine("new")], holdOpen: true)
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        try await Task.sleep(for: .milliseconds(200))
+        await session.setVisible(true)
+        // The reset lands between the two: "old" is cleared, not drawn after "new".
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "new" }
+        #expect(firstRow(terminal) == "new")
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenAHiddenTerminalShouldNotResizeThePtyUntilShown() async throws {
+        let requests = RequestLog()
+        let client = DaemonClient(transport: InMemoryTransport { server in
+            let reader = DaemonLineReader(stream: server)
+            _ = try await reader.readLine()
+            try await server.send(Data(Self.ready.utf8) + [0x0A])
+            while let line = try? await reader.readLine() { requests.append(String(decoding: line, as: UTF8.self)) }
+        })
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        try await Task.sleep(for: .milliseconds(100))
+        await session.sendResize(cols: 90, rows: 30)
+        await session.claimSize()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(requests.lines.isEmpty)
+
+        await session.setVisible(true)
+        await waitUntil { !requests.lines.isEmpty }
+        #expect(requests.lines.count == 1)
+        #expect(requests.lines.first?.contains(#""cols":90"#) == true)
+        await session.stop()
+        await attach.value
+    }
+}
+
+// MARK: - A show during the reconnect backoff (PERF-NAV-6 review, S3)
+
+/// An attach stream that answers with given lines, then either fails the way a dropped
+/// connection does or stays open for lines pushed later.
+private final class ScriptedAttachStream: DaemonByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queued: [Data]
+    private let fails: Bool
+    private var closed = false
+    private var waiter: CheckedContinuation<Data, Error>?
+
+    init(_ lines: [String], fails: Bool) {
+        queued = lines.map { Data($0.utf8) + [0x0A] }
+        self.fails = fails
+    }
+
+    func send(_ data: Data) async throws {}
+
+    func push(_ line: String) {
+        let data = Data(line.utf8) + [0x0A]
+        let waiter = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+            guard let waiter = self.waiter else {
+                queued.append(data)
+                return nil
+            }
+            self.waiter = nil
+            return waiter
+        }
+        waiter?.resume(returning: data)
+    }
+
+    func receive() async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            enum Next { case data(Data), fail, eof, wait }
+            let next: Next = lock.withLock {
+                if closed { return .eof }
+                if !queued.isEmpty { return .data(queued.removeFirst()) }
+                if fails { return .fail }
+                waiter = cont
+                return .wait
+            }
+            switch next {
+            case .data(let data): cont.resume(returning: data)
+            case .fail: cont.resume(throwing: StreamClosedLocally())
+            case .eof: cont.resume(throwing: DaemonClientError.eof)
+            case .wait: break
+            }
+        }
+    }
+
+    func close() {
+        let waiter = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+            closed = true
+            defer { self.waiter = nil }
+            return self.waiter
+        }
+        waiter?.resume(throwing: DaemonClientError.eof)
+    }
+}
+
+/// Hands out scripted streams in turn; the n-th open waits for `release(n)` when gated.
+private final class ScriptedAttachTransport: DaemonTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let streams: [ScriptedAttachStream]
+    private let gated: Set<Int>
+    private var released: Set<Int> = []
+    let opens = OpenCounter()
+
+    init(_ streams: [ScriptedAttachStream], gated: Set<Int> = []) {
+        self.streams = streams
+        self.gated = gated
+    }
+
+    func release(_ open: Int) { lock.withLock { _ = released.insert(open) } }
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        let n = opens.increment()
+        while gated.contains(n), !lock.withLock({ released.contains(n) }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return streams[min(n, streams.count) - 1]
+    }
+}
+
+struct DaemonAttachBackoffTests {
+    private static let ready = #"{"type":"attach_ready","buffered_bytes":0}"#
+
+    @MainActor @Test func givenAShowDuringTheReconnectBackoffShouldStillReplayLaterOverflows() async throws {
+        let second = ScriptedAttachStream([Self.ready, outputLine("second")], fails: false)
+        let transport = ScriptedAttachTransport([
+            // Attaches, overflows the hidden buffer, then the connection drops.
+            ScriptedAttachStream([Self.ready, outputLine("0123456789abc")], fails: true),
+            second,
+            ScriptedAttachStream([Self.ready, outputLine("third")], fails: false),
+        ], gated: [2])
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: DaemonClient(transport: transport),
+            visible: false, feedCapacity: 8)
+        let attach = Task { await session.start() }
+
+        // The pane is shown while the session is reconnecting.
+        await waitUntil { transport.opens.value == 2 }
+        await session.setVisible(true)
+        transport.release(2)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "second" }
+        #expect(firstRow(terminal) == "second")
+
+        // Hidden again, it overflows again: showing it must ask for a fresh replay.
+        await session.setVisible(false)
+        second.push(outputLine("0123456789abc"))
+        try await Task.sleep(for: .milliseconds(100))
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "third" }
+
+        #expect(firstRow(terminal) == "third")
+        #expect(transport.opens.value == 3)
+        await session.stop()
+        await attach.value
+    }
+}
+
+/// Requests a fake daemon received, asserted after the fact.
+private final class RequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    func append(_ line: String) { lock.withLock { recorded.append(line) } }
+    var lines: [String] { lock.withLock { recorded } }
+}
+
+#if os(macOS)
+// MARK: - Prewarm cap (PERF-NAV-2)
+
+@MainActor
+struct TerminalViewCachePrewarmTests {
+    private func cache() -> TerminalViewCache {
+        let cache = TerminalViewCache()
+        cache.agentLookup = { id in
+            AgentModel(id: id, name: id, agentType: "claude", status: .running, prompt: "", startedAt: "")
+        }
+        cache.agentIsUnreachable = { _ in false }
+        // A daemon that accepts the attach and never answers.
+        cache.clientForAgent = { _ in
+            DaemonClient(transport: InMemoryTransport { server in _ = try? await server.receive() })
+        }
+        return cache
+    }
+
+    @Test func givenAPrewarmBeyondTheCapShouldTearDownTheLeastRecentlyPrewarmed() throws {
+        let cache = cache()
+        cache.prewarm(agentIds: ["ag-1", "ag-2", "ag-3", "ag-4"])
+        let oldest = try #require(cache.existingView(for: "ag-1"))
+
+        cache.prewarm(agentIds: ["ag-5"])
+
+        #expect(!cache.hasView(for: "ag-1"))
+        #expect(oldest.isTornDown)
+        for id in ["ag-2", "ag-3", "ag-4", "ag-5"] { #expect(cache.hasView(for: id)) }
+    }
+
+    @Test func givenMoreAgentsThanTheCapAtOnceShouldBuildOnlyTheCap() {
+        let cache = cache()
+        cache.prewarm(agentIds: ["ag-1", "ag-2", "ag-3", "ag-4", "ag-5", "ag-6"])
+
+        for id in ["ag-1", "ag-2", "ag-3", "ag-4"] { #expect(cache.hasView(for: id)) }
+        #expect(!cache.hasView(for: "ag-5"))
+        #expect(!cache.hasView(for: "ag-6"))
+    }
+}
+#endif
 
 // MARK: - Attach before the PTY exists
 

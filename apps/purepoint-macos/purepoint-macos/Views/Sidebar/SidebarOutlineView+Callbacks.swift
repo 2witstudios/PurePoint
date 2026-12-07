@@ -19,6 +19,10 @@ extension SidebarOutlineView {
         vc.filesRoot = { [registry] workspaceId in
             appState.fileRoot(forWorkspace: workspaceId, registry: registry)
         }
+        // Resting the pointer on a workspace row prewarms its terminals (PERF-NAV-2).
+        vc.onPrewarmAgents = { agentIds in
+            viewCache.prewarm(agentIds: agentIds)
+        }
         vc.onShowMachinePalette = { machine in
             MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
         }

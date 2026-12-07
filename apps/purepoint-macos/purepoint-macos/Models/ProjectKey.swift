@@ -39,7 +39,12 @@ nonisolated struct ProjectKey: Hashable, Sendable {
         self.init(machineId: nil, root: id)
     }
 
-    var projectName: String { URL(fileURLWithPath: root).lastPathComponent }
+    var projectName: String { Self.name(ofRoot: root) }
+
+    /// The last component of a root, from the string alone. `URL(fileURLWithPath:)` would
+    /// `lstat` the path to decide whether it is a directory, on the main thread, for every
+    /// sidebar rebuild and project row (and for a remote root, against the wrong machine).
+    static func name(ofRoot root: String) -> String { (root as NSString).lastPathComponent }
 }
 
 /// Where a project's daemon listens. Local is `~/.pu/daemon.sock`; a machine's endpoint is the
