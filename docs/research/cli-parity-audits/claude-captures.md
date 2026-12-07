@@ -118,6 +118,20 @@ So the driver's `mode_cycle` is:
 2. Then `bypassPermissions`, if the driver launched with it.
 3. Then `auto`, if Claude reported `auto` as the current mode or the current model `supportsAutoMode`.
 
+**LIVE, Claude Code 2.1.337's own TUI** (`claude-tui-shift-tab.ndjson`, `claude-capture-scripts/tui_shift_tab.py`):
+the interactive `claude` ran in a pty, and the footer's mode was read after each Shift+Tab. No message was
+sent.
+
+| Launch | Footer after each press |
+|---|---|
+| plain (this account defaults to auto) | auto → default → acceptEdits → plan → auto → default |
+| `--permission-mode default` | default → acceptEdits → plan → auto → default |
+| `--allow-dangerously-skip-permissions` | auto → default → acceptEdits → plan → bypassPermissions → auto → default |
+
+Auto is in the cycle without the session ever having been in auto: the models say `supportsAutoMode`.
+The driver now matches that (kit d6ed09c). Through the daemon the cycle is `[default, acceptEdits, plan,
+auto]` (`claude-live-verify.md`). Over stream-json, `set_permission_mode auto` succeeds.
+
 ## 3. Rewind and checkpoints (SES-C, SES-F)
 
 `claude-rewind.ndjson` was launched with `--permission-mode acceptEdits`, `--session-id` and
@@ -194,6 +208,9 @@ The SDK's listing rules:
   `ai-title`. The host can ask for one with `generate_session_title`.
 
 ## 5. Status (VIS-A, VIS-C, VIS-D, VIS-E)
+
+**`claude-errors` is a MOCK PROVIDER capture:** every stream-json frame is Claude's own, but the
+Messages API it called was scripted.
 
 - **Retry (VIS-C).** `claude-errors.ndjson` ran against a local fake API (`ANTHROPIC_BASE_URL`, 529
   Overloaded, `CLAUDE_CODE_MAX_RETRIES=2`).
@@ -313,3 +330,20 @@ More MCP schema facts:
   `system/elicitation_complete {mcp_server_name, elicitation_id}`.
 - **Remote callbacks.** For a client on another device, `mcp_oauth_callback_url {serverName,
   callbackUrl}` hands Claude the redirected URL.
+
+**LIVE through the daemon, Claude Code 2.1.337** (`claude-daemon-parity.ndjson`, `claude-live-verify.md`).
+`.mcp.json` held a real stdio server (`mcp_demo.py`):
+- **Tool approval first.** An MCP tool call first raises a `can_use_tool` tool approval. Its elicitation
+  follows only after that is answered.
+- **Form mode.** It became a question with one field per schema property. The answer with no option and
+  `answers` keyed by field id reached the server as `{action:"accept", content:{notes:"live check",
+  target:"staging"}}`.
+- **URL mode.** `mode:"url"` became a question with the URL and Done / Decline / Cancel. Done reached
+  the server as `accept`, and the server's `notifications/elicitation/complete` came back as
+  `system/elicitation_complete`. Claude advertised `elicitation: {form:{}, url:{}}` to the server.
+- **Sign-in under a temp HOME.** `mcp_authenticate` returns the auth URL, but the sign-in cannot finish.
+  Claude stores the OAuth client it registered in the macOS Keychain and cannot read it back under a
+  temp HOME:
+  - The callback page says "Authentication successful", but `/token` is never called.
+  - `mcp_oauth_callback_url` answers "Existing OAuth client information is required when exchanging an
+    authorization code".

@@ -6,8 +6,14 @@ for an HTTP error, or {"events": [...], "headers": {...}} for SSE with extra
 headers (rate-limit headers), or {"events": [...], "cut": True} to drop the
 connection before response.completed.
 Every request body is kept in .requests.
+
+Every CODEX_HOME made by `home()` is cleaned up at exit: any process running
+from it (the TUI starts a detached `codex app-server daemon pid-update-loop`
+that outlives it and self-updates the global npm codex) is stopped. The exit
+hook also warns about other leftover `cxhome-*` daemons and fails if
+`codex --version` changed during the run.
 """
-import json, threading, os, tempfile
+import atexit, json, shutil, signal, subprocess, sys, threading, time, os, tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -94,14 +100,76 @@ class Mock:
         return f"http://127.0.0.1:{self.port}/v1"
 
 
+CODEX_AT_START = None
+HOMES = []
+
+
+def codex_version():
+    return subprocess.run(["codex", "--version"], capture_output=True, text=True).stdout.strip()
+
+
+def codex_binary():
+    """The platform binary under the npm `codex` wrapper. Run directly, Codex
+    does not count as npm-managed (`CODEX_MANAGED_BY_NPM`, set by the
+    wrapper), so nothing it starts can `npm install -g @openai/codex`."""
+    wrapper = os.path.realpath(shutil.which("codex") or sys.exit("codex is not on PATH"))
+    package = os.path.dirname(os.path.dirname(wrapper))
+    for root, _, files in os.walk(os.path.join(package, "node_modules")):
+        if "codex" in files and os.sep + "bin" in root and "vendor" in root:
+            return os.path.join(root, "codex")
+    sys.exit("no platform codex binary under " + package)
+
+
+def processes_under(path):
+    """PIDs whose command line runs from or names `path`."""
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    forms = {path, os.path.realpath(path)}
+    return [int(line.split(None, 1)[0]) for line in out.splitlines()
+            if any(f in line for f in forms) and int(line.split(None, 1)[0]) != os.getpid()]
+
+
+def stray_daemons():
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [line.strip() for line in out.splitlines()
+            if "/cxhome-" in line and "app-server" in line]
+
+
+def _cleanup():
+    for h in HOMES:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            pids = processes_under(h)
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            if pids:
+                time.sleep(1)
+    left = stray_daemons()
+    if left:
+        print("WARNING: leftover codex app-server daemons from other cxhome-* homes:", file=sys.stderr)
+        for line in left:
+            print("  " + line[:200], file=sys.stderr)
+    if CODEX_AT_START and codex_version() != CODEX_AT_START:
+        print(f"ERROR: codex changed from {CODEX_AT_START} to {codex_version()} during this run",
+              file=sys.stderr)
+        os._exit(99)
+
+
 def home(mock, extra="", model="gpt-6.2-sol", sandbox="workspace-write", approval="never",
          features=None, provider_extra="", retries=0):
+    global CODEX_AT_START
     h = tempfile.mkdtemp(prefix="cxhome-")
+    if not HOMES:
+        CODEX_AT_START = codex_version()
+        atexit.register(_cleanup)
+    HOMES.append(h)
     feats = ""
     if features:
         feats = "[features]\n" + "\n".join(f"{k} = {str(v).lower()}" for k, v in features.items()) + "\n\n"
     open(os.path.join(h, "config.toml"), "w").write(f'''
 model = "{model}"
+check_for_update_on_startup = false
 approval_policy = "{approval}"
 sandbox_mode = "{sandbox}"
 model_provider = "mock_provider"

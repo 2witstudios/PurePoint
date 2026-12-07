@@ -85,6 +85,12 @@ nonisolated enum AgentChatMenu {
         return true
     }
 
+    /// `/review` sent alone opens Review… too (as Windows); any other command, including the
+    /// Codex terminal commands, goes to the agent, whose refusal names the equivalent.
+    static func opensReview(sending text: String, capabilities: ConversationCapabilities) -> Bool {
+        capabilities.reviewTargets && text.trimmingCharacters(in: .whitespacesAndNewlines) == "/review"
+    }
+
     /// The `@` menu: project files ranked by name, then path.
     static func fileGroups(query: String, files: [ConversationFileEntry]) -> [AgentChatMenuGroup] {
         let rows = ChatFuzzyMatch.rank(files, query: query, limit: fileRows, name: \.name, text: \.relativePath).map {
@@ -231,12 +237,6 @@ nonisolated enum AgentChatModeCycle {
         guard let current, let index = cycle.firstIndex(of: current) else { return cycle[0] }
         let next = cycle[(index + 1) % cycle.count]
         return next == current ? nil : next
-    }
-
-    /// Why the mode cannot change now: Codex refuses a mode change while its turn runs.
-    static func refusal(snapshot: ConversationSnapshot?, agentName: String) -> String? {
-        guard let snapshot, snapshot.thread.driver == "codex", snapshot.isRunning else { return nil }
-        return "Mode can’t change while \(agentName) is working"
     }
 
     /// What the chip's change announces: "Mode: Plan".

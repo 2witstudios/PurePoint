@@ -3205,11 +3205,26 @@ impl ChatSession {
         let fork = (fork_pending && selected.is_none() && plan == OpenPlan::Resume)
             .then(|| origin.cloned())
             .flatten();
-        // Claude replays nothing of a forked session; Codex and ACP drivers
-        // send the copy's history as `NativeHistory` (see `run_with`).
-        let claude_fork = fork
-            .clone()
-            .filter(|_| self.launch.kind == DriverKind::Claude);
+        // Claude replays nothing of a session it resumes; Codex and ACP
+        // drivers send the history as `NativeHistory` (see `run_with`). So
+        // for a fork's copy or an opened session, the host reads it.
+        let claude_history_from = (self.launch.kind == DriverKind::Claude)
+            .then(|| match (&fork, origin) {
+                (
+                    Some(SessionOrigin::Fork {
+                        session_id,
+                        native_at,
+                    }),
+                    _,
+                ) => Some((session_id.clone(), native_at.clone())),
+                (None, Some(SessionOrigin::Open { session_id }))
+                    if selected.is_none() && plan == OpenPlan::Resume =>
+                {
+                    Some((session_id.clone(), None))
+                }
+                _ => None,
+            })
+            .flatten();
         let opening_native = resume.clone().or_else(|| session_id.clone());
         let resuming = resume.is_some();
         let (model, mode) = if matches!(selected, Some(SessionTarget::Resume(_))) {
@@ -3416,15 +3431,12 @@ impl ChatSession {
             switch.staged = staged;
             self.run(inner, writes);
         } else {
-            if let Some(SessionOrigin::Fork {
-                session_id,
-                native_at,
-            }) = claude_fork
+            if let Some((session_id, native_at)) = claude_history_from
                 && inner.conversation.snapshot().items.is_empty()
             {
                 let (cwd, env) = (self.launch.cwd.clone(), self.launch.env.clone());
                 let read = tokio::task::spawn_blocking(move || {
-                    sessions::claude_fork_history(&session_id, native_at.as_deref(), &cwd, &env)
+                    sessions::claude_resumed_history(&session_id, native_at.as_deref(), &cwd, &env)
                 })
                 .await;
                 match read {
@@ -3436,10 +3448,10 @@ impl ChatSession {
                         },
                     ),
                     Ok(Err(error)) => {
-                        tracing::warn!(agent = %self.agent_id, %error, "could not copy the forked Claude history")
+                        tracing::warn!(agent = %self.agent_id, %error, "could not read the resumed Claude history")
                     }
                     Err(error) => {
-                        tracing::warn!(agent = %self.agent_id, %error, "could not copy the forked Claude history")
+                        tracing::warn!(agent = %self.agent_id, %error, "could not read the resumed Claude history")
                     }
                 }
             }
@@ -3585,13 +3597,16 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
-                // A chat made by `fork` starts on a copy of its source: show
-                // the history its driver read from the copy, once, while the
-                // transcript is still empty. Elsewhere history is a session
-                // switch's (`chat_sessions`), which merges it with what is saved.
+                // A chat made by `fork` starts on a copy of its source, and
+                // one made by `open_session` on the session it opened: show
+                // the history its driver read, once, while the transcript is
+                // still empty. Elsewhere history is a session switch's
+                // (`chat_sessions`), which merges it with what is saved.
                 Effect::NativeHistory { items, .. }
-                    if matches!(self.launch.origin, Some(SessionOrigin::Fork { .. }))
-                        && inner.conversation.snapshot().items.is_empty() =>
+                    if matches!(
+                        self.launch.origin,
+                        Some(SessionOrigin::Fork { .. } | SessionOrigin::Open { .. })
+                    ) && inner.conversation.snapshot().items.is_empty() =>
                 {
                     for item in items.into_iter().rev() {
                         effects.push_front(Effect::event(Event::Item { item }));
@@ -4915,16 +4930,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn given_a_fork_should_show_the_copied_history_the_driver_reads() {
-        // given: a chat made by `fork`, whose driver read the copy's history
-        for kind in [DriverKind::Codex, DriverKind::Acp] {
+    async fn given_a_fork_or_an_opened_session_should_show_the_history_the_driver_reads() {
+        // given: a chat made by `fork` or `open_session`, whose driver read
+        // the session's history on resume
+        let origins = [
+            SessionOrigin::Fork {
+                session_id: "source".into(),
+                native_at: None,
+            },
+            SessionOrigin::Open {
+                session_id: "opened".into(),
+            },
+        ];
+        for (kind, origin) in [DriverKind::Codex, DriverKind::Acp]
+            .into_iter()
+            .flat_map(|kind| origins.clone().map(|origin| (kind, origin)))
+        {
             let dir = tempfile::tempdir().unwrap();
             let mut launch = fake_launch(dir.path(), "true");
             launch.kind = kind;
-            launch.origin = Some(SessionOrigin::Fork {
-                session_id: "source".into(),
-                native_at: None,
-            });
+            launch.origin = Some(origin.clone());
             let chat = ChatSession::new("ag-fork", "/project", launch, None, None, Arc::new(|| {}));
             let history = vec![
                 history_item(
@@ -4958,7 +4983,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|item| item.id.clone())
                 .collect();
-            assert_eq!(ids, ["u1", "a1"], "{kind:?}");
+            assert_eq!(ids, ["u1", "a1"], "{kind:?} {origin:?}");
 
             // and history read again later never duplicates the transcript
             chat.run(
@@ -4968,13 +4993,42 @@ pub(crate) mod tests {
                     limited: false,
                 }],
             );
-            assert_eq!(inner.conversation.snapshot().items.len(), 2, "{kind:?}");
+            assert_eq!(
+                inner.conversation.snapshot().items.len(),
+                2,
+                "{kind:?} {origin:?}"
+            );
         }
     }
 
     #[tokio::test]
     async fn given_a_claude_fork_should_show_the_source_history_claude_does_not_replay() {
         // given: a Claude session on disk, and a chat forked from it
+        let texts = claude_chat_texts(|source| SessionOrigin::Fork {
+            session_id: source.into(),
+            native_at: None,
+        })
+        .await;
+
+        // then: the copy shows the conversation it continues
+        assert_eq!(texts, ["Say hi", "hi"]);
+    }
+
+    #[tokio::test]
+    async fn given_an_opened_claude_session_should_show_its_history_claude_does_not_replay() {
+        // given: a Claude session on disk, and a chat made by `open_session`
+        let texts = claude_chat_texts(|source| SessionOrigin::Open {
+            session_id: source.into(),
+        })
+        .await;
+
+        // then: the chat shows the conversation it resumes
+        assert_eq!(texts, ["Say hi", "hi"]);
+    }
+
+    /// What a Claude chat made with `origin` shows once started, over a
+    /// session on disk that said "Say hi" / "hi".
+    async fn claude_chat_texts(origin: impl Fn(&str) -> SessionOrigin) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         let cwd = dir.path().display().to_string();
@@ -5013,10 +5067,7 @@ done
             "CLAUDE_CONFIG_DIR".into(),
             config.path().display().to_string(),
         ));
-        launch.origin = Some(SessionOrigin::Fork {
-            session_id: source.into(),
-            native_at: None,
-        });
+        launch.origin = Some(origin(source));
         let chat = ChatSession::new(
             "ag-claude-fork",
             "/project",
@@ -5029,7 +5080,6 @@ done
         // when
         chat.start_early().await;
 
-        // then: the copy shows the conversation it continues
         let texts: Vec<_> = chat
             .snapshot()
             .await
@@ -5042,8 +5092,8 @@ done
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["Say hi", "hi"]);
         chat.stop().await;
+        texts
     }
 
     #[tokio::test]
@@ -5626,6 +5676,112 @@ done
         assert_eq!(turn["params"]["input"][0]["type"], "localImage");
         restored.stop().await;
         restored.forget();
+    }
+
+    #[tokio::test]
+    async fn given_an_effort_or_setting_change_should_refuse_what_the_agent_does_not_offer_and_send_the_choice_with_the_next_turn()
+     {
+        // given: a Codex model offering low and high effort
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$frame" in
+    *'"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"t"},"approvalPolicy":"on-request","model":"base","reasoningEffort":"low"}}\n' "$id" ;;
+    *'"model/list"'*)
+      printf '{"id":%s,"result":{"data":[{"id":"base","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"}]}}\n' "$id" ;;
+    *'"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn"}}}\n' "$id"
+      echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}' ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new(
+            "ag-codex-effort",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.start_early().await;
+        until(
+            &mut updates,
+            |event| matches!(event, Event::SessionInfo { session } if session.efforts.is_some()),
+        )
+        .await;
+        assert!(chat.snapshot().await.capabilities.set_effort);
+
+        // when
+        let unknown_effort = chat.set_effort("extreme").await.unwrap_err();
+        let unknown_setting = chat.set_setting("color", "red").await.unwrap_err();
+        let bad_value = chat
+            .set_setting("reasoning_summary", "verbose")
+            .await
+            .unwrap_err();
+        chat.set_effort("high").await.unwrap();
+        chat.set_setting("reasoning_summary", "concise")
+            .await
+            .unwrap();
+
+        // then: refusals never reach Codex; accepted choices show at once
+        assert!(
+            matches!(unknown_effort, ChatError::InvalidState(_)),
+            "{unknown_effort:?}"
+        );
+        assert!(
+            matches!(unknown_setting, ChatError::InvalidState(_)),
+            "{unknown_setting:?}"
+        );
+        assert!(
+            matches!(bad_value, ChatError::InvalidState(_)),
+            "{bad_value:?}"
+        );
+        let chosen = chat.snapshot().await;
+        assert_eq!(chosen.session.current_effort.as_deref(), Some("high"));
+        let summary = chosen
+            .session
+            .settings
+            .iter()
+            .find(|s| s.id == "reasoning_summary")
+            .unwrap();
+        assert_eq!(summary.current.as_deref(), Some("concise"));
+        // ...and wait for the next turn: nothing was sent to Codex yet
+        assert!(
+            !outgoing_frames(dir.path())
+                .iter()
+                .any(|f| f["method"] == "turn/start")
+        );
+
+        // when: the next message starts a turn
+        chat.send_message(UserMessage {
+            text: "go".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        until(&mut updates, |event| {
+            matches!(
+                event,
+                Event::TurnEnded {
+                    status: TurnStatus::Completed,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // then: that turn carries both choices
+        let frames = outgoing_frames(dir.path());
+        let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["effort"], "high");
+        assert_eq!(turn["params"]["summary"], "concise");
+        chat.stop().await;
     }
 
     #[tokio::test]
@@ -8935,6 +9091,40 @@ mod action_tests {
         assert_eq!(
             *changed.lock().unwrap(),
             [("fast_mode".to_owned(), "true".to_owned())]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_without_the_effort_capability_should_refuse_an_effort_it_lists() {
+        // given: efforts are listed, but the agent does not take a change
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::event(Event::SessionInfo {
+                    session: Box::new(pu_core::conversation::SessionInfoUpdate {
+                        efforts: Some(vec![pu_core::conversation::EffortOption {
+                            id: "high".into(),
+                            label: "High".into(),
+                            description: None,
+                        }]),
+                        current_effort: Some("high".into()),
+                        ..Default::default()
+                    }),
+                })],
+            );
+        }
+
+        // when
+        let error = chat.set_effort("high").await.unwrap_err();
+
+        // then: refused by the session, before the driver is asked
+        assert!(
+            matches!(error, ChatError::Unsupported("changing the effort")),
+            "{error:?}"
         );
         chat.stop().await;
     }

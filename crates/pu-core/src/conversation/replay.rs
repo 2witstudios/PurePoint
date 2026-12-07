@@ -110,6 +110,12 @@ impl Replay {
                             continue;
                         }
                     }
+                    if self.driver.kind() == DriverKind::Codex && frame["method"] == "config/read" {
+                        // These captures predate the config read for Plan's
+                        // effort (kit `codex-config` records it); left unanswered.
+                        self.writes.push(frame);
+                        continue;
+                    }
                     self.writes.push(frame.clone());
                     self.unmatched.push_back(frame);
                 }
@@ -1478,9 +1484,81 @@ const LIVE_PARITY: [(&str, DriverKind, &str); 17] = [
     ),
 ];
 
+/// Codex 0.173.0 captures for the CLI-parity work, copied from the kit's
+/// own fixtures (`docs/research/cli-parity-audits/codex-captures.md`). All
+/// six are MOCK PROVIDER runs: the real `codex app-server` against a
+/// scripted Responses API, so every app-server frame is Codex's own and only
+/// the model's output is scripted (`live/README.md`). Checked and folded like
+/// [`LIVE`].
+const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 6] = [
+    (
+        "codex-slash",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-slash.ndjson"),
+    ),
+    (
+        "codex-sessions",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-sessions.ndjson"),
+    ),
+    (
+        "codex-status",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-status.ndjson"),
+    ),
+    (
+        "codex-review",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-review.ndjson"),
+    ),
+    (
+        "codex-review-targets",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-review-targets.ndjson"),
+    ),
+    (
+        "codex-plan",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-plan.ndjson"),
+    ),
+];
+
+/// Claude driven through a real PurePoint daemon with a real model
+/// (`docs/research/cli-parity-audits/claude-capture-scripts/live_verify.py`),
+/// and Shift+Tab in Claude's own TUI (`tui_shift_tab.py`). Checked for shape
+/// and scrubbing and folded like [`LIVE`]; `claude_live_tests` checks what
+/// they show.
+const LIVE_DAEMON: [(&str, DriverKind, &str); 4] = [
+    (
+        "claude-daemon-effort",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-effort.ndjson"),
+    ),
+    (
+        "claude-daemon-parity",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-parity.ndjson"),
+    ),
+    (
+        "claude-daemon-fork",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-fork.ndjson"),
+    ),
+    (
+        "claude-tui-shift-tab",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-tui-shift-tab.ndjson"),
+    ),
+];
+
 #[test]
 fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_account_details() {
-    for (name, _, text) in LIVE.iter().chain(LIVE_PARITY.iter()) {
+    for (name, _, text) in LIVE
+        .iter()
+        .chain(LIVE_PARITY.iter())
+        .chain(LIVE_CODEX_PARITY.iter())
+        .chain(LIVE_DAEMON.iter())
+    {
         for (n, line) in text.lines().enumerate() {
             // given
             let value: Value = serde_json::from_str(line)
@@ -1509,7 +1587,12 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
 
 #[test]
 fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
-    for (name, kind, text) in LIVE.into_iter().chain(LIVE_PARITY) {
+    for (name, kind, text) in LIVE
+        .into_iter()
+        .chain(LIVE_PARITY)
+        .chain(LIVE_CODEX_PARITY)
+        .chain(LIVE_DAEMON)
+    {
         // given
         let mut driver = open(kind, options());
         let thread = super::Thread {

@@ -2,7 +2,7 @@
 # Responses provider. Shows that app-server does not interpret TUI slash
 # commands sent as turn text (they reach the model literally), and records
 # the startup configWarning / deprecationNotice the driver now surfaces.
-import sys, json, os, subprocess; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os, subprocess; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 m=Mock()
 repo=mkrepo('/tmp/cxwork/slash')

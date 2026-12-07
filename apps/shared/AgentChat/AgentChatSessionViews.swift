@@ -147,7 +147,7 @@ struct AgentChatMorePanelView: View {
         open: @escaping (String) -> Void
     ) {
         Task {
-            guard case .spawned(let agentId)? = await perform(.fork(atItemId: nil)) else { return }
+            guard let agentId = await AgentChatCommands.spawn(.fork(atItemId: nil), perform: perform) else { return }
             open(agentId)
             AgentChatAnnouncer.post("Forked “\(title)” into a new tab")
         }
@@ -245,12 +245,8 @@ struct AgentChatSessionsPanel: View {
         .agentChatPanelWidth(380)
         .background(AgentChatTheme.raised)
         .task {
-            let result = await perform(.listSessions)
-            if case .sessions(let sessions)? = result {
-                rows = AgentChatSessionRow.rows(sessions, currentId: currentId)
-            } else {
-                failed = true
-            }
+            rows = await AgentChatCommands.sessions(currentId: currentId, perform: perform)
+            failed = rows == nil
         }
     }
 
@@ -295,7 +291,7 @@ struct AgentChatSessionsPanel: View {
         busy = true
         Task {
             defer { busy = false }
-            guard case .spawned(let agentId)? = await perform(action) else { return }
+            guard let agentId = await AgentChatCommands.spawn(action, perform: perform) else { return }
             open(agentId)
             dismiss()
             AgentChatAnnouncer.post(verb == "Opened" ? "Opened “\(title)” in a new tab" : "Forked “\(title)” into a new tab")
@@ -348,7 +344,7 @@ struct AgentChatRenamePanel: View {
         busy = true
         Task {
             defer { busy = false }
-            guard await perform(.rename(title: title)) != nil else { return }
+            guard await AgentChatCommands.rename(title, perform: perform) != nil else { return }
             dismiss()
             AgentChatAnnouncer.post("Renamed to “\(title)”")
         }
@@ -395,9 +391,7 @@ struct AgentChatStatsPanel: View {
         .agentChatPanelWidth(360)
         .background(AgentChatTheme.raised)
         .task {
-            if case .stats(let stats)? = await perform(.stats) {
-                summary = AgentChatStatsSummary(stats, project: project)
-            }
+            summary = await AgentChatCommands.stats(project: project, perform: perform)
             loaded = true
         }
     }
@@ -447,11 +441,8 @@ struct AgentChatSavedPermissionsPanel: View {
         .agentChatPanelWidth(360)
         .background(AgentChatTheme.raised)
         .task {
-            if case .savedPermissions(let list)? = await perform(.savedPermissions) {
-                rules = list
-            } else {
-                failed = true
-            }
+            rules = await AgentChatCommands.savedPermissions(perform: perform)
+            failed = rules == nil
         }
     }
 
@@ -479,7 +470,7 @@ struct AgentChatSavedPermissionsPanel: View {
         revoking.insert(rule.id)
         Task {
             defer { revoking.remove(rule.id) }
-            guard await perform(.revokePermission(id: rule.id)) != nil else { return }
+            guard await AgentChatCommands.revoke(rule, perform: perform) else { return }
             rules?.removeAll { $0.id == rule.id }
             AgentChatAnnouncer.post("Revoked \(rule.permission) \(rule.pattern). \(agentName) will ask again")
         }
@@ -565,7 +556,7 @@ struct AgentChatShellsList: View {
                 Button("Stop") {
                     stopping.insert(row.id)
                     Task {
-                        if await perform(.stopTask(taskId: row.id)) != nil {
+                        if await AgentChatCommands.stop(taskId: row.id, perform: perform) {
                             AgentChatAnnouncer.post("Stopped \(row.title)")
                         } else {
                             stopping.remove(row.id)
@@ -690,8 +681,8 @@ struct AgentChatMcpRows: View {
                     Spacer(minLength: 8)
                     Text(busy.contains(row.name) ? "Connecting…" : row.statusText)
                         .foregroundStyle(AgentChatTheme.textTertiary)
-                    if let perform, let action = row.conversationAction, let label = row.actionLabel {
-                        Button(label) { run(action, row: row, perform: perform) }
+                    if let perform, row.conversationAction != nil, let label = row.actionLabel {
+                        Button(label) { run(row, perform: perform) }
                             .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 26))
                             .disabled(busy.contains(row.name))
                             .accessibilityLabel(row.actionAccessibilityLabel ?? label)
@@ -713,18 +704,18 @@ struct AgentChatMcpRows: View {
     }
 
     private func run(
-        _ action: ConversationAction, row: AgentChatMcpRow,
+        _ row: AgentChatMcpRow,
         perform: @escaping (ConversationAction) async -> ConversationActionResult?
     ) {
         busy.insert(row.name)
         AgentChatAnnouncer.post(
             row.action == .signIn ? "Opening sign-in for \(row.name) in your browser" : "Reconnecting \(row.name)")
         Task {
-            let result = await perform(action)
-            if case .authUrl(let link)? = result, let url = URL(string: link) {
-                openURL(url)
+            switch await AgentChatCommands.mcp(row, perform: perform) {
+            case .open(let url): openURL(url)
+            case .sent: break
+            case .failed: busy.remove(row.name)
             }
-            if result == nil { busy.remove(row.name) }
         }
     }
 }

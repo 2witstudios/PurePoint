@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 // The agent chat transcript's pure rules (CHAT-3.2, CHAT-3.3): how the conversation's items
 // become what the transcript draws (user bubbles, agent sections, activity groups, cards), the
@@ -425,8 +426,9 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case planProposal(ConversationItem)
     /// "Sent to pagespace · Docs": what became of a question, MCP form or sign-in page.
     case questionOutcome(ConversationItem)
-    /// "Reviewing changes against 'main'": Codex's review-mode notice in a review turn.
-    case reviewStart(ConversationItem)
+    /// "Reviewing changes against 'main'" while the review runs, from the request's target (the
+    /// user message). `request` is the review request's ID.
+    case reviewStart(ConversationItem, request: String)
     /// "Review · 2 findings": a review's result, parsed into findings.
     case reviewResult(ConversationItem, AgentChatReviewResult)
 
@@ -435,8 +437,10 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
         case .activity(let id, _): return "group-" + id
         case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
             .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item),
-            .reviewStart(let item), .reviewResult(let item, _), .questionOutcome(let item):
+            .reviewResult(let item, _), .questionOutcome(let item):
             return item.id
+        case .reviewStart(let item, let request):
+            return item.id == request ? "review-" + item.id : item.id
         }
     }
 }
@@ -476,15 +480,25 @@ nonisolated enum AgentChatTranscriptBuilder {
         var entries: [AgentChatEntry] = []
         var section: [ConversationItem] = []
         var sectionTurn: String?
-        // After a review request, until the next message: Codex's review-mode items.
-        var inReview = false
+        // The review request, until the next message: Codex's review-mode items follow it.
+        var review: ConversationItem?
+        var reviewLineShown = false
 
         func flush() {
-            guard let first = section.first else { return }
-            let blocks = inReview
-                ? reviewBlocks(section, children: children, projectRoot: projectRoot)
-                : self.blocks(section, children: children)
-            if !blocks.isEmpty { entries.append(.agent(id: first.id, blocks: blocks)) }
+            var blocks: [AgentChatBlock] = []
+            if let review {
+                blocks = reviewBlocks(section, children: children, projectRoot: projectRoot)
+                // The line shows at once, before Codex sends anything.
+                if !reviewLineShown {
+                    blocks.insert(.reviewStart(review, request: review.id), at: 0)
+                    reviewLineShown = true
+                }
+            } else if !section.isEmpty {
+                blocks = self.blocks(section, children: children)
+            }
+            if !blocks.isEmpty, let id = section.first?.id ?? review.map({ "review-" + $0.id }) {
+                entries.append(.agent(id: id, blocks: blocks))
+            }
             section = []
             sectionTurn = nil
         }
@@ -494,7 +508,8 @@ nonisolated enum AgentChatTranscriptBuilder {
             switch item.body {
             case .userMessage:
                 flush()
-                inReview = AgentChatReviewResult.isReviewRequest(item)
+                review = AgentChatReviewResult.isReviewRequest(item) ? item : nil
+                reviewLineShown = false
                 entries.append(.user(item))
             case .compaction:
                 flush()
@@ -568,8 +583,9 @@ nonisolated enum AgentChatTranscriptBuilder {
         return blocks
     }
 
-    /// A review turn's blocks: Codex's first review-mode notice is the target line, and its result
-    /// (the closing notice, repeated as the agent's message) is one card when findings parse.
+    /// A review turn's blocks. Codex's entering-review notice is dropped (the request's line says
+    /// it), and its result (the closing notice, repeated as the agent's message) is one card when
+    /// findings parse.
     static func reviewBlocks(
         _ items: [ConversationItem], children: [String: [ConversationItem]], projectRoot: String?
     ) -> [AgentChatBlock] {
@@ -577,15 +593,16 @@ nonisolated enum AgentChatTranscriptBuilder {
             if case .assistantMessage(let text) = item.body { return text }
             return nil
         })
-        var startId: String?
+        var enteredDropped = false
         var kept: [ConversationItem] = []
         var results: [String: AgentChatReviewResult] = [:]
         for item in items {
             switch item.body {
             case .notice("info", let text) where said.contains(text):
                 continue
-            case .notice("info", let text) where startId == nil && !text.isEmpty:
-                startId = item.id
+            case .notice("info", let text) where !enteredDropped && !text.isEmpty:
+                enteredDropped = true
+                continue
             case .notice("info", let text), .assistantMessage(let text):
                 if let result = AgentChatReviewResult.parse(text, projectRoot: projectRoot) { results[item.id] = result }
             default:
@@ -595,8 +612,6 @@ nonisolated enum AgentChatTranscriptBuilder {
         }
         return blocks(kept, children: children).map { block in
             switch block {
-            case .notice(let item) where item.id == startId:
-                return .reviewStart(item)
             case .notice(let item), .text(let item):
                 return results[item.id].map { .reviewResult(item, $0) } ?? block
             default:
@@ -809,6 +824,26 @@ nonisolated enum AgentChatTurnDiff {
         return [.plain("Changes in this turn · \(files) \(files == 1 ? "file" : "files")")]
             + AgentChatActivity.lineCounts(added: added, removed: removed)
     }
+
+    /// What the row opens to: one diff per file, in the agent's order, each with its own
+    /// disclosure. A file named twice shows once, its diffs joined.
+    static func files(itemId: String, _ changes: [ConversationFileChange]) -> [(id: String, change: ConversationFileChange)] {
+        var order: [String] = []
+        var byPath: [String: ConversationFileChange] = [:]
+        for change in changes {
+            if let earlier = byPath[change.path] {
+                byPath[change.path] = ConversationFileChange(
+                    path: change.path, kind: earlier.kind, diff: earlier.diff + "\n" + change.diff,
+                    hunks: earlier.hunks + change.hunks, diagnostics: change.diagnostics)
+            } else {
+                order.append(change.path)
+                byPath[change.path] = change
+            }
+        }
+        return order.compactMap { path in
+            byPath[path].map { (AgentChatDiff.disclosureID(itemID: itemId, path: path), $0) }
+        }
+    }
 }
 
 /// A web search's results: a link per page, titled, with its domain.
@@ -848,6 +883,15 @@ nonisolated struct AgentChatGeneratedImage: Equatable, Sendable {
 
     var accessibilityLabel: String {
         caption.map { "Generated image: \($0). Enlarge" } ?? "Generated image. Enlarge"
+    }
+
+    /// The picture: the daemon's stored copy of the item's attachment 0, which the hosts read
+    /// with `conversation_attachment_read`; nil when it cannot be read or is not an image.
+    func picture(_ fetch: (String, Int) async -> Data?) async -> CGImage? {
+        guard let data = await fetch(itemId, 0), let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 
@@ -991,6 +1035,9 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     case usageLimit(resetsAtMs: Int64?)
     /// "Lost connection to Claude" with Retry.
     case lostConnection
+    /// The failed turn's own error (an OpenCode provider error, say) with Retry, when no error
+    /// notice in the turn already says it.
+    case turnError(String)
     /// "Message failed" with Retry once an auth failure has been resolved.
     case retryAfterSignIn
     /// "Codex isn’t signed in" with Sign in.
@@ -1000,7 +1047,8 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     /// limit, which wins over a lost connection. A completed turn proves the agent is signed in
     /// and clears every banner but a limit the agent still reports.
     static func derive(
-        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64
+        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64,
+        items: [ConversationItem] = []
     ) -> AgentChatBanner? {
         let failed = turn?.status == "failed"
         let completed = turn?.status == "completed"
@@ -1013,7 +1061,15 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
             let reset = (limitedTurn ? turn?.retryAtMs : nil) ?? rateLimit?.resetsAtMs
             return .usageLimit(resetsAtMs: reset.flatMap { $0 > nowMs ? $0 : nil })
         }
-        if failed { return authFailure ? .retryAfterSignIn : .lostConnection }
+        if failed && authFailure { return .retryAfterSignIn }
+        if failed, let turn {
+            let message = turn.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let noticed = items.contains {
+                guard $0.turnId == turn.id, case .notice(let level, _) = $0.body else { return false }
+                return level == "error"
+            }
+            return message.isEmpty || noticed ? .lostConnection : .turnError(message)
+        }
         return nil
     }
 
@@ -1265,4 +1321,49 @@ nonisolated enum AgentChatMessageActionsCopy {
 
     /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available".
     static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
+}
+
+/// Fork from here (SES-B): a new chat holding the conversation before this user message, with the
+/// message waiting in its message box. Claude and Codex fork at a message; ACP forks whole
+/// sessions only, so it is not offered there. Not offered on the first message unless earlier
+/// history was left out of the snapshot.
+nonisolated struct AgentChatForkFromHere: Equatable, Sendable {
+    static let label = "Fork from here"
+    static let tooltip = "Fork a new chat from this message"
+    static let announcement = "Forked into a new tab. The message is in its message box"
+    static let drivers: Set<String> = ["claude", "codex"]
+
+    let itemId: String
+    /// The message, handed to the new chat's message box.
+    let text: String
+
+    init?(item: ConversationItem, items: [ConversationItem], snapshot: ConversationSnapshot?) {
+        guard let snapshot, snapshot.capabilities.fork, Self.drivers.contains(snapshot.thread.driver),
+            case .userMessage(let text) = item.body
+        else { return nil }
+        let first = items.first { if case .userMessage = $0.body { return $0.parentItemId == nil } else { return false } }
+        guard first?.id != item.id || snapshot.omittedItems > 0 else { return nil }
+        itemId = item.id
+        self.text = text
+    }
+
+    var action: ConversationAction { .fork(atItemId: itemId) }
+}
+
+/// A message handed to a chat that is about to open (Fork from here). The new chat puts it in its
+/// message box when that is empty.
+@MainActor
+enum AgentChatDraftHandoff {
+    private static var pending: [String: String] = [:]
+
+    static func hand(_ text: String, to agentId: String) {
+        pending[agentId] = text
+    }
+
+    /// The draft the chat should show: the handed message when its box is empty; nil leaves it.
+    /// The message is taken either way, so it arrives once.
+    static func receive(agentId: String?, draft: String) -> String? {
+        guard let agentId, let text = pending.removeValue(forKey: agentId) else { return nil }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : nil
+    }
 }

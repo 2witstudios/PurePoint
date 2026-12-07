@@ -120,7 +120,7 @@ struct AgentChatPane: View {
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
                 },
                 agentNames: agentNames,
-                rewind: AgentChatRewindActions(controls: conversation)))
+                rewind: AgentChatRewindActions(controls: conversation, openAgent: onOpenAgent)))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
@@ -134,7 +134,8 @@ struct AgentChatPane: View {
     private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs())
+            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs(),
+            items: conversation.items)
     }
 
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.

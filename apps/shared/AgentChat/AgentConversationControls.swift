@@ -84,7 +84,9 @@ protocol AgentConversationControls: AnyObject {
     func interrupt()
     func respond(to request: ConversationRequest, decision: ConversationDecision)
     func setModel(_ model: String)
-    func setMode(_ mode: String)
+    /// True when the agent took the mode; false, with `error` saying why, when it refused
+    /// (Codex refuses during its turn).
+    func setMode(_ mode: String) async -> Bool
     /// Change the reasoning effort (`capabilities.setEffort`); one of `session.efforts`.
     func setEffort(_ effort: String)
     /// Change one of `session.settings`: a choice ID, or `"true"`/`"false"` for a toggle.

@@ -32,6 +32,50 @@ nonisolated struct AgentChatReviewSource: Equatable, Sendable {
     static let empty = AgentChatReviewSource()
 }
 
+/// The daemon's `conversation_review_sources` reply (protocol 20), for hosts without git in the
+/// agent's folder (the iPhone, through the bridge).
+nonisolated struct AgentChatReviewSourcesReply: Decodable, Sendable {
+    struct Sources: Decodable, Sendable {
+        struct Uncommitted: Decodable, Sendable {
+            let files: Int
+            let added: Int
+            let removed: Int
+        }
+
+        struct Commit: Decodable, Sendable {
+            let sha: String
+            let title: String
+            var atMs: Int64?
+            private enum CodingKeys: String, CodingKey {
+                case sha, title
+                case atMs = "at_ms"
+            }
+        }
+
+        let uncommitted: Uncommitted
+        var baseBranch: String?
+        var branches: [String] = []
+        var commits: [Commit] = []
+
+        private enum CodingKeys: String, CodingKey {
+            case uncommitted, branches, commits
+            case baseBranch = "base_branch"
+        }
+    }
+
+    let sources: Sources
+
+    /// What the picker lists; each commit's age from its time.
+    func source(nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current) -> AgentChatReviewSource {
+        AgentChatReviewSource(
+            recordedBase: sources.baseBranch, branches: sources.branches,
+            commits: sources.commits.map {
+                .init(sha: $0.sha, title: $0.title, age: AgentChatFormat.age(ms: $0.atMs, nowMs: nowMs, locale: locale, timeZone: timeZone))
+            },
+            uncommitted: .init(files: sources.uncommitted.files, added: sources.uncommitted.added, removed: sources.uncommitted.removed))
+    }
+}
+
 /// The Review… dialog's state: one of four targets.
 nonisolated struct AgentChatReviewPicker: Equatable, Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
@@ -253,13 +297,11 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         }
     }
 
-    /// A review request: the user message carries its target; daemons before the target was sent
-    /// are recognised by the driver's request text or `/review`.
+    /// A review request: a user message carrying its target (the driver sets it for `/review` and
+    /// the review action).
     static func isReviewRequest(_ item: ConversationItem) -> Bool {
-        guard case .userMessage(let text) = item.body else { return false }
-        if item.review != nil { return true }
-        let prefixes = ["Review the ", "Review commit ", "Review: ", "/review"]
-        return prefixes.contains { text.hasPrefix($0) }
+        guard case .userMessage = item.body else { return false }
+        return item.review != nil
     }
 
     /// Whether the running turn is a review: its message is a review request.
@@ -271,8 +313,27 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         return false
     }
 
-    /// "Reviewing changes against 'main'", from Codex's review-mode notice.
-    static func startLine(_ target: String, running: Bool) -> String {
-        (running ? "Reviewing " : "Reviewed ") + target
+    /// The review request's ID while its turn runs; its line shows only then.
+    static func runningReviewId(items: [ConversationItem], turn: ConversationTurn?) -> String? {
+        guard isReviewing(items: items, turn: turn) else { return nil }
+        return items.last { if case .userMessage = $0.body { return true } else { return false } }?.id
+    }
+
+    /// "Reviewing uncommitted changes", "Reviewing changes against 'main'", "Reviewing commit
+    /// fb71e83: Change add", "Reviewing with your instructions" (the same words as Windows).
+    static func startLine(_ target: ConversationReviewTarget) -> String {
+        switch target {
+        case .uncommitted: return "Reviewing uncommitted changes"
+        case .baseBranch(let branch): return "Reviewing changes against '\(branch)'"
+        case .commit(let sha, let title):
+            let title = title.flatMap { $0.isEmpty ? nil : $0 }
+            return "Reviewing commit \(sha.prefix(7))" + (title.map { ": \($0)" } ?? "")
+        case .custom: return "Reviewing with your instructions"
+        }
+    }
+
+    /// The line for a review request.
+    static func startLine(_ item: ConversationItem) -> String {
+        item.review.map(startLine) ?? "Reviewing"
     }
 }

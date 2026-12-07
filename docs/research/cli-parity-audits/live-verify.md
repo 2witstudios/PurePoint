@@ -1,5 +1,7 @@
 # LIVE verification: Codex through the real daemon and CLI
 
+Claude's run through the daemon is in `claude-live-verify.md`.
+
 `codex-capture-scripts/live_verify.py` checks each Codex parity feature end to end. It runs the real
 `codex app-server` (0.173.0) under the real `pu-engine` daemon and `pu` CLI, with the byo-agent-kit
 Codex driver in between. Only the model is scripted.
@@ -15,9 +17,10 @@ from the HTTP request onwards is the shipping code.
 | Messages | `pu spawn --agent codex --chat --root`, `pu send`, `pu wait`, `pu approve`, `pu chat` |
 | Settings | IPC `conversation_set_setting` (`service_tier`, `reasoning_summary`, `sandbox`), `conversation_set_effort` |
 | Mode | IPC `conversation_set_mode plan` |
-| Actions | IPC `conversation_action`: `implement_plan`, `review` (base branch), `rewind`, `fork` |
+| Actions | IPC `conversation_action`: `implement_plan`, `review` (base branch, uncommitted, custom), `rewind`, `fork` |
+| Questions | IPC `conversation_respond` with the answers |
 | Compaction | IPC `conversation_compact` |
-| Slash commands | `pu send /fast`, `pu send /rename Live check` |
+| Slash commands | `pu send /fast`, `pu send /rename Live check`, `pu send /plan sketch it`, and `pu send --json /<name>` for each terminal-only command |
 
 Settings, mode and actions have no CLI command. The script sends them to the daemon socket as the
 apps do: one NDJSON request per connection, the protocol in `crates/pu-core/src/protocol/mod.rs`.
@@ -25,6 +28,11 @@ apps do: one NDJSON request per connection, the protocol in `crates/pu-core/src/
 For each step it checks three things: the daemon's answer, the conversation snapshot
 (`conversation_get`), and the request body the model received. The model-side fields are
 `service_tier`, `reasoning`, the last user text and the Plan-mode instructions.
+
+The mock model answers by what each request asks: "Ask me first" calls `request_user_input`,
+"Search the web" calls the standalone `web.run` search (answered from the mock's `/alpha/search`),
+"Retry me" drops the stream once and answers the reconnect after 4 s, and "Hit the limit" gets a
+429 `usage_limit_reached`.
 
 ## Isolation
 
@@ -49,11 +57,11 @@ python3 docs/research/cli-parity-audits/codex-capture-scripts/live_verify.py \
 
 The script prints PASS/FAIL per step and exits with the number of failures. Evidence goes to
 `codex-capture-scripts/live-verify-evidence.ndjson`: a header line, then one line per step, with
-temp paths replaced by `$TMP` and `$CODEX_HOME`. A full run takes about 40 s.
+temp paths replaced by `$TMP` and `$CODEX_HOME`. A full run takes about a minute.
 
 ## Results (2026-12-07)
 
-Build: `pu/cli-codex` 842dd24b, pinned to kit `cli-parity` 7ff31c2 (both driver fixes below). 10/10 pass.
+Build: `pu/cli-codex` e22ead95, pinned to kit `cli-parity` 4a0d945 (it holds the kit's Codex gap tests, 887fad4). 17/17 pass.
 Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 
 | Step | Rows | Result | What was observed |
@@ -61,12 +69,19 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 | Spawn a chat and run its first turn | – | PASS | Reply "ok". Settings offered: `sandbox`, `service_tier`, `reasoning_summary`. `mode_cycle` = `[accept_edits, plan]` |
 | Usage windows | VIS-A, VIS-B | PASS | Two windows from the response headers: "5-hour limit" at 0.85 is `warning`, "Weekly limit" at 0.41 is `ok` |
 | Settings and effort | CX-A, CX-E, CX-F, EFF | PASS | The next model request carried `service_tier: "priority"`, `reasoning.summary: "detailed"` and `reasoning.effort: "high"`. Sandbox reads `workspace-write` |
-| `/fast` and `/rename` | CX-I | PASS | `/fast` toggled the tier off with a notice. `/rename` set the title "Live check". No slash text reached the model |
+| `/fast` and `/rename` | CX-I, VIS-F | PASS | `/fast` toggled the tier off with a notice. `/rename` set the title "Live check". No slash text reached the model |
 | Plan mode and implement | CX-C, CX-B, KEY-A | PASS | Plan-mode instructions were in the model input. A `plan_proposal` item appeared. `implement_plan` → `ok`; the mode went back to `accept_edits`; "Implement the plan." ran `apply_patch`. A `turn_diff` lists `tests/test_app.py` |
 | Review against `main` | CX-D | PASS | Review action → `ok`. The model got Codex's base-branch review prompt (merge base and `git diff`). The chat shows a "Code review started" banner, a "Code review finished" banner and the review as the reply |
 | Compact | VIS-D | PASS | `conversation_compact` → a `compaction` item, and the turn completed |
 | Rewind | SES-D, SES-F | PASS | Rewound to "Implement the plan.": the item was removed and `tests/test_app.py` stayed on disk. The next turn's model input no longer held the rewound turns. The option says files are not restored |
 | Fork | SES-B | PASS | The fork action → `spawned` a new chat on a real Codex fork (its rollout records `forked_from_id`). The new chat shows the source's history up to the rewind: "Say hi", "settings turn", the plan, "after the rewind". It has no daemon-side notes (`/fast`, `/rename`), which Codex does not store. See finding 3 |
+| Terminal-only commands | CX-I | PASS | Each of the 18 that reach the driver (`/fork` … `/worktree`; `/clear` is the host's `/new`): the receipt is `state: failed` with "/x is a Codex terminal command. <equivalent>", the chat keeps one warning "Not sent: “/x”. …", and the model got no request |
+| `/plan <request>` | CX-I, CX-C | PASS | The chat entered Plan, and the one model request held only "sketch it" (plus PurePoint's sender context) with the Plan instructions |
+| Codex question | VIS-G | PASS | `request_user_input` showed one question card ("Language", two options, `allow_custom`). `conversation_respond` sent the answer; the model got `{"answers":{"lang":{"answers":["pytest (Recommended)"]}}}`; the card closed and the transcript keeps "answered · pytest (Recommended)" |
+| Web search | CX-G | PASS | A `web_search` item with the query "codex app-server docs" and both results (title and URL) |
+| Uncommitted and custom reviews | CX-D | PASS | "Code review started: current changes" and "Code review started: Check the error handling", each followed by "Code review finished" and a completed turn |
+| Dropped stream | VIS-C | PASS | While Codex reconnected, the activity was `retrying` "Reconnecting... 1/2" (attempt 1 of 2); then the reply "after reconnect", and no activity |
+| Usage limit | VIS-E, VIS-A | PASS | The 429 failed the turn with `failure: usage_limit` and `retry_at_ms`, and Codex's own message showed as an error notice |
 | `pu chat` | – | PASS | The CLI renders the whole conversation, including the plan, the review and the notices |
 
 ## Findings
@@ -97,13 +112,35 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
    `given_a_claude_fork_should_copy_its_source_history_through_the_fork_point`. Only the Codex
    fork was driven live here; the Claude and OpenCode paths are covered by those tests.
 
+4. **Codex's own Shift+Tab (KEY-A), seen live.** `m13_tui_shift_tab.py` runs the Codex 0.173 TUI in a
+   pseudo-terminal (mock-provider home, no model turn) and records `codex-tui-shift-tab.txt` in the
+   PurePoint live fixtures. Shift+Tab steps Default → Plan → Default → Plan, so the cycle is the two
+   modes, as the driver's `mode_cycle` is. Entering Plan, the TUI also says "Model changed to
+   gpt-6.2-sol medium for Plan mode": Plan runs at Codex's plan-mode effort
+   (`plan_mode_reasoning_effort`, medium by default). **Decided and done** (kit `cli/codex` ee218d5,
+   `given_plan_mode_should_run_at_codexs_plan_effort_and_restore_the_chats_on_leaving`): Plan turns
+   send Plan's effort, the effort chip shows it while in Plan, and leaving Plan brings back the chat's
+   chosen effort (`high` in this run). The user's own `plan_mode_reasoning_effort` counts too (kit
+   b6fa382): the driver asks `config/read {cwd}` once the thread is open, and Plan's effort is one
+   chosen in Plan, else the configured one, else medium (`m14_config_plan_effort.py`, kit fixture
+   `codex-config`). Codex 0.173 rejects a config-file `profile = …`, so the top-level key is the one.
+5. **`/clear` is the host's.** Codex's TUI clears and starts a new chat. PurePoint runs `/clear` as
+   `/new` before the driver sees it (`chat_sessions.rs`), so the kit's refusal for `/clear` ("Use /new")
+   never reaches a PurePoint chat. The script checks the other 18.
+6. **`pu send` exits 0 for a refused command.** That follows REQ-CLI-008 (`docs/product/cli.md`): a
+   send that gets a receipt exits 0, and the receipt's `state` (`failed`) is the outcome. Scripts read
+   `--json`'s `state`.
+
 ## Not covered yet
 
 - **UI (round 2):** this script checks the daemon and its clients' protocol, not the app views.
   When the round-2 UI lands, re-run it with `--keep` and open the kept chat in the app (or point
   the app at `<tmp>/d.sock`) to check each view against the same snapshot.
-- **Driver features the mock can produce but this script does not drive yet:** the retrying
-  activity (VIS-C: a dropped stream), web search (CX-G), generated images (CX-H), MCP tool
-  progress, and approvals beyond `pu approve`. The replay tests and captures cover these;
-  [checklist.md](checklist.md) cites them.
+- **Real backend:** a real model's reasoning-summary text (CX-A), the backend accepting `priority`
+  (CX-F) and a streamed `imageGeneration` item (CX-H). The account is at 100% until 2026-12-10
+  01:38 (`account/rateLimits/read`, 2026-12-07). The mock cannot stand in for the image: Codex 0.173
+  dropped a scripted `image_generation_call` from it.
+- **Not driven yet:** MCP tool progress and MCP elicitation through the daemon, and approvals
+  beyond `pu approve`. The replay tests and captures cover them; [checklist.md](checklist.md)
+  cites them.
 - **Hooks:** no live hook run (usage limit); the mapping is schema-only.

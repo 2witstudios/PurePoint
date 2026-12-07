@@ -462,6 +462,10 @@ mod tests {
     }
 
     async fn project() -> (Engine, String, tempfile::TempDir) {
+        project_with(crate::chat::FAKE_ACP).await
+    }
+
+    async fn project_with(agent: &str) -> (Engine, String, tempfile::TempDir) {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = tmp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
@@ -473,7 +477,7 @@ mod tests {
             })
             .await;
         let script = tmp.path().join("agent.sh");
-        std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+        std::fs::write(&script, agent).unwrap();
         let config = format!(
             "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
             script.display()
@@ -746,6 +750,77 @@ mod tests {
         assert_eq!(
             session.native_session_id().await.as_deref(),
             Some("ses_fake")
+        );
+    }
+
+    /// The stand-in ACP agent, offering `session/fork`.
+    const FORKING_ACP: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"fork":{}}}}}' ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_fake"}}' ;;
+  esac
+done
+"#;
+
+    #[tokio::test]
+    async fn given_an_action_the_driver_takes_should_hand_it_over_and_act_on_its_answer() {
+        // given: an ACP agent that forks whole sessions only
+        let (engine, pr, _tmp) = project_with(FORKING_ACP).await;
+        let agent_id = spawned(&engine, &pr).await;
+        let session = engine.chat(&agent_id).await.unwrap();
+        session.start_early().await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let snapshot = session.snapshot().await;
+                if snapshot.capabilities.fork && snapshot.thread.native_session_id.is_some() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the agent offered fork");
+
+        // when
+        let from_message = act(
+            &engine,
+            &agent_id,
+            ConversationAction::Fork {
+                at_item_id: Some("user-1".into()),
+            },
+        )
+        .await;
+        let whole = act(
+            &engine,
+            &agent_id,
+            ConversationAction::Fork { at_item_id: None },
+        )
+        .await;
+
+        // then: the driver's refusal reaches the caller as is...
+        assert!(
+            matches!(&from_message, Response::Error { code, message }
+                if code == "NOT_SUPPORTED" && message.contains("forking from a message")),
+            "{from_message:?}"
+        );
+        // ...and its answer, a copy of the session, becomes a new agent
+        let Response::ConversationActionResult {
+            result: ActionResult::Spawned { agent_id: sibling },
+            ..
+        } = whole
+        else {
+            panic!("expected spawned, got {whole:?}");
+        };
+        assert_ne!(sibling, agent_id);
+        assert_eq!(
+            Engine::read_chat_origin(Path::new(&pr), &sibling).await,
+            Some(SessionOrigin::Fork {
+                session_id: "ses_fake".into(),
+                native_at: None,
+            })
         );
     }
 

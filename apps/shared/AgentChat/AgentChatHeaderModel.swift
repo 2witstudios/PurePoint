@@ -178,14 +178,14 @@ nonisolated enum AgentChatFormat {
         let seconds = max(0, (nowMs - ms) / 1000)
         if seconds < 60 { return "now" }
         if seconds < 3600 { return "\(seconds / 60) min ago" }
-        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        let now = Date(timeIntervalSince1970: Double(nowMs) / 1000)
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
-        if days == 0 { return "\(seconds / 3600) h ago" }
+        // Elapsed hours and days, as Windows counts them (not calendar days).
+        let hours = seconds / 3600
+        if hours < 24 { return "\(hours) h ago" }
+        let days = hours / 24
         if days == 1 { return "Yesterday" }
         if days < 7 { return "\(days) days ago" }
+        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
         return date.formatted(
             Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day())
     }
@@ -681,5 +681,116 @@ nonisolated struct AgentChatStatsSummary: Equatable, Sendable {
             let failed = tool.failures.flatMap { $0 > 0 ? " · \(number($0)) failed" : nil } ?? ""
             return Row(label: tool.name, value: "\(number(tool.calls))\(failed)")
         }
+    }
+}
+
+// MARK: - Panel commands
+
+/// What each panel and button sends, and what it makes of the answer. The views keep only their
+/// busy state and announcements, so every send is tested here.
+@MainActor
+enum AgentChatCommands {
+    typealias Perform = (ConversationAction) async -> ConversationActionResult?
+
+    /// What a Sign in or Reconnect did.
+    enum McpOutcome: Equatable {
+        /// The agent took it.
+        case sent
+        /// Sign in: the page the agent returned, to open in the browser.
+        case open(URL)
+        /// The agent refused (the host's error says why).
+        case failed
+    }
+
+    /// Sessions…: the agent's sessions as rows, or nil when the list could not be read.
+    static func sessions(currentId: String?, perform: Perform) async -> [AgentChatSessionRow]? {
+        guard case .sessions(let sessions)? = await perform(.listSessions) else { return nil }
+        return AgentChatSessionRow.rows(sessions, currentId: currentId)
+    }
+
+    /// Open, Fork this chat, Fork from here: the new chat's agent ID, or nil when none started.
+    static func spawn(_ action: ConversationAction, perform: Perform) async -> String? {
+        guard case .spawned(let agentId)? = await perform(action) else { return nil }
+        return agentId
+    }
+
+    /// Fork from here: forks at the message and hands it to the new chat's message box.
+    static func forkFromHere(_ fork: AgentChatForkFromHere, perform: Perform) async -> String? {
+        guard let agentId = await spawn(fork.action, perform: perform) else { return nil }
+        AgentChatDraftHandoff.hand(fork.text, to: agentId)
+        return agentId
+    }
+
+    /// Rename…: the name sent, or nil when it is blank or the agent refused.
+    static func rename(_ name: String, perform: Perform) async -> String? {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, await perform(.rename(title: title)) != nil else { return nil }
+        return title
+    }
+
+    /// Stats, read when opened; nil when the agent gave none.
+    static func stats(project: String?, perform: Perform) async -> AgentChatStatsSummary? {
+        guard case .stats(let stats)? = await perform(.stats) else { return nil }
+        return AgentChatStatsSummary(stats, project: project)
+    }
+
+    /// Saved permissions; nil when the list could not be read.
+    static func savedPermissions(perform: Perform) async -> [ConversationSavedPermission]? {
+        guard case .savedPermissions(let rules)? = await perform(.savedPermissions) else { return nil }
+        return rules
+    }
+
+    static func revoke(_ rule: ConversationSavedPermission, perform: Perform) async -> Bool {
+        await perform(.revokePermission(id: rule.id)) != nil
+    }
+
+    /// Stop on a background shell (`stop_task`).
+    static func stop(taskId: String, perform: Perform) async -> Bool {
+        await perform(.stopTask(taskId: taskId)) != nil
+    }
+
+    /// Sign in or Reconnect on an MCP row. Only an http(s) page the agent returns is opened.
+    static func mcp(_ row: AgentChatMcpRow, perform: Perform) async -> McpOutcome {
+        guard let action = row.conversationAction, let result = await perform(action) else { return .failed }
+        if case .authUrl(let link) = result, let url = URL(string: link),
+            let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        {
+            return .open(url)
+        }
+        return .sent
+    }
+
+    /// Start review: the picker's target, never while a turn runs.
+    static func review(_ picker: AgentChatReviewPicker, running: Bool, perform: Perform) async -> Bool {
+        guard picker.canStart(running: running), let target = picker.target else { return false }
+        return await perform(.review(target)) != nil
+    }
+
+    /// A mode change from the chip or Shift+Tab, always sent: "Mode: Plan" when the agent took
+    /// it, nil when it refused (its reason is the chat's error).
+    static func changeMode(
+        _ mode: String, session: ConversationSessionInfo, setMode: (String) async -> Bool
+    ) async -> String? {
+        guard await setMode(mode) else { return nil }
+        return AgentChatModeCycle.announcement(AgentChatComposerGating.label(current: mode, options: session.modes) ?? mode)
+    }
+
+    /// The effort chip: sends the effort (`conversation_set_effort`); "Effort: High".
+    static func setEffort(_ effort: String, efforts: [ConversationOption], set: (String) -> Void) -> String {
+        set(effort)
+        return "Effort: \(AgentChatComposerGating.effortLabel(current: effort, options: efforts))"
+    }
+
+    /// An Options row (`conversation_set_setting`): sends a changed value and says it ("Sandbox:
+    /// Full access"); nil, sending nothing, when the value is already current.
+    static func setSetting(_ row: AgentChatOptionRow, value: String, set: (String, String) -> Void) -> String? {
+        guard value != row.current else { return nil }
+        set(row.id, value)
+        return row.announcement(value: value)
+    }
+
+    /// Implement plan on the plan card.
+    static func implementPlan(itemId: String, perform: Perform) async -> Bool {
+        await perform(.implementPlan(itemId: itemId)) != nil
     }
 }

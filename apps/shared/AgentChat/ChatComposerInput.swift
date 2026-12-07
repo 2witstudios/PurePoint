@@ -73,6 +73,46 @@ nonisolated enum ChatComposerKeyHandling {
     }
 }
 
+/// The keys the iPhone and iPad composer claims from a hardware keyboard (`UIKeyCommand`; the
+/// on-screen keyboard has no Shift+Tab). The text view registers exactly these, and a claimed key
+/// the composer leaves alone types as usual.
+nonisolated enum ChatComposerHardwareKeys {
+    nonisolated struct Press: Equatable, Sendable {
+        let key: ChatComposerKey
+        let modifiers: ChatComposerModifiers
+        init(_ key: ChatComposerKey, _ modifiers: ChatComposerModifiers = []) {
+            self.key = key
+            self.modifiers = modifiers
+        }
+    }
+
+    /// Return (plain, Shift, Option, Command); the menu's keys while it is open; Escape when the
+    /// chat uses it; Shift+Tab when the agent has a mode order or a menu is open; and
+    /// Control+Shift+Tab to leave the composer. Nothing while an input method is composing.
+    static func claimed(composing: Bool, completionOpen: Bool, handlesEscape: Bool, handlesModeCycle: Bool) -> [Press] {
+        guard !composing else { return [] }
+        var presses = [Press(.returnKey), Press(.returnKey, .shift), Press(.returnKey, .option), Press(.returnKey, .command)]
+        if completionOpen {
+            presses += [Press(.tab), Press(.upArrow), Press(.downArrow), Press(.escape)]
+        } else if handlesEscape {
+            presses.append(Press(.escape))
+        }
+        if handlesModeCycle || completionOpen { presses.append(Press(.tab, .shift)) }
+        presses.append(Press(.tab, [.shift, .control]))
+        return presses
+    }
+
+    /// What a claimed key types when the composer leaves it alone: Return a line break, a
+    /// plain Tab a tab; nil for the rest.
+    static func fallbackText(_ press: Press) -> String? {
+        switch press.key {
+        case .returnKey: return "\n"
+        case .tab where press.modifiers.isEmpty: return "\t"
+        default: return nil
+        }
+    }
+}
+
 /// An open `/` or `@` completion: what the user has typed after the trigger character, and the
 /// span (UTF-16, trigger included) that choosing a row replaces.
 nonisolated struct ChatComposerTrigger: Equatable, Sendable {

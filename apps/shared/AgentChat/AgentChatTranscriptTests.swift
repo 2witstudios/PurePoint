@@ -640,6 +640,30 @@ final class AgentChatBannerTests: XCTestCase {
         ConversationTurn(id: "t", status: status, failure: failure, retryAtMs: retryAt)
     }
 
+    /// VIS-E: a provider error the agent put on the failed turn (OpenCode) is shown in its own
+    /// words with Retry; when an error notice in the turn already says it (Claude), the banner
+    /// stays "Lost connection" so it is not said twice (as Windows).
+    func testAFailedTurnsOwnErrorIsShownUnlessANoticeSaysIt() throws {
+        let failed = ConversationTurn(
+            id: "t", status: "failed", error: " This model's maximum context length is 100 tokens. ", failure: "other")
+        XCTAssertEqual(
+            AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now),
+            .turnError("This model's maximum context length is 100 tokens."))
+        let notice = try JSONDecoder().decode(
+            [ConversationItem].self,
+            from: Data(#"[{"id":"n","turn_id":"t","status":"completed","type":"notice","level":"error","text":"x"}]"#.utf8))
+        XCTAssertEqual(AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now, items: notice), .lostConnection)
+        let otherTurn = try JSONDecoder().decode(
+            [ConversationItem].self,
+            from: Data(#"[{"id":"n","turn_id":"t0","status":"completed","type":"notice","level":"error","text":"x"}]"#.utf8))
+        XCTAssertEqual(
+            AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now, items: otherTurn),
+            .turnError("This model's maximum context length is 100 tokens."), "an earlier turn's notice")
+        XCTAssertEqual(AgentChatBanner.derive(turn: turn("failed", failure: "other"), rateLimit: nil, nowMs: now), .lostConnection)
+        let limited = ConversationTurn(id: "t", status: "failed", error: "quota", failure: "usage_limit")
+        XCTAssertEqual(AgentChatBanner.derive(turn: limited, rateLimit: nil, nowMs: now), .usageLimit(resetsAtMs: nil))
+    }
+
     func testAuthFailureAsksToSignIn() {
         XCTAssertEqual(AgentChatBanner.derive(turn: turn("failed", failure: "auth"), rateLimit: nil, nowMs: now), .signIn)
         XCTAssertEqual(AgentChatBanner.derive(turn: nil, rateLimit: nil, signedIn: false, nowMs: now), .signIn)
@@ -863,6 +887,32 @@ final class AgentChatRewindTests: XCTestCase {
             AgentChatRewindMenu.announcement(options[1], undo: nil), "Conversation rewound. Message is back in the composer")
     }
 
+    /// SES-D: Codex's one rewind, in the kit's words (`codex.rs` `rewind_options`), says files are
+    /// not restored, sends `rewind` with its ID and puts the message back (Codex has no redo).
+    func testCodexsRewindSaysFilesAreNotRestoredAndPutsTheMessageBack() throws {
+        let s = try JSONDecoder().decode(
+            ConversationSnapshot.self,
+            from: Data(#"""
+                {"agent_id":"a1","revision":1,"thread":{"driver":"codex"},"capabilities":{"rewind":true},
+                 "turn":{"id":"t1","status":"completed"},"requests":[],
+                 "items":[{"id":"u1","status":"completed","type":"user_message","text":"fix the test","rewind":["conversation"]},
+                          {"id":"a1","status":"completed","type":"assistant_message","text":"Done."}],
+                 "session":{"rewind_options":[{"id":"conversation","label":"Rewind conversation",
+                   "description":"Removes this message and everything after it from Codex's history. Files are not restored.",
+                   "restores_files":false,"rewinds_conversation":true}]}}
+                """#.utf8))
+        let menu = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "Codex"))
+        XCTAssertEqual(menu.options.map(\.label), ["Rewind conversation"], "no Restore files on Codex")
+        let option = menu.options[0]
+        XCTAssertTrue(option.description.hasSuffix("Files are not restored."))
+        XCTAssertFalse(option.restoresFiles)
+        XCTAssertFalse(option.undoes, "Codex has no redo")
+        XCTAssertEqual(ConversationAction.rewind(itemId: menu.itemId, optionId: option.id), .rewind(itemId: "u1", optionId: "conversation"))
+        XCTAssertTrue(AgentChatRewindMenu.restoresDraft(option))
+        XCTAssertNil(AgentChatUndo.after(undoing: "u1", with: option, snapshot: s))
+        XCTAssertEqual(AgentChatRewindMenu.announcement(option, undo: nil), "Conversation rewound. Message is back in the composer")
+    }
+
     func testGivenAnUndoTheAgentCanRedoShouldCountTheTopLevelMessagesItRemoves() throws {
         let s = snapshot(capabilities: #"{"rewind":true,"redo":true}"#, items: conversation)
         let undo = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "OpenCode")).options[2]
@@ -997,6 +1047,22 @@ final class AgentChatTranscriptItemTests: XCTestCase {
             AgentChatTurnDiff.parts([changes[1]]).map(\.text).joined(), "Changes in this turn · 1 file +1")
     }
 
+    /// CX-B: the row opens to one diff per file, each its own disclosure.
+    func testTurnDiffOpensToOneDiffPerFile() {
+        let changes = [
+            ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+a\n-c"),
+            ConversationFileChange(path: "/repo/b.swift", kind: "add", diff: "+x"),
+            ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+b"),
+        ]
+        let files = AgentChatTurnDiff.files(itemId: "diff-t1", changes)
+        XCTAssertEqual(files.map(\.change.path), ["/repo/a.swift", "/repo/b.swift"])
+        XCTAssertEqual(files[0].change.diff, "+a\n-c\n+b", "a file named twice shows once")
+        XCTAssertEqual(files[1].change.kind, "add")
+        XCTAssertEqual(Set(files.map(\.id)).count, 2, "each file opens on its own")
+        XCTAssertEqual(files[0].id, AgentChatDiff.disclosureID(itemID: "diff-t1", path: "/repo/a.swift"))
+        XCTAssertEqual(AgentChatTurnDiff.parts(changes).map(\.text).joined(), "Changes in this turn · 2 files +3 −1")
+    }
+
     func testSubagentProgressTicksThenFreezesAtItsOwnDuration() {
         let live = decodeItem("""
             {"id":"s","status":"running","type":"subagent","title":"Map the browser code","agent":"Explore",
@@ -1053,6 +1119,26 @@ final class AgentChatTranscriptItemTests: XCTestCase {
         XCTAssertEqual(AgentChatGeneratedImage.dialogTitle, "Generated image")
         XCTAssertEqual(AgentChatGeneratedImage.closeLabel, "Close image")
     }
+
+    /// CX-H: the card reads the picture from the daemon's stored copy (attachment 0 of the item,
+    /// `conversation_attachment_read` on both hosts), not from the agent's path.
+    func testGeneratedImageReadsItsBytesFromTheDaemonsStoredCopy() async throws {
+        let image = try XCTUnwrap(AgentChatGeneratedImage(item("img-1", .generatedImage(
+            path: "/Users/someone/.codex/generated_images/a.png", prompt: "a fox", revisedPrompt: nil))))
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+        var reads: [String] = []
+        let picture = await image.picture { itemId, index in
+            reads.append("\(itemId)#\(index)")
+            return png
+        }
+        XCTAssertEqual(reads, ["img-1#0"])
+        XCTAssertEqual(picture?.width, 1)
+        let unreadable = await image.picture { _, _ in nil }
+        XCTAssertNil(unreadable, "the placeholder stays")
+        let notAnImage = await image.picture { _, _ in Data("not a png".utf8) }
+        XCTAssertNil(notAnImage)
+    }
 }
 
 // MARK: - CLI parity, round 2: the Codex plan card (CP04)
@@ -1088,6 +1174,31 @@ final class AgentChatPlanCardTests: XCTestCase {
 // MARK: - Codex review (CP04)
 
 final class AgentChatReviewTests: XCTestCase {
+    /// CX-D on iPhone: Review… lists what the daemon reports (`conversation_review_sources`,
+    /// the shape `pu-core` exports), each commit aged from its time.
+    func testTheDaemonsReviewSourcesFillThePicker() throws {
+        let reply = try JSONDecoder().decode(AgentChatReviewSourcesReply.self, from: Data(#"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+             "base_branch":"main","branches":["main","origin/main"],
+             "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+            """#.utf8))
+        let source = reply.source(
+            nowMs: 1_796_615_396_000 + 2 * 3_600_000, locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "UTC")!)
+        XCTAssertEqual(source.recordedBase, "main")
+        XCTAssertEqual(source.commits.map(\.shortSha), ["fb71e83"])
+        XCTAssertEqual(source.commits.first?.age, "2 h ago")
+        var picker = AgentChatReviewPicker(source: source)
+        XCTAssertEqual(picker.kinds, [.uncommitted, .baseBranch, .commit, .custom])
+        XCTAssertEqual(picker.branchOptions, ["main", "origin/main"])
+        XCTAssertEqual(picker.uncommittedDetail, "2 files · +10 −3")
+        picker.kind = .commit
+        XCTAssertEqual(picker.target, .commit(sha: "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", title: "Change add"))
+        let bare = try JSONDecoder().decode(AgentChatReviewSourcesReply.self, from: Data(#"""
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}
+            """#.utf8))
+        XCTAssertEqual(AgentChatReviewPicker(source: bare.source(nowMs: 0)).kinds, [.uncommitted, .custom])
+    }
+
     private let codexResult = """
         add() is broken.
 
@@ -1181,9 +1292,15 @@ final class AgentChatReviewTests: XCTestCase {
             AgentChatReviewResult(explanation: "", findings: [review.findings[0]]).countLabel, "1 finding")
     }
 
+    private func reviewRequest(_ id: String, _ target: ConversationReviewTarget, text: String = "Review") -> ConversationItem {
+        var request = item(id, .userMessage(text: text))
+        request.review = target
+        return request
+    }
+
     func testAReviewTurnShowsItsTargetLineAndOneResultCard() {
         let items = [
-            item("u", .userMessage(text: "Review the changes against main")),
+            reviewRequest("u", .baseBranch("main"), text: "Review the changes against main"),
             item("n1", .notice(level: "info", text: "changes against 'main'")),
             item("n2", .notice(level: "info", text: codexResult)),
             text("m", codexResult),
@@ -1191,23 +1308,18 @@ final class AgentChatReviewTests: XCTestCase {
         guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last else {
             return XCTFail("no agent section")
         }
-        XCTAssertEqual(blocks.map(\.id), ["n1", "m"])
-        guard case .reviewStart = blocks[0], case .reviewResult = blocks[1] else {
+        XCTAssertEqual(blocks.map(\.id), ["review-u", "m"], "Codex's own review-mode notices are not drawn")
+        guard case .reviewStart(let line, let request) = blocks[0], case .reviewResult = blocks[1] else {
             return XCTFail("\(blocks)")
         }
-        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: true),
-                       "Reviewing changes against 'main'")
-        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: false),
-                       "Reviewed changes against 'main'")
+        XCTAssertEqual(request, "u")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing changes against 'main'")
     }
 
     func testAnUnparsableReviewIsOrdinaryTextAndOtherTurnsAreUntouched() {
-        let review = [
-            item("u", .userMessage(text: "Review the uncommitted changes")),
-            text("m", "Looks good to me."),
-        ]
+        let review = [reviewRequest("u", .uncommitted), text("m", "Looks good to me.")]
         guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(review).last,
-              case .text = blocks.first else { return XCTFail() }
+              case .text = blocks.last else { return XCTFail() }
         let plain = [
             item("u", .userMessage(text: "Please fix it")),
             item("n", .notice(level: "info", text: "changes against 'main'")),
@@ -1220,10 +1332,11 @@ final class AgentChatReviewTests: XCTestCase {
 
     func testThePillSaysReviewingWhileAReviewTurnRuns() {
         let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1_000_000)
-        let review = [item("u", .userMessage(text: "Review commit fb71e83"))]
+        let review = [reviewRequest("u", .commit(sha: "fb71e83", title: nil))]
         XCTAssertTrue(AgentChatReviewResult.isReviewing(items: review, turn: running))
         XCTAssertFalse(AgentChatReviewResult.isReviewing(
-            items: [item("u", .userMessage(text: "Reviewers say hi"))], turn: running))
+            items: [item("u", .userMessage(text: "Review the uncommitted changes"))], turn: running),
+            "only the message's review target marks a review")
         XCTAssertFalse(AgentChatReviewResult.isReviewing(
             items: review, turn: ConversationTurn(id: "t", status: "completed", startedAtMs: 1)))
         let status = AgentChatStatus.derive(
@@ -1240,9 +1353,39 @@ final class AgentChatReviewTests: XCTestCase {
         request.review = .baseBranch("main")
         let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1)
         XCTAssertTrue(AgentChatReviewResult.isReviewing(items: [request], turn: running))
-        let items = [request, item("n1", .notice(level: "info", text: "changes against 'main'"))]
+        XCTAssertEqual(AgentChatReviewResult.runningReviewId(items: [request], turn: running), "u")
+        XCTAssertNil(AgentChatReviewResult.runningReviewId(
+            items: [request], turn: ConversationTurn(id: "t", status: "completed", startedAtMs: 1)))
+        let items = [request, item("n1", .notice(level: "info", text: "changes against 'main'")), read("r1")]
         guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last,
-              case .reviewStart = blocks.first else { return XCTFail() }
+              case .reviewStart(let line, let requestId) = blocks.first else { return XCTFail() }
+        XCTAssertEqual(blocks.map(\.id), ["review-u", "group-r1"], "the line comes from the target, not the notice")
+        XCTAssertEqual(requestId, "u")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing changes against 'main'")
+    }
+
+    func testTheReviewMarkerDecodesFromTheUserMessage() {
+        func decodeItem(_ json: String) -> ConversationItem {
+            try! JSONDecoder().decode(ConversationItem.self, from: Data(json.utf8))
+        }
+        func target(_ json: String) -> ConversationReviewTarget? {
+            decodeItem(#"{"id":"u","status":"completed","type":"user_message","text":"x","review":\#(json)}"#).review
+        }
+        XCTAssertEqual(target(#"{"type":"uncommitted"}"#), .uncommitted)
+        XCTAssertEqual(target(#"{"type":"base_branch","branch":"main"}"#), .baseBranch("main"))
+        XCTAssertEqual(target(#"{"type":"commit","sha":"fb71e83d","title":"Change add"}"#), .commit(sha: "fb71e83d", title: "Change add"))
+        XCTAssertEqual(target(#"{"type":"commit","sha":"fb71e83d"}"#), .commit(sha: "fb71e83d", title: nil))
+        XCTAssertEqual(target(#"{"type":"custom","instructions":"Look at errors"}"#), .custom(instructions: "Look at errors"))
+        XCTAssertNil(decodeItem(#"{"id":"u","status":"completed","type":"user_message","text":"x"}"#).review)
+    }
+
+    func testTheReviewLineNamesTheTarget() {
+        XCTAssertEqual(AgentChatReviewResult.startLine(.uncommitted), "Reviewing uncommitted changes")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.baseBranch("pu/driver-gaps")), "Reviewing changes against 'pu/driver-gaps'")
+        XCTAssertEqual(
+            AgentChatReviewResult.startLine(.commit(sha: "fb71e83d218b", title: "Change add")), "Reviewing commit fb71e83: Change add")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.commit(sha: "fb71e83d218b", title: nil)), "Reviewing commit fb71e83")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.custom(instructions: "Look at errors")), "Reviewing with your instructions")
     }
 
     func testAQuestionOutcomeStaysInTheTranscriptWhereItHappened() {

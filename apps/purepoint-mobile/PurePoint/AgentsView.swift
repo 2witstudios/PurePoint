@@ -1156,7 +1156,7 @@ struct AgentScreen: View {
             agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
             projectRoot: root, agentNames: agentNames(for: conversation),
             onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
-            showsHeader: !compact, onClose: {})
+            openAgent: openSpawnedAgent, showsHeader: !compact, onClose: {})
             .id(conversation.scope)
     }
 

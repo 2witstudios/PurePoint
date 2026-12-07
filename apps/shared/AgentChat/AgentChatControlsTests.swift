@@ -444,6 +444,33 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertFalse(AgentChatMenu.opensReview(resume, capabilities: caps))
     }
 
+    func testReviewSentAloneOpensThePickerAndOtherCommandsGoToTheAgent() {
+        var caps = ConversationCapabilities()
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review", capabilities: caps), "not offered: sent as typed")
+        caps.reviewTargets = true
+        XCTAssertTrue(AgentChatMenu.opensReview(sending: " /review\n", capabilities: caps))
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review look at errors", capabilities: caps), "the driver takes arguments")
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/permissions", capabilities: caps))
+    }
+
+    /// CX-I: a Codex terminal command goes to the agent as typed; its refusal ("/permissions is a
+    /// Codex terminal command. Choose what Codex may do with …") is the chat's error and the
+    /// draft stays, as Windows.
+    @MainActor
+    func testARefusedCodexTerminalCommandKeepsTheDraftForTheAgentsEquivalent() async {
+        let composer = AgentChatComposerDraft()
+        var draft = "/permissions"
+        let text = Binding(get: { draft }, set: { draft = $0 })
+        var sent: [String] = []
+        let accepted = await composer.submit(text: text, includesAttachments: false) { message, _, _ in
+            sent.append(message)
+            return false
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(sent, ["/permissions"], "sent to the driver, not handled here")
+        XCTAssertEqual(draft, "/permissions")
+    }
+
     func testInlineSlashMenuOnlyOffersSkills() {
         let groups = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts, skillsOnly: true)
         XCTAssertEqual(groups.map(\.title), ["Skills"])
@@ -719,19 +746,46 @@ final class AgentChatComposerParityTests: XCTestCase {
         XCTAssertEqual(AgentChatModeCycle.announcement("Plan"), "Mode: Plan")
     }
 
-    func testCodexRefusesAModeChangeWhileItsTurnRuns() {
-        func s(_ driver: String, running: Bool) -> ConversationSnapshot {
-            decode(ConversationSnapshot.self, """
-                {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)"},"capabilities":{},
-                 "turn":\(running ? #"{"id":"t","status":"running"}"# : "null"),"items":[],"requests":[],"session":{}}
-                """)
-        }
+    /// KEY-A on iPhone and iPad: Shift+Tab reaches the composer only from a hardware keyboard,
+    /// through the `UIKeyCommand`s the text view registers from this list.
+    func testAHardwareKeyboardsShiftTabIsClaimedOnlyWhenItStepsTheMode() {
+        typealias Keys = ChatComposerHardwareKeys
+        let shiftTab = Keys.Press(.tab, .shift)
+        let steps = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: true)
+        XCTAssertTrue(steps.contains(shiftTab))
         XCTAssertEqual(
-            AgentChatModeCycle.refusal(snapshot: s("codex", running: true), agentName: "Codex"),
-            "Mode can’t change while Codex is working")
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("codex", running: false), agentName: "Codex"))
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("claude", running: true), agentName: "Claude"))
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: nil, agentName: "Codex"))
+            ChatComposerKeyHandling.action(for: .tab, modifiers: [.shift], hasMarkedText: false, completionOpen: false),
+            .cycleMode, "the claimed press steps the mode")
+        let noOrder = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertFalse(noOrder.contains(shiftTab), "no mode order: Shift+Tab moves focus as the system does")
+        XCTAssertTrue(noOrder.contains(Keys.Press(.tab, [.shift, .control])), "Control+Shift+Tab always leaves")
+        let menu = Keys.claimed(composing: false, completionOpen: true, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertTrue(menu.contains(shiftTab), "held while a menu is open, so it does nothing")
+        XCTAssertTrue([Keys.Press(.tab), Keys.Press(.upArrow), Keys.Press(.downArrow), Keys.Press(.escape)].allSatisfy(menu.contains))
+        XCTAssertFalse(noOrder.contains(Keys.Press(.escape)))
+        XCTAssertTrue(Keys.claimed(composing: false, completionOpen: false, handlesEscape: true, handlesModeCycle: false)
+            .contains(Keys.Press(.escape)))
+        XCTAssertEqual(Keys.claimed(composing: true, completionOpen: true, handlesEscape: true, handlesModeCycle: true), [],
+            "an input method composing keeps every key")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.returnKey, .shift)), "\n")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.tab)), "\t")
+        XCTAssertNil(Keys.fallbackText(shiftTab), "an unhandled Shift+Tab types nothing")
+    }
+
+    /// Decision 3 (as Windows): no client-side refusal. Every change is sent; only one the agent
+    /// took is announced, and Codex's refusal during its turn is the chat's error.
+    func testEveryModeChangeIsSentAndOnlyAnAcceptedOneIsAnnounced() async {
+        let session = decode(ConversationSessionInfo.self, """
+            {"current_mode":"default","modes":[{"id":"default","label":"Default"},{"id":"plan","label":"Plan"}],
+             "mode_cycle":["default","plan"]}
+            """)
+        var sent: [String] = []
+        let accepted = await AgentChatCommands.changeMode("plan", session: session) { sent.append($0); return true }
+        XCTAssertEqual(accepted, "Mode: Plan")
+        let refused = await AgentChatCommands.changeMode("default", session: session) { sent.append($0); return false }
+        XCTAssertNil(refused, "a refusal is not announced; the chip shakes and the error says why")
+        XCTAssertEqual(sent, ["plan", "default"], "sent even while Codex's turn runs")
+        XCTAssertEqual(session.modes.map(\.label), ["Default", "Plan"], "the picker offers Plan at any time")
     }
 
     func testOptionsRowsFollowTheSettingKinds() {
@@ -950,7 +1004,10 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertEqual(age(20_000), "now")
         XCTAssertEqual(age(40 * 60_000), "40 min ago")
         XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
+        XCTAssertEqual(age(23 * 3_600_000), "23 h ago", "elapsed hours, as Windows, not calendar days")
         XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(47 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(48 * 3_600_000), "2 days ago")
         XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
         XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
         XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
@@ -1053,6 +1110,50 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
     }
 
+    func testQuestionLinesComeBackAfterAReload() {
+        // A snapshot as the daemon sends it on reconnect: no client state, only the transcript.
+        let reloaded = snapshot(driver: "codex", items: """
+            [{"id":"u1","turn_id":"t1","status":"completed","type":"user_message","text":"Set it up"},
+             {"id":"m1","turn_id":"t1","status":"completed","type":"assistant_message","text":"Asking pagespace."},
+             {"id":"question:e1","turn_id":"t1","status":"completed","type":"question","title":"Pick a project",
+              "server":"pagespace","outcome":"answered","summary":"Docs"},
+             {"id":"question:e2","turn_id":"t1","status":"completed","type":"question","title":"Sign in",
+              "server":"docs","page":true,"outcome":"cancelled"},
+             {"id":"question:e3","turn_id":"t1","status":"completed","type":"question","title":"Which?",
+              "outcome":"declined"}]
+            """)
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(reloaded.items).last else {
+            return XCTFail("no agent section")
+        }
+        let lines = blocks.compactMap { block -> String? in
+            guard case .questionOutcome(let item) = block else { return nil }
+            return AgentChatAnsweredLine.text(item)
+        }
+        XCTAssertEqual(lines, ["Sent to pagespace · Docs", "Sign-in cancelled · docs", "Declined the question"])
+        XCTAssertTrue(reloaded.requests.isEmpty, "nothing pending: the lines need no client record")
+    }
+
+    func testReviewingComesBackAfterAReload() {
+        let running = snapshot(driver: "codex", turn: #"{"id":"t2","status":"running","started_at_ms":1000}"#, items: """
+            [{"id":"u2","turn_id":"t2","status":"completed","type":"user_message","text":"/review",
+              "review":{"type":"commit","sha":"fb71e83d218b","title":"Change add"}},
+             {"id":"n1","turn_id":"t2","status":"completed","type":"notice","level":"info","text":"commit fb71e83: Change add"}]
+            """)
+        XCTAssertTrue(AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn))
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running.turn, pendingRequests: 0, nowMs: 49_000,
+                                   reviewing: AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn)),
+            .reviewing(seconds: 48))
+        XCTAssertEqual(AgentChatReviewResult.runningReviewId(items: running.items, turn: running.turn), "u2")
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(running.items).last,
+              case .reviewStart(let line, "u2") = blocks.first else { return XCTFail() }
+        XCTAssertEqual(blocks.count, 1, "Codex's notice is not drawn")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing commit fb71e83: Change add")
+        let finished = snapshot(driver: "codex", turn: #"{"id":"t2","status":"completed","started_at_ms":1000}"#,
+                                items: "[\(#"{"id":"u2","status":"completed","type":"user_message","text":"/review","review":{"type":"uncommitted"}}"#)]")
+        XCTAssertNil(AgentChatReviewResult.runningReviewId(items: finished.items, turn: finished.turn))
+    }
+
     func testAQuestionsOutcomeIsAQuietLine() {
         func line(_ fields: String) -> String? {
             let item = decode(ConversationItem.self, """
@@ -1067,8 +1168,8 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"declined""#), "Declined pagespace’s request")
         XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"cancelled""#), "Cancelled pagespace’s request")
         XCTAssertEqual(line(#""title":"Which?","outcome":"answered","summary":"Left""#), "Answered · Left")
-        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined · Which?")
-        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled · Which?")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined the question")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled the question")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"answered""#), "Signed in to docs")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"cancelled""#), "Sign-in cancelled · docs")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"declined""#), "Declined docs’s request")
@@ -1076,3 +1177,287 @@ final class AgentChatMcpQuestionTests: XCTestCase {
             id: "x", turnId: nil, status: .completed, body: .assistantMessage(text: "hi"))))
     }
 }
+
+// MARK: - What each panel and button sends (gap round)
+
+/// A `perform` that records what it was asked and answers with `reply`.
+@MainActor
+private final class ActionRecorder {
+    var sent: [ConversationAction] = []
+    var reply: ConversationActionResult?
+
+    init(reply: ConversationActionResult? = .ok) { self.reply = reply }
+
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? {
+        sent.append(action)
+        return reply
+    }
+}
+
+@MainActor
+final class AgentChatCommandTests: XCTestCase {
+    func testRenameSendsTheTrimmedNameAndNothingWhenBlank() async {
+        let agent = ActionRecorder()
+        let renamed = await AgentChatCommands.rename("  Fix the parser \n", perform: agent.perform)
+        XCTAssertEqual(renamed, "Fix the parser")
+        XCTAssertEqual(agent.sent, [.rename(title: "Fix the parser")])
+        let blank = await AgentChatCommands.rename("   ", perform: agent.perform)
+        XCTAssertNil(blank)
+        XCTAssertEqual(agent.sent.count, 1, "a blank name sends nothing")
+        let refused = ActionRecorder(reply: nil)
+        let failed = await AgentChatCommands.rename("x", perform: refused.perform)
+        XCTAssertNil(failed, "a refusal keeps the panel open")
+    }
+
+    func testStatsAsksTheAgentAndSummarizesItsAnswer() async {
+        let agent = ActionRecorder(reply: .stats(decode(ConversationStats.self, #"{"period":"last 30 days","sessions":4}"#)))
+        let summary = await AgentChatCommands.stats(project: "purepoint", perform: agent.perform)
+        XCTAssertEqual(agent.sent, [ConversationAction.stats])
+        XCTAssertEqual(summary?.title, "Stats · purepoint · last 30 days")
+        XCTAssertEqual(summary?.counts.first?.value, "4")
+        let unanswered = await AgentChatCommands.stats(project: nil, perform: ActionRecorder(reply: .ok).perform)
+        XCTAssertNil(unanswered)
+    }
+
+    func testSavedPermissionsListThenRevokeOne() async {
+        let rule = decode(ConversationSavedPermission.self, #"{"id":"r1","permission":"bash","pattern":"git *","action":"allow"}"#)
+        let agent = ActionRecorder(reply: .savedPermissions([rule]))
+        let rules = await AgentChatCommands.savedPermissions(perform: agent.perform)
+        XCTAssertEqual(rules, [rule])
+        agent.reply = .ok
+        let revoked = await AgentChatCommands.revoke(rule, perform: agent.perform)
+        XCTAssertTrue(revoked)
+        XCTAssertEqual(agent.sent, [ConversationAction.savedPermissions, .revokePermission(id: "r1")])
+        let refusedList = await AgentChatCommands.savedPermissions(perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(refusedList, "Unavailable")
+    }
+
+    func testStopSendsStopTaskForTheShell() async {
+        let agent = ActionRecorder()
+        let stopped = await AgentChatCommands.stop(taskId: "bash-7", perform: agent.perform)
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(agent.sent, [.stopTask(taskId: "bash-7")])
+        let refused = await AgentChatCommands.stop(taskId: "bash-7", perform: ActionRecorder(reply: nil).perform)
+        XCTAssertFalse(refused)
+    }
+
+    func testSignInOpensThePageTheAgentReturnsAndReconnectOpensNothing() async {
+        let signIn = AgentChatMcpRow(decode(ConversationMcpServer.self, #"{"name":"linear","status":"needs_auth"}"#))
+        let agent = ActionRecorder(reply: .authUrl("https://linear.app/oauth?state=1"))
+        let page = await AgentChatCommands.mcp(signIn, perform: agent.perform)
+        XCTAssertEqual(page, .open(URL(string: "https://linear.app/oauth?state=1")!))
+        XCTAssertEqual(agent.sent, [.mcpAuthenticate(server: "linear")])
+        let reconnect = AgentChatMcpRow(decode(ConversationMcpServer.self, #"{"name":"github","status":"failed"}"#))
+        let ok = ActionRecorder()
+        let reconnected = await AgentChatCommands.mcp(reconnect, perform: ok.perform)
+        XCTAssertEqual(reconnected, .sent)
+        XCTAssertEqual(ok.sent, [.mcpReconnect(server: "github")])
+        let unsafe = await AgentChatCommands.mcp(signIn, perform: ActionRecorder(reply: .authUrl("javascript:alert(1)")).perform)
+        XCTAssertEqual(unsafe, .sent, "only web pages open")
+        let refused = await AgentChatCommands.mcp(signIn, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertEqual(refused, .failed)
+    }
+
+    func testOpenAndForkHandTheNewChatToTheHost() async {
+        let agent = ActionRecorder(reply: .spawned(agentId: "ag-new"))
+        let opened = await AgentChatCommands.spawn(.openSession(sessionId: "s1"), perform: agent.perform)
+        XCTAssertEqual(opened, "ag-new")
+        let forked = await AgentChatCommands.spawn(.fork(atItemId: nil), perform: agent.perform)
+        XCTAssertEqual(forked, "ag-new")
+        XCTAssertEqual(agent.sent, [.openSession(sessionId: "s1"), .fork(atItemId: nil)])
+        let refused = await AgentChatCommands.spawn(.fork(atItemId: nil), perform: ActionRecorder(reply: .ok).perform)
+        XCTAssertNil(refused, "no new chat, nothing opens")
+    }
+
+    func testSessionsReadsTheAgentsListOrSaysUnavailable() async {
+        let agent = ActionRecorder(reply: .sessions(decode([ConversationNativeSession].self, #"[{"id":"s1","label":"Old"},{"id":"s2","label":"Here"}]"#)))
+        let rows = await AgentChatCommands.sessions(currentId: "s2", perform: agent.perform)
+        XCTAssertEqual(agent.sent, [ConversationAction.listSessions])
+        XCTAssertEqual(rows?.map(\.isCurrent), [false, true])
+        let failed = await AgentChatCommands.sessions(currentId: nil, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(failed)
+    }
+
+    func testStartReviewSendsThePickersTarget() async {
+        var picker = AgentChatReviewPicker(source: AgentChatReviewSource(recordedBase: "main"))
+        let agent = ActionRecorder()
+        let started = await AgentChatCommands.review(picker, running: false, perform: agent.perform)
+        XCTAssertTrue(started)
+        picker.kind = .custom
+        picker.instructions = "Look at errors"
+        _ = await AgentChatCommands.review(picker, running: false, perform: agent.perform)
+        XCTAssertEqual(agent.sent, [.review(.baseBranch("main")), .review(.custom(instructions: "Look at errors"))])
+        let waiting = await AgentChatCommands.review(picker, running: true, perform: agent.perform)
+        XCTAssertFalse(waiting)
+        XCTAssertEqual(agent.sent.count, 2, "nothing is sent while a turn runs")
+    }
+
+    func testImplementPlanSendsThePlansItem() async {
+        let agent = ActionRecorder()
+        let sent = await AgentChatCommands.implementPlan(itemId: "plan-3", perform: agent.perform)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(agent.sent, [.implementPlan(itemId: "plan-3")])
+    }
+
+    // MARK: Fork from here (SES-B)
+
+    private let forkItems = """
+        [{"id":"u1","status":"completed","type":"user_message","text":"First"},
+         {"id":"a1","status":"completed","type":"assistant_message","text":"Done"},
+         {"id":"u2","status":"completed","type":"user_message","text":"Try it with a cache"}]
+        """
+
+    func testForkFromHereIsOfferedOnLaterMessagesForClaudeAndCodexOnly() {
+        for driver in ["claude", "codex"] {
+            let s = snapshot(driver: driver, capabilities: #"{"fork":true}"#, items: forkItems)
+            let fork = AgentChatForkFromHere(item: s.items[2], items: s.items, snapshot: s)
+            XCTAssertEqual(fork?.action, .fork(atItemId: "u2"), driver)
+            XCTAssertEqual(fork?.text, "Try it with a cache")
+            XCTAssertNil(AgentChatForkFromHere(item: s.items[0], items: s.items, snapshot: s), "nothing before the first message")
+            XCTAssertNil(AgentChatForkFromHere(item: s.items[1], items: s.items, snapshot: s), "user messages only")
+        }
+        let acp = snapshot(driver: "acp", capabilities: #"{"fork":true}"#, items: forkItems)
+        XCTAssertNil(AgentChatForkFromHere(item: acp.items[2], items: acp.items, snapshot: acp), "ACP forks whole sessions only")
+        let noFork = snapshot(driver: "claude", items: forkItems)
+        XCTAssertNil(AgentChatForkFromHere(item: noFork.items[2], items: noFork.items, snapshot: noFork))
+        XCTAssertEqual(AgentChatForkFromHere.label, "Fork from here")
+        XCTAssertEqual(AgentChatForkFromHere.tooltip, "Fork a new chat from this message")
+    }
+
+    func testTheFirstShownMessageForksWhenEarlierHistoryWasLeftOut() {
+        let s = decode(
+            ConversationSnapshot.self,
+            """
+            {"agent_id":"a1","revision":1,"thread":{"driver":"codex"},"capabilities":{"fork":true},"turn":null,
+             "items":\(forkItems),"requests":[],"session":{},"omitted_items":40}
+            """)
+        XCTAssertEqual(AgentChatForkFromHere(item: s.items[0], items: s.items, snapshot: s)?.action, .fork(atItemId: "u1"))
+    }
+
+    func testForkFromHereForksAtTheMessageAndHandsItToTheNewChat() async {
+        let s = snapshot(driver: "claude", capabilities: #"{"fork":true}"#, items: forkItems)
+        let fork = AgentChatForkFromHere(item: s.items[2], items: s.items, snapshot: s)!
+        let agent = ActionRecorder(reply: .spawned(agentId: "ag-new"))
+        let opened = await AgentChatCommands.forkFromHere(fork, perform: agent.perform)
+        XCTAssertEqual(opened, "ag-new", "the host opens this agent as a new tab")
+        XCTAssertEqual(agent.sent, [.fork(atItemId: "u2")])
+        await MainActor.run {
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-other", draft: ""))
+            XCTAssertEqual(AgentChatDraftHandoff.receive(agentId: "ag-new", draft: " "), "Try it with a cache")
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-new", draft: ""), "handed once")
+            AgentChatDraftHandoff.hand("Kept", to: "ag-typed")
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-typed", draft: "my words"), "a typed draft stays")
+            XCTAssertEqual(AgentChatForkFromHere.announcement, "Forked into a new tab. The message is in its message box")
+        }
+        let refused = await AgentChatCommands.forkFromHere(fork, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(refused, "a refusal opens nothing; the chat's error says why")
+    }
+}
+
+// MARK: - Effort and Options send the change (EFF-E, CL-F, CL-G, CX-E, CX-F)
+
+/// Records what the shared screen asks of the conversation.
+@MainActor
+private final class RecordingControls: AgentConversationControls {
+    var snapshot: ConversationSnapshot?
+    var error: String?
+    var steeringFeedback: String?
+    var draft = ""
+    var answering: Set<String> = []
+    var canAct = true
+    var calls: [String] = []
+    var acceptsMode = true
+
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        calls.append("send \(text)")
+        return true
+    }
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool { true }
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool { true }
+    func interrupt() {}
+    func respond(to request: ConversationRequest, decision: ConversationDecision) {}
+    func setModel(_ model: String) { calls.append("model \(model)") }
+    func setMode(_ mode: String) async -> Bool {
+        calls.append("mode \(mode)")
+        if !acceptsMode { error = "Codex can't change mode during a turn." }
+        return acceptsMode
+    }
+    func setEffort(_ effort: String) { calls.append("effort \(effort)") }
+    func setSetting(_ settingId: String, value: String) { calls.append("setting \(settingId)=\(value)") }
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? { nil }
+    func sendNow(queuedId: String) {}
+    func unqueue(queuedId: String) {}
+    func compact() {}
+    func retry() {}
+    func upload(name: String, mime: String, data: Data) async throws -> ConversationAttachment { throw CancellationError() }
+    func listFiles() async -> [ConversationFileEntry] { [] }
+    func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+    func reviewSource() async -> AgentChatReviewSource? {
+        calls.append("review sources")
+        return AgentChatReviewSource(recordedBase: "main")
+    }
+}
+
+@MainActor
+final class AgentChatSettingSendTests: XCTestCase {
+    private let settings = snapshot(driver: "codex", session: """
+        {"efforts":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],"current_effort":"low",
+         "settings":[
+          {"id":"output_style","label":"Output style","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Default"},{"id":"proactive","label":"Proactive"},{"id":"concise","label":"Concise"},
+            {"id":"explanatory","label":"Explanatory"},{"id":"learning","label":"Learning"}]},
+          {"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"false"},
+          {"id":"sandbox","label":"Sandbox","kind":"choice","current":"workspace-write","choices":[
+            {"id":"read-only","label":"Read only"},{"id":"workspace-write","label":"Workspace write"},
+            {"id":"danger-full-access","label":"Full access"}]},
+          {"id":"service_tier","label":"Speed","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}
+        """)
+
+    func testChoosingAnEffortSendsItThroughTheConversation() {
+        let controls = RecordingControls()
+        let actions = AgentChatActions(controls: controls)
+        let said = AgentChatCommands.setEffort("high", efforts: settings.session.efforts, set: actions.setEffort!)
+        XCTAssertEqual(controls.calls, ["effort high"], "conversation_set_effort on macOS and iPhone")
+        XCTAssertEqual(said, "Effort: High")
+    }
+
+    func testEachOptionsRowSendsItsSetting() {
+        let controls = RecordingControls()
+        let set = AgentChatActions(controls: controls).setSetting!
+        let rows = Dictionary(uniqueKeysWithValues: AgentChatOptionRow.rows(settings.session.settings).map { ($0.id, $0) })
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["output_style"]!, value: "explanatory", set: set), "Output style: Explanatory")
+        XCTAssertEqual(
+            AgentChatCommands.setSetting(rows["fast_mode"]!, value: AgentChatOptionRow.toggleValue(true), set: set),
+            "Fast mode: On")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["sandbox"]!, value: "danger-full-access", set: set), "Sandbox: Full access")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["service_tier"]!, value: "fast", set: set), "Speed: Fast")
+        XCTAssertNil(AgentChatCommands.setSetting(rows["service_tier"]!, value: "default", set: set), "already Standard")
+        XCTAssertEqual(rows["service_tier"]!.choices.map(\.label), ["Standard", "Fast"])
+        XCTAssertEqual(controls.calls, [
+            "setting output_style=explanatory", "setting fast_mode=true", "setting sandbox=danger-full-access",
+            "setting service_tier=fast",
+        ])
+    }
+
+    func testReviewListsWhatTheConversationsHostReports() async {
+        let controls = RecordingControls()
+        let source = await AgentChatActions(controls: controls).reviewSource?()
+        XCTAssertEqual(source?.recordedBase, "main")
+        XCTAssertEqual(controls.calls, ["review sources"], "git on the Mac, conversation_review_sources on iPhone")
+    }
+
+    func testAModeChangeReachesTheConversationAndItsRefusalIsTheError() async {
+        let controls = RecordingControls()
+        controls.acceptsMode = false
+        let session = decode(ConversationSessionInfo.self, #"{"modes":[{"id":"plan","label":"Plan"}]}"#)
+        let said = await AgentChatCommands.changeMode(
+            "plan", session: session, setMode: AgentChatActions(controls: controls).setMode!)
+        XCTAssertNil(said)
+        XCTAssertEqual(controls.calls, ["mode plan"])
+        XCTAssertEqual(controls.error, "Codex can't change mode during a turn.")
+    }
+}
+

@@ -460,7 +460,19 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     func setModel(_ model: String) { perform("conversation_set_model", ["model": model]) }
-    func setMode(_ mode: String) { perform("conversation_set_mode", ["mode": mode]) }
+    func setMode(_ mode: String) async -> Bool {
+        guard canAct else { return false }
+        defer { refresh() }
+        do {
+            _ = try await request(
+                "conversation_set_mode", ["machine": scope.machine, "agent_id": scope.agent, "mode": mode])
+            actionFailure = nil
+            return true
+        } catch {
+            actionFailure = error.localizedDescription
+            return false
+        }
+    }
     func setEffort(_ effort: String) { perform("conversation_set_effort", ["effort": effort]) }
     func setSetting(_ settingId: String, value: String) {
         perform("conversation_set_setting", ["setting_id": settingId, "value": value])
@@ -545,6 +557,19 @@ final class PhoneConversation: AgentConversationControls {
         }
         guard let path else { throw AgentControlFailure(message: "The agent's machine did not accept \(name).") }
         return ConversationAttachment(path: path, mime: mime, name: file.name)
+    }
+
+    /// What Review… lists, from the daemon (`conversation_review_sources`); nil (Uncommitted
+    /// changes and Custom instructions only) when it cannot say.
+    func reviewSource() async -> AgentChatReviewSource? {
+        guard canAct else { return nil }
+        do {
+            let reply = try await request("conversation_review_sources", ["machine": scope.machine, "agent_id": scope.agent])
+            guard reply["type"].text == "conversation_review_sources" else { return nil }
+            return try reply.decode(AgentChatReviewSourcesReply.self).source(nowMs: ConversationSnapshot.nowMs())
+        } catch {
+            return nil
+        }
     }
 
     /// The agent's files from the bridge's read-only index (`conversation_files`), loaded once.

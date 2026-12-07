@@ -138,11 +138,11 @@ struct AgentChatReviewPanel: View {
     }
 
     private func start() {
-        guard let picker, picker.canStart(running: running), let target = picker.target, !busy else { return }
+        guard let picker, picker.canStart(running: running), !busy else { return }
         busy = true
         Task {
             defer { busy = false }
-            guard await perform(.review(target)) != nil else { return }
+            guard await AgentChatCommands.review(picker, running: running, perform: perform) else { return }
             dismiss()
         }
     }
@@ -150,25 +150,20 @@ struct AgentChatReviewPanel: View {
 
 // MARK: - Transcript
 
-/// "Reviewing changes against 'main'" while the review runs, then "Reviewed …".
+/// "Reviewing changes against 'main'", while the review runs.
 struct AgentChatReviewStartLine: View {
-    let target: String
-    let running: Bool
+    let text: String
 
     var body: some View {
         HStack(spacing: 6) {
-            if running {
-                ProgressView().controlSize(.mini).frame(width: 9, height: 9)
-            } else {
-                Image(systemName: "checklist").font(.system(size: 11))
-            }
-            Text(AgentChatReviewResult.startLine(target, running: running))
+            ProgressView().controlSize(.mini).frame(width: 9, height: 9)
+            Text(text)
         }
         .font(AgentChatTheme.captionFont)
         .foregroundStyle(AgentChatTheme.textMuted)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(AgentChatReviewResult.startLine(target, running: running))
+        .accessibilityLabel(text)
     }
 }
 

@@ -213,8 +213,12 @@ final class AgentConversation {
     }
 
     /// Shown once the agent confirms it (`capabilities.setMode`).
-    func setMode(_ mode: String) {
-        perform(.conversationSetMode(agentId: agentId, mode: mode))
+    func setMode(_ mode: String) async -> Bool {
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return false
+        }
+        return await transmit(.conversationSetMode(agentId: agentId, mode: mode), via: client) != nil
     }
 
     /// Shown once the agent confirms it (`capabilities.setEffort`).
