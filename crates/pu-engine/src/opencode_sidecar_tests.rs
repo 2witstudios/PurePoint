@@ -496,3 +496,37 @@ async fn live_given_real_opencode_should_start_authenticate_and_stop() {
     sidecar.shutdown().await;
     assert!(wait_dead(pid).await);
 }
+
+#[tokio::test]
+async fn given_a_server_that_ignores_stdin_should_end_it_and_what_it_started() {
+    // given: a server that starts a child (an MCP or language server) and
+    // keeps running after stdin closes.
+    let dir = tempfile::tempdir().unwrap();
+    let stub = stub(info_ok()).await;
+    let script = format!(
+        r#"sleep 600 & echo $! > "{dir}/child"; echo '{{"url":"http://127.0.0.1:{port}"}}'; exec sleep 600"#,
+        dir = dir.path().display(),
+        port = stub.port
+    );
+    let launch = SidecarLaunch {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "opencode".into()],
+        env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+        env_remove: Vec::new(),
+    };
+    let sidecar = Sidecar::start(dir.path(), &launch).await.unwrap();
+    let pid = sidecar.pid().unwrap();
+    let child: u32 = std::fs::read_to_string(dir.path().join("child"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(child));
+
+    // when
+    sidecar.shutdown().await;
+
+    // then
+    assert!(wait_dead(pid).await, "the server is forced to stop");
+    assert!(wait_dead(child).await, "its process group goes with it");
+}

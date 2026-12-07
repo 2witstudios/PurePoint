@@ -4379,7 +4379,7 @@ fn process_scope() -> String {
 
 /// Signal the agent's process group without waiting, for an agent that has
 /// already exited but may have left descendants.
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     #[cfg(unix)]
     if let Some(group) = group_id(pid) {
         use nix::sys::signal::{Signal, killpg};
@@ -4400,7 +4400,7 @@ fn group_id(pid: u32) -> Option<nix::unistd::Pid> {
 }
 
 /// Ask the agent's whole process group to exit, then force it.
-async fn terminate(child: &mut Child, pid: u32) {
+pub(crate) async fn terminate(child: &mut Child, pid: u32) {
     #[cfg(unix)]
     if let Some(group) = group_id(pid) {
         use nix::sys::signal::{Signal, killpg};
