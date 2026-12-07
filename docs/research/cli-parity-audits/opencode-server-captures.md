@@ -260,3 +260,18 @@ changed or dropped.
 | `revert-undo-redo.ndjson` | undo, undo again, redo one, redo all, history-only stage, commit, with the worktree's files after each step; stats; MCP list |
 | `saved-permissions-and-mcp.ndjson` | ACP "always" → saved rule; no ask on the second command; revoke → ask again; MCP `needs_auth`, OAuth start/poll/cancel, reconnect |
 | `busy-turn.ndjson` | sidecar reads, rename and revert during a running ACP turn (the revert blocks until the turn ends) |
+
+## MCP sign-in, live through the daemon (OC-K)
+
+`tests/fixtures/conversation/live/opencode-server/mcp-oauth-sign-in.ndjson` is a daemon-level capture (`{"dir","ipc"}` lines are IPC requests and replies). It was taken with OpenCode 2.1.3 under a private `pu-engine --socket`, with OpenCode's XDG config, data and state dirs isolated, so no credential reached the real store. The MCP server and its authorization server were `mcp-oauth-server.py`, which sits beside the fixture: one stdlib-Python process on 127.0.0.1 that answers 401 with RFC 9728 `resource_metadata` and approves every authorisation at once.
+
+The sequence:
+1. The re-read shows `needs_auth`.
+2. `mcp_authenticate` answers with the authorisation URL. OpenCode has already done discovery and dynamic registration, and the redirect URI is the sidecar's own `http://127.0.0.1:<port>/callback`.
+3. curl stands in for the browser: it opens the URL and follows the 302 to the callback.
+4. The sidecar exchanges the code (PKCE S256) and connects.
+5. The route's attempt poll reports `complete` and reconnects. The re-read shows `connected`.
+6. The notices "Signing in to oauthdemo: …" and "Signed in to oauthdemo." appear.
+7. `agent_health` lists the sidecar on loopback with a recent re-read.
+
+The browser must run on the daemon host, because the callback listens on that machine's loopback.
