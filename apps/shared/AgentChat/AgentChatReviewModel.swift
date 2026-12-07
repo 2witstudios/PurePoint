@@ -271,8 +271,29 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         return false
     }
 
-    /// "Reviewing changes against 'main'", from Codex's review-mode notice.
-    static func startLine(_ target: String, running: Bool) -> String {
-        (running ? "Reviewing " : "Reviewed ") + target
+    /// The review request's ID while its turn runs; its line shows only then.
+    static func runningReviewId(items: [ConversationItem], turn: ConversationTurn?) -> String? {
+        guard isReviewing(items: items, turn: turn) else { return nil }
+        return items.last { if case .userMessage = $0.body { return true } else { return false } }?.id
+    }
+
+    /// "Reviewing uncommitted changes", "Reviewing changes against 'main'", "Reviewing commit
+    /// fb71e83: Change add", "Reviewing with your instructions" (the same words as Windows).
+    static func startLine(_ target: ConversationReviewTarget) -> String {
+        switch target {
+        case .uncommitted: return "Reviewing uncommitted changes"
+        case .baseBranch(let branch): return "Reviewing changes against '\(branch)'"
+        case .commit(let sha, let title):
+            let title = title.flatMap { $0.isEmpty ? nil : $0 }
+            return "Reviewing commit \(sha.prefix(7))" + (title.map { ": \($0)" } ?? "")
+        case .custom: return "Reviewing with your instructions"
+        }
+    }
+
+    /// The line for a `reviewStart` item: the request's target, else Codex's notice.
+    static func startLine(_ item: ConversationItem) -> String {
+        if let target = item.review { return startLine(target) }
+        if case .notice(_, let text) = item.body { return "Reviewing " + text }
+        return "Reviewing"
     }
 }

@@ -30,6 +30,8 @@ struct AgentChatTranscriptContext {
     var onToolDisclosureChange: (() -> Void)? = nil
     /// Rewind and redo (`capabilities.rewind`, `redo`); nil hides the ↺ button.
     var rewind: AgentChatRewindActions? = nil
+    /// The running review's request ID: its "Reviewing …" line shows only while it runs.
+    var runningReviewId: String? = nil
 }
 
 // MARK: - Transcript
@@ -43,7 +45,9 @@ struct AgentChatTranscriptItems: View {
     @State private var redoing = false
 
     var body: some View {
-        Group {
+        var context = self.context
+        context.runningReviewId = AgentChatReviewResult.runningReviewId(items: items, turn: context.turn)
+        return Group {
             ForEach(AgentChatTranscriptBuilder.entries(items, projectRoot: context.projectRoot)) { entry in
                 switch entry {
                 case .user(let item):
@@ -864,10 +868,9 @@ struct AgentChatBlockView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             }
-        case .reviewStart(let item):
-            if case .notice(_, let text) = item.body {
-                AgentChatReviewStartLine(
-                    target: text, running: context.turn?.status == "running" && item.turnId == context.turn?.id)
+        case .reviewStart(let item, let request):
+            if context.runningReviewId == request {
+                AgentChatReviewStartLine(text: AgentChatReviewResult.startLine(item))
             }
         case .reviewResult(let item, let review):
             AgentChatReviewCard(
