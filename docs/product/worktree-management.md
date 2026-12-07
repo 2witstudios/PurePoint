@@ -20,7 +20,7 @@ Location: {project_root}/.pu/worktrees/{worktree-id}/  (e.g. .pu/worktrees/wt-ab
 
 **Delete operation sequence:**
 1. Kill all agents running in the worktree, as one batch
-2. Move the worktree directory into `<project>/.pu/trash/<id>-<ms>` (a rename on the same volume; the trash holds a `.gitignore` of `*`) and run `git worktree prune` so git forgets it. If the rename fails (cross-device, permissions, a file held open on Windows), remove it in place as before: `git worktree remove --force`, then `fs_retry::remove_dir_all` and `git worktree prune`.
+2. Move the worktree directory into `<project>/.pu/trash/<id>-<ms>` (a rename on the same volume; the trash holds a `.gitignore` of `*`) and unregister it from git alone: remove the admin dir its `.git` file names, after checking that dir is in this repository's `.git/worktrees/` and points back at this worktree. A repo-wide `git worktree prune` is not used, because it would also forget the user's own worktrees that are missing for now (an unmounted disk) and leave their branches unprotected. A locked worktree stays registered, so its branch is not deleted (`branch_deleted: false`) until it is unlocked. If the rename fails (cross-device, permissions, a file held open on Windows), remove it in place as before: `git worktree remove --force`, then `fs_retry::remove_dir_all` and `git worktree prune`.
 3. Remove the worktree entry from the manifest and push a status update, so the row goes at once. If the manifest write fails, report partial removal and defer branch cleanup until a retry.
 4. Delete the local branch
 5. Attempt remote branch deletion only for `delete_worktree`

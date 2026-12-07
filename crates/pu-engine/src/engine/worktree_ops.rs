@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use indexmap::IndexMap;
+use pu_core::canon::CanonicalPath;
 use pu_core::config;
 use pu_core::manifest;
 use pu_core::paths;
@@ -321,18 +322,30 @@ impl Engine {
 
         let removing = crate::perf::span("worktree_remove");
         let trashed = match move_to_trash(root_path, worktree_id, &wt_path).await {
-            Ok(()) => true,
+            Ok(trashed) => Some(trashed),
             Err(e) => {
                 tracing::debug!(
                     worktree_id,
                     "cannot move worktree to the trash ({e}); deleting it in place"
                 );
-                false
+                None
             }
         };
-        if trashed {
-            if let Err(e) = git::prune_worktrees(root_path).await {
-                tracing::warn!(worktree_id, "git worktree prune failed: {e}");
+        if let Some(trashed) = trashed {
+            // Unregister this worktree alone. A repo-wide `git worktree prune`
+            // would also drop the user's own worktrees that are missing for
+            // now (an unmounted disk), leaving their branches unprotected.
+            let (repo, original) = (root_path.to_path_buf(), wt_path.clone());
+            let unregistered = tokio::task::spawn_blocking(move || {
+                unregister_worktree(&repo, &trashed, &original)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(why) = unregistered {
+                tracing::warn!(
+                    worktree_id,
+                    "git still registers the worktree ({why}), so its branch is not deleted"
+                );
             }
             self.empty_trash_in_background(root_path);
         } else if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
@@ -493,7 +506,7 @@ async fn move_to_trash(
     project_root: &Path,
     worktree_id: &str,
     worktree: &Path,
-) -> std::io::Result<()> {
+) -> std::io::Result<std::path::PathBuf> {
     let trash = paths::trash_dir(project_root);
     let target = trash.join(format!(
         "{worktree_id}-{}",
@@ -509,10 +522,67 @@ async fn move_to_trash(
         if !ignore.exists() {
             std::fs::write(&ignore, "*\n")?;
         }
-        std::fs::rename(&worktree, &target)
+        std::fs::rename(&worktree, &target)?;
+        Ok(target)
     })
     .await
     .map_err(std::io::Error::other)?
+}
+
+/// Unregister the worktree moved from `original` to `trashed`, as
+/// `git worktree prune` would for it alone: remove its admin dir
+/// `<repo>/.git/worktrees/<name>`. The admin dir comes from the worktree's
+/// own `.git` file and must point back at `original` and belong to `repo`;
+/// otherwise nothing is removed. A locked worktree stays registered, as git
+/// keeps it, so its branch stays protected.
+fn unregister_worktree(repo: &Path, trashed: &Path, original: &Path) -> Result<(), String> {
+    let canonical = |p: &Path| {
+        p.canonical()
+            .map_err(|e| format!("cannot resolve {}: {e}", p.display()))
+    };
+    let link = std::fs::read_to_string(trashed.join(".git"))
+        .map_err(|e| format!("cannot read the worktree's .git file: {e}"))?;
+    let admin = link
+        .trim()
+        .strip_prefix("gitdir:")
+        .map(|p| original.join(p.trim()))
+        .ok_or("the worktree's .git file names no gitdir")?;
+    let admin = canonical(&admin)?;
+    // It is a linked worktree's admin dir in this repository...
+    let worktrees = admin.parent().ok_or("admin dir has no parent")?;
+    let common = repo.join(".git");
+    if worktrees.file_name() != Some("worktrees".as_ref())
+        || (common.is_dir() && worktrees.parent() != Some(canonical(&common)?.as_path()))
+    {
+        return Err(format!(
+            "{} is not under {}/worktrees",
+            admin.display(),
+            common.display()
+        ));
+    }
+    // ...and it records this worktree's location.
+    let back = std::fs::read_to_string(admin.join("gitdir"))
+        .map_err(|e| format!("cannot read {}/gitdir: {e}", admin.display()))?;
+    let back = Path::new(back.trim());
+    let original_parent = original.parent().ok_or("worktree path has no parent")?;
+    let points_back = back.file_name() == Some(".git".as_ref())
+        && back.parent().and_then(Path::file_name) == original.file_name()
+        && back
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|dir| canonical(dir).ok() == canonical(original_parent).ok());
+    if !points_back {
+        return Err(format!(
+            "{} records {}, not this worktree",
+            admin.display(),
+            back.display()
+        ));
+    }
+    if admin.join("locked").exists() {
+        return Err("it is locked (git worktree unlock releases it)".into());
+    }
+    pu_core::fs_retry::remove_dir_all(&admin)
+        .map_err(|e| format!("cannot remove {}: {e}", admin.display()))
 }
 
 /// Delete every entry in `trash` but its `.gitignore`, one caller at a time.
@@ -1134,6 +1204,94 @@ mod tests {
             assert!(row_gone < Duration::from_millis(100), "{row_gone:?}");
             assert!(replied < Duration::from_millis(300), "{replied:?}");
         }
+    }
+
+    fn registered_worktrees(root: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Deleting a pu worktree unregisters only that worktree: a user's own
+    /// worktree whose directory is missing for now (an unmounted disk) keeps
+    /// its registration, so git still protects its branch.
+    #[tokio::test]
+    async fn given_another_worktree_is_missing_should_keep_it_registered() {
+        let (engine, root, worktree_id, temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let external = temp.path().join("external-disk").join("feature");
+        std::fs::create_dir_all(external.parent().unwrap()).unwrap();
+        git(
+            root_path,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                external.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(external.parent().unwrap()).unwrap();
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    error: None,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        let registered = registered_worktrees(root_path);
+        assert!(!registered.contains(&worktree_id), "{registered}");
+        assert!(registered.contains("refs/heads/feature"), "{registered}");
+        // git still protects the missing worktree's branch.
+        let out = std::process::Command::new("git")
+            .args(["branch", "-D", "feature"])
+            .current_dir(root_path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+
+    /// A locked pu worktree keeps its lock and registration: its directory is
+    /// removed, but git refuses to delete its branch until it is unlocked.
+    #[tokio::test]
+    async fn given_a_locked_worktree_should_keep_its_registration_and_branch() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let wt_path = paths::worktree_path(root_path, &worktree_id);
+        git(root_path, &["worktree", "lock", wt_path.to_str().unwrap()]);
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(!wt_path.exists());
+        assert!(registered_worktrees(root_path).contains(&worktree_id));
+        git(root_path, &["show-ref", "--verify", "refs/heads/pu/locked"]);
     }
 
     #[tokio::test]
