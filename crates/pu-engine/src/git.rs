@@ -208,7 +208,7 @@ async fn admin_dirs(repo_root: &Path) -> std::io::Result<PathBuf> {
 /// What `git worktree prune` would do for those entries alone; worktrees
 /// outside the managed directory are never touched.
 fn unregister_stale_managed(admin_dirs: &Path, worktree_path: &Path, branch: &str) {
-    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let canonical = |p: &Path| pu_core::canon::canonicalize(p).ok();
     let Some(managed) = worktree_path.parent().and_then(canonical) else {
         return;
     };
