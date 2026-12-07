@@ -461,6 +461,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
             row.includePath(path)
         }
+        // UI tests (the perf suite) find a row by its stable key.
+        cell.setAccessibilityIdentifier("sidebar-row:" + node.rowKey)
         cell.configure(
             row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,

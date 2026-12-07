@@ -12,7 +12,8 @@ struct purepoint_macosApp: App {
     @State private var keyBindingState = KeyBindingState()
     @State private var hotkeyMonitor = HotkeyMonitor()
     #if DEBUG
-    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(startingUpdater: ChatChromeFixture.current == nil)
+    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(
+        startingUpdater: ChatChromeFixture.current == nil && PerfFixture.current == nil)
     #else
     @StateObject private var updaterViewModel = CheckForUpdatesViewModel()
     #endif
@@ -33,7 +34,10 @@ struct purepoint_macosApp: App {
                 .environment(keyBindingState)
                 .environmentObject(updaterViewModel)
                 #if DEBUG
-                .defaultAppStorage(ChatChromeFixture.current?.defaults ?? .standard)
+                .defaultAppStorage(ChatChromeFixture.current?.defaults ?? PerfFixture.current?.defaults ?? .standard)
+                .overlay(alignment: .bottomTrailing) {
+                    if PerfFixture.current != nil { PerfFixtureProbeView() }
+                }
                 #endif
                 .preferredColorScheme(settingsState.appearance.colorScheme)
                 .frame(
@@ -48,6 +52,10 @@ struct purepoint_macosApp: App {
                     #if DEBUG
                     if let fixture = ChatChromeFixture.current {
                         fixture.install(appState: appState, registry: registry)
+                        return
+                    }
+                    if let fixture = PerfFixture.current {
+                        fixture.install(appState: appState, registry: registry, viewCache: viewCache)
                         return
                     }
                     #endif
@@ -82,7 +90,7 @@ struct purepoint_macosApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     #if DEBUG
-                    if ChatChromeFixture.current != nil {
+                    if ChatChromeFixture.current != nil || PerfFixture.current != nil {
                         registry.saveAll()
                         return
                     }
@@ -195,7 +203,8 @@ struct ChatChromeFixture {
     }
 }
 
-private nonisolated struct OfflineFixtureTransport: DaemonTransport {
+/// A daemon connection nothing answers. Shared with `PerfFixture`.
+nonisolated struct OfflineFixtureTransport: DaemonTransport {
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         throw DaemonClientError.notRunning
     }

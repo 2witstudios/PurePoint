@@ -2,7 +2,7 @@ import Foundation
 import os
 import XCTest
 
-@testable import purepoint_macos
+@testable import PurePoint
 
 /// The perf log and recorder behind the `dev.purepoint.perf` signposts (PERF-MEASURE-2).
 final class AppPerfTests: XCTestCase {
@@ -142,6 +142,21 @@ final class AppPerfTests: XCTestCase {
         XCTAssertEqual(try read(log), [])
     }
 
+    func testGivenAnObserverShouldReportEveryRecordEvenWithoutALog() throws {
+        let clock = ManualClock()
+        let recorder = PerfRecorder(
+            signposter: .disabled, log: nil, build: "test", processStart: Date(), now: { clock.nanoseconds })
+        let seen = Recorded()
+        recorder.observe { name, milliseconds in seen.append("\(name.rawValue)=\(milliseconds)") }
+
+        let token = recorder.begin(.navWorktreeReview)
+        clock.advance(milliseconds: 12)
+        recorder.end(token)
+        recorder.event(.sidebarReload, milliseconds: 2)
+
+        XCTAssertEqual(seen.values, ["nav.worktree.review=12.0", "sidebar.reload=2.0"])
+    }
+
     func testGivenAnEventShouldLogItsCost() throws {
         let (recorder, log) = makeRecorder(clock: ManualClock())
 
@@ -265,5 +280,16 @@ private nonisolated final class ManualClock: @unchecked Sendable {
 
     func advance(milliseconds: Double) {
         lock.withLock { value += UInt64((milliseconds * 1_000_000).rounded()) }
+    }
+}
+
+private nonisolated final class Recorded: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    var values: [String] { lock.withLock { items } }
+
+    func append(_ value: String) {
+        lock.withLock { items.append(value) }
     }
 }

@@ -109,3 +109,26 @@ The bundle seal check that guards the Point Guard bridge launch runs against thr
 ```sh
 python3 apps/purepoint-macos/verification/check-bundle-seal.py
 ```
+
+## Performance signposts and the real-use perf log (PERF-MEASURE-2)
+
+`AppPerf` (`purepoint-macos/Utilities/AppPerf.swift`) emits the performance budgets' intervals at
+subsystem `dev.purepoint.perf`, category `PointsOfInterest`: `nav.switch`, `nav.terminal.firstPaint`,
+`nav.files.content`, `nav.worktree.review`, `launch.sidebar`, `launch.firstTerminal`,
+`launch.pointGuard`, `launch.daemonHealthy`, and a `sidebar.reload` event per sidebar `reloadData()`.
+
+- **Instruments:** signposts are on in Debug. In Release set `PU_PERF_SIGNPOSTS=1` or
+  `defaults write <bundle id> PUPerfSignposts -bool YES`.
+- **Real use:** each interval is appended to `~/.pu/perf/macos.jsonl` (`ts`, `name`, `ms`, `build`,
+  `config`, `projects`, `sidebarRows`, `liveAgents`, `streamingAgents`) on a background queue, rotating
+  at 5MB into one `macos.jsonl.1`. On in Debug; in Release set `PU_PERF_LOG=1` or
+  `defaults write <bundle id> PUPerfLog -bool YES`. `PU_PERF_LOG_PATH` redirects it. Unit-test hosts
+  and UI-test fixtures do not write it. Read p50/p95 with:
+
+  ```sh
+  python3 apps/purepoint-macos/verification/perf-log-summary.py --config Release --min-projects 15
+  ```
+- **CI:** `purepoint-macosUITests/PerfUITests.swift` runs launch, first visits, 10 workspace switches
+  and 5 worktree clicks against `PerfFixture` (15 projects, about 100 rows, 5 live agents, 2 streaming)
+  with `XCTOSSignpostMetric`. The "Report perf metrics" step prints a `PERF` line per metric:
+  `gh run view <run> --log | grep 'PERF '`.

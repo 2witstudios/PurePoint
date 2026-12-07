@@ -279,6 +279,7 @@ nonisolated final class PerfRecorder: @unchecked Sendable {
     private var launch: [AppPerf.Name: Token] = [:]
     private var launchBegun = false
     private var load = PerfLoad()
+    private var observer: (@Sendable (AppPerf.Name, Double) -> Void)?
 
     init(
         signposter: OSSignposter, log: PerfLog?, build: String, processStart: Date,
@@ -373,7 +374,14 @@ nonisolated final class PerfRecorder: @unchecked Sendable {
 
     var currentLoad: PerfLoad { lock.withLock { load } }
 
+    /// Calls `observer` with every interval and event recorded from now on, on the recording
+    /// thread. The perf UI-test fixture reports through it.
+    func observe(_ observer: @escaping @Sendable (AppPerf.Name, Double) -> Void) {
+        lock.withLock { self.observer = observer }
+    }
+
     private func write(_ name: AppPerf.Name, milliseconds: Double) {
+        lock.withLock { observer }?(name, milliseconds)
         guard let log else { return }
         let load = currentLoad
         log.append(PerfRecord(
