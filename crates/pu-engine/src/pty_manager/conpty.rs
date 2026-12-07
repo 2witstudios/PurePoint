@@ -160,10 +160,10 @@ impl ConPty {
         unsafe { TerminateJobObject(self.job.as_raw_handle(), KILLED_EXIT_CODE) };
     }
 
-    /// The root's descendants now, opened so a later sweep cannot hit a
-    /// reused pid.
-    pub(super) fn descendants(&self) -> Vec<Process> {
-        descendants(self.pid, creation_time(self.process.as_raw_handle()))
+    /// The root's descendants in `table` (one [`process_table`] snapshot,
+    /// shared by a batch), opened so a later sweep cannot hit a reused pid.
+    pub(super) fn descendants_in(&self, table: &ProcessTable) -> Vec<Process> {
+        descendants_in(table, self.pid, creation_time(self.process.as_raw_handle()))
     }
 
     /// End every snapshotted descendant still alive outside the job (one that
@@ -206,7 +206,11 @@ fn creation_time(process: HANDLE) -> Option<u64> {
 }
 
 /// `(pid, parent pid, exe name)` of every process.
-fn process_table() -> Vec<(u32, u32, String)> {
+/// Every process as (pid, parent pid, exe name).
+pub(super) type ProcessTable = Vec<(u32, u32, String)>;
+
+/// One Toolhelp32 snapshot of every process.
+pub(super) fn process_table() -> ProcessTable {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE || snap.is_null() {
         return Vec::new();
@@ -229,11 +233,15 @@ fn process_table() -> Vec<(u32, u32, String)> {
 /// Every descendant of `root_pid` by parent chain. A child created before its
 /// recorded parent is not its child (the parent pid was reused) and is skipped.
 pub(super) fn descendants(root_pid: u32, root_created: Option<u64>) -> Vec<Process> {
-    let table = process_table();
+    descendants_in(&process_table(), root_pid, root_created)
+}
+
+/// [`descendants`] within an existing snapshot.
+fn descendants_in(table: &ProcessTable, root_pid: u32, root_created: Option<u64>) -> Vec<Process> {
     let mut found = Vec::new();
     let mut queue = std::collections::VecDeque::from([(root_pid, root_created)]);
     while let Some((parent, parent_created)) = queue.pop_front() {
-        for (pid, ppid, _) in &table {
+        for (pid, ppid, _) in table {
             if *ppid != parent || *pid == parent || *pid == root_pid {
                 continue;
             }

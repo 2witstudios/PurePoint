@@ -196,12 +196,6 @@ pub(crate) fn descendants_from_tree(tree: &HashMap<i32, Vec<i32>>, root_pid: i32
     result
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-async fn collect_process_descendants(root_pid: i32) -> Vec<i32> {
-    let tree = snapshot_process_tree().await;
-    descendants_from_tree(&tree, root_pid)
-}
-
 /// Fallback fd upper bound when sysconf(_SC_OPEN_MAX) fails or overflows i32.
 #[cfg(unix)]
 const FD_CLOSE_UPPER_BOUND: i32 = 10240;
@@ -216,9 +210,13 @@ const CLAUDE_INTERRUPT_GAP: Duration = Duration::from_millis(300);
 #[cfg(windows)]
 const STOP_EXIT_REPORT_WAIT: Duration = Duration::from_millis(500);
 
-/// Wait until the agent's exit is reported or `deadline` passes.
-#[cfg(windows)]
-async fn wait_for_exit(handle: &AgentHandle, deadline: tokio::time::Instant) -> bool {
+/// Unix stop sequence: after SIGKILL, how long to wait for the exit report.
+#[cfg(unix)]
+const KILL_REPORT_WAIT: Duration = Duration::from_millis(100);
+
+/// Wait until the agent's exit is reported or `deadline` passes. Returns
+/// whether it exited.
+pub(crate) async fn wait_for_exit(handle: &AgentHandle, deadline: tokio::time::Instant) -> bool {
     let mut rx = handle.exit_rx.clone();
     let _ = tokio::time::timeout_at(deadline, async {
         while rx.borrow_and_update().is_none() {
@@ -590,24 +588,67 @@ impl NativePtyHost {
         Ok(ProcessState { exit_code })
     }
 
-    /// Stop an agent's whole tree (PTY host contract, stop sequence): the
-    /// agent's own quit keystrokes, then `ClosePseudoConsole` and a wait until
-    /// the grace period ends, then `TerminateJobObject(137)`, then a sweep of
-    /// descendants snapshotted first that escaped the job. Console control
-    /// events are never used: they leave a `.cmd` wrapper asking
-    /// `Terminate batch job (Y/N)?`.
-    #[cfg(windows)]
+    /// Stop an agent's whole tree: [`Self::kill_many`] of one.
     pub async fn kill(
         &self,
         handle: &AgentHandle,
         grace_period: Duration,
     ) -> Result<ProcessState, std::io::Error> {
-        let deadline = tokio::time::Instant::now() + grace_period;
-        let conpty = handle.conpty.clone();
-        let snapshot = tokio::task::spawn_blocking(move || conpty.descendants())
+        self.kill_many(&[handle], grace_period)
             .await
-            .map_err(std::io::Error::other)?;
+            .pop()
+            .expect("one result per handle")
+    }
 
+    /// Stop several agents as one batch (PERF-AG-6): one process-tree
+    /// snapshot for all of them, then every stop sequence at once, sharing
+    /// one grace period. Results are in `handles` order.
+    #[cfg(windows)]
+    pub async fn kill_many(
+        &self,
+        handles: &[&AgentHandle],
+        grace_period: Duration,
+    ) -> Vec<Result<ProcessState, std::io::Error>> {
+        let deadline = tokio::time::Instant::now() + grace_period;
+        let consoles: Vec<_> = handles.iter().map(|h| h.conpty.clone()).collect();
+        let snapshots = tokio::task::spawn_blocking(move || {
+            let table = conpty::process_table();
+            consoles
+                .iter()
+                .map(|c| c.descendants_in(&table))
+                .collect::<Vec<_>>()
+        })
+        .await;
+        let snapshots = match snapshots {
+            Ok(snapshots) => snapshots,
+            Err(e) => {
+                return handles
+                    .iter()
+                    .map(|_| Err(std::io::Error::other(e.to_string())))
+                    .collect();
+            }
+        };
+        futures_util::future::join_all(
+            handles
+                .iter()
+                .zip(snapshots)
+                .map(|(handle, snapshot)| self.stop_tree(handle, snapshot, deadline)),
+        )
+        .await
+    }
+
+    /// One agent's stop sequence (PTY host contract): the agent's own quit
+    /// keystrokes, then `ClosePseudoConsole` and a wait until `deadline`, then
+    /// `TerminateJobObject(137)`, then a sweep of the descendants in
+    /// `snapshot` that escaped the job. Console control events are never
+    /// used: they leave a `.cmd` wrapper asking `Terminate batch job (Y/N)?`.
+    #[cfg(windows)]
+    async fn stop_tree(
+        &self,
+        handle: &AgentHandle,
+        snapshot: Vec<conpty::Process>,
+        deadline: tokio::time::Instant,
+    ) -> Result<ProcessState, std::io::Error> {
         // 1. Keystrokes, at most 1 s. Claude needs two ^C (the first only shows
         // its exit hint); Codex gets exactly one, because a second reaches a
         // `.cmd` wrapper's cmd.exe and leaves it at a prompt.
@@ -660,60 +701,87 @@ impl NativePtyHost {
         handle.conpty.close_console();
     }
 
+    /// Stop several agents as one batch (PERF-AG-6): one process-tree
+    /// snapshot for all of them, then SIGTERM to every tree, one grace period
+    /// shared by all, and SIGKILL for whatever is still running. Results are
+    /// in `handles` order.
     #[cfg(unix)]
-    pub async fn kill(
+    pub async fn kill_many(
         &self,
-        handle: &AgentHandle,
+        handles: &[&AgentHandle],
         grace_period: Duration,
-    ) -> Result<ProcessState, std::io::Error> {
-        let raw_pid: i32 = handle.pid.try_into().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID out of i32 range")
-        })?;
-        let pid = Pid::from_raw(raw_pid);
-
-        // Snapshot the full descendant tree before signalling. Any process that
-        // called setsid()/setpgid() (e.g. an npm dev server) has a different PGID
-        // and would escape killpg — we'll kill those by PID directly below.
-        let descendants = collect_process_descendants(raw_pid).await;
-
-        // Send SIGTERM to the entire process group (graceful shutdown).
-        // The child setsid()'d at spawn, so its PID is also its PGID. Targeting the
-        // group reaps grandchildren (e.g. vitest worker forks under a user shell)
-        // that would otherwise be reparented to launchd and leak.
-        signal::killpg(pid, Signal::SIGTERM).ok();
-        // SIGTERM any escaped descendants (separate process groups).
-        for &desc in &descendants {
-            unsafe {
-                libc::kill(desc, libc::SIGTERM);
-            }
-        }
-
-        // Poll for exit
+    ) -> Vec<Result<ProcessState, std::io::Error>> {
+        // Snapshot the full descendant trees before signalling. Any process
+        // that called setsid()/setpgid() (e.g. an npm dev server) has a
+        // different PGID and would escape killpg — those are killed by PID.
+        let tree = snapshot_process_tree().await;
         let deadline = tokio::time::Instant::now() + grace_period;
-        loop {
-            if (*handle.exit_rx.borrow()).is_some() {
-                return self.check(handle).await;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let targets: Vec<Result<(Pid, Vec<i32>), std::io::Error>> = handles
+            .iter()
+            .map(|handle| {
+                let raw_pid: i32 = handle.pid.try_into().map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID out of i32 range")
+                })?;
+                Ok((
+                    Pid::from_raw(raw_pid),
+                    descendants_from_tree(&tree, raw_pid),
+                ))
+            })
+            .collect();
 
-        // Force kill the whole group.
-        signal::killpg(pid, Signal::SIGKILL).ok();
-        // Force kill escaped descendants. Check liveness first (kill(pid, 0))
-        // to avoid SIGKILL hitting a recycled PID that replaced the original
-        // process during the grace period.
-        for &desc in &descendants {
-            unsafe {
-                if libc::kill(desc, 0) == 0 {
-                    libc::kill(desc, libc::SIGKILL);
+        for (pid, descendants) in targets.iter().flatten() {
+            // SIGTERM the whole process group (graceful shutdown). The child
+            // setsid()'d at spawn, so its PID is also its PGID. Targeting the
+            // group reaps grandchildren (e.g. vitest worker forks under a user
+            // shell) that would otherwise be reparented to launchd and leak.
+            signal::killpg(*pid, Signal::SIGTERM).ok();
+            // SIGTERM any escaped descendants (separate process groups).
+            for &desc in descendants {
+                unsafe {
+                    libc::kill(desc, libc::SIGTERM);
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        self.check(handle).await
+
+        // Every tree is exiting at once; wait for their reports together.
+        futures_util::future::join_all(handles.iter().map(|h| wait_for_exit(h, deadline))).await;
+
+        let mut forced = false;
+        for (handle, target) in handles.iter().zip(&targets) {
+            let Ok((pid, descendants)) = target else {
+                continue;
+            };
+            if handle.exit_rx.borrow().is_some() {
+                continue;
+            }
+            forced = true;
+            // Force kill the whole group.
+            signal::killpg(*pid, Signal::SIGKILL).ok();
+            // Force kill escaped descendants. Check liveness first
+            // (kill(pid, 0)) to avoid SIGKILL hitting a recycled PID that
+            // replaced the original process during the grace period.
+            for &desc in descendants {
+                unsafe {
+                    if libc::kill(desc, 0) == 0 {
+                        libc::kill(desc, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+        if forced {
+            let report = tokio::time::Instant::now() + KILL_REPORT_WAIT;
+            futures_util::future::join_all(handles.iter().map(|h| wait_for_exit(h, report))).await;
+        }
+
+        handles
+            .iter()
+            .zip(targets)
+            .map(|(handle, target)| {
+                target.map(|_| ProcessState {
+                    exit_code: *handle.exit_rx.borrow(),
+                })
+            })
+            .collect()
     }
 
     pub async fn write_input(
@@ -1030,6 +1098,127 @@ mod tests {
         host.kill(&handle, Duration::from_secs(1)).await.ok();
     }
 
+    fn shell(script: &str) -> SpawnConfig {
+        SpawnConfig {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: "/tmp".into(),
+            env: vec![],
+            env_remove: vec![],
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    async fn wait_for_output(handle: &AgentHandle, marker: &str) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !String::from_utf8_lossy(&handle.output_buffer.read_all()).contains(marker) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("agent printed its marker");
+    }
+
+    /// PERF-AG-6: five agents stop and report together, not one after another.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_five_agents_to_kill_should_have_all_exited_and_reported_quickly() {
+        let host = NativePtyHost::new();
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let handle = host
+                .spawn(shell("echo ready; exec /bin/sleep 60"))
+                .await
+                .unwrap();
+            wait_for_output(&handle, "ready").await;
+            handles.push(handle);
+        }
+        let started = std::time::Instant::now();
+        let states = host
+            .kill_many(&handles.iter().collect::<Vec<_>>(), Duration::from_secs(5))
+            .await;
+        let elapsed = started.elapsed();
+        assert_eq!(states.len(), 5);
+        for state in states {
+            assert!(state.unwrap().exit_code.is_some());
+        }
+        assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    }
+
+    /// Agents that ignore SIGTERM share one grace period, then get SIGKILL.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_five_agents_ignoring_sigterm_should_force_kill_them_after_one_shared_grace() {
+        let host = NativePtyHost::new();
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let handle = host
+                .spawn(shell("trap '' TERM; echo ready; while :; do sleep 1; done"))
+                .await
+                .unwrap();
+            wait_for_output(&handle, "ready").await;
+            handles.push(handle);
+        }
+        let grace = Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let states = host
+            .kill_many(&handles.iter().collect::<Vec<_>>(), grace)
+            .await;
+        let elapsed = started.elapsed();
+        for state in states {
+            assert!(state.unwrap().exit_code.is_some());
+        }
+        // Still alive through the grace, then force-killed together.
+        assert!(elapsed >= grace, "{elapsed:?}");
+        assert!(elapsed < grace * 3, "{elapsed:?}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_batch_kill_should_reap_each_agents_setsid_escaped_descendants() {
+        let host = NativePtyHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut handles = Vec::new();
+        let mut files = Vec::new();
+        for n in 0..2 {
+            let path = dir.path().join(format!("escaped-{n}"));
+            let handle = host
+                .spawn(shell(&format!(
+                    r#"perl -MPOSIX -e 'POSIX::setsid(); open my $f, q(>), q({}); print $f $$; close $f; sleep 300' & wait"#,
+                    path.display()
+                )))
+                .await
+                .unwrap();
+            handles.push(handle);
+            files.push(path);
+        }
+        let mut escaped = Vec::new();
+        for path in &files {
+            let pid = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(pid) = std::fs::read_to_string(path)
+                        .unwrap_or_default()
+                        .trim()
+                        .parse::<i32>()
+                    {
+                        return pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("escaped child recorded its pid");
+            assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+            escaped.push(pid);
+        }
+
+        host.kill_many(&handles.iter().collect::<Vec<_>>(), Duration::from_secs(2))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        for pid in escaped {
+            assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "escaped {pid} survived");
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn given_killed_agent_should_reap_grandchildren() {
         let host = NativePtyHost::new();
@@ -1090,7 +1279,7 @@ mod tests {
         // Shell that backgrounds a perl process which immediately calls setsid()
         // (escaping the agent's process group), records its PID, then sleeps.
         // The shell stays alive via `wait` so perl remains its child in the ppid
-        // tree long enough for collect_process_descendants to find it.
+        // tree long enough for the kill's snapshot to find it.
         let handle = host
             .spawn(SpawnConfig {
                 command: "/bin/sh".into(),

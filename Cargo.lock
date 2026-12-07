@@ -1021,6 +1021,7 @@ dependencies = [
  "base64",
  "chrono",
  "fs4",
+ "futures-util",
  "indexmap",
  "libc",
  "nix",
