@@ -149,6 +149,9 @@ pub struct Engine {
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// Per project, held while Git adds or removes a worktree for a spawn or
+    /// worktree creation: Git cannot add worktrees to one repository at once.
+    worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// Probes in progress by probe key, so concurrent callers share one.
     agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
@@ -295,6 +298,7 @@ impl Engine {
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
             agent_probe_flights: Default::default(),
+            worktree_git: Default::default(),
             chat_fallbacks: Arc::default(),
             browsers: Arc::default(),
         }

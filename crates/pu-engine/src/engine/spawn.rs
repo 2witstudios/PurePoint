@@ -11,7 +11,7 @@ use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, Worktree
 
 use super::SpawnParams;
 use super::session_repair::inject_initial_prompt;
-use super::worktree_ops::{WorktreeBase, checkout_worktree};
+use super::worktree_ops::WorktreeBase;
 use crate::git;
 use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
@@ -92,7 +92,10 @@ impl Engine {
             // not make is left alone.
             if created_worktree {
                 let root_path = Path::new(&project_root);
-                let _ = git::prune_worktrees(root_path).await;
+                {
+                    let _git = self.lock_worktree_git(root_path).await;
+                    let _ = git::prune_worktrees(root_path).await;
+                }
                 self.rollback_worktree(
                     root_path,
                     worktree_id.as_deref(),
@@ -783,14 +786,15 @@ impl Engine {
             let wt_path = paths::worktree_path(root_path, &wt_id);
             let branch = format!("pu/{agent_name}");
 
-            if let Err(e) = checkout_worktree(
-                root_path,
-                &wt_path,
-                &branch,
-                &base_branch,
-                pinned_commit.as_deref(),
-            )
-            .await
+            if let Err(e) = self
+                .checkout_worktree(
+                    root_path,
+                    &wt_path,
+                    &branch,
+                    &base_branch,
+                    pinned_commit.as_deref(),
+                )
+                .await
             {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
@@ -1677,6 +1681,49 @@ mod project_lock_tests {
         let reply = tokio::time::timeout(Duration::from_secs(20), spawning)
             .await
             .unwrap();
+        assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_many_worktree_spawns_at_once_should_create_every_worktree() {
+        // given: Git cannot add worktrees to one repository concurrently
+        let (engine, root, _tmp) = project(0).await;
+
+        // when
+        let replies = futures_util::future::join_all(
+            (0..12).map(|i| engine.handle_request(spawn(&root, Some(&format!("crowd-{i}")), ""))),
+        )
+        .await;
+
+        // then
+        for reply in &replies {
+            assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+        }
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_a_worktree_being_added_should_hold_the_next_worktree_spawn_until_it_is_done() {
+        // given: another spawn's worktree add in progress
+        let (engine, root, _tmp) = project(0).await;
+        // A first spawn pays for the login shell, which would hide the wait.
+        let warm = engine.handle_request(spawn(&root, None, "")).await;
+        assert!(matches!(warm, Response::SpawnResult { .. }), "{warm:?}");
+        let adding = engine.lock_worktree_git(Path::new(&root)).await;
+
+        // when: a worktree spawn arrives
+        let spawning = engine.handle_request(spawn(&root, Some("next"), ""));
+        tokio::pin!(spawning);
+        let waited = tokio::time::timeout(Duration::from_millis(500), &mut spawning).await;
+
+        // then: it waits for that add, then makes its worktree
+        assert!(
+            waited.is_err(),
+            "the spawn added its worktree alongside another"
+        );
+        drop(adding);
+        let reply = spawning.await;
         assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }

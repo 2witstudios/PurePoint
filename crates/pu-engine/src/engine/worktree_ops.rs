@@ -18,21 +18,45 @@ pub(super) struct WorktreeBase {
     pub _parent_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
-pub(super) async fn checkout_worktree(
-    root: &Path,
-    path: &Path,
-    branch: &str,
-    base_branch: &str,
-    pinned_commit: Option<&str>,
-) -> std::io::Result<()> {
-    if let Some(commit) = pinned_commit {
-        git::create_child_worktree(root, path, branch, commit).await
-    } else {
-        git::create_worktree(root, path, branch, base_branch).await
-    }
-}
-
 impl Engine {
+    /// Serializes this project's worktree adds and removals made by spawns
+    /// and worktree creation. Git reads every worktree's admin files while
+    /// adding one, and fails on one another add has half written.
+    pub(super) async fn lock_worktree_git(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.worktree_git.lock().unwrap();
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let slot = locks
+                .entry(root.to_string_lossy().into_owned())
+                .or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                *slot = std::sync::Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
+    }
+
+    pub(super) async fn checkout_worktree(
+        &self,
+        root: &Path,
+        path: &Path,
+        branch: &str,
+        base_branch: &str,
+        pinned_commit: Option<&str>,
+    ) -> std::io::Result<()> {
+        let _wait = crate::perf::span("worktree_git_wait");
+        let _git = self.lock_worktree_git(root).await;
+        drop(_wait);
+        let _perf = crate::perf::span("worktree_add");
+        if let Some(commit) = pinned_commit {
+            git::create_child_worktree(root, path, branch, commit).await
+        } else {
+            git::create_worktree(root, path, branch, base_branch).await
+        }
+    }
+
     pub(super) fn worktree_activity(
         &self,
         project_root: &str,
@@ -191,14 +215,15 @@ impl Engine {
         let branch = format!("pu/{worktree_name}");
         let rollback_branch = branch.clone();
 
-        if let Err(e) = checkout_worktree(
-            root_path,
-            &wt_path,
-            &branch,
-            &base_branch,
-            pinned_commit.as_deref(),
-        )
-        .await
+        if let Err(e) = self
+            .checkout_worktree(
+                root_path,
+                &wt_path,
+                &branch,
+                &base_branch,
+                pinned_commit.as_deref(),
+            )
+            .await
         {
             return Response::Error {
                 code: "CREATE_WORKTREE_FAILED".into(),
@@ -428,6 +453,7 @@ impl Engine {
         worktree_id: Option<&str>,
         branch: Option<&str>,
     ) {
+        let _git = self.lock_worktree_git(root_path).await;
         if let Some(wt_id) = worktree_id {
             let wt_path = paths::worktree_path(root_path, wt_id);
             if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
