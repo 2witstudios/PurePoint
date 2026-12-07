@@ -39,6 +39,9 @@ struct AgentChatRequestCard: View {
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
     @State private var showsAllLines = false
+    /// The sign-in page was opened: the card waits for the browser.
+    @State private var openedSignIn = false
+    @Environment(\.openURL) private var openURL
 
     private var model: AgentChatApproval { AgentChatApproval(request: request, items: items) }
     private var enabled: Bool { canAct && !isAnswering }
@@ -100,6 +103,22 @@ struct AgentChatRequestCard: View {
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 }
                 if canAct { buttonRow(model.buttons) }
+            case .mcpForm(let mcp, let fields):
+                mcpTitle(mcp)
+                ForEach(fields) { field in
+                    questionBlock(field, showsQuestion: true, label: AgentChatMcpQuestion.fieldLabel(field))
+                }
+                if canAct {
+                    let answers = AgentChatApproval.answers(for: fields, picked: picked, typed: typed)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { mcpFormButtons(answers: answers, fields: fields) }
+                        VStack(alignment: .leading, spacing: 8) { mcpFormButtons(answers: answers, fields: fields) }
+                    }
+                }
+            case .signIn(let mcp, let url):
+                mcpTitle(mcp)
+                signInBody(url: url)
+                if canAct { signInButtons(model.buttons, url: url) }
             }
         }
         .padding(isEdit(model) ? 0 : 16)
@@ -214,12 +233,97 @@ struct AgentChatRequestCard: View {
                 : line.kind == .removed ? AgentChatTheme.removeBackground : Color.clear)
     }
 
+    // MARK: MCP questions
+
+    /// The card's name with the asking server under it, then the server's message.
+    private func mcpTitle(_ mcp: AgentChatMcpQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                AgentChatCardLogo(size: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mcp.title).font(AgentChatTheme.titleFont).textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(mcp.server).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
+                }
+            }
+            if let message = mcp.message {
+                Text(message).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textSecondary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func mcpFormButtons(answers: [String: [String]]?, fields: [ConversationQuestion]) -> some View {
+        Button("Send") { if let answers { onDecide(ConversationDecision(answers: answers)) } }
+            .buttonStyle(AgentChatButtonStyle(role: .primary))
+            .disabled(!enabled || answers == nil)
+            .keyboardShortcut(.defaultAction)
+        Button("Decline") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.declineOptionId)) }
+            .buttonStyle(AgentChatButtonStyle(role: .secondary))
+            .disabled(!enabled)
+        Spacer(minLength: 0)
+        Button("Cancel") { onDecide(ConversationDecision(optionId: AgentChatMcpQuestion.cancelOptionId)) }
+            .buttonStyle(AgentChatButtonStyle(role: .deny))
+            .disabled(!enabled)
+    }
+
+    @ViewBuilder
+    private func signInBody(url: URL?) -> some View {
+        if openedSignIn {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for sign-in in your browser…")
+                    .font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
+        } else if let domain = AgentChatMcpQuestion.domain(url) {
+            HStack(spacing: 8) {
+                Image(systemName: "globe").accessibilityHidden(true)
+                Text(domain).lineLimit(1)
+            }
+            .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            .help(url?.absoluteString ?? "")
+        }
+    }
+
+    private func signInButtons(_ buttons: [AgentChatApproval.Button], url: URL?) -> some View {
+        let done = buttons.first { $0.role == .primary }
+        let others = buttons.filter { $0.role == .secondary }
+        let cancel = buttons.first { $0.role == .deny }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { signInButtonRow(done: done, others: others, cancel: cancel, url: url) }
+            VStack(alignment: .leading, spacing: 8) { signInButtonRow(done: done, others: others, cancel: cancel, url: url) }
+        }
+    }
+
+    @ViewBuilder
+    private func signInButtonRow(
+        done: AgentChatApproval.Button?, others: [AgentChatApproval.Button], cancel: AgentChatApproval.Button?, url: URL?
+    ) -> some View {
+        if openedSignIn, let done { button(done) }
+        if let url {
+            Button(openedSignIn ? "Open again" : "Open sign-in page") {
+                openURL(url)
+                openedSignIn = true
+            }
+            .buttonStyle(AgentChatButtonStyle(role: openedSignIn ? .secondary : .primary))
+            .disabled(!enabled)
+        }
+        ForEach(others) { button($0) }
+        Spacer(minLength: 0)
+        if let cancel { button(cancel) }
+    }
+
     // MARK: Questions
 
-    private func questionBlock(_ question: ConversationQuestion, showsQuestion: Bool) -> some View {
+    private func questionBlock(_ question: ConversationQuestion, showsQuestion: Bool, label: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if showsQuestion {
-                Text(question.question).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
+                Text(label ?? question.question).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
             }
             ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                 if canAct {
@@ -230,7 +334,7 @@ struct AgentChatRequestCard: View {
             }
             if canAct, question.allowCustom || question.options.isEmpty {
                 TextField(
-                    "Something else…",
+                    label != nil && question.options.isEmpty ? (label ?? "") : "Something else…",
                     text: Binding(get: { typed[question.id, default: ""] }, set: {
                         typed[question.id] = $0
                         if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -244,7 +348,7 @@ struct AgentChatRequestCard: View {
                 .background(AgentChatControlsStyle.cardBody, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
                 .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(AgentChatTheme.borderStrong))
                 .disabled(!enabled)
-                .accessibilityLabel("Something else")
+                .accessibilityLabel(label != nil && question.options.isEmpty ? (label ?? "") : "Something else")
             }
         }
     }
@@ -306,7 +410,14 @@ struct AgentChatRequestList: View {
             ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
-                    onDecide: { onDecide(request, $0) })
+                    onDecide: { decision in
+                        if let text = AgentChatAnsweredLine.text(request: request, decision: decision),
+                            let anchor = AgentChatTranscriptBuilder.entries(snapshot.items).last?.id
+                        {
+                            AgentChatAnsweredLines.shared.record(requestId: request.id, anchor: anchor, text: text)
+                        }
+                        onDecide(request, decision)
+                    })
             }
         }
     }

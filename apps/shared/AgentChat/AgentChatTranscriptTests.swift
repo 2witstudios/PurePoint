@@ -1054,3 +1054,33 @@ final class AgentChatTranscriptItemTests: XCTestCase {
         XCTAssertEqual(AgentChatGeneratedImage.closeLabel, "Close image")
     }
 }
+
+// MARK: - CLI parity, round 2: the Codex plan card (CP04)
+
+final class AgentChatPlanCardTests: XCTestCase {
+    private let plan = item("p1", .planProposal(text: "1. Read the code\n2. Fix it"))
+
+    func testThePlanIsItsOwnBlock() {
+        XCTAssertEqual(AgentChatTranscriptBuilder.blocks([text("a", "Here is my plan."), plan]).map(\.id), ["a", "p1"])
+        XCTAssertTrue(AgentChatTranscriptBuilder.blocks([item("p0", .planProposal(text: "  "))]).isEmpty)
+    }
+
+    func testTheNewestPlanOffersImplementUntilSomethingIsSentAfterIt() {
+        XCTAssertEqual(AgentChatPlanCard.state(items: [plan], plan: plan, canImplement: true, running: false), .open)
+        XCTAssertEqual(
+            AgentChatPlanCard.state(items: [plan], plan: plan, canImplement: true, running: true), .plain,
+            "no buttons while a turn runs")
+        XCTAssertEqual(
+            AgentChatPlanCard.state(items: [plan], plan: plan, canImplement: false, running: false), .plain,
+            "no buttons without implement_plan or control")
+        let implemented = [plan, item("u2", .userMessage(text: "Implement the plan."), turn: "t2")]
+        XCTAssertEqual(
+            AgentChatPlanCard.state(items: implemented, plan: plan, canImplement: true, running: false), .collapsed,
+            "decision 14: a Plan line once implemented")
+        let replaced = [plan, item("p2", .planProposal(text: "Better"))]
+        XCTAssertEqual(AgentChatPlanCard.state(items: replaced, plan: plan, canImplement: true, running: false), .collapsed)
+        XCTAssertEqual(AgentChatPlanCard.implementLabel, "Implement plan")
+        XCTAssertEqual(AgentChatPlanCard.keepPlanningLabel, "Keep planning")
+        XCTAssertEqual(AgentChatPlanCard.title, "Plan")
+    }
+}
