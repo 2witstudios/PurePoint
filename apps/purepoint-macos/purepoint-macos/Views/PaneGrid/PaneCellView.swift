@@ -53,7 +53,12 @@ struct PaneCellView: View {
     private var content: some View {
         switch activeTab?.content {
         case .agent(let agentId):
-            if let agent = appState.agent(byId: agentId) {
+            if appState.projectState(forAgentId: agentId)?.isProvisional == true {
+                // Drawn from last session's files: the daemon has not confirmed this agent yet,
+                // so attaching now would find no terminal. The pane holds until it does.
+                Color(nsColor: TerminalTheme.background)
+                    .onTapGesture(perform: focus)
+            } else if let agent = appState.agent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(
@@ -99,7 +104,8 @@ struct PaneCellView: View {
             }
         case .browser(let tabId, let url):
             if let surface = activeTab,
-                let project = appState.projectState(forWorkspace: workspaceId, registry: registry)
+                let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                !project.isProvisional
             {
                 // The project's daemon runs the browser, so a remote project's pane shows its
                 // machine's browser through the same connection as its terminals.
@@ -108,6 +114,11 @@ struct PaneCellView: View {
                     projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry, onFocus: focus
                 )
                 .id(surface.id)
+            } else if appState.projectState(forWorkspace: workspaceId, registry: registry)?.isProvisional == true {
+                // The daemon that runs the browser has not confirmed the project yet.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: focus)
             } else {
                 Text("The project is not connected")
                     .foregroundStyle(.secondary)

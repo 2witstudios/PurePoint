@@ -1,0 +1,210 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+/// Counts status loads.
+private final class LoadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
+private let emptySnapshot = WorkspaceSnapshot(worktrees: [], rootAgents: [])
+
+/// PERF-LAUNCH-1: a project opening asks for its status once.
+struct ProjectFirstStatusTests {
+    @Test func givenStatusStreamDeliversShouldNotLoadTheStatusAgain() async {
+        // given
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let loads = LoadCounter()
+        continuation.yield()
+        continuation.finish()
+
+        // when
+        let outcome = await ProjectState.firstStatus(from: stream, fallbackAfter: .seconds(30)) {
+            loads.increment()
+            return emptySnapshot
+        }
+
+        // then
+        guard case .streamed = outcome else {
+            Issue.record("expected the streamed status, got \(outcome)")
+            return
+        }
+        #expect(loads.value == 0)
+    }
+
+    @Test func givenSilentStatusStreamShouldLoadTheStatusOnceAfterTheFallback() async {
+        // given: a stream the daemon never writes to (it cannot read the manifest)
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let loads = LoadCounter()
+
+        // when
+        let outcome = await ProjectState.firstStatus(from: stream, fallbackAfter: .milliseconds(20)) {
+            loads.increment()
+            return emptySnapshot
+        }
+
+        // then
+        guard case .loaded = outcome else {
+            Issue.record("expected a loaded status, got \(outcome)")
+            return
+        }
+        #expect(loads.value == 1)
+        continuation.finish()
+    }
+
+    @Test func givenStatusStreamEndingWithoutAnEventShouldLoadTheStatusAtOnce() async {
+        // given: the subscription failed, so no event will come
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        continuation.finish()
+        let loads = LoadCounter()
+
+        // when
+        let started = ContinuousClock.now
+        let outcome = await ProjectState.firstStatus(from: stream, fallbackAfter: .seconds(30)) {
+            loads.increment()
+            throw DaemonWorkspaceError.manifestMigrationRequired("migrate")
+        }
+
+        // then: the load reports why, without waiting out the fallback
+        guard case .failed(let error) = outcome,
+            case .manifestMigrationRequired? = error as? DaemonWorkspaceError
+        else {
+            Issue.record("expected the load's failure, got \(outcome)")
+            return
+        }
+        #expect(loads.value == 1)
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+}
+
+#if os(macOS)
+/// Answers every status load with one fixed snapshot: the daemon reporting the project as
+/// the last session left it.
+private struct FixedWorkspaceService: WorkspaceService {
+    let snapshot: WorkspaceSnapshot
+    func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot { snapshot }
+    func manifestPath(projectRoot: String) -> String { "/dev/null" }
+}
+
+private func suspendedAgent(_ id: String) -> AgentModel {
+    AgentModel(id: id, name: id, agentType: "claude", status: .running, prompt: "", startedAt: "", suspended: true)
+}
+
+/// A project directory as the daemon names it: real and with symlinks resolved.
+private func makeProjectRoot() throws -> String {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("launch-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return AppState.canonicalPath(url.path)
+}
+
+/// PERF-LAUNCH-1: the sidebar and last workspace are drawn from disk, then confirmed.
+@MainActor @Suite(.serialized)
+struct LaunchRestoreTests {
+    /// The layout the last session saved for `root`: one workspace per agent.
+    private func savedLayout(root: String, agents: [String]) -> [Workspace] {
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        registry.reconcile(projectRoot: root, rootAgents: agents.map(suspendedAgent), worktrees: [])
+        return registry.workspaces(forProject: root)
+    }
+
+    private func lastSession(_ root: String, agents: [String]) -> LaunchSnapshot.Project {
+        LaunchSnapshot.Project(
+            root: root,
+            snapshot: WorkspaceSnapshot(worktrees: [], rootAgents: agents.map(suspendedAgent)),
+            layout: LaunchSnapshot.Layout(
+                workspaces: savedLayout(root: root, agents: agents),
+                modifiedMs: WorkspacePersistence.localModifiedMs(projectRoot: root)))
+    }
+
+    private func makeApp(snapshot: WorkspaceSnapshot, loads: LoadCounter) -> (AppState, WorkspaceRegistry) {
+        let app = AppState(
+            service: FixedWorkspaceService(snapshot: snapshot), startProject: { _ in }, followsLocalDaemon: false)
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in
+            loads.increment()
+            return []
+        })
+        app.registry = registry
+        return (app, registry)
+    }
+
+    @Test func givenLastSessionShouldDrawItsRowsAndLayoutWithoutReadingOrWritingOnMain() throws {
+        // given
+        let (first, second) = (try makeProjectRoot(), try makeProjectRoot())
+        let diskReads = LoadCounter()
+        let (app, registry) = makeApp(snapshot: WorkspaceSnapshot(worktrees: [], rootAgents: []), loads: diskReads)
+
+        // when
+        app.showLastSession([lastSession(second, agents: ["ag-b"]), lastSession(first, agents: ["ag-a1", "ag-a2"])])
+
+        // then: rows in the daemon's order, each with its saved layout, marked provisional
+        #expect(app.projects.map(\.projectRoot) == [second, first])
+        #expect(app.projects.allSatisfy(\.isProvisional))
+        #expect(registry.workspaces(forProject: first).map(\.id) == savedLayout(root: first, agents: ["ag-a1", "ag-a2"]).map(\.id))
+        #expect(app.agent(byId: "ag-a2") != nil)
+        #expect(diskReads.value == 0)
+        // Nothing is written while provisional, even after the selection moves.
+        registry.activeWorkspaceId = registry.workspaces(forProject: first).first?.id
+        #expect(!registry.hasPendingSave(projectRoot: first))
+    }
+
+    @Test func givenDaemonFirstStatusShouldConfirmTheRowsWithoutReorderingOrChangingTheSelection() async throws {
+        // given: last session drawn, a workspace selected
+        let (first, second) = (try makeProjectRoot(), try makeProjectRoot())
+        let snapshot = WorkspaceSnapshot(worktrees: [], rootAgents: ["ag-a1", "ag-a2"].map(suspendedAgent))
+        let (app, registry) = makeApp(snapshot: snapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(first, agents: ["ag-a1", "ag-a2"]), lastSession(second, agents: [])])
+        let rows = app.projects.map { ObjectIdentifier($0) }
+        let layout = registry.workspaces(forProject: first)
+        let selected = layout.last?.id
+        registry.activeWorkspaceId = selected
+
+        // when: the daemon lists the same projects, then reports the first one's status
+        app.applyLocalProjects([first, second])
+        let project = try #require(app.projectState(forRoot: first))
+        project.refresh()
+        while project.isRefreshing { await Task.yield() }
+
+        // then: the same rows in the same order, the same layout and selection, now current
+        #expect(app.projects.map { ObjectIdentifier($0) } == rows)
+        #expect(registry.workspaces(forProject: first) == layout)
+        #expect(registry.activeWorkspaceId == selected)
+        #expect(!project.isProvisional)
+        #expect(app.projectState(forRoot: second)?.isProvisional == true)
+    }
+
+    @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {
+        // given: the daemon answered before the disk read finished
+        let root = try makeProjectRoot()
+        let (app, _) = makeApp(snapshot: WorkspaceSnapshot(worktrees: [], rootAgents: []), loads: LoadCounter())
+        app.applyLocalProjects([root])
+        let opened = app.projects.map { ObjectIdentifier($0) }
+
+        // when
+        app.showLastSession([lastSession(root, agents: ["ag-a"])])
+
+        // then: the daemon's rows are current; nothing provisional is shown over them
+        #expect(app.projects.map { ObjectIdentifier($0) } == opened)
+        #expect(app.projects.allSatisfy { !$0.isProvisional })
+    }
+}
+
+/// PERF-LAUNCH-1: a row drawn before the daemon confirmed its project offers no daemon actions.
+struct SidebarAwaitingDaemonMenuTests {
+    @Test func givenRowAwaitingTheDaemonShouldDisableOnlyDaemonActions() {
+        let entries: [SidebarMenuEntry] = [
+            .action("Rename…", .renameWorkspace), .separator, .action("Kill Agent", .killWorkspace),
+            .action("Remove Project…", .removeProject),
+        ]
+        #expect(
+            SidebarMenus.awaitingDaemon(entries) == [
+                .action("Rename…", .renameWorkspace), .separator,
+                .action("Kill Agent", .killWorkspace, isEnabled: false),
+                .action("Remove Project…", .removeProject, isEnabled: false),
+            ])
+    }
+}
+#endif

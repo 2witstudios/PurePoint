@@ -140,6 +140,10 @@ final class AppState {
     /// The local daemon's projects as last reported, to tell a removal from a project
     /// whose `init` has not reached the daemon yet; nil until the first report.
     @ObservationIgnored private var lastLocalProjects: Set<String>?
+    /// The local daemon confirmed once for this launch: started with the project
+    /// subscription, and relied on by every project the launch opens instead of each
+    /// confirming the daemon again (PERF-LAUNCH-1).
+    @ObservationIgnored private var localDaemonReady: Task<Void, Error>?
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
     /// The local daemon's project order as last reported.
@@ -149,6 +153,10 @@ final class AppState {
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
+
+    /// Whether the launch has drawn last session's projects, or had none to draw.
+    @ObservationIgnored private var lastSessionShown = false
+    @ObservationIgnored private var lastSessionWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The sidebar list from before the daemon owned it; read once, then deleted.
     private static let openProjectsKey = "PurePointOpenProjects"
@@ -270,21 +278,30 @@ final class AppState {
 
     /// Open a project on this Mac. iOS has no local machine: every iPad project is
     /// machine-backed and arrives through its `MachineState`, so a local root never opens.
+    /// `lastSession`: the project as the last session left it on disk, shown until the daemon
+    /// reports it (PERF-LAUNCH-1).
     func openProject(
         _ root: String, resumingSuspendedAgents: Bool = true, registration: DaemonRequest? = nil,
-        fromRegistry: Bool = false
+        fromRegistry: Bool = false, lastSession: LaunchSnapshot.Project? = nil
     ) {
         #if os(macOS)
         guard !projects.contains(where: { $0.projectRoot == root }) else { return }
 
-        let project = pointGuardProjects.removeValue(forKey: root)
-            ?? ProjectState(projectRoot: root, service: service, registry: registry)
+        let reused = pointGuardProjects.removeValue(forKey: root)
+        let project = reused ?? ProjectState(projectRoot: root, service: service, registry: registry)
         project.appState = self
         if !fromRegistry {
             project.registrationRequest = registration ?? .reopenProject(projectRoot: root)
             project.isRegistering = true
+        } else {
+            // The launch confirms the daemon once for every project in its registry.
+            project.confirmedDaemon = localDaemonReady
         }
         if !resumingSuspendedAgents { project.keepsSuspendedAgentsOnNextOpen = true }
+        // A Point Guard folder already open is current; only a new project is drawn from disk.
+        if reused == nil, let lastSession {
+            project.showProvisional(lastSession.snapshot, layout: lastSession.layout)
+        }
         projects.append(project)
         startProject(project)
         initializeActiveProjectIfNeeded(root: root)
@@ -425,7 +442,14 @@ final class AppState {
             ensurePointGuardProject(root: root)
         }
         #if os(macOS)
-        if projectRoot == nil, followsLocalDaemon { followLocalProjects() }
+        if projectRoot == nil, followsLocalDaemon {
+            followLocalProjects()
+            showLastSessionFromDisk()
+        } else {
+            markLastSessionShown()
+        }
+        #else
+        markLastSessionShown()
         #endif
         // Workspace layouts load lazily in WorkspaceRegistry.reconcile, on the first
         // manifest read for each project.
@@ -436,14 +460,61 @@ final class AppState {
         guard localProjectsSubscription == nil else { return }
         let subscription = DaemonProjectsSubscription(client: DaemonEndpoint.local.makeClient())
         localProjectsSubscription = subscription
+        // The daemon holds the project list, so it runs even before any project opens.
+        let ready = Task { try await DaemonLifecycle.ensureDaemon() }
+        localDaemonReady = ready
         Task { [weak self] in
-            // The daemon holds the project list, so it runs even before any project opens.
-            try? await DaemonLifecycle.ensureDaemon()
-            _ = try? await self?.discoverLocalMachineHome()
+            _ = try? await ready.value
+            // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
+            Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
             await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
         }
     }
+
+    /// Read last session's projects from disk off the main thread and draw them, so the
+    /// sidebar and last workspace appear before the daemon answers (PERF-LAUNCH-1).
+    private func showLastSessionFromDisk() {
+        let registryPath = LaunchSnapshot.localRegistryPath
+        Task { [weak self] in
+            let launch = await Task.detached(priority: .userInitiated) {
+                LaunchSnapshot.read(registryPath: registryPath, isTooBroad: { _ in false })
+            }.value
+            self?.showLastSession(launch)
+        }
+    }
+
+    /// Open last session's projects as it left them, in the daemon's order. Each stays
+    /// provisional until the daemon reports it; the daemon's project list then confirms
+    /// these same rows (or closes one it no longer has) without reopening or reordering
+    /// them. Does nothing once the daemon has reported its projects: those are current.
+    func showLastSession(_ launch: [LaunchSnapshot.Project]) {
+        defer { markLastSessionShown() }
+        guard lastLocalProjects == nil else { return }
+        let open = Set(projects.map { canonicalRoot(of: $0.projectRoot) })
+        for project in launch where !open.contains(project.root) && !isTooBroadProjectRoot(project.root) {
+            let owner = pointGuardProjects.keys.first { canonicalRoot(of: $0) == project.root }
+            openProject(
+                owner ?? project.root, resumingSuspendedAgents: resumesOnFirstLocalList, fromRegistry: true,
+                lastSession: project)
+        }
+        if localOrderSaver.pending == 0 { sortLocalProjects(by: launch.map(\.root)) }
+    }
     #endif
+
+    /// Returns once the launch has drawn last session's sidebar and workspace (PERF-LAUNCH-1),
+    /// so work that can wait, like verifying the bundle for Point Guard, starts after it.
+    func untilLastSessionShown() async {
+        guard !lastSessionShown else { return }
+        await withCheckedContinuation { lastSessionWaiters.append($0) }
+    }
+
+    private func markLastSessionShown() {
+        guard !lastSessionShown else { return }
+        lastSessionShown = true
+        let waiters = lastSessionWaiters
+        lastSessionWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
 
     #if os(macOS)
     func discoverLocalMachineHome() async throws -> ProjectState {
