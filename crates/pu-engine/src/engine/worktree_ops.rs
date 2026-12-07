@@ -1776,7 +1776,11 @@ mod orphan_sweep_tests {
         .await
         .unwrap();
         let committed = add_orphan(root, "wt-committed");
-        git(&committed, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        // The spawn installed pu's gate hooks, which need `pu` on PATH.
+        git(
+            &committed,
+            &["commit", "-q", "--no-verify", "--allow-empty", "-m", "work"],
+        );
         let dirty = add_orphan(root, "wt-dirty");
         std::fs::write(dirty.join("notes.txt"), "unsaved").unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;

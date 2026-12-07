@@ -75,21 +75,7 @@ pub struct SidecarLaunch {
 /// can undo file changes) only when the session's directory is canonical:
 /// under a symlinked path (`/tmp` on macOS) a revert restores nothing.
 pub fn canonical_dir(path: &Path) -> PathBuf {
-    dunce_canonical(path).unwrap_or_else(|| path.to_path_buf())
-}
-
-fn dunce_canonical(path: &Path) -> Option<PathBuf> {
-    let canonical = std::fs::canonicalize(path).ok()?;
-    #[cfg(windows)]
-    {
-        let text = canonical.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\")
-            && !rest.starts_with("UNC\\")
-        {
-            return Some(PathBuf::from(rest));
-        }
-    }
-    Some(canonical)
+    pu_core::canon::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// One running sidecar.
