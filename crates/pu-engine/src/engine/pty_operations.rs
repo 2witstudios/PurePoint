@@ -497,6 +497,13 @@ impl Engine {
                     .to_string_lossy()
                     .into_owned();
         }
+        // A daemon started from a Claude Code shell inherits its NO_COLOR=1
+        // (which strips the dim placeholder the screen heuristics read) and
+        // its nesting marker. User terminals keep both; CLAUDE_CODE_* stays,
+        // as on Unix it is the user's own provider config.
+        env.retain(|(key, _)| {
+            !key.eq_ignore_ascii_case("NO_COLOR") && !key.eq_ignore_ascii_case("CLAUDECODE")
+        });
         #[cfg(windows)]
         {
             env.retain(|(key, _)| !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
@@ -682,6 +689,46 @@ mod tests {
                 Some(expected),
             );
         }
+    }
+
+    #[tokio::test]
+    async fn given_a_daemon_started_from_a_claude_shell_should_keep_its_markers_out_of_agents_only()
+    {
+        // given: NO_COLOR and the nesting marker leak in from the launching
+        // shell; CLAUDE_CODE_* is the user's own provider config
+        let engine = super::Engine::new();
+        engine
+            .login_env
+            .set(vec![
+                ("PATH".into(), "/usr/bin".into()),
+                ("NO_COLOR".into(), "1".into()),
+                ("CLAUDECODE".into(), "1".into()),
+                ("CLAUDE_CODE_USE_BEDROCK".into(), "1".into()),
+            ])
+            .unwrap();
+        let has = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
+
+        // when
+        let shell = engine.terminal_env().await;
+        let agent = engine.agent_env().await;
+
+        // then: agents lose the leaked markers, user terminals keep them,
+        // and provider config reaches both
+        assert_eq!(
+            (has(&agent, "NO_COLOR"), has(&agent, "CLAUDECODE")),
+            (false, false)
+        );
+        assert_eq!(
+            (has(&shell, "NO_COLOR"), has(&shell, "CLAUDECODE")),
+            (true, true)
+        );
+        assert_eq!(
+            (
+                has(&agent, "CLAUDE_CODE_USE_BEDROCK"),
+                has(&shell, "CLAUDE_CODE_USE_BEDROCK")
+            ),
+            (true, true)
+        );
     }
 
     #[tokio::test]
