@@ -307,9 +307,10 @@ toggles the Speed setting. Speed offers only the tiers `model/list` lists (round
 kit bff57ca): `flex` appears only if the catalog lists it, even though Codex would accept it. `/new` and `/resume` are the host's. `NATIVE_EQUIVALENTS` refuses 19
 other TUI commands and names the equivalent: `/fork`, `/side` and `/btw` → Fork; `/permissions` →
 mode picker + Sandbox; `/diff` → the turn diff; `/status`, `/usage` → session details; `/clear` →
-`/new`; and so on. Of the 87 notifications in the 0.173 schema, 30 are handled. That now includes
+`/new`; and so on. Of the 87 notifications in the 0.173 schema, 31 are handled. That now includes
 `configWarning`, `deprecationNotice` and `guardianWarning`, shown as warnings, and (72b1275) hook
-runs as `Hook` items, `skills/changed` and reasoning-summary part breaks. The other 57 are
+runs as `Hook` items (schema-only: no live hook run, usage limit), `skills/changed`, reasoning-summary
+part breaks and, in 7515616, `item/mcpToolCall/progress` as interim tool output. The other 56 are
 listed in `IGNORED_NOTIFICATIONS`, each with a reason. A test holds both lists to
 the schema (`tests/fixtures/conversation/codex-0.173-notifications.txt`).
 
