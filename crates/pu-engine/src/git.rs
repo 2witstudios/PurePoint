@@ -186,27 +186,39 @@ pub async fn create_worktree(
     if let Ok(admin_dirs) = admin_dirs(repo_root).await {
         unregister_stale_managed(&admin_dirs, worktree_path, Some(branch));
     }
-    // The leftover branch may hold an earlier worktree's work: delete it only
-    // when everything on it is already on `base`, else refuse the name.
-    let ahead = run_git(
-        &[
-            "rev-list",
-            "--count",
-            &format!("{base}..refs/heads/{branch}"),
-        ],
-        repo_root,
-    )
-    .await
-    .ok()
-    .and_then(|n| n.parse::<usize>().ok())
-    .unwrap_or(0);
-    if ahead > 0 {
-        return Err(std::io::Error::other(format!(
-            "branch {branch} already exists with {ahead} commit(s) not on {base}; \
-             choose another name, or merge or delete that branch"
-        )));
+    // A leftover branch may hold an earlier worktree's work. Delete it only
+    // when git proves every commit on it is already on `base`; if that cannot
+    // be shown (`base` does not resolve, say), refuse the name instead.
+    let full = format!("refs/heads/{branch}");
+    let exists = run_git(&["show-ref", "--verify", "--quiet", &full], repo_root)
+        .await
+        .is_ok();
+    if exists {
+        let ahead = run_git(
+            &["rev-list", "--count", &format!("{base}..{full}")],
+            repo_root,
+        )
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|n| n.parse::<usize>().map_err(|e| e.to_string()));
+        match ahead {
+            Ok(0) => {
+                let _ = run_git(&["branch", "-D", branch], repo_root).await;
+            }
+            Ok(n) => {
+                return Err(std::io::Error::other(format!(
+                    "branch {branch} already exists with {n} commit(s) not on {base}; \
+                     choose another name, or merge or delete that branch"
+                )));
+            }
+            Err(why) => {
+                return Err(std::io::Error::other(format!(
+                    "branch {branch} already exists and cannot be compared with {base} \
+                     ({why}); choose another name, or merge or delete that branch"
+                )));
+            }
+        }
     }
-    let _ = run_git(&["branch", "-D", branch], repo_root).await;
     run_git(&add, repo_root).await?;
     Ok(())
 }
@@ -269,15 +281,29 @@ pub(crate) async fn branch_is_contained(repo_root: &Path, branch: &str) -> std::
     Ok(unique.is_empty())
 }
 
-/// Whether the checkout at `worktree` has no changes, untracked files
-/// included (ignored files, such as build output, do not count).
-pub(crate) async fn is_clean(worktree: &Path) -> std::io::Result<bool> {
-    let status = run_git(
-        &["status", "--porcelain", "--untracked-files=all"],
-        worktree,
-    )
-    .await?;
-    Ok(status.is_empty())
+/// Directories whose ignored contents are rebuilt, not work: build output
+/// and installed dependencies.
+const BUILD_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    ".build",
+    "DerivedData",
+    "dist",
+    "build",
+];
+
+/// Whether the checkout at `worktree` holds nothing a user could lose: no
+/// changes, no untracked files, and no ignored files outside the usual
+/// build directories ([`BUILD_DIRS`]), such as a local `.env` or notes.
+pub(crate) async fn holds_no_work(worktree: &Path) -> std::io::Result<bool> {
+    let status = run_git(&["status", "--porcelain", "--ignored"], worktree).await?;
+    Ok(status.lines().all(|line| {
+        line.strip_prefix("!! ").is_some_and(|path| {
+            Path::new(path.trim_matches('"'))
+                .components()
+                .any(|c| BUILD_DIRS.iter().any(|dir| c.as_os_str() == *dir))
+        })
+    }))
 }
 
 /// The repository's `.git/worktrees` directory.
@@ -1536,6 +1562,39 @@ mod tests {
         // then: refused, and the commit is still on its branch
         let error = result.unwrap_err().to_string();
         assert!(error.contains("1 commit(s) not on HEAD"), "{error}");
+        assert_eq!(
+            run_git(&["rev-parse", "pu/work"], &repo).await.unwrap(),
+            tip
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_leftover_branch_and_a_base_that_does_not_resolve_should_keep_the_branch() {
+        // given: a leftover `pu/work` holding a commit, and a mistyped base
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let managed = repo.join(".pu/worktrees");
+        std::fs::create_dir_all(&managed).unwrap();
+        let gone = managed.join("wt-gone");
+        create_worktree(&repo, &gone, "pu/work", "HEAD")
+            .await
+            .unwrap();
+        git_in(
+            &gone,
+            &["commit", "-q", "--allow-empty", "-m", "unpushed work"],
+        );
+        let tip = run_git(&["rev-parse", "pu/work"], &repo).await.unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // when
+        let result =
+            create_worktree(&repo, &managed.join("wt-new"), "pu/work", "origin/no-such").await;
+
+        // then: refused, and the branch and its commit survive
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("cannot be compared"), "{error}");
         assert_eq!(
             run_git(&["rev-parse", "pu/work"], &repo).await.unwrap(),
             tip
