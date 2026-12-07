@@ -87,8 +87,11 @@ mod tests {
                 .any(|effect| matches!(effect, Effect::Write(frame)
             if frame["method"] == "turn/start"
                 && frame["params"]["sandboxPolicy"] == json!({"type":"readOnly"})
-                && frame["params"]["collaborationMode"]
-                    == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
+                && frame["params"]["collaborationMode"]["mode"] == "plan"
+                && frame["params"]["collaborationMode"]["settings"]["model"] == "configured-model"
+                // Plan turns run at Codex's plan-mode effort, sent both ways.
+                && frame["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+                    == frame["params"]["effort"]))
         );
     }
 
