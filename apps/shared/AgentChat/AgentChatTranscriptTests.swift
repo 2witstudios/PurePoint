@@ -1235,6 +1235,12 @@ final class AgentChatReviewTests: XCTestCase {
             AgentChatStatus.derive(turn: running, pendingRequests: 1, nowMs: 1_048_000, reviewing: true), .waiting)
     }
 
+    func testTheIPhoneBubbleSaysItHasActions() {
+        XCTAssertEqual(
+            AgentChatMessageActionsCopy.userBubbleLabel("Fix the parser"), "Your message: Fix the parser. Actions available")
+        XCTAssertEqual(AgentChatMessageActionsCopy.title, "Message actions")
+    }
+
     func testReviewIsADisabledItemWhileATurnRuns() {
         var caps = ConversationCapabilities()
         caps.reviewTargets = true
