@@ -151,9 +151,12 @@ actor DaemonProjectsSubscription {
     weak var registry: WorkspaceRegistry?
     var requests: [DaemonRequest] = []
     var optimistic = OptimisticAgents()
-    var spawnTimeouts: [SpawnPlacement: Task<Void, Never>] = [:]
-    var spawnTimeout: Duration = OptimisticAgents.spawnTimeout
+    var spawnTimers: [SpawnPlacement: Task<Void, Never>] = [:]
+    var spawnSlowAfter: Duration = OptimisticAgents.slowAfter
+    var spawnSettleTimeout: Duration = OptimisticAgents.settleTimeout
+    var killSettleTimeout: Duration = OptimisticAgents.killSettleTimeout
     func publish() {}
+    func killAgent(_ agentId: String) {}
     init(projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?) {
         self.projectRoot = projectRoot
         self.registry = registry

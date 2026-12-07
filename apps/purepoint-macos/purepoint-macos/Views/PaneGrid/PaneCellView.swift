@@ -76,11 +76,11 @@ struct PaneCellView: View {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
                 }
             } else if let surface = activeTab,
-                let title = appState.projectState(forWorkspace: workspaceId, registry: registry)?
-                    .placeholderTitle(workspaceId: workspaceId, surface: surface)
+                let spawn = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholder(workspaceId: workspaceId, surface: surface)
             {
                 // The spawn reply named this agent; the snapshot has not listed it yet.
-                SpawningTabView(title: title)
+                SpawningTabView(title: spawn.title, isSlow: spawn.isSlow)
                     .onTapGesture(perform: focus)
             } else {
                 // Bound to an agent the manifest has not delivered yet.
@@ -123,11 +123,11 @@ struct PaneCellView: View {
             }
         case .empty, nil:
             if let surface = activeTab {
-                if let title = appState.projectState(forWorkspace: workspaceId, registry: registry)?
-                    .placeholderTitle(workspaceId: workspaceId, surface: surface)
+                if let spawn = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholder(workspaceId: workspaceId, surface: surface)
                 {
                     // Waiting on its spawn (PERF-AG-1): the agent replaces this when it arrives.
-                    SpawningTabView(title: title)
+                    SpawningTabView(title: spawn.title, isSlow: spawn.isSlow)
                         .id(surface.id)
                         .onTapGesture(perform: focus)
                 } else {
@@ -181,14 +181,22 @@ struct PaneCellView: View {
 
 /// An empty tab can be filled with an agent, files, or a browser from the command palette.
 /// A tab whose agent is being spawned.
+/// Past `OptimisticAgents.slowAfter` it says the daemon is still working on it, never that it
+/// failed: only the request's own outcome ends a spawn.
 private struct SpawningTabView: View {
     let title: String
+    let isSlow: Bool
 
     var body: some View {
         VStack(spacing: 10) {
             ProgressView().controlSize(.small)
-            Text("Starting \(title)\u{2026}")
+            Text(isSlow ? "Still starting \(title)\u{2026}" : "Starting \(title)\u{2026}")
                 .foregroundStyle(.secondary)
+            if isSlow {
+                Text("Creating a worktree or running setup can take a while.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())

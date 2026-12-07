@@ -95,10 +95,13 @@ final class ProjectState: Identifiable {
     /// refused kill restores at once.
     @ObservationIgnored private var authoritativeRootAgents: [AgentModel] = []
     @ObservationIgnored private var authoritativeWorktrees: [WorktreeModel] = []
-    /// Removes a spawn's placeholder once it has waited `spawnTimeout`.
-    @ObservationIgnored private var spawnTimeouts: [SpawnPlacement: Task<Void, Never>] = [:]
-    /// How long a spawn's placeholder waits for the daemon; tests shorten it.
-    @ObservationIgnored var spawnTimeout: Duration = OptimisticAgents.spawnTimeout
+    /// Each pending spawn's timer: marking it slow while the request is out, then dropping it
+    /// if the snapshot has not listed its agent `spawnSettleTimeout` after the reply.
+    @ObservationIgnored private var spawnTimers: [SpawnPlacement: Task<Void, Never>] = [:]
+    /// The `OptimisticAgents` clocks, which tests shorten.
+    @ObservationIgnored var spawnSlowAfter: Duration = OptimisticAgents.slowAfter
+    @ObservationIgnored var spawnSettleTimeout: Duration = OptimisticAgents.settleTimeout
+    @ObservationIgnored var killSettleTimeout: Duration = OptimisticAgents.killSettleTimeout
 
     /// How long to keep retrying daemon start + init before surfacing an error.
     private static let daemonConnectBudget: Duration = .seconds(20)
@@ -690,27 +693,42 @@ final class ProjectState: Identifiable {
 
     // MARK: - Optimistic spawns and kills
 
-    /// Record a spawn whose placeholder (a reserved tab) is on screen, and time it out.
+    /// Record a spawn whose placeholder (a reserved tab) is on screen. It waits as long as the
+    /// request does, saying so once `spawnSlowAfter` has passed; only the request ends it.
     private func beginSpawn(_ placement: SpawnPlacement, title: String, container: WorkspaceContainer) {
-        let timeout = spawnTimeout
-        optimistic.requestSpawn(token: placement, title: title, container: container, now: .now, timeout: timeout)
-        spawnTimeouts[placement]?.cancel()
-        spawnTimeouts[placement] = Task { [weak self] in
-            do { try await Task.sleep(for: timeout) } catch { return }
+        optimistic.requestSpawn(token: placement, title: title, container: container, now: .now)
+        let slowAfter = spawnSlowAfter
+        startSpawnTimer(placement, after: slowAfter) { project in
+            var next = project.optimistic
+            if next.markSlow(now: .now, after: slowAfter) { project.optimistic = next }
+        }
+    }
+
+    private func startSpawnTimer(
+        _ placement: SpawnPlacement, after delay: Duration, _ fire: @escaping (ProjectState) -> Void
+    ) {
+        spawnTimers[placement]?.cancel()
+        spawnTimers[placement] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
             guard let self else { return }
-            for spawn in self.optimistic.expire(now: .now) {
-                if spawn.agentId == nil {
-                    self.appState?.showError("\(spawn.title) did not start: the daemon did not answer.")
-                }
-                self.settleSpawn(spawn)
-            }
+            fire(self)
         }
     }
 
     /// The spawn reply named the agent: bind it to its tab. A snapshot that does not list the
-    /// agent yet keeps the tab bound through `OptimisticAgents.pendingLive`.
+    /// agent yet keeps the tab bound through `OptimisticAgents.pendingLive`, for at most
+    /// `spawnSettleTimeout`.
     private func spawnReturned(_ placement: SpawnPlacement, agentId: String) {
-        let wasPending = optimistic.spawnReturned(token: placement, agentId: agentId)
+        let settleWithin = spawnSettleTimeout
+        let wasPending = optimistic.spawnReturned(
+            token: placement, agentId: agentId, now: .now, settleWithin: settleWithin)
+        if wasPending {
+            startSpawnTimer(placement, after: settleWithin) { project in
+                // No snapshot listed it in time: the agent is already gone. No error; its exit is
+                // the daemon's to report.
+                for spawn in project.optimistic.expire(now: .now) { project.settleSpawn(spawn) }
+            }
+        }
         if wasPending, registry?.workspace(id: placement.workspace)?.surface(id: placement.surface) == nil {
             // The user closed the placeholder row or tab while it waited: that cancels the spawn.
             endSpawn(placement)
@@ -728,7 +746,7 @@ final class ProjectState: Identifiable {
     private func endSpawn(_ placement: SpawnPlacement) {
         guard let spawn = optimistic.spawnFailed(token: placement) else {
             // Already settled; a tab still reserved for it (an unplaced remote save) is let go.
-            spawnTimeouts.removeValue(forKey: placement)?.cancel()
+            spawnTimers.removeValue(forKey: placement)?.cancel()
             registry?.releaseReservation(
                 projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface)
             return
@@ -738,33 +756,47 @@ final class ProjectState: Identifiable {
 
     /// Finish a spawn `optimistic` no longer holds.
     private func settleSpawn(_ spawn: OptimisticAgents.PendingSpawn) {
-        spawnTimeouts.removeValue(forKey: spawn.token)?.cancel()
+        spawnTimers.removeValue(forKey: spawn.token)?.cancel()
         // A tab bound to an agent the snapshot never listed is held by `pendingLive` alone.
         if spawn.agentId != nil { publish() }
         registry?.releaseReservation(
             projectRoot: projectId, workspaceId: spawn.token.workspace, surfaceId: spawn.token.surface)
     }
 
-    /// Hide agents being killed, at once. If the daemon refuses, or never confirms, they come
-    /// back: a refusal shows the daemon's message, and the row reappearing is what a lost
-    /// connection shows (`sendDaemonRequest`). Agents the daemon skipped come back too.
+    /// Hide agents being killed, at once. If the daemon refuses, never confirms, or answers
+    /// with anything but a kill result, they come back: a refusal shows the daemon's message,
+    /// and the row reappearing is what a lost connection shows (`sendDaemonRequest`). Agents
+    /// the daemon skipped come back too, and so does any the snapshot still lists
+    /// `killSettleTimeout` after the daemon confirmed it (its manifest write failed).
     private func killOptimistically(_ agentIds: [String], target: KillTarget) {
         optimistic.requestKill(agentIds)
         publish()
         sendDaemonRequest(
             .kill(projectRoot: projectRoot, target: target),
-            onFailure: { [weak self] in
-                guard let self else { return }
-                self.optimistic.killFailed(agentIds)
-                self.publish()
-            }
+            onFailure: { [weak self] in self?.restoreKilled(agentIds) }
         ) { [weak self] response in
             guard let self else { return }
-            if case .killResult(let killed) = response {
-                self.optimistic.killReturned(requested: agentIds, killed: killed)
+            guard case .killResult(let killed) = response else {
+                self.restoreKilled(agentIds)
+                return
+            }
+            let settleWithin = self.killSettleTimeout
+            self.optimistic.killReturned(requested: agentIds, killed: killed, now: .now, settleWithin: settleWithin)
+            self.publish()
+            Task { [weak self] in
+                do { try await Task.sleep(for: settleWithin) } catch { return }
+                guard let self else { return }
+                var next = self.optimistic
+                guard !next.expireKills(now: .now).isEmpty else { return }
+                self.optimistic = next
                 self.publish()
             }
         }
+    }
+
+    private func restoreKilled(_ agentIds: [String]) {
+        optimistic.killFailed(agentIds)
+        publish()
     }
 
     func createWorktree(name: String?, parentWorktreeId: String? = nil) {
@@ -924,20 +956,19 @@ final class ProjectState: Identifiable {
             pending: optimistic.pendingLive(excluding: live))
     }
 
-    /// The placeholder title for a sidebar row holding nothing but a pending spawn.
-    func placeholderTitle(for workspace: Workspace) -> String? {
+    /// The pending spawn a sidebar row is a placeholder for: one holding nothing else.
+    func placeholder(for workspace: Workspace) -> OptimisticAgents.PendingSpawn? {
         guard !optimistic.spawns.isEmpty else { return nil }
         let unresolved = workspace.agentIds.filter { agent(byId: $0) == nil }
         guard unresolved.count == workspace.agentIds.count else { return nil }
-        return optimistic.placeholderTitle(workspaceId: workspace.id, agentIds: unresolved)
+        return optimistic.placeholder(workspaceId: workspace.id, agentIds: unresolved)
     }
 
-    /// The placeholder title for a tab waiting on its spawn, or bound to an agent the snapshot
-    /// does not list yet.
-    func placeholderTitle(workspaceId: String, surface: Surface) -> String? {
+    /// The pending spawn a tab is waiting on, or whose agent the snapshot does not list yet.
+    func placeholder(workspaceId: String, surface: Surface) -> OptimisticAgents.PendingSpawn? {
         switch surface.content {
-        case .empty: optimistic.spawn(workspaceId: workspaceId, surfaceId: surface.id)?.title
-        case .agent(let agentId): agent(byId: agentId) == nil ? optimistic.spawn(agentId: agentId)?.title : nil
+        case .empty: optimistic.spawn(workspaceId: workspaceId, surfaceId: surface.id)
+        case .agent(let agentId): agent(byId: agentId) == nil ? optimistic.spawn(agentId: agentId) : nil
         default: nil
         }
     }
@@ -977,7 +1008,8 @@ final class ProjectState: Identifiable {
     /// - A transport failure is retried once when that is safe (`sendRetryingOnce`). If it
     ///   still fails it is logged, not shown: `onFailure` puts the UI back as it was, which
     ///   is the visible part.
-    /// - Cancellation is neither.
+    /// - Cancellation is neither, except for a kill: its rows were hidden before it went out,
+    ///   and `onFailure` is what brings them back.
     @discardableResult
     func sendDaemonRequest(
         _ request: DaemonRequest,
@@ -1002,6 +1034,8 @@ final class ProjectState: Identifiable {
                     onSuccess(response)
                 }
             } catch is CancellationError {
+                // A kill hid its rows before it went out; nothing else would bring them back.
+                if case .kill = request { onFailure?() }
                 return
             } catch {
                 DaemonLog.background(error, context: "\(request.logName) request")

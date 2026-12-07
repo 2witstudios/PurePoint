@@ -152,7 +152,7 @@ private struct PaneTab: View {
     /// What a tab waiting on its spawn is called until the agent arrives (PERF-AG-1).
     private var placeholderTitle: String? {
         appState.projectState(forWorkspace: workspaceId, registry: registry)?
-            .placeholderTitle(workspaceId: workspaceId, surface: surface)
+            .placeholder(workspaceId: workspaceId, surface: surface)?.title
     }
 
     private var hasUnseenOutput: Bool {
