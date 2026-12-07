@@ -501,6 +501,7 @@ impl ChatSession {
                 options,
                 multi_select: false,
                 allow_custom: false,
+                secret: false,
             }],
             status: RequestStatus::Pending,
             server: None,
