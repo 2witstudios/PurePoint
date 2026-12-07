@@ -15,6 +15,8 @@ class SidebarOutlineViewController: UIViewController {
     var projectNodes: [SidebarNode] = []
     private var compact = false
     private var lastRenderState: SidebarRenderState?
+    /// What every row drew at the last rebuild, to find the rows the next one changes.
+    private var rowSnapshots: [SidebarRowSnapshot] = []
     private var pointerLocationInWindow: CGPoint?
 
     /// Callback when user clicks a row — maps to SidebarSelection.
@@ -50,9 +52,6 @@ class SidebarOutlineViewController: UIViewController {
     /// Canonical workspaces per project root. The sidebar renders these and nothing else —
     /// there is no agent list to filter, so a pane cannot leak out as its own row.
     var workspacesByProject: [String: [Workspace]] = [:]
-
-    /// The workspace whose grid is on screen, for the active-row marker.
-    var activeWorkspaceId: String?
 
     /// Prevents feedback loops during programmatic selection changes.
     private var suppressSelectionCallback = false
@@ -141,16 +140,28 @@ class SidebarOutlineViewController: UIViewController {
         }
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
         guard nextRenderState != lastRenderState else { return }
+        lastRenderState = nextRenderState
+
+        let nextNodes = SidebarTree.build(
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
+        let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)
+        let change = SidebarTree.change(from: rowSnapshots, to: nextSnapshots)
+        rowSnapshots = nextSnapshots
+        guard change == .structure else {
+            // Same rows in the same places, as on the Mac: keep the nodes `nodesByKey` holds and
+            // reconfigure only the rows that changed; the snapshot is not reapplied.
+            for (node, next) in zip(projectNodes, nextNodes) { node.adopt(next) }
+            if case .rows(let keys) = change { reconfigureVisibleRows(Set(keys)) }
+            restoreExpansionState()
+            return
+        }
 
         let oldSelectedKey = selectedNode()?.rowKey
         let scrollOffset = outlineView.contentOffset
 
-        projectNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
-        lastRenderState = nextRenderState
+        projectNodes = nextNodes
         applyTree(animated: false)
         restoreExpansionState()
         reconfigureVisibleRows()

@@ -61,12 +61,12 @@ struct SidebarOutlineModelTests {
         let workspace = Workspace.adopting(agentId: "agent-2", container: .worktree("wt-2"))
         let scopedWorkspaces = [project.projectId: [workspace]]
         let oldRender = SidebarRenderState.make(
-            projects: [project], machines: [], workspacesByProject: scopedWorkspaces, activeWorkspaceId: nil)
+            projects: [project], machines: [], workspacesByProject: scopedWorkspaces)
         let oldChild = SidebarNode.projectNode(project, workspaces: [workspace]).children[2]
         project.worktrees[1].parentWorktreeId = "wt-0"
         project.worktrees[2].parentWorktreeId = "wt-1"
         let newRender = SidebarRenderState.make(
-            projects: [project], machines: [], workspacesByProject: scopedWorkspaces, activeWorkspaceId: nil)
+            projects: [project], machines: [], workspacesByProject: scopedWorkspaces)
         let root = SidebarNode.projectNode(project, workspaces: [workspace])
         let child = try #require(root.children.first?.children.first?.children.first)
 
@@ -247,6 +247,128 @@ extension SidebarOutlineModelTests {
             #expect(worktree.presentation(isExpanded: false).notes.contains(.init(text: "1", tone: .quiet)))
             #expect(worktree.presentation(isExpanded: true).notes.isEmpty)
         }
+    }
+
+    // MARK: - Tree changes (PERF-NAV-5)
+
+    /// One worktree per state, each with one agent's workspace, whose signals were received at
+    /// `now`, as the sidebar draws them at `drawnAt` (default `now`).
+    private func signalTree(
+        _ project: ProjectState, states: [String], now: Date, drawnAt: Date? = nil, names: [String]? = nil
+    ) -> (rows: [SidebarRowSnapshot], workspaceKeys: [String]) {
+        project.worktrees = states.indices.map { index in
+            var agent = sidebarSignalAgent("agent-\(index)", state: states[index], now: now)
+            if let names {
+                agent = AgentModel(
+                    id: agent.id, name: names[index], agentType: agent.agentType, status: agent.status,
+                    prompt: "", startedAt: "", signal: agent.signal)
+            }
+            return WorktreeModel(
+                id: "wt-\(index)", name: "wt-\(index)", path: "/tmp/wt-\(index)", branch: "branch-\(index)",
+                status: "active", agents: [agent])
+        }
+        let workspaces = states.indices.map {
+            Workspace.adopting(agentId: "agent-\($0)", container: .worktree("wt-\($0)"))
+        }
+        let nodes = SidebarTree.build(
+            projects: [project], machines: [], workspacesByProject: [project.projectId: workspaces],
+            now: drawnAt ?? now)
+        let keys = nodes[0].children.map { $0.children[0].rowKey }
+        return (SidebarTree.rowSnapshots(nodes), keys)
+    }
+
+    @Test func givenAnUnchangedTreeShouldReportNoChange() {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-diff-same", worktreeCount: 0)
+        let before = signalTree(project, states: ["working", "idle"], now: now).rows
+        let after = signalTree(project, states: ["working", "idle"], now: now).rows
+        #expect(SidebarTree.change(from: before, to: after) == .unchanged)
+    }
+
+    @Test func givenOneAgentsSignalChangeShouldReloadOnlyItsRow() {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-diff-signal", worktreeCount: 0)
+        let before = signalTree(project, states: ["working", "idle"], now: now)
+        let after = signalTree(project, states: ["idle", "idle"], now: now)
+        #expect(SidebarTree.change(from: before.rows, to: after.rows) == .rows([after.workspaceKeys[0]]))
+    }
+
+    @Test func givenOneAgentsLabelChangeShouldReloadOnlyItsRow() {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-diff-label", worktreeCount: 0)
+        let before = signalTree(project, states: ["idle", "idle"], now: now, names: ["first", "second"])
+        let after = signalTree(project, states: ["idle", "idle"], now: now, names: ["first", "renamed"])
+        #expect(SidebarTree.change(from: before.rows, to: after.rows) == .rows([after.workspaceKeys[1]]))
+    }
+
+    @Test func givenAttentionShouldAlsoReloadTheRowsThatShowNeedsYouWhenClosed() {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-diff-attention", worktreeCount: 0)
+        let before = signalTree(project, states: ["idle", "idle"], now: now)
+        let after = signalTree(project, states: ["permission", "idle"], now: now)
+        let projectKey = SidebarNode.rowKey("project", project.projectId)
+        let worktreeKey = SidebarNode.rowKey("worktree", "wt-0", under: projectKey)
+        #expect(SidebarTree.change(from: before.rows, to: after.rows)
+            == .rows([projectKey, worktreeKey, after.workspaceKeys[0]]))
+    }
+
+    @Test func givenARowAddedOrRemovedShouldReportAStructureChange() {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-diff-structure", worktreeCount: 0)
+        let two = signalTree(project, states: ["idle", "idle"], now: now).rows
+        let three = signalTree(project, states: ["idle", "idle", "idle"], now: now).rows
+        #expect(SidebarTree.change(from: two, to: three) == .structure)
+        #expect(SidebarTree.change(from: three, to: two) == .structure)
+        #expect(SidebarTree.change(from: [], to: two) == .structure)
+    }
+
+    @Test func givenAWorktreeMovedUnderAnotherShouldReportAStructureChange() {
+        // Same rows, same keys, different nesting.
+        let project = makeProject(root: "/tmp/sidebar-diff-nesting", worktreeCount: 2)
+        let flat = SidebarTree.rowSnapshots(SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:]))
+        project.worktrees[1].parentWorktreeId = "wt-0"
+        let nested = SidebarTree.rowSnapshots(SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:]))
+        #expect(SidebarTree.change(from: flat, to: nested) == .structure)
+    }
+
+    // MARK: - Signal clock (PERF-NAV-5)
+
+    @Test func givenNoSignalBecomingStaleShouldNotAdvanceTheClock() {
+        let now = Date()
+        let signal = sidebarSignalAgent("primary", state: "working", now: now).signal!
+        // Received a second before `now`, expires a minute after it.
+        #expect(!AgentSignalClock.crossesDeadline([signal], after: now, upTo: now.addingTimeInterval(1)))
+        #expect(!AgentSignalClock.crossesDeadline([], after: now, upTo: now.addingTimeInterval(1)))
+    }
+
+    @Test func givenASignalThatExpiresWithinTheTickShouldAdvanceTheClock() {
+        let now = Date()
+        let signal = sidebarSignalAgent("primary", state: "working", now: now).signal!
+        let expiry = now.addingTimeInterval(60)
+        #expect(AgentSignalClock.crossesDeadline(
+            [signal], after: expiry.addingTimeInterval(-1), upTo: expiry.addingTimeInterval(0.5)))
+        #expect(!AgentSignalClock.crossesDeadline(
+            [signal], after: expiry.addingTimeInterval(0.5), upTo: expiry.addingTimeInterval(1.5)))
+    }
+
+    @Test func givenASignalThatBecomesCurrentWithinTheTickShouldAdvanceTheClock() {
+        let now = Date()
+        let signal = sidebarSignalAgent("primary", state: "working", now: now).signal!
+        let received = now.addingTimeInterval(-1)
+        #expect(AgentSignalClock.crossesDeadline(
+            [signal], after: received.addingTimeInterval(-0.5), upTo: received.addingTimeInterval(0.5)))
+    }
+
+    @Test func givenTheClockAdvancesOnlyAtADeadlineShouldShowTheSameRowsAsAClockThatTicksEverySecond() {
+        // Between deadlines the rows drawn at any instant match the rows drawn at the last
+        // deadline, so skipping those ticks changes nothing on screen.
+        let now = Date()
+        let project = makeProject(root: "/tmp/sidebar-clock", worktreeCount: 0)
+        let atStart = signalTree(project, states: ["working", "idle"], now: now).rows
+        let later = signalTree(project, states: ["working", "idle"], now: now, drawnAt: now.addingTimeInterval(30)).rows
+        #expect(SidebarTree.change(from: atStart, to: later) == .unchanged)
+        let stale = signalTree(project, states: ["working", "idle"], now: now, drawnAt: now.addingTimeInterval(61)).rows
+        #expect(SidebarTree.change(from: atStart, to: stale) != .unchanged)
     }
 }
 
