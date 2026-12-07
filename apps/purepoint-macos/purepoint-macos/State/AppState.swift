@@ -891,11 +891,14 @@ final class AppState {
         return agent(byId: id)
     }
 
-    /// Whether this agent's project is still drawn from the last session's files, awaiting the
+    /// This agent's project if it is still drawn from the last session's files, awaiting the
     /// daemon (PERF-LAUNCH-1). Observes only that project's flag, as `observedAgent(byId:)`
     /// observes only the agent.
-    func isAwaitingDaemon(agentId id: String) -> Bool {
-        managedProjects.first { $0.agentIndex.slot(for: id) != nil }?.isProvisional == true
+    func projectAwaitingDaemon(agentId id: String) -> ProjectState? {
+        guard let project = managedProjects.first(where: { $0.agentIndex.slot(for: id) != nil }),
+            project.isProvisional
+        else { return nil }
+        return project
     }
 
     func agent(byId id: String) -> AgentModel? {

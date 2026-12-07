@@ -750,7 +750,9 @@ final class WorkspaceRegistry {
 
     /// Flush pending writes — called on quit.
     func saveAll() {
-        for (projectRoot, workspaces) in workspacesByProject {
+        // A provisional project's layout was derived from the last session's files, not yet
+        // confirmed by the daemon: writing it could persist a stale layout (review S2).
+        for (projectRoot, workspaces) in workspacesByProject where !provisionalProjects.contains(projectRoot) {
             saveWorkItems[projectRoot]?.cancel()
             let active = activeWorkspaceId(inProject: projectRoot)
             let pending = pendingSaves.remove(projectRoot) != nil

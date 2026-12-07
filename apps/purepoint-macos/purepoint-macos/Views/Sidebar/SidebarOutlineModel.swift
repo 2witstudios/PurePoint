@@ -41,6 +41,9 @@ struct SidebarRenderState: Equatable {
         /// change to its rows — but it is a change to whether the tree may be pruned, so it
         /// has to reach the render state or the prune would be skipped.
         let hasLoadedWorktrees: Bool
+        /// Drawn from the last session's files, awaiting the daemon (PERF-LAUNCH-1).
+        var isProvisional = false
+        var daemonWaitFailure: String?
     }
 
     struct WorktreeRenderState: Equatable {
@@ -62,6 +65,8 @@ struct SidebarRenderState: Equatable {
         let tabCount: Int
         let process: ProcessState
         let signal: AgentSignalPresentation?
+        /// Its agents' status is the last session's, not yet the daemon's: drawn dimmed.
+        var isProvisional = false
     }
 }
 
@@ -115,7 +120,7 @@ extension SidebarRenderState {
         let signal = attention ?? (process == .broken ? .unknown : signals.first ?? nil)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
-            process: process, signal: signal)
+            process: process, signal: signal, isProvisional: project.isProvisional)
     }
 
     private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace], now: Date) -> ProjectRenderState {
@@ -146,7 +151,9 @@ extension SidebarRenderState {
             projectRoot: project.projectId,
             rootWorkspaces: rootWorkspaces,
             worktrees: worktrees,
-            hasLoadedWorktrees: project.hasLoadedWorktrees
+            hasLoadedWorktrees: project.hasLoadedWorktrees,
+            isProvisional: project.isProvisional,
+            daemonWaitFailure: project.daemonWaitFailure
         )
     }
 }
@@ -486,6 +493,8 @@ struct SidebarRowPresentation: Equatable {
     var warning: String?
     var tooltip: String?
     var accessibilityLabel: String
+    /// The glyph shows a status that may be stale (a project awaiting the daemon).
+    var glyphIsDimmed = false
 
     mutating func includePath(_ path: [String]) {
         var path = path
@@ -566,6 +575,17 @@ extension SidebarNode {
                 row.notes.append(.init(text: "Unavailable", tone: .quiet))
                 row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
                 row.accessibilityLabel += ", unavailable"
+            } else if project.isProvisional {
+                if let failure = project.daemonWaitFailure {
+                    row.warning = "Not connected"
+                    row.tooltip = failure + " Shown as the last session left it."
+                    row.accessibilityLabel += ", not connected"
+                } else {
+                    row.notes.append(.init(text: "Waiting for daemon…", tone: .quiet))
+                    row.tooltip = "Shown as the last session left it until the daemon confirms it. "
+                        + "Actions that need the daemon are unavailable until then."
+                    row.accessibilityLabel += ", waiting for daemon"
+                }
             } else if let message = project.worktreeMigrationMessage {
                 let warning = "Worktree migration required"
                 row.warning = warning
@@ -589,9 +609,15 @@ extension SidebarNode {
             guard let state = workspaceState else {
                 return SidebarRowPresentation(title: workspace.id, glyph: .document, accessibilityLabel: workspace.id)
             }
-            return SidebarRowPresentation(
+            var row = SidebarRowPresentation(
                 title: state.title, glyph: state.glyph, notes: state.attentionNote.map { [$0] } ?? [],
                 counts: state.counts, tooltip: state.description, accessibilityLabel: state.description)
+            if state.isProvisional {
+                row.glyphIsDimmed = true
+                row.tooltip = state.description + " (last session's status; waiting for the daemon)"
+                row.accessibilityLabel += ", waiting for daemon"
+            }
+            return row
         case .machine(let machine):
             var details = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
             if let reason = machine.state.offlineDescription { details += " — " + reason }

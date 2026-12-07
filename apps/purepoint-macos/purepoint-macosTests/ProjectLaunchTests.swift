@@ -142,13 +142,31 @@ struct LaunchRestoreTests {
 
         // then: rows in the daemon's order, each with its saved layout, marked provisional
         #expect(app.projects.map(\.projectRoot) == [second, first])
-        #expect(app.projects.allSatisfy(\.isProvisional))
+        #expect(app.projects.allSatisfy { $0.isProvisional })
         #expect(registry.workspaces(forProject: first).map(\.id) == savedLayout(root: first, agents: ["ag-a1", "ag-a2"]).map(\.id))
         #expect(app.agent(byId: "ag-a2") != nil)
         #expect(diskReads.value == 0)
         // Nothing is written while provisional, even after the selection moves.
         registry.activeWorkspaceId = registry.workspaces(forProject: first).first?.id
         #expect(!registry.hasPendingSave(projectRoot: first))
+    }
+
+    @Test func givenProvisionalProjectsOnQuitShouldWriteNoLayout() throws {
+        // given: last session drawn from disk, then the selection moved
+        let root = try makeProjectRoot()
+        // Where the layout would be written, so only the fix keeps the file away.
+        try FileManager.default.createDirectory(
+            atPath: (root as NSString).appendingPathComponent(".pu"), withIntermediateDirectories: true)
+        let (app, registry) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(root, agents: ["ag-a1", "ag-a2"])])
+        registry.activeWorkspaceId = registry.workspaces(forProject: root).last?.id
+
+        // when: the app quits before the daemon confirmed the project
+        registry.saveAll()
+
+        // then: a layout derived from stale files is not persisted
+        let layoutFile = (root as NSString).appendingPathComponent(".pu/workspaces.json")
+        #expect(!FileManager.default.fileExists(atPath: layoutFile))
     }
 
     @Test func givenDaemonFirstStatusShouldConfirmTheRowsWithoutReorderingOrChangingTheSelection() async throws {
@@ -200,6 +218,63 @@ struct LaunchRestoreTests {
             return first
         }
         #expect(ended)
+    }
+
+    @Test func givenDaemonThatNeverReportsShouldShowTheProjectAsNotConnectedUntilItDoes() async throws {
+        // given: last session drawn, with a short wait for the daemon
+        let root = try makeProjectRoot()
+        let (app, _) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(root, agents: ["ag-a"])])
+        let project = try #require(app.projectState(forRoot: root))
+        #expect(project.daemonWaitFailure == nil)
+        project.showProvisional(nil, layout: nil, waitingAtMost: .milliseconds(20))
+
+        // when: the daemon does not report the project in time
+        let deadline = ContinuousClock.now + .seconds(5)
+        while project.daemonWaitFailure == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+
+        // then: not connected, with the reason, and still not trusted
+        #expect(project.daemonWaitFailure != nil)
+        #expect(project.isProvisional)
+
+        // and once the daemon reports it, it is current
+        project.refresh()
+        while project.isRefreshing { await Task.yield() }
+        #expect(project.daemonWaitFailure == nil)
+        #expect(!project.isProvisional)
+    }
+
+    @Test func givenProjectAwaitingTheDaemonShouldSaySoOnItsRowAndDimItsAgents() async throws {
+        // given
+        let root = try makeProjectRoot()
+        let (app, registry) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(root, agents: ["ag-a"])])
+        let project = try #require(app.projectState(forRoot: root))
+        let workspace = try #require(registry.workspaces(forProject: root).first)
+
+        // then: the row says it is waiting, and the agent's status is dimmed
+        let waiting = SidebarNode(kind: .project(project), rowKey: "p").presentation(isExpanded: true)
+        #expect(waiting.notes.contains { $0.text == "Waiting for daemon…" })
+        let state = SidebarRenderState.workspace(workspace, in: project)
+        #expect(state.isProvisional)
+        let agentRow = SidebarNode(kind: .workspace(workspace), rowKey: "w", workspaceState: state)
+            .presentation(isExpanded: true)
+        #expect(agentRow.glyphIsDimmed)
+
+        // when: the wait fails
+        project.showProvisional(nil, layout: nil, waitingAtMost: .milliseconds(20))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while project.daemonWaitFailure == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+
+        // then: the row says not connected, with the reason in its tooltip
+        let failed = SidebarNode(kind: .project(project), rowKey: "p").presentation(isExpanded: true)
+        #expect(failed.warning == "Not connected")
+        #expect(failed.tooltip?.contains(project.daemonWaitFailure ?? "-") == true)
+
+        // and once confirmed, the agent's status is drawn normally
+        project.refresh()
+        while project.isRefreshing { await Task.yield() }
+        #expect(!SidebarRenderState.workspace(workspace, in: project).isProvisional)
     }
 
     @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {

@@ -55,6 +55,11 @@ final class ProjectState: Identifiable {
     /// so anything that needs the live daemon (attaching a terminal, killing, removing) waits
     /// until the daemon's first status replaces it.
     private(set) var isProvisional = false
+    /// Why the daemon has not confirmed this provisional project: it could not be started, or
+    /// it did not report the project within `provisionalBudget`. Shown on the project's rows
+    /// and panes as not connected; the daemon's first report still confirms the project.
+    private(set) var daemonWaitFailure: String?
+    @ObservationIgnored private var provisionalTimeout: Task<Void, Never>?
 
     /// A daemon start this open may rely on instead of confirming the daemon again: the app's
     /// launch confirms the local daemon once for every project it opens (PERF-LAUNCH-1).
@@ -62,12 +67,31 @@ final class ProjectState: Identifiable {
     @ObservationIgnored var confirmedDaemon: Task<Void, Error>?
 
     #if os(macOS)
+    /// How long a provisional project waits for the daemon before it shows as not connected:
+    /// the daemon's startup budget, then the wait for the project's first status.
+    nonisolated static var provisionalBudget: Duration { DaemonStartupPolicy.startupBudget + firstStatusFallback }
+
     /// Show the last session's worktrees, agents and layout until the daemon reports its own.
-    func showProvisional(_ snapshot: WorkspaceSnapshot?, layout: LaunchSnapshot.Layout?) {
+    func showProvisional(
+        _ snapshot: WorkspaceSnapshot?, layout: LaunchSnapshot.Layout?, waitingAtMost budget: Duration = provisionalBudget
+    ) {
         isProvisional = true
+        daemonWaitFailure = nil
+        provisionalTimeout?.cancel()
+        provisionalTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: budget) } catch { return }
+            self?.noteDaemonWaitFailed("The daemon did not report this project within \(budget.components.seconds) seconds.")
+        }
         registry?.showProvisionally(projectRoot: projectId, layout: layout?.workspaces, modifiedMs: layout?.modifiedMs)
         guard let snapshot else { return }
         apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+    }
+
+    /// While the project is provisional, show it as not connected for `reason`. Keeps the
+    /// first reason: a later retry failing says the same thing less precisely.
+    private func noteDaemonWaitFailed(_ reason: String) {
+        guard isProvisional, daemonWaitFailure == nil else { return }
+        daemonWaitFailure = reason
     }
     #endif
 
@@ -220,6 +244,8 @@ final class ProjectState: Identifiable {
                     return
                 } catch {
                     attempt += 1
+                    // Rows drawn from the last session say why they are not confirmed.
+                    self?.noteDaemonWaitFailed("Could not start the daemon: \(error.localizedDescription)")
                     guard ContinuousClock.now < deadline else {
                         DaemonLog.background(error, context: "opening \(root), giving up after \(attempt) attempts")
                         return
@@ -391,6 +417,8 @@ final class ProjectState: Identifiable {
         cancelRefresh()
         gridSubscriptionTask?.cancel()
         statusSubscriptionTask?.cancel()
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
         let currentGrid = gridSubscription
         let currentStatus = statusSubscription
         gridSubscription = nil
@@ -982,6 +1010,9 @@ final class ProjectState: Identifiable {
         // Written only on a change: every status event lands here, and an equal write would
         // still invalidate each view that reads the flag.
         if isProvisional { isProvisional = false }
+        if daemonWaitFailure != nil { daemonWaitFailure = nil }
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
         apply(rootAgents: rootAgents, worktrees: worktrees)
         if !hasLoadedWorktrees { hasLoadedWorktrees = true }
     }
