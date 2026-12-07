@@ -221,7 +221,9 @@ enum SidebarTree {
         let homeRows = siblings.count - projects.count
         let destination = childIndex - homeRows
         guard destination >= 0, destination <= projects.count,
-            let from = projects.firstIndex(where: { $0.projectId == projectId })
+            let from = projects.firstIndex(where: { $0.projectId == projectId }),
+            // As Move Up/Down: a project awaiting the daemon is not reordered (PERF-LAUNCH-1).
+            !projects[from].isProvisional
         else { return nil }
         // `childIndex` counts the dragged row, which leaves its old place first.
         let to = destination > from ? destination - 1 : destination

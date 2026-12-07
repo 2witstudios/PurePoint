@@ -30,11 +30,12 @@ extension SidebarMenuAction {
     /// Whether the daemon carries the action out, so it waits for a live daemon.
     var needsLiveDaemon: Bool {
         switch self {
+        // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .moveProjectUp, .moveProjectDown, .startDaemon:
+            .moveProjectUp, .moveProjectDown, .startDaemon, .renameWorkspace:
             true
         case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
-            .removeMachine, .renameWorkspace, .retryLayout, .hideProject:
+            .removeMachine, .retryLayout, .hideProject:
             false
         }
     }

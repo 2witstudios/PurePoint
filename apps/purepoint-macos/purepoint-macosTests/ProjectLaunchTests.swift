@@ -344,6 +344,28 @@ struct LaunchRestoreTests {
         #expect(registry.workspaces(forProject: root) == layout)
     }
 
+    @Test func givenProvisionalProjectShouldNotBeDraggedToAnotherPlace() async throws {
+        // given: two projects drawn from the last session, the second then confirmed
+        let (first, second) = (try makeProjectRoot(), try makeProjectRoot())
+        let (app, registry) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(first, agents: []), lastSession(second, agents: [])])
+        let roots = SidebarTree.build(
+            projects: app.projects, machines: [], workspacesByProject: registry.workspacesByProject)
+        let drop = { (root: String, index: Int) in
+            SidebarTree.projectDrop(projectId: root, parent: nil, childIndex: index, roots: roots)
+        }
+
+        // then: neither moves while provisional
+        #expect(drop(second, 0) == nil)
+        #expect(drop(first, 2) == nil)
+
+        // when: the daemon confirms the second one, it moves as before
+        let confirmed = try #require(app.projectState(forRoot: second))
+        confirmed.refresh()
+        while confirmed.isRefreshing { await Task.yield() }
+        #expect(drop(second, 0)?.index == 0)
+    }
+
     @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {
         // given: the daemon answered before the disk read finished
         let root = try makeProjectRoot()
@@ -369,7 +391,8 @@ struct SidebarAwaitingDaemonMenuTests {
         ]
         #expect(
             SidebarMenus.awaitingDaemon(entries) == [
-                .action("Rename…", .renameWorkspace), .separator,
+                // Renaming a workspace renames its agent through the daemon.
+                .action("Rename…", .renameWorkspace, isEnabled: false), .separator,
                 .action("Kill Agent", .killWorkspace, isEnabled: false),
                 .action("Remove Project…", .removeProject, isEnabled: false),
             ])

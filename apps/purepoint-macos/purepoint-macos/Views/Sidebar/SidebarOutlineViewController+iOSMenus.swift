@@ -61,7 +61,7 @@ extension SidebarOutlineViewController {
 
     /// Turns a workspace row's name into an inline rename field.
     func beginRename(_ node: SidebarNode) {
-        guard case .workspace(let workspace) = node.kind,
+        guard case .workspace(let workspace) = node.kind, node.owner?.isProvisional != true,
             let indexPath = dataSource.indexPath(for: node.rowKey),
             let cell = outlineView.cellForItem(at: indexPath) as? SidebarRowCell,
             let original = cell.nameLabel?.text,
