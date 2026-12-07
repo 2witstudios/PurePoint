@@ -207,6 +207,23 @@ command.updated, skill.updated, websearch.updated, reference.updated, plugin.upd
 - HTTP: the workspace already has `reqwest 0.13` (json) in pu-engine. SSE can be read with
   `Response::chunk()`, so no new dependency is needed.
 
+## Share and diagnostics (OC-H, OC-C)
+
+- **Share (OC-H) is unavailable in the installed 2.1.3: it was removed upstream.** The binary's keymap
+  says `"session.share": c("none","Deprecated: session sharing was removed")`, and the same for
+  `session.unshare`. None of the 146 operations shares a session. The legacy `share` config key
+  (`manual | auto | disabled`) is still in the config schema, but nothing reads it. The only CLI text
+  mentioning share is `opencode stats` ("Show shareable usage statistics"). `opencode --help`,
+  `opencode session --help` and `opencode session export --help` have no share command. PurePoint shows
+  no share control for OpenCode.
+- **Diagnostics (OC-C) have no server endpoint.** The only LSP item among the 146 operations is the
+  `Config.LSP.ServerEncoded` config schema, and `fs.find` is a file-name search. Diagnostics exist only
+  in the write/edit tool's state metadata. The bundled TUI renders `o.metadata.diagnostics` (with
+  `filePath: o.input.path`) under the write tool. That's the same object ACP sends as
+  `tool_call_update.rawOutput.metadata`, and the server returns it as
+  `Session.Message.ToolState.*.metadata` (a free-form object). The sidecar adds nothing beyond ACP
+  here, so OC-C belongs to the ACP driver.
+
 ## Not verified
 
 - Completing an MCP OAuth sign-in end to end (`complete` status), and whether the ACP process's MCP
