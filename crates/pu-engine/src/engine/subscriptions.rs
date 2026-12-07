@@ -109,11 +109,15 @@ impl Engine {
         }
     }
 
-    /// Record an agent's natural exit, then push a status update.
+    /// Push a status update for an agent's natural exit, record it, then push
+    /// again.
     ///
-    /// The manifest is written before subscribers are notified: once the session
-    /// handle is reaped, status falls back to the manifest, and an entry left at
-    /// `Running` would make clients treat the agent as alive and reattach.
+    /// The first push goes out as soon as the exit is seen: the session handle
+    /// already reports the exit, so clients learn of it without waiting on the
+    /// manifest's fsync, which a busy disk can stretch past 100ms. The second
+    /// follows the manifest write: once the session handle is reaped, status
+    /// falls back to the manifest, and an entry left at `Running` would make
+    /// clients treat the agent as alive and reattach.
     ///
     /// Exits of processes killed by daemon shutdown are not recorded (see
     /// `kill_all_sessions`).
@@ -149,6 +153,12 @@ impl Engine {
                 return;
             }
             let exit_code = *exit_rx.borrow();
+            let notify = async || {
+                if let Some(tx) = status_channels.lock().await.get(&project_root) {
+                    let _ = tx.send(());
+                }
+            };
+            notify().await;
 
             let pr = project_root.clone();
             tokio::task::spawn_blocking(move || {
@@ -157,9 +167,7 @@ impl Engine {
             .await
             .ok();
 
-            if let Some(tx) = status_channels.lock().await.get(&project_root) {
-                let _ = tx.send(());
-            }
+            notify().await;
         });
     }
 
@@ -420,6 +428,34 @@ mod natural_exit_tests {
         // The watcher only gets to run after teardown began.
         engine.watch_natural_exit(&tmp.path().to_string_lossy(), "ag-1", pid, exit_rx);
 
+        wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
+    }
+
+    #[tokio::test]
+    async fn given_natural_exit_should_tell_status_subscribers_before_the_manifest_write_lands() {
+        let tmp = project_with(agent("ag-1", Some(42), false));
+        let engine = Engine::new();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let mut changes = engine.status_change_receiver(&root).await;
+        // A slow disk: the exit's manifest write cannot finish yet.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(pu_core::paths::manifest_lock_path(tmp.path()))
+            .unwrap();
+        fs4::FileExt::lock(&lock).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        engine.watch_natural_exit(&root, "ag-1", 42, rx);
+
+        tx.send(Some(0)).unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
+            .await
+            .expect("subscribers told of the exit without waiting for the write")
+            .unwrap();
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Running);
+        fs4::FileExt::unlock(&lock).unwrap();
         wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
     }
 
