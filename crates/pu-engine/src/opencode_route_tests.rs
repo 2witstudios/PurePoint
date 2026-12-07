@@ -4,8 +4,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::conversation::{
-    ActionResult, ConversationAction, ItemBody, PermissionAction, Snapshot,
+    ActionResult, ConversationAction, Item, ItemBody, ItemStatus, NoticeLevel, PermissionAction,
+    Snapshot,
 };
+use pu_core::opencode_server::RedoStep;
 use pu_core::protocol::{Request as Ipc, Response};
 
 use super::*;
@@ -66,6 +68,7 @@ struct World {
     agent_id: String,
     stub: Stub,
     staged: Arc<AtomicBool>,
+    project: String,
     _tmp: tempfile::TempDir,
 }
 
@@ -106,7 +109,7 @@ async fn world() -> World {
         .handle_request(Ipc::Spawn {
             prefer_chat: Default::default(),
             mode: None,
-            project_root: pr,
+            project_root: pr.clone(),
             prompt: String::new(),
             agent: "opencode".into(),
             name: None,
@@ -131,6 +134,7 @@ async fn world() -> World {
         agent_id,
         stub,
         staged,
+        project: pr,
         _tmp: tmp,
     }
 }
@@ -266,11 +270,12 @@ async fn given_undo_then_redo_should_stage_the_prompt_with_files_then_clear_it()
     world.send("hello").await;
     let snapshot = world.until(|s| s.session.title.is_some()).await;
     let item_id = prompt_id(&snapshot);
+    let exchange: Vec<String> = snapshot.items.iter().map(|i| i.id.clone()).collect();
 
     // when
     let undo = world
         .act(ConversationAction::Rewind {
-            item_id,
+            item_id: item_id.clone(),
             option_id: "undo".into(),
         })
         .await;
@@ -292,7 +297,15 @@ async fn given_undo_then_redo_should_stage_the_prompt_with_files_then_clear_it()
     assert_eq!(body["messageID"], "msg_1");
     assert_eq!(body["files"], true);
     assert!(world.staged.load(Ordering::SeqCst));
-    assert!(notices(&world.snapshot().await)[0].contains("a.txt"));
+    let undone = world.snapshot().await;
+    assert!(notices(&undone)[0].contains("a.txt"));
+    for id in &exchange {
+        assert!(
+            !undone.items.iter().any(|i| &i.id == id),
+            "{id} leaves the transcript: {:#?}",
+            undone.items
+        );
+    }
 
     // when
     let redo = world.act(ConversationAction::Redo).await;
@@ -313,6 +326,96 @@ async fn given_undo_then_redo_should_stage_the_prompt_with_files_then_clear_it()
         1
     );
     assert!(!world.staged.load(Ordering::SeqCst));
+    let redone = world.snapshot().await;
+    for id in &exchange {
+        assert!(redone.items.iter().any(|i| &i.id == id), "{id} is back");
+    }
+}
+
+fn item(id: &str, body: ItemBody) -> Item {
+    Item::new(id, None, ItemStatus::Completed, body)
+}
+
+fn prompt(id: &str, text: &str) -> Item {
+    item(
+        id,
+        ItemBody::UserMessage {
+            text: text.into(),
+            attachments: None,
+            mentions: None,
+            rewind: None,
+        },
+    )
+}
+
+fn reply(id: &str) -> Item {
+    item(
+        id,
+        ItemBody::Notice {
+            level: NoticeLevel::Info,
+            text: id.into(),
+        },
+    )
+}
+
+fn ids(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.id.as_str()).collect()
+}
+
+#[test]
+fn given_two_undos_then_redos_should_restore_one_exchange_at_a_time() {
+    // given: three exchanges, OpenCode's copy of the first prompt carrying
+    // PurePoint's workspace note
+    let items = vec![
+        prompt("p1", "one"),
+        reply("r1"),
+        prompt("p2", "two"),
+        reply("r2"),
+        prompt("p3", "two"),
+        reply("r3"),
+    ];
+    let native = vec![
+        ("msg_1".to_owned(), "<note>\none".to_owned()),
+        ("msg_2".to_owned(), "two".to_owned()),
+        ("msg_3".to_owned(), "two".to_owned()),
+    ];
+
+    // when: undo from p3, then from p2 (the earlier undo's items go after)
+    let later = undo_cut(&items, "p3", &native);
+    let mut stash = undo_cut(&items[..4], "p2", &native);
+    stash.extend(later);
+
+    // then: each exchange is tagged with its own OpenCode message
+    let tags: Vec<Option<&str>> = stash.iter().map(|(m, _)| m.as_deref()).collect();
+    assert_eq!(
+        tags,
+        [Some("msg_2"), Some("msg_2"), Some("msg_3"), Some("msg_3")]
+    );
+
+    // when: redo moves the boundary to msg_3, then clears it
+    let first = redo_take(&mut stash, &RedoStep::Stage("msg_3".into()));
+    let rest = redo_take(&mut stash, &RedoStep::Clear);
+
+    // then
+    assert_eq!(ids(&first), ["p2", "r2"]);
+    assert_eq!(ids(&rest), ["p3", "r3"]);
+    assert!(stash.is_empty());
+}
+
+#[test]
+fn given_a_boundary_the_stash_does_not_hold_should_restore_nothing() {
+    // given: a stash, and a boundary it never saw (undone before a restart)
+    let items = vec![prompt("p1", "one"), reply("r1")];
+    let native = vec![("msg_1".to_owned(), "one".to_owned())];
+    let mut stash = undo_cut(&items, "p1", &native);
+
+    // when
+    let restored = redo_take(&mut stash, &RedoStep::Stage("msg_9".into()));
+
+    // then
+    assert!(restored.is_empty());
+    assert_eq!(stash.len(), 2);
+    assert!(undo_cut(&items, "missing", &native).is_empty());
 }
 
 #[tokio::test]
@@ -412,4 +515,52 @@ async fn given_saved_permissions_should_list_them_for_the_project_and_revoke_one
         "{revoked:?}"
     );
     assert_eq!(world.seen("DELETE", "/api/permission/saved/per_1").len(), 1);
+}
+
+#[tokio::test]
+async fn given_an_undo_should_still_show_the_undone_transcript_after_a_daemon_restart() {
+    // given: an undone exchange, saved
+    let world = world().await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let item_id = prompt_id(&snapshot);
+    world
+        .act(ConversationAction::Rewind {
+            item_id: item_id.clone(),
+            option_id: "undo".into(),
+        })
+        .await;
+    let chat = world.engine.chat(&world.agent_id).await.unwrap();
+    let undone = chat.snapshot().await;
+    chat.saved(undone.revision).await.unwrap();
+    drop(chat);
+
+    // when: the daemon restarts and the chat is read again
+    let World {
+        engine,
+        agent_id,
+        project,
+        _tmp,
+        ..
+    } = world;
+    drop(engine);
+    let restarted = Engine::new();
+    restarted
+        .handle_request(Ipc::Init {
+            project_root: project,
+        })
+        .await;
+    let reopened = restarted.chat(&agent_id).await.unwrap().snapshot().await;
+
+    // then
+    assert!(
+        !reopened.items.iter().any(|i| i.id == item_id),
+        "{:#?}",
+        reopened.items
+    );
+    assert_eq!(
+        notices(&reopened),
+        notices(&undone),
+        "the undo notice is kept"
+    );
 }

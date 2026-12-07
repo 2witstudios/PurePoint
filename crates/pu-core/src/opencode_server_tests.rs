@@ -765,3 +765,32 @@ fn given_detailed_tool_stats_should_list_each_tool() {
         ]
     );
 }
+
+#[test]
+fn given_a_driver_message_id_should_find_the_user_message_that_started_it() {
+    // given: the captured session, oldest first (user, two replies, user, ...)
+    let capture =
+        include_str!("../tests/fixtures/conversation/live/opencode-server/revert-undo-redo.ndjson");
+    let body = response(capture, "GET", "/message", 0);
+    let users = user_message_texts(&body);
+
+    // then: a user ID is itself; a reply maps to the prompt before it
+    assert_eq!(
+        user_message_for(&users, "msg_24eac1ffd001QtaUVbeWoXgos7").as_deref(),
+        Some("msg_24eac1ffd001QtaUVbeWoXgos7")
+    );
+    assert_eq!(
+        user_message_for(&users, "msg_24eac5167001VDTQKYdVTDv6TI").as_deref(),
+        Some("msg_24eac1ffd001QtaUVbeWoXgos7")
+    );
+    assert_eq!(
+        user_message_for(&users, "msg_24eac83dd001GwYimYUh9Rq40n").as_deref(),
+        Some("msg_24eac6487001nlHblTRLQsTTab")
+    );
+    // a fork's suffixed copy, and an ID older than every prompt
+    assert_eq!(
+        user_message_for(&users, "msg_24eac6487001nlHblTRLQsTTab_5").as_deref(),
+        Some("msg_24eac6487001nlHblTRLQsTTab")
+    );
+    assert_eq!(user_message_for(&users, "msg_0"), None);
+}

@@ -826,6 +826,33 @@ pub fn match_user_message(
         .map(|(id, _)| id.clone())
 }
 
+/// The OpenCode user message behind a driver's native message ID (ACP
+/// `messageId`): the ID itself when it is a user message, else the newest
+/// user message before it. OpenCode IDs sort by creation time, and 2.1.3's
+/// message list carries no `parentID`. A copied message in a forked session
+/// can carry a `_N` suffix on ACP; it is dropped when the ID is not known
+/// as sent.
+pub fn user_message_for(users: &[(String, String)], native_id: &str) -> Option<String> {
+    let known = |id: &str| users.iter().any(|(u, _)| u == id);
+    let id = match native_id.rsplit_once('_') {
+        Some((base, n))
+            if !known(native_id)
+                && base.starts_with("msg_")
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => native_id,
+    };
+    users
+        .iter()
+        .map(|(u, _)| u.as_str())
+        .filter(|u| *u <= id)
+        .max()
+        .map(str::to_owned)
+}
+
 fn token_counts(tokens: &TokenUsage) -> contract::TokenCounts {
     contract::TokenCounts {
         input_tokens: tokens.input,

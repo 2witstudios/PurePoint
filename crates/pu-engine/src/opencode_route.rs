@@ -11,7 +11,7 @@
 //! every sidecar action the route re-reads the session (title, usage, MCP
 //! status) into `SessionInfo`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -41,6 +41,8 @@ const OAUTH_GIVE_UP: Duration = Duration::from_secs(15 * 60);
 pub struct OpencodeRoute {
     sidecars: Arc<Sidecars>,
     attached: Arc<StdMutex<HashSet<String>>>,
+    /// Per agent: the transcript items an undo took out, for redo.
+    undone: Arc<StdMutex<HashMap<String, Stash>>>,
     /// Start the sidecar with this rather than the chat's own program.
     launch: Option<SidecarLaunch>,
 }
@@ -83,11 +85,57 @@ struct Bound {
     session: Arc<ChatSession>,
     sidecar: Arc<Sidecar>,
     native: String,
+    agent_id: String,
+    undone: Arc<StdMutex<HashMap<String, Stash>>>,
+}
+
+/// Items an undo took out of the transcript, in transcript order, each with
+/// the OpenCode message of the prompt that starts its exchange.
+pub(crate) type Stash = Vec<(Option<String>, Item)>;
+
+/// What an undo at `item_id` takes out: that prompt and everything after it,
+/// each tagged with the OpenCode message its exchange belongs to.
+pub(crate) fn undo_cut(items: &[Item], item_id: &str, native: &[(String, String)]) -> Stash {
+    let Some(start) = items.iter().position(|i| i.id == item_id) else {
+        return Vec::new();
+    };
+    let prompts: Vec<(String, String)> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage { text, .. } => Some((item.id.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut message = None;
+    items[start..]
+        .iter()
+        .map(|item| {
+            if matches!(item.body, ItemBody::UserMessage { .. }) {
+                message = api::match_user_message(&prompts, &item.id, native);
+            }
+            (message.clone(), item.clone())
+        })
+        .collect()
+}
+
+/// What a redo puts back: everything before the exchange of the new
+/// boundary, or everything when the boundary is dropped. A boundary the
+/// stash does not hold (undone before a daemon restart) restores nothing.
+pub(crate) fn redo_take(stash: &mut Stash, step: &RedoStep) -> Vec<Item> {
+    let split = match step {
+        RedoStep::Clear => stash.len(),
+        RedoStep::Stage(next) => match stash.iter().position(|(m, _)| m.as_deref() == Some(next)) {
+            Some(index) => index,
+            None => 0,
+        },
+    };
+    stash.drain(..split).map(|(_, item)| item).collect()
 }
 
 async fn bind(
     sidecars: &Sidecars,
     fixed: Option<&SidecarLaunch>,
+    undone: Arc<StdMutex<HashMap<String, Stash>>>,
     context: &ActionContext,
 ) -> Result<Bound, ChatError> {
     let native = match &context.native_session_id {
@@ -104,6 +152,8 @@ async fn bind(
         session: context.session.clone(),
         sidecar,
         native,
+        agent_id: context.agent_id.clone(),
+        undone,
     })
 }
 
@@ -255,12 +305,23 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
             ChatError::InvalidState("OpenCode has no record of that message any more".into())
         })?;
     let revert = stage(bound, &message).await?;
+    // Take the undone exchanges out of the transcript, kept for redo. An
+    // earlier undo's items come after these.
+    let cut = undo_cut(&snapshot.items, item_id, &native);
+    let item_ids = cut.iter().map(|(_, item)| item.id.clone()).collect();
+    {
+        let mut undone = bound.undone.lock().unwrap();
+        let stash = undone.entry(bound.agent_id.clone()).or_default();
+        let earlier = std::mem::take(stash);
+        *stash = cut;
+        stash.extend(earlier);
+    }
     bound
         .session
-        .apply_host_events(vec![notice(
-            api::revert_notice(&revert, true),
-            NoticeLevel::Info,
-        )])
+        .apply_host_events(vec![
+            Event::ItemsRemoved { item_ids },
+            notice(api::revert_notice(&revert, true), NoticeLevel::Info),
+        ])
         .await;
     refresh(bound).await;
     Ok(ActionResult::Ok.into())
@@ -278,17 +339,17 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let text = match api::redo_step(&users, current.as_deref()) {
-        None => {
-            return Err(ChatError::InvalidState(
-                "nothing to redo: there is no undo since the last message".into(),
-            ));
-        }
-        Some(RedoStep::Stage(next)) => {
-            let revert = stage(bound, &next).await?;
+    let Some(step) = api::redo_step(&users, current.as_deref()) else {
+        return Err(ChatError::InvalidState(
+            "nothing to redo: there is no undo since the last message".into(),
+        ));
+    };
+    let text = match &step {
+        RedoStep::Stage(next) => {
+            let revert = stage(bound, next).await?;
             api::revert_notice(&revert, false)
         }
-        Some(RedoStep::Clear) => {
+        RedoStep::Clear => {
             bound
                 .sidecar
                 .call(&Request::revert_clear(&bound.native), CALL_TIMEOUT)
@@ -297,10 +358,18 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
             "Redone in OpenCode: every undone message and file change is back.".to_owned()
         }
     };
-    bound
-        .session
-        .apply_host_events(vec![notice(text, NoticeLevel::Info)])
-        .await;
+    // Put the redone exchanges back in the transcript.
+    let restored = {
+        let mut undone = bound.undone.lock().unwrap();
+        let stash = undone.entry(bound.agent_id.clone()).or_default();
+        redo_take(stash, &step)
+    };
+    let mut events: Vec<Event> = restored
+        .into_iter()
+        .map(|item| Event::Item { item })
+        .collect();
+    events.push(notice(text, NoticeLevel::Info));
+    bound.session.apply_host_events(events).await;
     refresh(bound).await;
     Ok(ActionResult::Ok.into())
 }
@@ -363,6 +432,8 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
         session: bound.session.clone(),
         sidecar: bound.sidecar.clone(),
         native: bound.native.clone(),
+        agent_id: bound.agent_id.clone(),
+        undone: bound.undone.clone(),
     };
     let (server, attempt_id) = (server.to_owned(), attempt.attempt_id.clone());
     tokio::spawn(async move {
@@ -517,8 +588,9 @@ impl ActionRoute for OpencodeRoute {
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture {
         let sidecars = Arc::clone(&self.sidecars);
         let fixed = self.launch.clone();
+        let undone = Arc::clone(&self.undone);
         Box::pin(async move {
-            let bound = bind(&sidecars, fixed.as_ref(), &context).await?;
+            let bound = bind(&sidecars, fixed.as_ref(), undone, &context).await?;
             serve(bound, action).await
         })
     }
@@ -540,6 +612,7 @@ impl ActionRoute for OpencodeRoute {
         }
         let sidecars = Arc::clone(&self.sidecars);
         let attached = Arc::clone(&self.attached);
+        let undone = Arc::clone(&self.undone);
         let launch = launch_of(self.launch.as_ref(), &context.session);
         let ActionContext {
             agent_id,
@@ -551,8 +624,9 @@ impl ActionRoute for OpencodeRoute {
         // Weak: the follower must not keep a closed chat alive.
         let session = Arc::downgrade(&session);
         tokio::spawn(async move {
-            follow(&sidecars, &agent_id, &cwd, launch, session).await;
+            follow(&sidecars, &agent_id, &cwd, launch, &undone, session).await;
             sidecars.release(Path::new(&cwd)).await;
+            undone.lock().unwrap().remove(&agent_id);
             attached.lock().unwrap().remove(&agent_id);
         });
     }
@@ -564,6 +638,7 @@ async fn follow(
     agent_id: &str,
     cwd: &str,
     launch: SidecarLaunch,
+    undone: &Arc<StdMutex<HashMap<String, Stash>>>,
     session: std::sync::Weak<ChatSession>,
 ) {
     let Some(strong) = session.upgrade() else {
@@ -591,7 +666,13 @@ async fn follow(
         }
         let refresh_now = tokio::select! {
             update = updates.recv() => match update {
-                Ok(update) => matches!(update.event, Event::TurnEnded { .. } | Event::Thread { .. }),
+                Ok(update) => {
+                    // The next prompt makes OpenCode's undo permanent.
+                    if matches!(update.event, Event::TurnStarted { .. }) {
+                        undone.lock().unwrap().remove(agent_id);
+                    }
+                    matches!(update.event, Event::TurnEnded { .. } | Event::Thread { .. })
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
@@ -620,6 +701,8 @@ async fn follow(
             session: strong,
             sidecar: running,
             native,
+            agent_id: agent_id.to_owned(),
+            undone: Arc::clone(undone),
         })
         .await;
     }
