@@ -75,6 +75,13 @@ struct PaneCellView: View {
                 } else {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
                 }
+            } else if let surface = activeTab,
+                let title = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholderTitle(workspaceId: workspaceId, surface: surface)
+            {
+                // The spawn reply named this agent; the snapshot has not listed it yet.
+                SpawningTabView(title: title)
+                    .onTapGesture(perform: focus)
             } else {
                 // Bound to an agent the manifest has not delivered yet.
                 Color(nsColor: TerminalTheme.background)
@@ -116,9 +123,18 @@ struct PaneCellView: View {
             }
         case .empty, nil:
             if let surface = activeTab {
-                EmptyTabView(workspaceId: workspaceId, surfaceId: surface.id)
-                    .id(surface.id)
-                    .onTapGesture(perform: focus)
+                if let title = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholderTitle(workspaceId: workspaceId, surface: surface)
+                {
+                    // Waiting on its spawn (PERF-AG-1): the agent replaces this when it arrives.
+                    SpawningTabView(title: title)
+                        .id(surface.id)
+                        .onTapGesture(perform: focus)
+                } else {
+                    EmptyTabView(workspaceId: workspaceId, surfaceId: surface.id)
+                        .id(surface.id)
+                        .onTapGesture(perform: focus)
+                }
             }
         }
     }
@@ -164,6 +180,22 @@ struct PaneCellView: View {
 }
 
 /// An empty tab can be filled with an agent, files, or a browser from the command palette.
+/// A tab whose agent is being spawned.
+private struct SpawningTabView: View {
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("Starting \(title)\u{2026}")
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct EmptyTabView: View {
     let workspaceId: String
     let surfaceId: Int

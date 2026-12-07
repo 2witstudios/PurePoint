@@ -150,6 +150,10 @@ actor DaemonProjectsSubscription {
     weak var appState: AppState?
     weak var registry: WorkspaceRegistry?
     var requests: [DaemonRequest] = []
+    var optimistic = OptimisticAgents()
+    var spawnTimeouts: [SpawnPlacement: Task<Void, Never>] = [:]
+    var spawnTimeout: Duration = OptimisticAgents.spawnTimeout
+    func publish() {}
     init(projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?) {
         self.projectRoot = projectRoot
         self.registry = registry

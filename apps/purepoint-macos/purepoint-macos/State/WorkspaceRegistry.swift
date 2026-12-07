@@ -277,9 +277,17 @@ final class WorkspaceRegistry {
     /// Called on every manifest change and status push. Loading the layout from disk happens
     /// here on first sight of a project — the old code persisted a layout that nothing ever
     /// read back, so every restart silently dissolved the grouping.
-    func reconcile(projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
-        let live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
-            .map { $0.placementRekeyed(projectRoot: projectRoot) }
+    ///
+    /// `pending` are agents a spawn reply named that the manifest does not list yet
+    /// (`OptimisticAgents.pendingLive`): they count as live, so the tab bound to one is kept
+    /// until the manifest catches up.
+    func reconcile(
+        projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel], pending: [LiveAgent] = []
+    ) {
+        var live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
+        let listed = Set(live.map(\.id))
+        live += pending.filter { !listed.contains($0.id) }
+        live = live.map { $0.placementRekeyed(projectRoot: projectRoot) }
         // A failed restore must still retain the current manifest for a later Retry.
         liveByProject[projectRoot] = live
         if isAwaitingRemoteLayout(projectRoot) {
@@ -325,8 +333,14 @@ final class WorkspaceRegistry {
     ) -> [LiveAgent] {
         guard let reservations = reservationsByProject[projectRoot], !reservations.isEmpty else { return live }
         let reservedContainers = Set(reservations.map(\.container))
+        // An agent whose recorded placement is a reserved tab is that reservation's agent: the
+        // reconciler can put it there now, before the spawn reply arrives.
+        let reservedTabs = Set(reservations.map { SpawnPlacement(workspace: $0.workspaceId, surface: $0.surfaceId) })
         let placed = Set(stored.flatMap(\.agentIds))
-        return live.filter { placed.contains($0.id) || !reservedContainers.contains($0.container) }
+        return live.filter {
+            placed.contains($0.id) || $0.placement.map(reservedTabs.contains) == true
+                || !reservedContainers.contains($0.container)
+        }
     }
 
     private func reservedWorkspaceIds(projectRoot: String) -> Set<String> {
@@ -341,6 +355,37 @@ final class WorkspaceRegistry {
     }
 
     // MARK: - Reservations
+
+    /// Add a workspace holding one empty tab, reserved for the agent a spawn request is about
+    /// to create, and return that tab. It is the spawn's placeholder sidebar row: the agent
+    /// fills this same workspace when it arrives, so the row is reconfigured, never replaced.
+    /// Returns nil when the project's layout cannot be loaded.
+    func addReservedWorkspace(projectRoot: String, container: WorkspaceContainer) -> SpawnPlacement? {
+        if !isAwaitingRemoteLayout(projectRoot) {
+            do { _ = try loadProjectIfNeeded(projectRoot) } catch { return nil }
+        }
+        var taken = Set(workspacesByProject.values.flatMap { $0.map(\.id) })
+        var id: String
+        repeat {
+            id = "ws-new-" + UUID().uuidString.prefix(8).lowercased()
+        } while !taken.insert(id).inserted
+        let workspace = Workspace(
+            id: id, container: container, root: .leaf(id: 0),
+            panes: [0: Pane(tabs: [Surface(id: 0, content: .empty)], activeTabId: 0)],
+            focusedLeafId: 0, nextLeafId: 1, nextSurfaceId: 1)
+        reservationsByProject[projectRoot, default: []].append(
+            SurfaceReservation(workspaceId: id, surfaceId: 0, container: container))
+        workspacesByProject[projectRoot, default: []].append(workspace)
+        if !isAwaitingRemoteLayout(projectRoot) { scheduleSave(projectRoot: projectRoot) }
+        return SpawnPlacement(workspace: id, surface: 0)
+    }
+
+    /// Whether a tab is still waiting for its spawn.
+    func isReserved(workspaceId: String, surfaceId: Int) -> Bool {
+        reservationsByProject.values.contains { list in
+            list.contains { $0.workspaceId == workspaceId && $0.surfaceId == surfaceId }
+        }
+    }
 
     /// Claim a tab for the agent a spawn request is about to create.
     func reserveSurface(projectRoot: String, workspaceId: String, surfaceId: Int) {
@@ -524,9 +569,12 @@ final class WorkspaceRegistry {
 
         // The spawn response can beat the manifest; the agent is real even if the retained
         // list has not seen it yet, so it must not be pruned as dead.
+        // Kept until the next manifest replaces it, so a publish in between (another tab's
+        // reservation released) does not drop the tab either.
         var live = liveByProject[projectRoot] ?? []
         if !live.contains(where: { $0.id == agentId }) {
             live.append(LiveAgent(id: agentId, container: target.container))
+            liveByProject[projectRoot] = live
         }
         publish(projectRoot: projectRoot, stored: stored, live: live)
     }

@@ -86,10 +86,19 @@ final class ProjectState: Identifiable {
     /// The delayed resubscribe after a remote daemon was lost.
     @ObservationIgnored private var resubscribeTask: Task<Void, Never>?
 
-    /// Agents killed locally whose removal the daemon has not written to the manifest yet.
-    /// Without this, a refresh landing in that window would re-adopt the dead agent into a
-    /// brand-new workspace — a row appearing for a pane the user just closed.
-    @ObservationIgnored private var killedAgentIds = Set<String>()
+    /// Spawns and kills the daemon has not reported yet. `rootAgents`, `worktrees` and the
+    /// layout show the last snapshot with these applied (`publish`). A killed agent stays
+    /// hidden until the snapshot drops it, so a refresh landing in between cannot re-adopt it
+    /// into a new row; a spawn shows as a placeholder row until the snapshot lists its agent.
+    private(set) var optimistic = OptimisticAgents()
+    /// The last snapshot as the daemon reported it, before `optimistic` is applied: what a
+    /// refused kill restores at once.
+    @ObservationIgnored private var authoritativeRootAgents: [AgentModel] = []
+    @ObservationIgnored private var authoritativeWorktrees: [WorktreeModel] = []
+    /// Removes a spawn's placeholder once it has waited `spawnTimeout`.
+    @ObservationIgnored private var spawnTimeouts: [SpawnPlacement: Task<Void, Never>] = [:]
+    /// How long a spawn's placeholder waits for the daemon; tests shorten it.
+    @ObservationIgnored var spawnTimeout: Duration = OptimisticAgents.spawnTimeout
 
     /// How long to keep retrying daemon start + init before surfacing an error.
     private static let daemonConnectBudget: Duration = .seconds(20)
@@ -410,12 +419,18 @@ final class ProjectState: Identifiable {
     // MARK: - Data
 
     private func invalidateSignals() {
-        rootAgents = rootAgents.map { var agent = $0; agent.signal = nil; return agent }
-        worktrees = worktrees.map { worktree in
-            var copy = worktree
-            copy.agents = copy.agents.map { var agent = $0; agent.signal = nil; return agent }
-            return copy
+        let clearRoot = { (agents: [AgentModel]) in agents.map { var agent = $0; agent.signal = nil; return agent } }
+        let clearTrees = { (trees: [WorktreeModel]) in
+            trees.map { worktree in
+                var copy = worktree
+                copy.agents = clearRoot(copy.agents)
+                return copy
+            }
         }
+        rootAgents = clearRoot(rootAgents)
+        worktrees = clearTrees(worktrees)
+        authoritativeRootAgents = clearRoot(authoritativeRootAgents)
+        authoritativeWorktrees = clearTrees(authoritativeWorktrees)
     }
 
     #if os(macOS)
@@ -550,8 +565,39 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
 
+        let container: WorkspaceContainer = target.worktree.map { .worktree($0) } ?? .projectRoot
+        let title = OptimisticAgents.placeholderTitle(name: name, agent: agent)
+
+        // The placeholder row and tab go in now, on the main actor, before anything awaits: the
+        // click shows in the sidebar on the next frame (PERF-AG-1). The agent fills this same
+        // workspace when it arrives, so the row is reconfigured and the selection stays put.
+        guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
+        else {
+            sendUnplacedSpawn(
+                agent: agent, prompt: prompt, name: name, target: target, command: command)
+            return
+        }
+        beginSpawn(placement, title: title, container: container)
+        if appState?.projectState(forId: projectId) != nil {
+            appState?.activeProjectRoot = projectId
+        }
+        appState?.pendingSelectWorkspaceId = placement.workspace
+
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
+            name: name, root: target.root, worktree: target.worktree,
+            command: command, placement: placement, mode: AgentChatPreference.spawnMode())
+        let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
+        sendReservedSpawn(request, placement: placement)
+    }
+
+    /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
+    /// shows once the manifest lists it.
+    private func sendUnplacedSpawn(
+        agent: String, prompt: String, name: String?, target: SpawnTarget, command: String?
+    ) {
+        let spawn = DaemonRequest.spawn(
+            projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
             command: command, mode: AgentChatPreference.spawnMode())
         sendDaemonRequest(isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)) { response in
@@ -584,18 +630,31 @@ final class ProjectState: Identifiable {
         let spawnWorktree = workspace.container.worktreeId
 
         registry.reserveSurface(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+        let placement = SpawnPlacement(workspace: workspaceId, surface: surfaceId)
+        beginSpawn(
+            placement, title: OptimisticAgents.placeholderTitle(name: name, agent: agent),
+            container: workspace.container)
         let request = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
-            placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId),
+            placement: placement,
             mode: AgentChatPreference.spawnMode()
         )
+        sendReservedSpawn(spawnRequest(request), placement: placement)
+    }
+
+    /// Send a spawn for a reserved tab and settle its placeholder with the outcome.
+    private func sendReservedSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
+        guard let registry else { return }
+        let root = projectId
+        let workspaceId = placement.workspace
+        let surfaceId = placement.surface
 
         // Another Mac showing this project must see the new tab before the agent appears, or
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
+            sendSurfaceSpawn(request, placement: placement)
             return
         }
         Task {
@@ -608,27 +667,102 @@ final class ProjectState: Identifiable {
             }
             // The tab may have been closed, or the project closed, while the layout was written.
             guard registry.workspace(id: workspaceId)?.surface(id: surfaceId)?.content == .empty else {
-                registry.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+                self.endSpawn(placement)
                 return
             }
-            self.sendSurfaceSpawn(self.spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
+            self.sendSurfaceSpawn(request, placement: placement)
         }
     }
 
-    private func sendSurfaceSpawn(_ request: DaemonRequest, workspaceId: String, surfaceId: Int) {
-        let root = projectId
-        let registry = self.registry
+    private func sendSurfaceSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
         sendDaemonRequest(
             request,
-            onFailure: { [weak registry] in
-                registry?.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
-            }
-        ) { [weak registry] response in
+            onFailure: { [weak self] in self?.endSpawn(placement) }
+        ) { [weak self] response in
+            guard let self else { return }
             if case .spawnResult(_, let agentId, _) = response {
-                registry?.fulfillReservation(
-                    projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId, agentId: agentId)
+                self.spawnReturned(placement, agentId: agentId)
             } else {
-                registry?.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+                self.endSpawn(placement)
+            }
+        }
+    }
+
+    // MARK: - Optimistic spawns and kills
+
+    /// Record a spawn whose placeholder (a reserved tab) is on screen, and time it out.
+    private func beginSpawn(_ placement: SpawnPlacement, title: String, container: WorkspaceContainer) {
+        let timeout = spawnTimeout
+        optimistic.requestSpawn(token: placement, title: title, container: container, now: .now, timeout: timeout)
+        spawnTimeouts[placement]?.cancel()
+        spawnTimeouts[placement] = Task { [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self else { return }
+            for spawn in self.optimistic.expire(now: .now) {
+                if spawn.agentId == nil {
+                    self.appState?.showError("\(spawn.title) did not start: the daemon did not answer.")
+                }
+                self.settleSpawn(spawn)
+            }
+        }
+    }
+
+    /// The spawn reply named the agent: bind it to its tab. A snapshot that does not list the
+    /// agent yet keeps the tab bound through `OptimisticAgents.pendingLive`.
+    private func spawnReturned(_ placement: SpawnPlacement, agentId: String) {
+        let wasPending = optimistic.spawnReturned(token: placement, agentId: agentId)
+        if wasPending, registry?.workspace(id: placement.workspace)?.surface(id: placement.surface) == nil {
+            // The user closed the placeholder row or tab while it waited: that cancels the spawn.
+            endSpawn(placement)
+            killAgent(agentId)
+            return
+        }
+        // The snapshot may have delivered and placed the agent already. Binding again is a no-op,
+        // and binding a tab that timed out and was removed does nothing either.
+        registry?.fulfillReservation(
+            projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface, agentId: agentId)
+    }
+
+    /// The spawn is over without an agent, or its agent has arrived: drop its placeholder and
+    /// stop holding its tab. A reserved workspace left with only its empty tab goes with it.
+    private func endSpawn(_ placement: SpawnPlacement) {
+        guard let spawn = optimistic.spawnFailed(token: placement) else {
+            // Already settled; a tab still reserved for it (an unplaced remote save) is let go.
+            spawnTimeouts.removeValue(forKey: placement)?.cancel()
+            registry?.releaseReservation(
+                projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface)
+            return
+        }
+        settleSpawn(spawn)
+    }
+
+    /// Finish a spawn `optimistic` no longer holds.
+    private func settleSpawn(_ spawn: OptimisticAgents.PendingSpawn) {
+        spawnTimeouts.removeValue(forKey: spawn.token)?.cancel()
+        // A tab bound to an agent the snapshot never listed is held by `pendingLive` alone.
+        if spawn.agentId != nil { publish() }
+        registry?.releaseReservation(
+            projectRoot: projectId, workspaceId: spawn.token.workspace, surfaceId: spawn.token.surface)
+    }
+
+    /// Hide agents being killed, at once. If the daemon refuses, or never confirms, they come
+    /// back: a refusal shows the daemon's message, and the row reappearing is what a lost
+    /// connection shows (`sendDaemonRequest`). Agents the daemon skipped come back too.
+    private func killOptimistically(_ agentIds: [String], target: KillTarget) {
+        optimistic.requestKill(agentIds)
+        publish()
+        sendDaemonRequest(
+            .kill(projectRoot: projectRoot, target: target),
+            onFailure: { [weak self] in
+                guard let self else { return }
+                self.optimistic.killFailed(agentIds)
+                self.publish()
+            }
+        ) { [weak self] response in
+            guard let self else { return }
+            if case .killResult(let killed) = response {
+                self.optimistic.killReturned(requested: agentIds, killed: killed)
+                self.publish()
             }
         }
     }
@@ -698,29 +832,14 @@ final class ProjectState: Identifiable {
         }
     }
 
-    /// Eagerly remove an agent from the local model, then async kill via daemon.
-    /// Used by pane-close to prevent sidebar flash.
+    /// Remove an agent's row at once, then kill it through the daemon. Used by pane-close and
+    /// every other single-agent kill.
     func removeAndKillAgent(_ agentId: String) {
-        killedAgentIds.insert(agentId)
-        rootAgents.removeAll { $0.id == agentId }
-        for i in worktrees.indices {
-            worktrees[i].agents.removeAll { $0.id == agentId }
-        }
-        registry?.reconcile(projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees)
         killAgent(agentId)
     }
 
     func killAgent(_ agentId: String) {
-        killedAgentIds.insert(agentId)
-        // The agent stays hidden while the request is pending; if the daemon refuses, it is
-        // still alive and must come back.
-        sendDaemonRequest(
-            .kill(projectRoot: projectRoot, target: .agent(agentId)),
-            onFailure: { [weak self] in
-                self?.killedAgentIds.remove(agentId)
-                self?.refresh()
-            }
-        ) { _ in }
+        killOptimistically([agentId], target: .agent(agentId))
     }
 
     func renameAgent(_ agentId: String, to name: String) {
@@ -728,7 +847,8 @@ final class ProjectState: Identifiable {
     }
 
     func killAllAgents() {
-        sendDaemonCommand(.kill(projectRoot: projectRoot, target: .all))
+        let ids = (authoritativeRootAgents + authoritativeWorktrees.flatMap(\.agents)).map(\.id)
+        killOptimistically(ids, target: .all)
     }
 
     func deleteWorktree(_ worktreeId: String, localOnly: Bool) {
@@ -740,7 +860,8 @@ final class ProjectState: Identifiable {
     }
 
     func killWorktreeAgents(_ worktreeId: String) {
-        sendDaemonCommand(.kill(projectRoot: projectRoot, target: .worktree(worktreeId)))
+        let ids = authoritativeWorktrees.first { $0.id == worktreeId }?.agents.map(\.id) ?? []
+        killOptimistically(ids, target: .worktree(worktreeId))
     }
 
     // MARK: - Resume
@@ -774,25 +895,51 @@ final class ProjectState: Identifiable {
     /// in step: there is no window in which an agent exists but its workspace does not.
     private func apply(rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel]) {
         worktreeMigrationMessage = nil
-        var filteredRoot = incoming
-        var filteredWorktrees = incomingWorktrees
+        authoritativeRootAgents = incoming
+        authoritativeWorktrees = incomingWorktrees
 
-        if !killedAgentIds.isEmpty {
-            // A kill the manifest has caught up on can stop being suppressed.
-            let stillPresent = Set((incoming + incomingWorktrees.flatMap(\.agents)).map(\.id))
-            killedAgentIds.formIntersection(stillPresent)
+        // Spawns the snapshot lists and kills it has dropped are done.
+        let live = WorkspaceReconciler.liveAgents(rootAgents: incoming, worktrees: incomingWorktrees)
+            .map { $0.placementRekeyed(projectRoot: projectId) }
+        var next = optimistic
+        let settled = next.reconcile(live: live)
+        if next != optimistic { optimistic = next }
 
-            filteredRoot = incoming.filter { !killedAgentIds.contains($0.id) }
-            filteredWorktrees = incomingWorktrees.map { worktree in
-                var copy = worktree
-                copy.agents = worktree.agents.filter { !killedAgentIds.contains($0.id) }
-                return copy
-            }
+        publish()
+        // After the layout has placed their agents: releasing a reservation first would let
+        // its now-empty tab go as a ghost.
+        for spawn in settled { settleSpawn(spawn) }
+    }
+
+    /// Show `authoritative ⊕ pending`: the last snapshot without the agents being killed, laid
+    /// out with the agents spawn replies named that the snapshot does not list yet.
+    private func publish() {
+        let (visibleRoot, visibleWorktrees) = optimistic.visible(
+            rootAgents: authoritativeRootAgents, worktrees: authoritativeWorktrees)
+        mergeWorktrees(visibleWorktrees)
+        mergeRootAgents(visibleRoot)
+        let live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
+        registry?.reconcile(
+            projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees,
+            pending: optimistic.pendingLive(excluding: live))
+    }
+
+    /// The placeholder title for a sidebar row holding nothing but a pending spawn.
+    func placeholderTitle(for workspace: Workspace) -> String? {
+        guard !optimistic.spawns.isEmpty else { return nil }
+        let unresolved = workspace.agentIds.filter { agent(byId: $0) == nil }
+        guard unresolved.count == workspace.agentIds.count else { return nil }
+        return optimistic.placeholderTitle(workspaceId: workspace.id, agentIds: unresolved)
+    }
+
+    /// The placeholder title for a tab waiting on its spawn, or bound to an agent the snapshot
+    /// does not list yet.
+    func placeholderTitle(workspaceId: String, surface: Surface) -> String? {
+        switch surface.content {
+        case .empty: optimistic.spawn(workspaceId: workspaceId, surfaceId: surface.id)?.title
+        case .agent(let agentId): agent(byId: agentId) == nil ? optimistic.spawn(agentId: agentId)?.title : nil
+        default: nil
         }
-
-        mergeWorktrees(filteredWorktrees)
-        mergeRootAgents(filteredRoot)
-        registry?.reconcile(projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees)
     }
 
     // MARK: - Selective Merge
@@ -863,6 +1010,9 @@ final class ProjectState: Identifiable {
                     self.appState?.showError("The daemon did not confirm removal. Refresh the project before retrying.")
                 case .spawnMachineHome:
                     self.appState?.showError("The daemon did not confirm the launch. Check Home sessions before trying again.")
+                case .spawn, .nestedWorktree(_, _, .spawn):
+                    // The placeholder goes; the agent may still have started, and then shows up.
+                    self.appState?.showError("The daemon did not confirm the spawn. Check the sidebar before trying again.")
                 default: break
                 }
                 onFailure?()
