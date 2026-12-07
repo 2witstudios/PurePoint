@@ -1019,6 +1019,31 @@ fn unscoped_item_id(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, native)| native)
 }
 
+/// The history a Claude fork copies: its source session, through the
+/// assistant message it was cut at (`--resume-session-at`). Claude replays
+/// none of it over stream-json, so the host reads it from the source.
+pub(super) fn claude_fork_history(
+    session_id: &str,
+    native_at: Option<&str>,
+    cwd: &str,
+    env: &[(String, String)],
+) -> Result<Vec<Item>, ChatError> {
+    let mut items = claude_history(session_id, cwd, env)?;
+    if let Some(at) = native_at {
+        // `history:<session>:<uuid>`, or `…:<uuid>:<block>` for a message
+        // made of content blocks.
+        let (whole, block) = (format!(":{at}"), format!(":{at}:"));
+        let end = items
+            .iter()
+            .rposition(|item| item.id.ends_with(&whole) || item.id.contains(&block))
+            .ok_or_else(|| {
+                ChatError::InvalidState("The fork point is not in the Claude session.".into())
+            })?;
+        items.truncate(end + 1);
+    }
+    Ok(items)
+}
+
 fn claude_history(
     id: &str,
     cwd: &str,
@@ -1098,6 +1123,58 @@ fn claude_history(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_claude_fork_should_copy_its_source_history_through_the_fork_point() {
+        // given: a Claude session on disk with two exchanges
+        let config = tempfile::tempdir().unwrap();
+        let cwd = "/work/project";
+        let folder: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = config.path().join("projects").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = "11111111-1111-4111-8111-111111111111";
+        let record = |uuid: &str, parent: Option<&str>, kind: &str, content: serde_json::Value| {
+            serde_json::json!({"type": kind, "uuid": uuid, "parentUuid": parent, "cwd": cwd,
+                "sessionId": source, "message": {"role": kind, "content": content}})
+            .to_string()
+        };
+        let text = |t: &str| serde_json::json!([{"type": "text", "text": t}]);
+        let lines = [
+            record("u1", None, "user", "Say hi".into()),
+            record("a1", Some("u1"), "assistant", text("hi")),
+            record("u2", Some("a1"), "user", "Say bye".into()),
+            record("a2", Some("u2"), "assistant", text("bye")),
+        ];
+        std::fs::write(dir.join(format!("{source}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let env = vec![
+            ("HOME".to_owned(), "/home/user".to_owned()),
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().to_string_lossy().into_owned(),
+            ),
+        ];
+        let texts = |items: Vec<Item>| -> Vec<String> {
+            items
+                .into_iter()
+                .filter_map(|item| match item.body {
+                    ItemBody::UserMessage { text, .. } | ItemBody::AssistantMessage { text } => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // then: a whole fork copies everything, a cut one stops at its point
+        let whole = claude_fork_history(source, None, cwd, &env).unwrap();
+        assert_eq!(texts(whole), ["Say hi", "hi", "Say bye", "bye"]);
+        let cut = claude_fork_history(source, Some("a1"), cwd, &env).unwrap();
+        assert_eq!(texts(cut), ["Say hi", "hi"]);
+        assert!(claude_fork_history(source, Some("missing"), cwd, &env).is_err());
+    }
     use serde_json::json;
 
     const CODEX: &str = r#"

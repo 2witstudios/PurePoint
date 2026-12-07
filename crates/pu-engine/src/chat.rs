@@ -3204,6 +3204,11 @@ impl ChatSession {
         let fork = (fork_pending && selected.is_none() && plan == OpenPlan::Resume)
             .then(|| origin.cloned())
             .flatten();
+        // Claude replays nothing of a forked session; Codex and ACP drivers
+        // send the copy's history as `NativeHistory` (see `run_with`).
+        let claude_fork = fork
+            .clone()
+            .filter(|_| self.launch.kind == DriverKind::Claude);
         let opening_native = resume.clone().or_else(|| session_id.clone());
         let resuming = resume.is_some();
         let (model, mode) = if matches!(selected, Some(SessionTarget::Resume(_))) {
@@ -3410,6 +3415,33 @@ impl ChatSession {
             switch.staged = staged;
             self.run(inner, writes);
         } else {
+            if let Some(SessionOrigin::Fork {
+                session_id,
+                native_at,
+            }) = claude_fork
+                && inner.conversation.snapshot().items.is_empty()
+            {
+                let (cwd, env) = (self.launch.cwd.clone(), self.launch.env.clone());
+                let read = tokio::task::spawn_blocking(move || {
+                    sessions::claude_fork_history(&session_id, native_at.as_deref(), &cwd, &env)
+                })
+                .await;
+                match read {
+                    Ok(Ok(items)) => effects.insert(
+                        0,
+                        Effect::NativeHistory {
+                            items,
+                            limited: false,
+                        },
+                    ),
+                    Ok(Err(error)) => {
+                        tracing::warn!(agent = %self.agent_id, %error, "could not copy the forked Claude history")
+                    }
+                    Err(error) => {
+                        tracing::warn!(agent = %self.agent_id, %error, "could not copy the forked Claude history")
+                    }
+                }
+            }
             self.run(inner, effects);
         }
 
@@ -3552,6 +3584,18 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
+                // A chat made by `fork` starts on a copy of its source: show
+                // the history its driver read from the copy, once, while the
+                // transcript is still empty. Elsewhere history is a session
+                // switch's (`chat_sessions`), which merges it with what is saved.
+                Effect::NativeHistory { items, .. }
+                    if matches!(self.launch.origin, Some(SessionOrigin::Fork { .. }))
+                        && inner.conversation.snapshot().items.is_empty() =>
+                {
+                    for item in items.into_iter().rev() {
+                        effects.push_front(Effect::event(Event::Item { item }));
+                    }
+                }
                 Effect::NativeHistory { .. } => {}
                 Effect::NativeGoalRead { .. } => {}
                 Effect::NativeSessions { request_id, result } => {
@@ -4760,7 +4804,7 @@ done
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use pu_core::conversation::{RequestStatus, TurnStatus};
+    use pu_core::conversation::{Item, RequestStatus, TurnStatus};
 
     #[tokio::test]
     async fn given_a_cancelled_frame_read_should_preserve_the_partial_line() {
@@ -4863,6 +4907,161 @@ pub(crate) mod tests {
         {
             nix::sys::signal::kill(pid, None).is_ok()
         }
+    }
+
+    fn history_item(id: &str, body: ItemBody) -> Item {
+        Item::new(id, Some("turn-1".into()), ItemStatus::Completed, body)
+    }
+
+    #[tokio::test]
+    async fn given_a_fork_should_show_the_copied_history_the_driver_reads() {
+        // given: a chat made by `fork`, whose driver read the copy's history
+        for kind in [DriverKind::Codex, DriverKind::Acp] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut launch = fake_launch(dir.path(), "true");
+            launch.kind = kind;
+            launch.origin = Some(SessionOrigin::Fork {
+                session_id: "source".into(),
+                native_at: None,
+            });
+            let chat = ChatSession::new("ag-fork", "/project", launch, None, None, Arc::new(|| {}));
+            let history = vec![
+                history_item(
+                    "u1",
+                    ItemBody::UserMessage {
+                        text: "Say hi".into(),
+                        attachments: None,
+                        mentions: None,
+                        rewind: None,
+                    },
+                ),
+                history_item("a1", ItemBody::AssistantMessage { text: "hi".into() }),
+            ];
+
+            // when
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::NativeHistory {
+                    items: history.clone(),
+                    limited: false,
+                }],
+            );
+
+            // then: the copy shows what it holds
+            let ids: Vec<_> = inner
+                .conversation
+                .snapshot()
+                .items
+                .iter()
+                .map(|item| item.id.clone())
+                .collect();
+            assert_eq!(ids, ["u1", "a1"], "{kind:?}");
+
+            // and history read again later never duplicates the transcript
+            chat.run(
+                &mut inner,
+                vec![Effect::NativeHistory {
+                    items: history,
+                    limited: false,
+                }],
+            );
+            assert_eq!(inner.conversation.snapshot().items.len(), 2, "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_claude_fork_should_show_the_source_history_claude_does_not_replay() {
+        // given: a Claude session on disk, and a chat forked from it
+        let dir = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let cwd = dir.path().display().to_string();
+        let folder: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let projects = config.path().join("projects").join(folder);
+        std::fs::create_dir_all(&projects).unwrap();
+        let source = "11111111-1111-4111-8111-111111111111";
+        let lines = [
+            serde_json::json!({"type": "user", "uuid": "u1", "parentUuid": null, "cwd": cwd,
+                "sessionId": source, "message": {"role": "user", "content": "Say hi"}}),
+            serde_json::json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "cwd": cwd,
+                "sessionId": source, "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "hi"}]}}),
+        ]
+        .map(|line| line.to_string());
+        std::fs::write(
+            projects.join(format!("{source}.jsonl")),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"initialize"'*)
+      echo '{"type":"control_response","response":{"request_id":"pu-init","subtype":"success","response":{"models":[{"value":"chosen"}],"current_permission_mode":"default"}}}' ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Claude;
+        launch.env.retain(|(key, _)| key != "CLAUDE_CONFIG_DIR");
+        launch.env.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            config.path().display().to_string(),
+        ));
+        launch.origin = Some(SessionOrigin::Fork {
+            session_id: source.into(),
+            native_at: None,
+        });
+        let chat = ChatSession::new(
+            "ag-claude-fork",
+            "/project",
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+
+        // when
+        chat.start_early().await;
+
+        // then: the copy shows the conversation it continues
+        let texts: Vec<_> = chat
+            .snapshot()
+            .await
+            .items
+            .into_iter()
+            .filter_map(|item| match item.body {
+                ItemBody::UserMessage { text, .. } | ItemBody::AssistantMessage { text } => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Say hi", "hi"]);
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_that_is_not_a_fork_should_leave_native_history_to_session_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), "true");
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new("ag-plain", "/project", launch, None, None, Arc::new(|| {}));
+        let mut inner = chat.inner.lock().await;
+        chat.run(
+            &mut inner,
+            vec![Effect::NativeHistory {
+                items: vec![history_item(
+                    "a1",
+                    ItemBody::AssistantMessage { text: "hi".into() },
+                )],
+                limited: false,
+            }],
+        );
+        assert!(inner.conversation.snapshot().items.is_empty());
     }
 
     pub(crate) fn fake_launch(dir: &Path, script: &str) -> Launch {
