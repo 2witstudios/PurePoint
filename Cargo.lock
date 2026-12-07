@@ -115,7 +115,7 @@ checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
 [[package]]
 name = "byo-agent-kit"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/2witstudios/byo-agent-kit?branch=cli-parity#4a0d945287ef855200dfa865f10e8476cac082a9"
+source = "git+https://github.com/2witstudios/byo-agent-kit?branch=cli-parity#78df08855423f9004accdaa8fc9d3b63b6caeecc"
 dependencies = [
  "base64",
  "chrono",

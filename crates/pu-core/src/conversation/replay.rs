@@ -1517,12 +1517,41 @@ const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 6] = [
     ),
 ];
 
+/// Claude driven through a real PurePoint daemon with a real model
+/// (`docs/research/cli-parity-audits/claude-capture-scripts/live_verify.py`),
+/// and Shift+Tab in Claude's own TUI (`tui_shift_tab.py`). Checked for shape
+/// and scrubbing and folded like [`LIVE`]; `claude_live_tests` checks what
+/// they show.
+const LIVE_DAEMON: [(&str, DriverKind, &str); 4] = [
+    (
+        "claude-daemon-effort",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-effort.ndjson"),
+    ),
+    (
+        "claude-daemon-parity",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-parity.ndjson"),
+    ),
+    (
+        "claude-daemon-fork",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-fork.ndjson"),
+    ),
+    (
+        "claude-tui-shift-tab",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-tui-shift-tab.ndjson"),
+    ),
+];
+
 #[test]
 fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_account_details() {
     for (name, _, text) in LIVE
         .iter()
         .chain(LIVE_PARITY.iter())
         .chain(LIVE_CODEX_PARITY.iter())
+        .chain(LIVE_DAEMON.iter())
     {
         for (n, line) in text.lines().enumerate() {
             // given
@@ -1552,7 +1581,12 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
 
 #[test]
 fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
-    for (name, kind, text) in LIVE.into_iter().chain(LIVE_PARITY).chain(LIVE_CODEX_PARITY) {
+    for (name, kind, text) in LIVE
+        .into_iter()
+        .chain(LIVE_PARITY)
+        .chain(LIVE_CODEX_PARITY)
+        .chain(LIVE_DAEMON)
+    {
         // given
         let mut driver = open(kind, options());
         let thread = super::Thread {

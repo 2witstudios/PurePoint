@@ -2434,6 +2434,19 @@ mod tests {
                 mode: "some-mode".into(),
             })
             .await;
+        let effort = engine
+            .handle_request(Request::ConversationSetEffort {
+                agent_id: agent_id.clone(),
+                effort: "high".into(),
+            })
+            .await;
+        let setting = engine
+            .handle_request(Request::ConversationSetSetting {
+                agent_id: agent_id.clone(),
+                setting_id: "fast_mode".into(),
+                value: "true".into(),
+            })
+            .await;
         let steer = engine
             .handle_request(Request::ConversationSteer {
                 agent_id: agent_id.clone(),
@@ -2461,6 +2474,8 @@ mod tests {
         // then
         assert_eq!(code(&model), "NOT_SUPPORTED", "{model:?}");
         assert_eq!(code(&mode), "NOT_SUPPORTED", "{mode:?}");
+        assert_eq!(code(&effort), "NOT_SUPPORTED", "{effort:?}");
+        assert_eq!(code(&setting), "NOT_SUPPORTED", "{setting:?}");
         assert_eq!(code(&steer), "NOT_SUPPORTED", "{steer:?}");
         assert_eq!(code(&compact), "NOT_SUPPORTED", "{compact:?}");
         assert_eq!(code(&attach), "NOT_SUPPORTED", "{attach:?}");

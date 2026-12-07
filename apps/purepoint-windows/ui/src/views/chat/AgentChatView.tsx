@@ -33,7 +33,6 @@ import {
   limitRows,
   type McpRow,
   mcpRows,
-  modeChangeRefusal,
   modeLabel,
   modelChangeAnnouncement,
   moreMenu,
@@ -41,7 +40,7 @@ import {
   optionSettings,
   rewindAnnouncement,
   rewindChoices,
-  canForkFromMessage,
+  forksFromMessage,
   rewindRestoresDraft,
   runningShells,
   undoAfter,
@@ -102,6 +101,7 @@ import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { AgentChatMoreMenu } from './AgentChatMore.tsx';
 import { OptionsChip } from './AgentChatOptions.tsx';
 import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
+import { clearHandedDraft, handDraftTo, handedDraft } from '../../state/chatDraftHandoff.ts';
 import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
 import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
@@ -568,29 +568,25 @@ export function AgentChatView({
   const modes = session?.modes ?? [];
   const currentMode = currentModeLabel(snapshot);
   const { setMode, setModel, setEffort, setSetting } = conversation;
-  const refusal = modeChangeRefusal(snapshot);
-  const changeMode = (id: string) => {
-    if (refusal !== null) {
-      announce(refusal);
-      return false;
-    }
-    void setMode(id);
-    announce(`Mode: ${modeLabel(session, id)}`);
-    return true;
+  // The agent decides whether a mode change is allowed right now (Codex refuses Plan mid-turn):
+  // its refusal shows as the chat's error, and only an accepted change is announced.
+  const changeMode = async (id: string) => {
+    const accepted = await setMode(id);
+    if (accepted) announce(`Mode: ${modeLabel(session, id)}`);
+    return accepted;
   };
   const modeChip: ComposerChip | null =
     capabilities?.set_mode === true && modes.length > 0 && currentMode !== null
       ? {
           label: currentMode,
           accessibleLabel: `Mode: ${currentMode}`,
-          refused: refusal !== null,
           items: modes.map((mode) => ({
             id: mode.id,
             label: mode.label,
             ...(mode.description === undefined ? {} : { detail: mode.description }),
             selected: mode.id === session?.current_mode,
             onSelect: () => {
-              changeMode(mode.id);
+              void changeMode(mode.id);
             },
           })),
         }
@@ -599,7 +595,7 @@ export function AgentChatView({
   const cycleMode =
     nextMode === null
       ? undefined
-      : () => (changeMode(nextMode) ? ('changed' as const) : ('refused' as const));
+      : async () => ((await changeMode(nextMode)) ? ('changed' as const) : ('refused' as const));
   const effort = effortChipModel(snapshot);
   const effortChip: ComposerChip | null =
     effort === null
@@ -731,9 +727,16 @@ export function AgentChatView({
     [agentId, client],
   );
   const [undo, setUndo] = useState<UndoState | null>(null);
+  // A chat forked from a message opens with that message in its composer (SES-B).
   const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
-    undefined,
+    () => {
+      const handed = handedDraft(agentId);
+      return handed === null ? undefined : { text: handed, serial: 1 };
+    },
   );
+  useEffect(() => {
+    clearHandedDraft(agentId);
+  }, [agentId]);
   const sessionId = snapshot?.thread.native_session_id;
   const rewind = async (item: Extract<Item, { type: 'user_message' }>, option: RewindOption) => {
     const undone = undoAfter(snapshot, item.id, option);
@@ -753,21 +756,25 @@ export function AgentChatView({
     announce('Redone. Messages and file changes restored');
   };
   const shownUndo = undoIsCurrent(undo, snapshot) ? undo : null;
+  // Fork from here: a new chat holding the conversation before the message, with the message
+  // waiting in its composer (decision: never on the first message).
   const forkHere =
-    host.openAgent !== undefined && canForkFromMessage(snapshot)
+    host.openAgent !== undefined
       ? async (item: Extract<Item, { type: 'user_message' }>) => {
           const result = await conversation.runAction({ type: 'fork', at_item_id: item.id });
           if (result?.type !== 'spawned') return;
+          handDraftTo(result.agent_id, item.text);
           host.openAgent?.(result.agent_id);
-          announce('Forked from this message into a new tab');
+          announce('Forked into a new tab. The message is in its message box');
         }
       : null;
   const userActions = (item: Extract<Item, { type: 'user_message' }>) => {
     const choices = rewindChoices(snapshot, item, agentProductName(agentType));
-    if (choices.length === 0 && forkHere === null) return null;
+    const fork = forkHere !== null && forksFromMessage(snapshot, item.id);
+    if (choices.length === 0 && !fork) return null;
     return (
       <>
-        {forkHere !== null && (
+        {fork && (
           <ForkFromHereButton
             onFork={() => {
               void forkHere(item);

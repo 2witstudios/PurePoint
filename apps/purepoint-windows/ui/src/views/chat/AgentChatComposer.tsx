@@ -58,8 +58,6 @@ export interface ComposerChip {
   readonly accessibleLabel?: string;
   /** The menu's heading: "Effort · Opus 5.5". */
   readonly title?: string;
-  /** Mode changes are refused right now (Codex while a turn runs): the chip is dimmed. */
-  readonly refused?: boolean;
 }
 
 export interface ComposerAttachments {
@@ -93,7 +91,7 @@ export interface AgentChatComposerProps {
    * Shift+Tab with no menu open: step to the next mode. Resolves 'changed', or 'refused' when the
    * agent cannot change mode now. Absent when there is no mode cycle.
    */
-  readonly onCycleMode?: (() => 'changed' | 'refused') | undefined;
+  readonly onCycleMode?: (() => Promise<'changed' | 'refused'>) | undefined;
   /** Say something to screen readers ("Left the message box"). */
   readonly announce?: ((text: string) => void) | undefined;
   /** Put this text in an empty draft (a rewound message). A new serial asks again. */
@@ -484,10 +482,13 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         event.preventDefault();
         const outcome = props.onCycleMode?.();
         if (outcome !== undefined) {
-          setModeCue((previous) => ({
-            kind: outcome === 'changed' ? 'flash' : 'shake',
-            serial: (previous?.serial ?? 0) + 1,
-          }));
+          // Flash at once; shake instead if the agent refuses the change.
+          setModeCue((previous) => ({ kind: 'flash', serial: (previous?.serial ?? 0) + 1 }));
+          void outcome.then((result) => {
+            if (result === 'refused') {
+              setModeCue((previous) => ({ kind: 'shake', serial: (previous?.serial ?? 0) + 1 }));
+            }
+          });
         }
         break;
       }
@@ -851,8 +852,6 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
                 'data-cue': modeCue?.kind,
                 // A second shake right after the first restarts the animation.
                 'data-cue-parity': modeCue === null ? undefined : String(modeCue.serial % 2),
-                'data-refused': props.modeChip.refused === true ? true : undefined,
-                'aria-disabled': props.modeChip.refused === true ? true : undefined,
               }}
             >
               <ChatIcon name="shield" size={14} />

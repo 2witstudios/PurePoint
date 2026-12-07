@@ -218,13 +218,16 @@ describe('Shift+Tab', () => {
     const { client, actions } = daemon(() => chat({ session: modes, capabilities: caps }));
     renderChat(client);
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await screen.findByRole('button', { name: /^Mode: / }); // Mode chip loaded: the cycle is known.
     fireEvent.change(box, { target: { value: 'half typed' } });
     const tab = fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
     expect(tab).toBe(false);
     expect(actions()).toEqual([
       { type: 'conversation_set_mode', agent_id: 'ag-1', mode: 'acceptEdits' },
     ]);
-    expect(announced()).toBe('Mode: Accept edits');
+    await waitFor(() => {
+      expect(announced()).toBe('Mode: Accept edits');
+    });
     expect(screen.getByRole('button', { name: 'Mode: Ask first' })).toHaveAttribute(
       'data-cue',
       'flash',
@@ -241,6 +244,7 @@ describe('Shift+Tab', () => {
     );
     renderChat(client);
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await screen.findByRole('button', { name: /^Mode: / }); // Mode chip loaded: the cycle is known.
     fireEvent.change(box, { target: { value: '/', selectionStart: 1 } });
     await screen.findByRole('listbox', { name: 'Commands' });
     expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(false);
@@ -252,6 +256,7 @@ describe('Shift+Tab', () => {
     const { client, actions } = daemon(() => chat({ session: modes, capabilities: caps }));
     renderChat(client);
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await screen.findByRole('button', { name: /^Mode: / }); // Mode chip loaded: the cycle is known.
     fireEvent.keyDown(box, { key: 'Escape' });
     fireEvent.keyDown(box, { key: 'Shift' });
     expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
@@ -262,27 +267,38 @@ describe('Shift+Tab', () => {
     expect(actions()).toHaveLength(1);
   });
 
-  it('given Codex with a turn running should refuse, shake the chip and say why', async () => {
-    const { client, actions } = daemon(() =>
-      chat({
-        driver: 'codex',
-        running: true,
-        session: { ...modes, mode_cycle: ['default', 'plan'] },
-        capabilities: caps,
-      }),
+  it('given Codex refusing the change while its turn runs should shake the chip and show why', async () => {
+    const { client, actions } = daemon(
+      () =>
+        chat({
+          driver: 'codex',
+          running: true,
+          session: { ...modes, mode_cycle: ['default', 'plan'] },
+          capabilities: caps,
+        }),
+      (request) =>
+        request.type === 'conversation_set_mode'
+          ? {
+              type: 'error',
+              code: 'INVALID_STATE',
+              message: 'Wait for Codex to finish before switching Plan mode.',
+            }
+          : undefined,
     );
     renderChat(client, undefined, 'codex');
     const box = await screen.findByRole('combobox', { name: 'Message Codex' });
+    await screen.findByRole('button', { name: /^Mode: / }); // Mode chip loaded: the cycle is known.
     fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
-    expect(actions()).toEqual([]);
-    expect(announced()).toBe('Mode can’t change while Codex is working');
+    // The kit decides: the change is sent, and its refusal is what the person sees.
+    expect(actions()).toEqual([{ type: 'conversation_set_mode', agent_id: 'ag-1', mode: 'plan' }]);
+    expect(
+      await screen.findByText('Wait for Codex to finish before switching Plan mode.'),
+    ).toBeInTheDocument();
     const chip = screen.getByRole('button', { name: 'Mode: Ask first' });
-    expect(chip).toHaveAttribute('data-cue', 'shake');
-    expect(chip).toHaveAttribute('aria-disabled', 'true');
-
-    fireEvent.click(chip);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Plan/ }));
-    expect(actions()).toEqual([]);
+    await waitFor(() => {
+      expect(chip).toHaveAttribute('data-cue', 'shake');
+    });
+    expect(announced()).not.toBe('Mode: Plan');
   });
 
   it('given no mode cycle should leave Shift+Tab to the browser', async () => {

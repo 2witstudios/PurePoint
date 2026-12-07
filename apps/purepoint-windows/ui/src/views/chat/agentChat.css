@@ -1609,10 +1609,6 @@ button.agent-chat-tool-line:focus-visible {
   animation: agent-chat-shake-b 0.32s;
 }
 
-.agent-chat-mode-chip[data-refused] {
-  opacity: 0.5;
-}
-
 @keyframes agent-chat-shake-a {
   0%,
   100% {
