@@ -403,9 +403,9 @@ describe('the review result', () => {
       vi.useRealTimers();
     }
     const result = screen.getByTestId('agent-chat-review-result');
-    expect(
-      within(result).getByRole('heading', { name: 'Review · 2 findings' }),
-    ).toBeInTheDocument();
+    expect(within(result).getByRole('heading', { name: 'Review, 2 findings' })).toHaveTextContent(
+      'Review · 2 findings',
+    );
     expect(within(result).getByText('Two paths still race.')).toBeInTheDocument();
     const finding = within(result).getByRole('button', {
       name: 'P1, Restart races the attach, crates/pu-cli/src/daemon_launch.rs line 47',

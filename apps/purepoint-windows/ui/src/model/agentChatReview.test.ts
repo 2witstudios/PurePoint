@@ -199,7 +199,10 @@ describe('review findings', () => {
         body: '"attachd" should be "attached".',
       },
     ]);
-    expect(result === null ? '' : reviewHeading(result)).toBe('Review · 2 findings');
+    expect(result === null ? null : reviewHeading(result)).toEqual({
+      text: 'Review · 2 findings',
+      accessibleLabel: 'Review, 2 findings',
+    });
   });
 
   it('should label and locate a finding relative to the worktree', () => {

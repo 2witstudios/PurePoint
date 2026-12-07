@@ -376,8 +376,13 @@ export function ReviewFindings({
   const heading = reviewHeading(result);
   return (
     <div className="agent-chat-review-result" data-testid="agent-chat-review-result">
-      <div className="agent-chat-review-heading" role="heading" aria-level={3}>
-        {heading}
+      <div
+        className="agent-chat-review-heading"
+        role="heading"
+        aria-level={3}
+        aria-label={heading.accessibleLabel}
+      >
+        {heading.text}
       </div>
       {result.explanation !== '' && (
         <div className="agent-chat-text">
