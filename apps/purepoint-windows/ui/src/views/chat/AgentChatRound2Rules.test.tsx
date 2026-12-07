@@ -2,9 +2,9 @@
 // Claude's "Restore files and conversation", the 80% limit chip, OpenCode's MCP rows and the Codex
 // `/` menu's commands that wait for the turn.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Snapshot } from '../../protocol';
-import { announced, chat, daemon, renderChat } from './agentChatTestHarness.tsx';
+import { announced, chat, daemon, renderChat, result } from './agentChatTestHarness.tsx';
 
 const files = {
   id: 'files',
@@ -120,6 +120,37 @@ describe('limits and MCP', () => {
         expect.objectContaining({ action: { type: 'mcp_reconnect', server: 'sentry' } }),
       );
     });
+  });
+
+  it('given Sign in on an OpenCode MCP server should ask the daemon to authenticate it and open the URL it hands back', async () => {
+    const url = 'http://127.0.0.1:55001/authorize?client_id=c1&state=s1';
+    const fake = daemon(
+      () =>
+        chat({
+          driver: 'acp',
+          capabilities: { mcp_actions: true },
+          session: {
+            usage: { context_used: 1_000, context_window: 200_000 },
+            mcp_servers: [{ name: 'linear', status: 'needs_auth' }],
+          },
+        }),
+      (request) =>
+        request.type === 'conversation_action' && request.action.type === 'mcp_authenticate'
+          ? result({ type: 'auth_url', url })
+          : undefined,
+    );
+    const openUrl = vi.fn();
+    renderChat(fake.client, { openUrl }, 'opencode');
+    fireEvent.click(await screen.findByRole('button', { name: /Context used/ }));
+    const popover = screen.getByTestId('agent-chat-usage');
+    fireEvent.click(within(popover).getByRole('button', { name: 'Sign in to linear' }));
+    await waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith(url);
+    });
+    expect(fake.actions()).toContainEqual(
+      expect.objectContaining({ action: { type: 'mcp_authenticate', server: 'linear' } }),
+    );
+    expect(openUrl).toHaveBeenCalledTimes(1);
   });
 });
 

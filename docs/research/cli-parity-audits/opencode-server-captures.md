@@ -226,8 +226,9 @@ command.updated, skill.updated, websearch.updated, reference.updated, plugin.upd
 
 ## Not verified
 
-- Completing an MCP OAuth sign-in end to end (`complete` status), and whether the ACP process's MCP
-  client picks the new credential up without a restart. That needs a test OAuth MCP server (Phase 2).
+- Whether the ACP process's own MCP client picks a new credential up without a restart. The sign-in
+  itself completes end to end (see the two sections below). The reconnect after it was observed
+  from the sidecar, not from `opencode acp`.
 - `share`, because it doesn't exist in 2.1.3.
 
 ## How the captures were made
@@ -275,3 +276,57 @@ The sequence:
 7. `agent_health` lists the sidecar on loopback with a recent re-read.
 
 The browser must run on the daemon host, because the callback listens on that machine's loopback.
+
+## Live verify through the daemon (all server rows)
+
+`docs/research/cli-parity-audits/opencode-server-scripts/live_verify.py` is a repeatable end-to-end
+check, in the style of the Codex `live_verify.py`. Run it from the repo root after
+`cargo build -p pu-engine -p pu-cli`:
+
+    python3 docs/research/cli-parity-audits/opencode-server-scripts/live_verify.py \
+      --out crates/pu-core/tests/fixtures/conversation/live/opencode-server/daemon-live-verify.ndjson
+
+**MOCK PROVIDER.** The model is `mock_model.py`, a scripted OpenAI-compatible chat-completions
+server and OpenCode's only provider. Everything else is real:
+
+- `opencode acp` and the PurePoint-owned `opencode serve --stdio` sidecar (2.1.3);
+- the byo-agent-kit driver;
+- a private `pu-engine` on a temp socket, with HOME and XDG dirs in a temp dir so nothing is shared
+  with the daemon you use;
+- the `pu` CLI;
+- `oauth_mcp.py`, a local OAuth-protected MCP server.
+
+Messages go through `pu spawn --chat`, `pu send` and `pu wait`. Actions, approvals and health go to
+the socket as the apps send them. Each step writes one evidence line. Ports and the temp root are
+scrubbed, and the sidecar password never leaves the daemon.
+
+Run on 2026-12-07 against 316610e6: 17/17 PASS (`daemon-live-verify.ndjson`, pinned by
+`given_the_daemon_live_run_should_have_passed_every_server_action_through_pu`).
+
+| Step | Shown |
+|---|---|
+| spawn, two turns | `b.txt` = `one`, then `two`. The re-read sets OpenCode's title and usage and offers `undo` |
+| undo (OC-G/SES-E) | `rewind {option_id: "undo"}` on the second prompt: `b.txt` back to `one`, that turn's items gone, notice names `b.txt` |
+| redo | `b.txt` = `two`, every item back |
+| rename (OC-I/VIS-F) | the title is in the snapshot after the re-read |
+| stats (OC-J) | project-scoped, per-tool (`write` ×2) |
+| saved permissions (OC-L) | "Always allow" on `echo hi > c.txt` saves `echo *`. It is listed, the next `echo` runs without asking, `revoke_permission` removes it, and the next `echo` asks again |
+| MCP (OC-K) | `oauthdemo` `needs_auth`, then `mcp_authenticate`, the browser leg with curl, then `connected` and "Signed in to oauthdemo." `mcp_reconnect` makes the server see a fresh authorised `initialize` |
+| health (OC-F) | `agent_health.companions` shows the row running on loopback with its last re-read and no error. `pu doctor` prints it |
+| kill | no sidecar left in the repo, and no companion rows |
+| raw stats frame | `stats?tools=detail&project=…` read from our own `opencode serve` on the same store: `tools.mode = "detail"` with `usage[]` per tool. The route maps it, and the route tests serve it |
+
+The route tests in `crates/pu-engine/src/opencode_route_live_tests.rs` answer the stub sidecar with
+these live bodies, and with those of `revert-undo-redo` and `saved-permissions-and-mcp`:
+
+- the session with and without a staged revert, the message list and the stage answer;
+- the saved rule, the MCP list and the OAuth attempt;
+- the detail stats frame.
+
+So undo/redo, rename, stats, saved permissions and revoke, MCP sign-in and reconnect all run today's
+route against OpenCode's real shapes.
+
+A note from the first run: "Always allow" saves one `<word> *` rule for each command that
+OpenCode's shell parser finds in the command line. A first draft of the mock copied the prompt's
+second line, PurePoint's sender context, into the command. That one approval saved `echo *`,
+`PurePoint *`, `informational *` and `"source":"cli"} *`. The mock now uses the first line only.
