@@ -251,7 +251,9 @@ file on `diff --git`, and parse the hunks with `parse_hunks`.
 - `thread/fork {threadId, lastTurnId?, excludeTurns: true}` → the new `thread` (a new id,
   `forkedFromId`, and the source's `name`) plus model, sandbox and approval. Without `excludeTurns`
   it returns the full history and a `deprecationNotice`. `beforeTurnId` (fork excluding a turn) is
-  experimental.
+  experimental. Forking from a person's message keeps only what came before it: the driver sends
+  the previous turn as `lastTurnId` and refuses the first message (kit 78df088, the rule decided for
+  every harness). Codex cuts only between turns.
 - Rewind:
   - `thread/revert {threadId, beforeTurnId}` → `{thread (turns empty), …}` and the `thread/reverted
     {threadId}` notification. `thread/rollback` was **removed** (README `:600-609`; not in the

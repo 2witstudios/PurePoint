@@ -1,4 +1,4 @@
-import sys, json, os, time; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os, time; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 m=Mock()
 repo=mkrepo('/tmp/cxwork/status')

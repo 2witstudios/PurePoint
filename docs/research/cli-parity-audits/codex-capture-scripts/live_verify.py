@@ -60,13 +60,69 @@ def last_user_text(body):
     return ""
 
 
+# The commands Codex's TUI has and the driver refuses, naming the equivalent
+# (kit `NATIVE_EQUIVALENTS`).
+# `/clear` is not among them here: the host runs it as `/new` before the
+# driver sees it (pu-engine `chat_sessions.rs`), as Codex's TUI starts a new chat.
+REFUSED = ["fork", "side", "btw", "permissions", "diff", "status", "usage", "init",
+           "cd", "archive", "delete", "export", "copy", "mention", "quit", "exit", "approve",
+           "worktree"]
+QUESTION = {"questions": [{"id": "lang", "header": "Language",
+                           "question": "Which language should the tests use?",
+                           "options": [{"label": "pytest (Recommended)", "description": "Use pytest"},
+                                       {"label": "unittest", "description": "Use the stdlib"}]}]}
+SEARCH = {"output": "Result: Codex app-server docs at https://example.com/docs", "results": [
+    {"type": "text_result", "ref_id": "turn0search0", "url": "https://example.com/docs",
+     "title": "Codex app-server docs", "snippet": "JSON-RPC protocol reference"},
+    {"type": "text_result", "ref_id": "turn0search1", "url": "https://example.org/guide",
+     "title": "Guide"}]}
+SEEN = {"retry": 0}
+RETRY_PAUSE = 4  # seconds the reconnect waits, so the retrying activity can be read
+
+
+def last_call(body):
+    calls = [e for e in body.get("input", []) if e.get("type") == "function_call"]
+    return calls[-1] if calls else {}
+
+
+def web_run(call_id, query):
+    return {"type": "response.output_item.done",
+            "item": {"type": "function_call", "call_id": call_id, "namespace": "web",
+                     "name": "run", "arguments": json.dumps({"search_query": [{"q": query}]})}}
+
+
 def respond(body):
     """The mock model: answer by what the request asks."""
     text = json.dumps(body)
     last = body.get("input", [{}])[-1]
     if last.get("type") == "function_call_output":
+        name = last_call(body).get("name")
+        if name == "request_user_input":
+            return {"events": turn(message("qa", "Using " + json.dumps(last.get("output")))),
+                    "headers": LIMITS}
+        if name == "run":
+            return {"events": turn(message("wr", "The docs are at https://example.com/docs.")),
+                    "headers": LIMITS}
         return {"events": turn(message("done", "Added the test.")), "headers": LIMITS}
     user = last_user_text(body)
+    if user.startswith("Ask me first"):
+        return {"events": turn(fn_call("q1", "request_user_input", QUESTION)), "headers": LIMITS}
+    if user.startswith("Search the web"):
+        return {"events": turn(web_run("ws1", "codex app-server docs")), "headers": LIMITS}
+    if user.startswith("Retry me"):
+        SEEN["retry"] += 1
+        if SEEN["retry"] == 1:  # the stream drops before response.completed
+            return {"events": [{"type": "response.created", "response": {"id": "r-cut"}}], "cut": True,
+                    "headers": LIMITS}
+        time.sleep(RETRY_PAUSE)
+        return {"events": turn(message("rt", "after reconnect")), "headers": LIMITS}
+    if user.startswith("Hit the limit"):
+        return {"status": 429,
+                "headers": {**LIMITS, "x-codex-primary-used-percent": "100",
+                            "x-codex-rate-limit-reached-type": "rate_limit_reached"},
+                "body": {"error": {"type": "usage_limit_reached",
+                                   "message": "You've hit your usage limit.", "plan_type": "plus",
+                                   "resets_at": NOW + 3600, "resets_in_seconds": 3600}}}
     if "overall_correctness" in text:
         return {"events": turn(message("rv", REVIEW)), "headers": LIMITS}
     if user.startswith("Implement the plan."):
@@ -188,7 +244,9 @@ def main():
     root = tempfile.mkdtemp(prefix="pulv-", dir="/tmp")  # short: socket paths max 104
     m = Mock()
     m.respond = respond
-    codex_home = home(m, approval="on-request")
+    m.search.append(SEARCH)
+    codex_home = home(m, approval="on-request", retries=2, extra='web_search = "live"',
+                      provider_extra="supports_standalone_web_search = true")
     repo = os.path.join(root, "repo")
     os.makedirs(os.path.join(repo, "src"))
     open(os.path.join(repo, "src", "app.py"), "w").write("def add(a, b):\n    return a + b\n")
@@ -361,6 +419,151 @@ def main():
                                       "fork_turn": got.get("snapshot", {}).get("turn"),
                                       "pu_chat_fork": chat[-600:]}
         run.step("SES-B: fork the session (conversation_action fork → new chat)", fork)
+
+        def refused():
+            before_items = len(run.snapshot()["items"])
+            since = len(run.m.requests)
+            answers = {}
+            for name in REFUSED:
+                # A receipt exits 0; its `state` is the outcome (REQ-CLI-008).
+                code, out, err = d.cli("send", "--json", run.agent, f"/{name}")
+                try:
+                    receipt = json.loads(out)
+                except ValueError:
+                    receipt = {"raw": out, "stderr": err}
+                answers[name] = {"exit": code, "state": receipt.get("state"),
+                                 "error": receipt.get("error"), "receipt": receipt}
+            snap = run.snapshot()
+            added = snap["items"][before_items:]
+            # The chat keeps one warning per refusal, naming the equivalent.
+            expected = [f"Not sent: \u201c/{n}\u201d. {a['error']}" for n, a in answers.items()]
+            ok = (all(a["exit"] == 0 and a["state"] == "failed"
+                      and (a["error"] or "").startswith(f"/{n} is a Codex terminal command. ")
+                      for n, a in answers.items())
+                  and not run.model_requests(since)
+                  and [(i.get("type"), i.get("level"), i.get("text")) for i in added]
+                  == [("notice", "warning", t) for t in expected])
+            return ok, {"refused": {n: {"state": a["state"], "error": a["error"]}
+                                    for n, a in answers.items()},
+                        "shown": [i.get("text") for i in added]}
+        run.step("CX-I: the 18 terminal-only commands that reach the driver are refused with their equivalent, nothing sent", refused)
+
+        def plan_slash():
+            since = len(run.m.requests)
+            d.cli("send", run.agent, "/plan sketch it")
+            run.settle()
+            snap = run.snapshot()
+            bodies = run.model_requests(since)
+            # The host appends its sender-context part after the user's text.
+            ok = (snap["session"].get("current_mode") == "plan" and len(bodies) == 1
+                  and last_user_text(bodies[0]).startswith("sketch it")
+                  and "/plan" not in last_user_text(bodies[0])
+                  and "Plan Mode" in json.dumps(bodies[0].get("input", [])))
+            return ok, {"mode_after": snap["session"].get("current_mode"),
+                        "model_got": [last_user_text(b) for b in bodies]}
+        run.step("CX-I + CX-C: /plan <request> enters Plan and sends only the request", plan_slash)
+
+        def question():
+            d.cli("send", run.agent, "Ask me first")
+            pending = []
+            for _ in range(120):
+                snap = run.snapshot()
+                pending = [r for r in snap.get("requests", []) if r.get("status") == "pending"]
+                if pending:
+                    break
+                time.sleep(0.25)
+            if not pending:
+                return False, {"requests": run.snapshot().get("requests")}
+            card = pending[0]
+            r = d.ipc({"type": "conversation_respond", "agent_id": run.agent,
+                       "request_id": card["id"],
+                       "decision": {"answers": {"lang": ["pytest (Recommended)"]}}})
+            run.settle()
+            snap = run.snapshot()
+            outputs = [e.get("output") for b in run.model_requests(0) for e in b.get("input", [])
+                       if e.get("type") == "function_call_output"]
+            got = any("pytest (Recommended)" in json.dumps(o) for o in outputs)
+            replies = [i.get("text") for i in items_of(snap, "assistant_message")]
+            still = [x for x in snap.get("requests", []) if x.get("status") == "pending"]
+            ok = (len(pending) == 1 and card.get("kind") == "question"
+                  and r.get("type") != "error" and got and not still
+                  and any((t or "").startswith("Using") for t in replies))
+            back = d.ipc({"type": "conversation_set_mode", "agent_id": run.agent,
+                          "mode": "accept_edits"})
+            return ok, {"card": {k: card.get(k) for k in ("kind", "title", "questions")},
+                        "open_cards": len(pending), "respond": r,
+                        "model_got_answer": got, "reply": replies[-1:],
+                        "questions_in_transcript": [
+                            {k: i.get(k) for k in ("outcome", "summary")}
+                            for i in items_of(snap, "question")],
+                        "mode_back": back}
+        run.step("VIS-G: a Codex question (request_user_input) answered through the daemon", question)
+
+        def search():
+            d.cli("send", run.agent, "Search the web for the codex docs")
+            run.settle()
+            snap = run.snapshot()
+            found = items_of(snap, "web_search")
+            hits = (found[-1].get("results") or []) if found else []
+            ok = bool(found) and [h.get("url") for h in hits][:2] == [
+                "https://example.com/docs", "https://example.org/guide"]
+            return ok, {"web_search": found[-1:] if found else snap["items"][-3:]}
+        run.step("CX-G: web-search results through the daemon", search)
+
+        def reviews():
+            open(os.path.join(repo, "src", "app.py"), "a").write("\n# uncommitted\n")
+            seen = {}
+            for target in [{"type": "uncommitted"},
+                           {"type": "custom", "instructions": "Check the error handling"}]:
+                r = d.ipc({"type": "conversation_action", "agent_id": run.agent,
+                           "action": {"type": "review", "target": target}}, 90)
+                run.settle()
+                snap = run.snapshot()
+                notices = [i.get("text") for i in items_of(snap, "notice")]
+                seen[target["type"]] = {"answer": r, "turn": (snap.get("turn") or {}).get("status"),
+                                        "banners": [n for n in notices if "Code review" in (n or "")][-2:]}
+            ok = (seen["uncommitted"]["banners"] == ["Code review started: current changes",
+                                                     "Code review finished"]
+                  and seen["custom"]["banners"] == [
+                      "Code review started: Check the error handling", "Code review finished"]
+                  and all(v["turn"] == "completed" for v in seen.values()))
+            return ok, seen
+        run.step("CX-D: uncommitted and custom reviews through the daemon", reviews)
+
+        def retry():
+            d.cli("send", run.agent, "Retry me")
+            seen = []
+            end = time.time() + 30
+            while time.time() < end:
+                snap = run.snapshot()
+                act = snap["session"].get("activity")
+                if act and act not in seen:
+                    seen.append(act)
+                if (snap.get("turn") or {}).get("status") in ("completed", "failed"):
+                    break
+                time.sleep(0.2)
+            run.settle()
+            snap = run.snapshot()
+            replies = [i.get("text") for i in items_of(snap, "assistant_message")]
+            ok = any("retry" in json.dumps(a).lower() for a in seen) and \
+                replies[-1:] == ["after reconnect"] and snap["session"].get("activity") is None
+            return ok, {"activities_seen": seen, "reply": replies[-1:],
+                        "activity_after": snap["session"].get("activity")}
+        run.step("VIS-C: a dropped stream shows a retrying activity, then the reply", retry)
+
+        def limit():
+            d.cli("send", run.agent, "Hit the limit")
+            run.settle()
+            snap = run.snapshot()
+            turn_ = snap.get("turn") or {}
+            notices = [(i.get("level"), i.get("text")) for i in items_of(snap, "notice")]
+            windows = snap["session"].get("rate_limits") or []
+            ok = (turn_.get("status") == "failed" and turn_.get("failure") == "usage_limit"
+                  and bool(turn_.get("retry_at_ms"))
+                  and any(level == "error" and "usage limit" in (text or "")
+                          for level, text in notices[-2:]))
+            return ok, {"turn": turn_, "last_notices": notices[-2:], "rate_limits": windows}
+        run.step("VIS-E + VIS-A: a usage limit fails the turn as a usage limit", limit)
 
         def chat_cli():
             code, out, _ = d.cli("chat", run.agent)

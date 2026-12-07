@@ -82,3 +82,17 @@ failure (`errorName: ServiceUnavailableError`) followed by a retry that works.
 | `opencode-title-id` | `session/list` with the string JSON-RPC id `"title-1"`, answered with the same id (4–5) |
 | `opencode-fork` | a turn (9–13); `session/fork` (14–15); `session/load` of the copy replaying its history (16–20); a turn in the copy that remembers the first (22–26) |
 | `opencode-skills` | a repo with a project skill and a custom command: `available_commands_update` lists the command and no skill (5) |
+
+## Codex 0.173.0 parity captures (2026-12-06/07)
+
+**MOCK PROVIDER.** The six `.ndjson` files ran the real `codex app-server` (`codex-cli 0.173.0`) against a scripted Responses-API provider (`model_providers.mock_provider`, an isolated `CODEX_HOME`, `/home/user/.codex` here), because the ChatGPT account had no quota. Every app-server frame is Codex's own; only the model's output, rate-limit headers, HTTP errors and `/alpha/search` results are scripted. The client is the scripted app-server client in `docs/research/cli-parity-audits/codex-capture-scripts/` (`cap.py`, `mock.py`), not the driver. Call lines carry a `note`, and `{"call":"restart"}` separates app-server processes in one file. These are copies of the byo-agent-kit fixtures of the same name, which the kit's Codex replay tests play frame by frame. Findings and line pointers: `docs/research/cli-parity-audits/codex-captures.md`. The same features driven end to end through the daemon and CLI: `docs/research/cli-parity-audits/live-verify.md`.
+
+| File | Model | Covers |
+|---|---|---|
+| `codex-slash` | MOCK PROVIDER | `/fast`, `/compact` and `/plan sketch it` sent as literal `turn/start` text: the app-server runs no command and the model gets the text, so the driver handles each one itself (CX-I) |
+| `codex-sessions` | MOCK PROVIDER | `thread/name/set`, `thread/list`, `thread/fork`, `thread/revert` (files not restored), `deprecationNotice` (SES-A/B/D, VIS-F) |
+| `codex-status` | MOCK PROVIDER | both rate-limit windows, sparse null updates, a stream-drop retry, a 429 usage limit, compaction, `configWarning` (VIS-A to VIS-E) |
+| `codex-review` | MOCK PROVIDER | `review/start` baseBranch and commit, the review-mode items, detached delivery rejected (CX-D) |
+| `codex-review-targets` | MOCK PROVIDER | `review/start` uncommittedChanges ("current changes") and custom instructions, each run inline to `turn/completed` (CX-D) |
+| `codex-plan` | MOCK PROVIDER | Plan `collaborationMode`; the `item/tool/requestUserInput` round trip (17–19, VIS-G); the `plan` item; "Implement the plan." in Default (57–58, CX-B/C) |
+| `codex-tui-shift-tab.txt` | MOCK PROVIDER home, no model turn | KEY-A: Codex's own TUI in a pseudo-terminal. Shift+Tab steps Default → Plan → Default → Plan ("Plan mode (⇧tab to cycle)" in the footer), so the cycle is the two modes. Entering Plan also says "Model changed to gpt-6.2-sol medium for Plan mode": Codex's Plan preset sets medium effort. Text the TUI drew after each key, control sequences removed; made by `codex-capture-scripts/m13_tui_shift_tab.py` |
