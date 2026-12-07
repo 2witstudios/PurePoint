@@ -80,6 +80,33 @@ pub trait ActionRoute: Send + Sync {
 pub(crate) type ActionRoutes = HashMap<String, Vec<Arc<dyn ActionRoute>>>;
 
 impl Engine {
+    /// What a review of the agent's folder can target, read from its git
+    /// (`conversation_review_sources`), for clients with no git of their own.
+    pub(super) async fn handle_conversation_review_sources(&self, agent_id: &str) -> Response {
+        let Some((project_root, _, cwd, worktree_id)) = self.find_chat_entry(agent_id).await else {
+            return Self::agent_not_found(agent_id);
+        };
+        let base = match &worktree_id {
+            Some(id) => self
+                .read_manifest_async(&project_root)
+                .await
+                .ok()
+                .and_then(|manifest| manifest.worktrees.get(id).cloned())
+                .and_then(|worktree| worktree.base_branch),
+            None => None,
+        };
+        match crate::git::review_sources(Path::new(&cwd), base.as_deref()).await {
+            Ok(sources) => Response::ConversationReviewSources {
+                agent_id: agent_id.to_owned(),
+                sources,
+            },
+            Err(e) => Response::Error {
+                code: "IO_ERROR".into(),
+                message: format!("could not read the agent's git: {e}"),
+            },
+        }
+    }
+
     /// Serve actions for every chat of `agent_type` with `route`, ahead of the driver.
     pub fn register_action_route(&self, agent_type: &str, route: Arc<dyn ActionRoute>) {
         self.action_routes
