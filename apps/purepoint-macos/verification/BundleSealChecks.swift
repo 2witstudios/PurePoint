@@ -78,6 +78,7 @@ import Security
         print("ok: fingerprint is stable, version-bound and fails closed")
 
         try checkProtection(folder, bundle: bundle, cdhash: cdhash)
+        try checkEveryScopeChangeNeedsVerification(folder, cdhash: cdhash)
 
         // Edit the bridge in place, keep its size and put its modification time back.
         let script = bundle.appendingPathComponent("Contents/Resources/PointGuard/bridge/network.js")
@@ -183,6 +184,55 @@ import Security
             print("note: no login keychain to plant an -A item in; the planted cache file above covers the attack")
         }
         print("ok: a planted fingerprint for a tampered, user-writable bundle is not trusted")
+    }
+
+    /// PERF-LAUNCH-4 review S4: a change to the app's plist, signature or executables, or
+    /// the bundle moving, needs verification again, even for a bundle only root can change
+    /// (its earlier fingerprint never matches the changed one).
+    static func checkEveryScopeChangeNeedsVerification(_ folder: URL, cdhash: Data) throws {
+        func verifiedThenChanged(_ name: String, _ change: (URL) throws -> URL) throws {
+            let bundle = try makeBundle(in: folder.appendingPathComponent("change-\(name)"))
+            let before = try XCTUnwrap(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)).digest
+            let cache = folder.appendingPathComponent("cache-\(name)", isDirectory: true)
+            let changed = try change(bundle)
+            BundleSealCache.store(before, bundlePath: changed.path, in: cache)
+            let after = try XCTUnwrap(BundleFingerprint.current(bundleURL: changed, cdhash: cdhash))
+            precondition(after.digest != before, "\(name) must change the fingerprint")
+            let asIfProtected = BundleFingerprint.Snapshot(digest: after.digest, isProtected: true)
+            precondition(
+                !BundleSealCache.isVerified(stored: BundleSealCache.stored(bundlePath: changed.path, in: cache), current: asIfProtected),
+                "\(name) must need verification even for a protected bundle")
+            precondition(
+                BundleSeal.cachedState(bundleURL: changed, cdhash: cdhash, cache: cache) == .needsVerification(snapshot: after),
+                "\(name) must need verification")
+        }
+        try verifiedThenChanged("Info.plist") { bundle in
+            let plist = bundle.appendingPathComponent("Contents/Info.plist")
+            let text = try String(contentsOf: plist, encoding: .utf8)
+            try text.replacingOccurrences(of: "seal-check", with: "seal-chek").write(to: plist, atomically: false, encoding: .utf8)
+            return bundle
+        }
+        try verifiedThenChanged("_CodeSignature") { bundle in
+            let resources = bundle.appendingPathComponent("Contents/_CodeSignature/CodeResources")
+            let handle = try FileHandle(forWritingTo: resources)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(" ".utf8))
+            try handle.close()
+            return bundle
+        }
+        try verifiedThenChanged("MacOS") { bundle in
+            let executable = bundle.appendingPathComponent("Contents/MacOS/Seal")
+            let replacement = bundle.appendingPathComponent("Contents/MacOS/Seal.new")
+            try FileManager.default.copyItem(at: executable, to: replacement)
+            _ = try FileManager.default.replaceItemAt(executable, withItemAt: replacement)
+            return bundle
+        }
+        try verifiedThenChanged("path") { bundle in
+            let moved = bundle.deletingLastPathComponent().appendingPathComponent("Moved.app")
+            try FileManager.default.moveItem(at: bundle, to: moved)
+            return moved
+        }
+        print("ok: Info.plist, _CodeSignature, MacOS and path changes need verification")
     }
 
     static func run(_ tool: String, _ arguments: [String]) throws {

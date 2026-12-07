@@ -9,6 +9,7 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
     binary = str(Path(folder) / 'checks')
     subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
                     str(source / 'Services/PiPairingSecret.swift'), str(source / 'Models/PointGuardRuntime.swift'), str(source / 'Services/PointGuardTailnet.swift'),
+                    str(source / 'Services/BundleFingerprint.swift'),
                     str(root / 'verification/PointGuardServiceChecks.swift'), '-o', binary], check=True)
     subprocess.run([binary], check=True, timeout=30)
 subprocess.run(['swiftc', '-typecheck', '-strict-concurrency=complete', '-warnings-as-errors',

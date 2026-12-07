@@ -94,6 +94,15 @@ nonisolated enum BundleFingerprint {
     static let singleEntries = [".", "Contents", "Contents/Info.plist", "Contents/Resources"]
     static let trees = ["Contents/_CodeSignature", "Contents/MacOS", "Contents/Helpers", "Contents/Resources/PointGuard"]
 
+    /// Whether `url` (symlinks resolved) is inside one of `trees` of the bundle at `bundleURL`.
+    static func isFingerprinted(_ url: URL, bundleURL: URL) -> Bool {
+        let bundle = bundleURL.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path.hasPrefix(bundle) else { return false }
+        let relative = path.dropFirst(bundle.count)
+        return trees.contains { relative.hasPrefix($0 + "/") }
+    }
+
     /// The fingerprint: SHA-256 over the cdhash, the bundle path and every entry in order.
     /// `scan` lists entries in a fixed order (each directory in the order the filesystem
     /// returns it, which an unchanged directory keeps; a changed one has new times anyway).

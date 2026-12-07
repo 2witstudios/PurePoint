@@ -32,6 +32,19 @@ import Foundation
         try Data(escaped.utf8).write(to: file)
         do { _ = try PointGuardRuntime.load(manifestURL: file); fatalError("escaped bundle path accepted") }
         catch { }
+        // Given a file inside the bundle but outside what the seal cache fingerprints
+        // (PERF-LAUNCH-4), it must not run: a cached "verified" would not cover it.
+        try Data().write(to: base.appendingPathComponent("Contents/Resources/unsealed.js"))
+        let unsealed = manifest.replacingOccurrences(of: "bridge/main.js", with: "../unsealed.js")
+        try Data(unsealed.utf8).write(to: file)
+        do { _ = try PointGuardRuntime.load(manifestURL: file); fatalError("a path outside the fingerprinted trees was accepted") }
+        catch { }
+        precondition(BundleFingerprint.isFingerprinted(resources.appendingPathComponent("bridge/main.js"), bundleURL: base))
+        precondition(BundleFingerprint.isFingerprinted(helpers.appendingPathComponent("pu"), bundleURL: base))
+        precondition(!BundleFingerprint.isFingerprinted(base.appendingPathComponent("Contents/Resources/unsealed.js"), bundleURL: base))
+        precondition(!BundleFingerprint.isFingerprinted(base.appendingPathComponent("Contents/Resources/PointGuardEvil/x.js"), bundleURL: base))
+        try Data(manifest.utf8).write(to: file)
+        _ = try PointGuardRuntime.load(manifestURL: file)
         // Given a descriptor for another process or launch, it must never be adopted.
         let descriptor = PointGuardDescriptor(schemaVersion: 1, contractVersion: 1, pid: 42, instanceId: "owned", adminURL: "http://127.0.0.1:1234/admin/v1", nativeChatURL: "ws://127.0.0.1:4321/v1", chatURL: nil, desktopClientId: UUID().uuidString, hostId: UUID().uuidString, certificateSHA256: String(repeating: "a", count: 64))
         precondition(descriptor.belongs(to: 42, instanceId: "owned"))
