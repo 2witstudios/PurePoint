@@ -47,6 +47,13 @@ pub const BUDGETS: &[Budget] = &[
         unit: Unit::Millis,
         enforced: true,
     },
+    // Not enforced: met on the reference machine, not on the CI runner. With
+    // the Claude-like fake (`CLAUDE_LIKE` in goals.rs) it measures 281ms p50 /
+    // 297ms p95 on an M-series dev Mac, and real Claude Code 2.1.337 took a
+    // 4KB `pu send` in 170ms. The CI runner types about 2.3x slower per
+    // echoed write (532ms / 583ms there). Each write waits for its echo by
+    // design (no prompt can be truncated or pasted); overlapping writes is a
+    // possible follow-up once it can be profiled locally.
     Budget {
         goal: "AG-3",
         interval: "input box ready → 4KB prompt submitted",
@@ -56,10 +63,10 @@ pub const BUDGETS: &[Budget] = &[
     },
     Budget {
         goal: "AG-4",
-        interval: "5 spawns with prompts → all delivered, ÷ one spawn",
+        interval: "5-agent swarm with prompts → all delivered, ÷ one spawn",
         limit: 1.5,
         unit: Unit::Ratio,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-5 send",

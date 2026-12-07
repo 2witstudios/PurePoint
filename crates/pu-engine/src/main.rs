@@ -124,6 +124,8 @@ async fn main() {
     // Start background scheduler for recurring tasks
     server.engine().start_scheduler();
     server.engine().start_chat_recovery();
+    // The first spawn should not wait on the login shell or agent probes.
+    server.engine().start_probe_warmup();
 
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();
