@@ -72,7 +72,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "`pu status <id>` round trip, 20 projects",
         limit: 50.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-5 logs",
@@ -86,14 +86,14 @@ pub const BUDGETS: &[Budget] = &[
         interval: "kill 5 agents → all exited and reported",
         limit: 1000.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-7",
         interval: "worktree delete (200MB of small files) → command returns",
         limit: 300.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-8",
