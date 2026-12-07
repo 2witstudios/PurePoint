@@ -40,6 +40,9 @@ from proxy import Proxy  # noqa: E402
 from scrub import scrub_line  # noqa: E402
 
 FIXTURES = os.path.join(REPO_ROOT, "crates", "pu-core", "tests", "fixtures", "conversation", "live")
+OPEN_TRANSCRIPT = os.path.join(FIXTURES, "claude-daemon-open-transcript.jsonl")
+# Asked in the chat open_session made: only a resumed session can answer it.
+RECALL = "Without using any tools: what was my previous question about? Answer in a few words."
 QUESTION = ("A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. "
             "How much does the ball cost? Answer in one sentence.")
 OAUTH_SERVER = os.path.join(FIXTURES, "opencode-server", "mcp-oauth-server.py")
@@ -144,6 +147,8 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the temp dir")
     ap.add_argument("--build", default="", help="what the binaries were built from, for the record")
     ap.add_argument("--only", default="", help="comma-separated step keys, for reruns")
+    ap.add_argument("--write", default="effort,parity,fork,open",
+                    help="comma-separated captures to write (effort, parity, fork, open)")
     args = ap.parse_args()
     only = set(filter(None, args.only.split(",")))
     want = lambda key: not only or key in only
@@ -227,16 +232,25 @@ def main():
 
             def open_session():
                 chat = state["chat"]
-                r = run.ipc("effort", {"type": "conversation_action", "agent_id": chat.agent,
-                                       "action": {"type": "list_sessions"}})
+                r = run.ipc("open", {"type": "conversation_action", "agent_id": chat.agent,
+                                     "action": {"type": "list_sessions"}})
                 listed = (r.get("result") or {}).get("sessions", [])
+                run.call("open", "listed", sessions=listed)
                 if len(listed) != 1:
                     return False, {"sessions": [(x.get("id"), x.get("label")) for x in listed]}
                 pick = listed[0]
+                # What open_session reads: Claude's own transcript of the session.
+                transcript = glob.glob(os.path.join(root, "home", ".claude", "projects", "*",
+                                                    pick["id"] + ".jsonl"))
+                if transcript:
+                    with open(transcript[0]) as src, open(OPEN_TRANSCRIPT, "w") as dst:
+                        for raw in src:
+                            if raw.strip():
+                                dst.write(scrub_line(raw) + "\n")
                 before = set(os.listdir(tee))
-                o = run.ipc("effort", {"type": "conversation_action", "agent_id": chat.agent,
-                                       "action": {"type": "open_session",
-                                                  "session_id": pick["id"]}}, 120)
+                o = run.ipc("open", {"type": "conversation_action", "agent_id": chat.agent,
+                                     "action": {"type": "open_session",
+                                                "session_id": pick["id"]}}, 120)
                 child = (o.get("result") or {}).get("agent_id")
                 said = []
                 for _ in range(60):
@@ -246,13 +260,24 @@ def main():
                     if said:
                         break
                     time.sleep(1)
-                run.sessions["open"] = sorted(set(os.listdir(tee)) - before)
+                run.call("open", "opened", agent=child, user_messages=said)
                 # The opened chat shows the session's own three messages.
                 expected = ["Reply with just the word ok", QUESTION, QUESTION]
-                ok = len(said) == 3 and all(t.startswith(e) for t, e in zip(said, expected))
-                return ok, {"opened": pick, "open": o, "opened_user_messages": said}
-            run.step("SES-A: open the listed session in a new chat (open_session) and show "
-                     "its history", open_session)
+                shown = len(said) == 3 and all(t.startswith(e) for t, e in zip(said, expected))
+                # and Claude itself resumed it: asked what came before, it knows.
+                opened = Chat(d, child)
+                since = len(proxy.calls)
+                run.send("open", opened, RECALL)
+                replies = [i.get("text") for i in items_of(opened.snapshot(), "assistant_message")]
+                run.sessions["open"] = sorted(set(os.listdir(tee)) - before)
+                recalled = bool(replies) and "bat" in replies[-1].lower()
+                return shown and recalled and bool(transcript), {
+                    "opened": pick, "open": o, "opened_user_messages": said,
+                    "recall_reply": replies[-1:] if replies else [],
+                    "recall_request_messages": [c.get("last_user") for c in proxy.calls[since:]],
+                    "transcript": bool(transcript)}
+            run.step("SES-A: open the listed session in a new chat (open_session); it shows "
+                     "the history and Claude resumes it", open_session)
 
         # ---------------------------------------------------------------- parity
         if any(want(k) for k in ("parity",)) or not only:
@@ -509,10 +534,12 @@ def main():
         d.stop()
         oauth.terminate()
         written = {}
+        write = set(filter(None, args.write.split(",")))
         for session, name in [("effort", "claude-daemon-effort.ndjson"),
                               ("parity", "claude-daemon-parity.ndjson"),
-                              ("fork", "claude-daemon-fork.ndjson")]:
-            if run.sessions.get(session) and (not only or session != "fork" or "parity" in only):
+                              ("fork", "claude-daemon-fork.ndjson"),
+                              ("open", "claude-daemon-open.ndjson")]:
+            if session in write and run.sessions.get(session):
                 written[name] = run.write_fixture(session, name, run.sessions[session])
         run.out.close()
         print(f"\n{run.failed} failed. Evidence: {args.out}. Fixtures: {written}. Temp: {root}")

@@ -57,14 +57,14 @@ python3 docs/research/cli-parity-audits/claude-capture-scripts/tui_shift_tab.py 
 
 Full run on `pu/cli-claude` e252adba with `byo-agent-kit` 4a0d945: 17 steps, 16 PASS. The one FAIL was
 `open_session`, fixed in 620afe33 (see the findings below). Effort chat rerun on 620afe33 with
-`byo-agent-kit` d6ed09c: 3 of 3 PASS, `open_session` and the KEY-A cycle included.
+`byo-agent-kit` d6ed09c: 3 of 3 PASS, `open_session` and the KEY-A cycle included. A last effort-chat run on b42b8fc3 (driver-gaps merged, kit 78df088) wrote `claude-daemon-open` (`--write open`, `live-verify-open-evidence.ndjson`): 3 of 3 PASS. Its open step also sends a message to the opened chat, and Claude answers from the resumed session.
 
 | Step | Rows | Result | What the daemon showed |
 |---|---|---|---|
 | spawn on haiku | — | PASS | efforts `default, low, medium, high, xhigh, max`, current `medium` |
 | Shift+Tab cycle | KEY-A | PASS (rerun) | `mode_cycle` `[default, acceptEdits, plan, auto]`, as Claude's own TUI steps (`claude-tui-shift-tab`) |
 | same question at low, then max | EFF-C | PASS | `conversation_set_effort low` → the API request has `output_config.effort: "low"`; reply blocks `[text]`, 69 output tokens. `max` → `effort: "max"`; blocks `[thinking, text]`, 351 output tokens, `thinking_tokens` frames, a `reasoning` item in the snapshot. Both answer $0.05. |
-| open a listed session | SES-A | PASS (rerun) | `list_sessions` → the effort session; `open_session` spawns a chat that shows its three user messages (and not the sender context) |
+| open a listed session | SES-A | PASS (rerun) | `list_sessions` → the effort session; `open_session` spawns a chat that shows its three user messages (and not the sender context); Claude is launched with `--resume <that id>`, and asked what came before it answers "The bat-and-ball cost puzzle" (`claude-daemon-open`) |
 | spawn with hooks and MCP | — | PASS | output styles `default, Proactive, Concise, Explanatory, Learning`; MCP `demo` connected, `broken` failed, `secure` pending; weekly rate-limit window |
 | context breakdown | CL-B | PASS | categories (System prompt, System tools, deferred tools, Skills, Messages, Autocompact buffer, Free space), total, 1M window |
 | background shell, then `stop_task` | CL-A | PASS | the shell task listed as running with its command, then gone after `stop_task` |
@@ -113,7 +113,8 @@ Full run on `pu/cli-claude` e252adba with `byo-agent-kit` 4a0d945: 17 steps, 16 
 |---|---|
 | `claude-daemon-effort` | `given_the_daemon_effort_capture_should_ask_the_same_question_at_low_then_max_and_think_only_at_max` |
 | `claude-daemon-parity` | `given_a_live_blocking_hook_should_show_it_failed_with_what_it_said_next_to_a_passing_one`, `given_an_output_style_chosen_through_the_daemon_should_reach_claude_and_the_next_request`, `given_live_mcp_questions_should_offer_a_form_and_a_page_and_answer_each_as_recorded` |
+| `claude-daemon-open`, `claude-daemon-open-transcript.jsonl` | pu-engine `chat_sessions.rs` `given_the_live_open_session_capture_should_read_back_what_the_opened_chat_showed`: the listed id is the one opened and resumed, the history read from the session file is exactly what the opened chat showed (no sender context), and Claude recalled the earlier question |
 | `claude-daemon-fork` | the forked chat's Claude starting on `--resume --fork-session`, from the first full run (the second run's fork showed its history before its Claude had started); scrub, shape and the fold (`replay.rs` `LIVE_DAEMON`) |
 | `claude-tui-shift-tab` | kit `given_auto_mode_on_for_the_model_should_step_through_auto_as_claudes_tui_does_from_launch` |
 
-`replay.rs` (`LIVE_DAEMON`) checks all four for scrubbing and shape, and folds the three daemon captures through the Claude driver.
+`replay.rs` (`LIVE_DAEMON`) checks all five for scrubbing and shape, and folds the four daemon captures through the Claude driver.

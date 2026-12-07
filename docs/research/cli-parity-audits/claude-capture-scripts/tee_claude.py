@@ -22,6 +22,8 @@ if "--input-format" not in args:
 log = open(os.path.join(os.environ["CLAUDE_TEE_DIR"],
                         f"{time.time():.3f}-{os.getpid()}.ndjson"), "a", buffering=1)
 lock = threading.Lock()
+# How the daemon launched Claude (`--resume <id>`, `--fork-session`, …).
+log.write(json.dumps({"call": "launch", "argv": ["claude", *args], "t": time.time()}) + "\n")
 
 
 def record(direction, line):
