@@ -70,12 +70,53 @@ final class DaemonCompatibilityTests: XCTestCase {
         XCTAssertEqual(decide(.busy, bundled: bundled, running: nil), .attach)
     }
 
-    func testGivenNoDaemonShouldLaunch() {
+    func testGivenDaemonThatNeverAnsweredShouldReplaceIt() {
         XCTAssertEqual(decide(.unreachable, bundled: bundled, running: nil), .launch)
     }
 
-    func testGivenNothingListeningShouldLaunch() {
-        XCTAssertEqual(decide(.absent, bundled: bundled, running: nil), .launch)
+    func testGivenNothingListeningShouldStartOneWithoutStoppingAnything() {
+        XCTAssertEqual(decide(.absent, bundled: bundled, running: nil), .start)
+    }
+
+    // MARK: - What to stop before starting (review S1)
+
+    func testGivenNothingListeningAndALiveDaemonInThePidFileShouldNotStopIt() {
+        // A daemon writes its PID file before it binds its socket, so a starting daemon
+        // looks exactly like this for its whole initialization.
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .none)
+    }
+
+    func testGivenNothingListeningAndADeadPidInThePidFileShouldOnlyClearTheFile() {
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in false }),
+            .clearStalePidFile)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .start, reportedPid: nil, pidFilePid: nil, isLiveDaemon: { _ in true }),
+            .none)
+    }
+
+    func testGivenWedgedDaemonShouldStopTheProcessThePidFileNames() {
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .launch, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .stop(42))
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .launch, reportedPid: nil, pidFilePid: 42, isLiveDaemon: { _ in false }),
+            .clearStalePidFile)
+    }
+
+    func testGivenRestartShouldStopOnlyTheDaemonThatAnswered() {
+        let restart = DaemonStartDecision.restart(.executableMismatch)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: restart, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .stop(7))
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: restart, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { $0 != 7 }),
+            .none)
+        XCTAssertEqual(
+            DaemonCompatibility.stopAction(for: .attach, reportedPid: 7, pidFilePid: 42, isLiveDaemon: { _ in true }),
+            .none)
     }
 
     // MARK: - Probing before a launch (PERF-LAUNCH-5)

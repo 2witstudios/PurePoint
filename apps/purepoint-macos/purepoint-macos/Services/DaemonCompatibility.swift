@@ -131,7 +131,13 @@ nonisolated struct EngineDigestCache: Sendable {
 nonisolated enum DaemonStartDecision: Equatable, Sendable {
     /// Use the daemon that is running.
     case attach
-    /// No daemon answered: start one.
+    /// Nothing listens: start one and stop nothing. A daemon writes its PID file before it
+    /// binds its socket, so a live pid here may be a daemon still starting (another app
+    /// instance's, or one with a long initialization). Ours exits on the daemon lock if so,
+    /// and the launch poll attaches to the other once it answers.
+    case start
+    /// A daemon accepted connections but never answered, through every retry: it is wedged.
+    /// Stop the process the PID file names, then start one.
     case launch
     /// A daemon is running but is not the engine this app ships: stop it, start ours.
     case restart(DaemonRestartReason)
@@ -159,7 +165,9 @@ nonisolated enum DaemonCompatibility {
         runningEngine: EngineFileIdentity?
     ) -> DaemonStartDecision {
         switch health {
-        case .absent, .unreachable:
+        case .absent:
+            return .start
+        case .unreachable:
             return .launch
         case .busy:
             return .attach
@@ -169,6 +177,35 @@ nonisolated enum DaemonCompatibility {
             }
             guard let expectedEngine, let runningEngine else { return .attach }
             return runningEngine.isSameEngine(as: expectedEngine) ? .attach : .restart(.executableMismatch)
+        }
+    }
+
+    /// What to stop before starting a daemon after `decision`.
+    nonisolated enum StopAction: Equatable, Sendable {
+        case none
+        /// The PID file names no live daemon: remove it.
+        case clearStalePidFile
+        /// Stop this daemon process.
+        case stop(pid_t)
+    }
+
+    /// Only a daemon that answered (restart) or is wedged (`.launch`) is stopped, never one
+    /// that merely has not bound its socket yet (`.start`): stopping a daemon stops every
+    /// agent it runs. `isLiveDaemon` tells whether a pid is a running pu-engine.
+    static func stopAction(
+        for decision: DaemonStartDecision, reportedPid: pid_t?, pidFilePid: pid_t?,
+        isLiveDaemon: (pid_t) -> Bool
+    ) -> StopAction {
+        switch decision {
+        case .attach:
+            return .none
+        case .restart:
+            guard let reportedPid, reportedPid > 0, isLiveDaemon(reportedPid) else { return .none }
+            return .stop(reportedPid)
+        case .start, .launch:
+            guard let pidFilePid else { return .none }
+            guard pidFilePid > 0, isLiveDaemon(pidFilePid) else { return .clearStalePidFile }
+            return decision == .launch ? .stop(pidFilePid) : .none
         }
     }
 
