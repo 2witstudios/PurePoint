@@ -17,10 +17,10 @@
 //!
 //! Budgets live in one place, `tests/perf/budgets.rs`. The ratchet: every
 //! number is always reported, but only goals marked `enforced: true` fail the
-//! run, and only when their p95 is more than 20% over budget. Most goals miss
-//! today, so they start unenforced; the PR that brings a goal inside its
-//! budget flips it to enforced, and from then on the nightly job catches any
-//! regression. A scenario that breaks (a prompt not delivered, an agent that
+//! run, and only when their p95 is more than 20% over budget. Goals inside
+//! budget at the baseline start enforced; the rest start unenforced, and the
+//! PR that brings one inside its budget flips it to enforced, so from then on
+//! the nightly job catches any regression. A scenario that breaks (a prompt not delivered, an agent that
 //! never exits) always fails the run.
 //!
 //! Knobs: `PU_PERF_RUNS` (default and minimum 10), `PU_PERF_ONLY=AG-3,AG-8`

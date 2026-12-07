@@ -3,7 +3,9 @@
 //! The ratchet: a goal fails the run only when `enforced` is true and its p95
 //! is more than [`TOLERANCE`] over budget. Goals that miss today are reported
 //! but not enforced. The PR that brings a goal inside budget flips it to
-//! `enforced: true`, so it can never silently regress again.
+//! `enforced: true`, so it can never silently regress again. Goals already
+//! inside budget at the baseline (PERF-MEASURE-1, locally and on CI) start
+//! enforced.
 
 /// How far over budget an enforced goal's p95 may land before the run fails.
 pub const TOLERANCE: f64 = 0.20;
@@ -42,7 +44,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "spawn request → worktree created and PTY started",
         limit: 1000.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-3",
@@ -63,7 +65,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "`pu send <id>` round trip, 20 projects",
         limit: 50.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-5 status",
@@ -77,7 +79,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "`pu logs <id>` round trip, 20 projects",
         limit: 50.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-6",
@@ -98,7 +100,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "agent exit → status event at every subscriber (3)",
         limit: 100.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-8 reads",
@@ -112,7 +114,7 @@ pub const BUDGETS: &[Budget] = &[
         interval: "cold engine start → 5 suspended agents in 3 projects running",
         limit: 4000.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
 ];
 
