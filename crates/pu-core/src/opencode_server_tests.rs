@@ -152,13 +152,13 @@ fn given_each_operation_should_build_the_captured_method_path_and_body() {
         (
             Request::stats(Some("proj")),
             "GET",
-            "/api/experimental/session/stats?tools=summary&project=proj",
+            "/api/experimental/session/stats?tools=detail&project=proj",
             None,
         ),
         (
             Request::stats(None),
             "GET",
-            "/api/experimental/session/stats?tools=summary",
+            "/api/experimental/session/stats?tools=detail",
             None,
         ),
         (
@@ -607,4 +607,161 @@ fn given_a_boundary_not_among_the_prompts_should_redo_by_clearing() {
 
 fn ids(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+// ---- contract mapping
+
+use crate::conversation as contract;
+
+#[test]
+fn given_the_message_list_should_return_user_ids_with_text_oldest_first() {
+    let body = response(REVERT, "GET", "/message", 0);
+    let users = user_message_texts(&body);
+    assert_eq!(users.len(), 2);
+    assert!(
+        users[0]
+            .1
+            .starts_with("Run exactly this shell command once")
+    );
+    assert!(users[1].1.starts_with("Overwrite b.txt"));
+}
+
+#[test]
+fn given_transcript_prompts_should_find_the_same_prompt_in_opencode() {
+    // given: the transcript's prompts and OpenCode's, where OpenCode's first
+    // one carries the workspace note PurePoint prepends
+    let items = pairs(&[("i1", "fix it"), ("i2", "again"), ("i3", "fix it")]);
+    let native = pairs(&[
+        ("m1", "<workspace>…</workspace>\nfix it"),
+        ("m2", "again"),
+        ("m3", "fix it"),
+    ]);
+
+    // then: matched by text and occurrence, not by position alone
+    assert_eq!(
+        match_user_message(&items, "i1", &native).as_deref(),
+        Some("m1")
+    );
+    assert_eq!(
+        match_user_message(&items, "i3", &native).as_deref(),
+        Some("m3")
+    );
+    assert_eq!(
+        match_user_message(&items, "i2", &native).as_deref(),
+        Some("m2")
+    );
+    assert_eq!(match_user_message(&items, "nope", &native), None);
+    // a prompt OpenCode never got (e.g. it was reverted and committed) has no match
+    let short = pairs(&[("m1", "fix it")]);
+    assert_eq!(match_user_message(&items, "i2", &short), None);
+}
+
+#[test]
+fn given_the_undo_option_should_say_exactly_what_opencode_restores() {
+    let option = undo_option();
+    assert_eq!(option.id, UNDO_OPTION);
+    assert!(option.restores_files && option.rewinds_conversation);
+    assert!(option.description.contains("files"));
+    assert!(option.description.contains("redo"));
+}
+
+#[test]
+fn given_stats_should_map_them_to_the_contract() {
+    let stats = Stats::parse(&response(REVERT, "GET", "/session/stats", 0)).unwrap();
+    let mapped = to_session_stats(&stats);
+    assert_eq!(mapped.sessions, Some(stats.sessions));
+    assert_eq!(mapped.messages, Some(stats.prompts));
+    assert_eq!(mapped.days, Some(stats.active_days));
+    assert_eq!(
+        mapped.tokens.as_ref().unwrap().output_tokens,
+        stats.tokens.output
+    );
+    assert_eq!(mapped.cost.as_ref().unwrap().currency, "USD");
+    assert_eq!(mapped.models.len(), 2);
+    let tools = &mapped.tools[0];
+    assert_eq!(tools.name, "all tools");
+    assert_eq!(tools.failures, Some(stats.tools.as_ref().unwrap().failed));
+    assert!(mapped.period.unwrap().contains(" to "));
+}
+
+#[test]
+fn given_saved_permissions_should_map_them_as_allow_rules() {
+    let saved =
+        SavedPermission::parse_list(&response(PERMS_MCP, "GET", "/api/permission/saved", 0));
+    let rules = to_saved_permissions(&saved);
+    assert_eq!(
+        rules,
+        [contract::SavedPermission {
+            id: saved[0].id.clone(),
+            permission: "shell".into(),
+            pattern: "echo *".into(),
+            action: contract::PermissionAction::Allow,
+        }]
+    );
+}
+
+#[test]
+fn given_mcp_servers_should_map_their_status() {
+    let servers = McpServer::parse_list(&response(PERMS_MCP, "GET", "/api/mcp", 0));
+    assert_eq!(
+        to_mcp_servers(&servers),
+        [contract::McpServer {
+            name: "linear-test".into(),
+            status: contract::McpServerStatus::NeedsAuth
+        }]
+    );
+}
+
+#[test]
+fn given_a_staged_revert_should_describe_what_came_back() {
+    let revert =
+        RevertState::parse_response(&response(REVERT, "POST", "/revert/stage", 1)).unwrap();
+    assert_eq!(
+        revert_notice(&revert, true),
+        "Undone in OpenCode. Files restored: b.txt (deleted), c.txt (deleted). Redo brings them back until the next message."
+    );
+    let none = RevertState {
+        message_id: "m".into(),
+        files: vec![],
+    };
+    assert_eq!(
+        revert_notice(&none, true),
+        "Undone in OpenCode. No file changes to restore. Redo brings them back until the next message."
+    );
+    assert_eq!(
+        revert_notice(&none, false),
+        "Redone in OpenCode, up to the next undone message. No file changes to restore."
+    );
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+#[test]
+fn given_detailed_tool_stats_should_list_each_tool() {
+    let body = json!({"data": {"range": {"from": 0, "to": 86_400_000}, "sessions": 1, "subagents": 0,
+        "prompts": 2, "steps": 3, "tokens": {"input": 1, "output": 2, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        "cost": 0.5, "tools": {"mode": "detail", "totals": {"calls": 5, "succeeded": 4, "failed": 1, "unfinished": 0},
+        "usage": [{"name": "shell", "calls": 3, "succeeded": 2, "failed": 1, "unfinished": 0}, {"name": "read", "calls": 2, "succeeded": 2, "failed": 0, "unfinished": 0}]},
+        "activeDays": 1, "streak": 1, "activity": [], "models": []}});
+    let mapped = to_session_stats(&Stats::parse(&body).unwrap());
+    assert_eq!(mapped.period.as_deref(), Some("1970-01-01 to 1970-01-02"));
+    assert_eq!(
+        mapped.tools,
+        [
+            contract::ToolUsage {
+                name: "shell".into(),
+                calls: 3,
+                failures: Some(1)
+            },
+            contract::ToolUsage {
+                name: "read".into(),
+                calls: 2,
+                failures: Some(0)
+            },
+        ]
+    );
 }

@@ -208,6 +208,28 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
 
+### OpenCode server sidecar (OC-F)
+
+Some OpenCode features have no ACP method: undo/redo, rename, stats, MCP sign-in and saved permissions. PurePoint reaches them through `opencode serve`, run beside `opencode acp` on the same sessions (`docs/research/cli-parity-audits/opencode-server-captures.md`). The route is `pu_engine::opencode_route`, registered for agent type `opencode`. The process manager is `pu_engine::opencode_sidecar`, and the pure request and response layer is `pu_core::opencode_server`.
+
+- **One sidecar per worktree.** It starts as `opencode serve --stdio --port 0` with the chat's own program and environment. It binds to loopback, and a fresh per-process password is passed in `OPENCODE_PASSWORD` that is never logged. Both processes share OpenCode's SQLite store. The sidecar is started on first use and restarted if it dies. It stops when the last chat in the worktree closes and on daemon shutdown. ACP remains the turn transport.
+- **Canonical directory.** The sidecar runs in the canonical worktree path. A symlinked path such as `/tmp` records no file snapshots, and undo then restores no files.
+- **Re-read after every change.** Server events do not cross processes. After every ACP turn end, every sidecar action and every sidecar event-stream (re)connection, the daemon reads `session.get` and the MCP list into session info: title, whole-session token totals and USD cost, and MCP server status. The context fields from ACP's `usage_update` are kept.
+- **Cold start.** A booting location answers 503 `ServiceUnavailableError` for up to about 60 s; calls retry within their timeout.
+
+| Action | Server call | Notes |
+|---|---|---|
+| `rewind {item_id, option_id: "undo"}` | `POST /api/session/{id}/revert/stage {messageID, files: true}` | Every prompt offers one option, **Undo from here**. It removes that message and everything after it, and puts back files OpenCode's own edits changed. Changes made outside OpenCode are left alone. The prompt is matched to OpenCode's message by text and occurrence, because ACP carries no OpenCode message IDs. A notice lists the restored files. The transcript keeps the undone items. |
+| `redo` | `POST …/revert/stage` on the next prompt, or `DELETE …/revert` after the last | Moves the boundary forward one prompt. The next message makes the undo permanent, as in OpenCode's own UI. |
+| `rename {title}` | `PATCH /api/session/{id} {title}` | Fills the session title (VIS-F). |
+| `stats` | `GET /api/experimental/session/stats?tools=detail&project=…` | Scoped to the session's project. An unscoped query takes about 60 s. |
+| `mcp_authenticate {server}` | `POST /api/integration/{id}/connect/oauth {methodID}` | Answers `auth_url`. The sign-in is followed in the background. On completion the server reconnects. Every outcome is reported as a notice. Auto mode completes through the sidecar's loopback callback, so the browser must be on the daemon host. |
+| `mcp_reconnect {server}` | `POST /api/experimental/mcp/{server}/connect` | |
+| `saved_permissions` | `GET /api/permission/saved?projectID=…` | OpenCode saves only "always allow" rules. |
+| `revoke_permission {id}` | `DELETE /api/permission/saved/{id}` | |
+
+Undo and redo are refused with `INVALID_STATE` while an ACP turn runs. The server cannot see that turn, and a revert sent mid-turn blocks until the turn ends. Share is not offered: OpenCode 2.1.3 removed session sharing (OC-H).
+
 ### Managed workspace context
 
 PurePoint supplies the note through the adapter's instruction channel when available. The note is inspectable at `.pu/agent-context/<agent-id>.md` on the daemon host. Opening a session for this purpose never submits a prompt. The note does not create a human turn.
@@ -305,6 +327,10 @@ Chat redesign (protocol 17):
 - REQ-CONV-054: Given an agent that reports its reasoning-effort choices (ACP `thought_level` config option, Codex `supportedReasoningEfforts`), should hold the effort list and the agent's confirmed current effort in session info, replacing them on every agent update; given a model change that removes the list, should clear the current effort.
 - REQ-CONV-055: Given a `conversation_set_effort`, should send it through the agent's own control (ACP `session/set_config_option {configId: effort}`; Codex staged for the next `turn/start` and shown immediately, CONV-029), refuse it with `NOT_SUPPORTED` when the driver does not report `set_effort`, and refuse an effort the agent did not list with `INVALID_STATE`.
 - REQ-CONV-056: Given an iPhone with Terminals only or Full, should relay `conversation_set_effort` under the same grant rules as set model (REQ-CONV-042).
+- REQ-CONV-057: Given an OpenCode chat, should run one `opencode serve` per worktree, in its canonical path, on loopback, behind a per-process password, beside `opencode acp` on the same session; and stop it after the worktree's last chat and on daemon shutdown.
+- REQ-CONV-058: Given an OpenCode ACP turn end, a sidecar action or a sidecar event-stream reconnection, should re-read the session's title, token totals, cost and MCP status into session info, and offer `undo` on every prompt.
+- REQ-CONV-059: Given `rewind` with option `undo` on a prompt, should stage OpenCode's revert boundary on the matching OpenCode message with files restored, and report the restored files in a notice. Given `redo`, should move the boundary forward one prompt, or clear it after the last. Given a running ACP turn, should refuse both with `INVALID_STATE` without calling the server.
+- REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
 
 ## Edge Cases
 
@@ -340,6 +366,7 @@ What has been run, and against what, as of 2026-12-01:
 | Codex 0.171.0 (signed in) | Live (CHAT-1.1): model, skill, account, rate limit and MCP status requests; turns with command and file-change approvals accepted and declined, a sub-agent, per-turn model and policy, a steer, compaction, skill, mention and image inputs. Five live captures, both directions. |
 | Codex 0.172.0 | Live handshake, thread start and a turn that fails for lack of a login (reported as `auth`). The fixture is that session, both directions. **A signed-in turn, approvals and resume are written from the published schema and not yet run.** |
 | Chat redesign data (CHAT-1.1) | Claude Code 2.1.333, Codex 0.171.0 and OpenCode 2.1.3 run live through every element of the approved design; sixteen captures in `tests/fixtures/conversation/live/`, checked and folded by `replay.rs`; findings per element in `docs/research/chat-parity-findings.md`. The protocol 17 fields and controls are specified, not yet built (CHAT-2.x). |
+| OpenCode 2.1.3 server sidecar (OC-F) | Live captures of the server API on the same session as ACP: undo, redo, saved permissions and MCP, plus a busy turn (`tests/fixtures/conversation/live/opencode-server/`). The pure layer replays them, and the sidecar manager runs against a stub server and a stand-in `opencode`. Every action and the re-read go through the engine with the stand-in ACP agent (`opencode_route_tests.rs`). |
 | Gemini, Cursor | Through the generic ACP driver. Not run. |
 | Usage limits | Claude's and Codex's limit signals are handled from their published shapes and tested with hand-written frames. **No real limit was hit.** |
 | Agent speaking unprompted | Tested with a hand-written frame after a recorded session. **Not seen live.** |

@@ -931,11 +931,6 @@ impl ChatSession {
         }
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn launch(&self) -> &Launch {
-        &self.launch
-    }
-
     pub fn summary(&self) -> Summary {
         self.summary.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -1610,6 +1605,22 @@ impl ChatSession {
             &mut inner,
             vec![Effect::event(Event::Capabilities { capabilities })],
         );
+    }
+
+    /// Events the host learned outside the driver (such as the OpenCode
+    /// server connection's session info), applied as if the driver had sent
+    /// them.
+    /// How the agent was launched (a host route starts companions the same way).
+    pub fn launch(&self) -> &Launch {
+        &self.launch
+    }
+
+    pub async fn apply_host_events(&self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().await;
+        self.run(&mut inner, events.into_iter().map(Effect::event).collect());
     }
 
     /// Hand an action to the driver and wait, at most `within`, for its

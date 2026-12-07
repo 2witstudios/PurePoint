@@ -108,6 +108,12 @@ async fn main() {
         }
     };
 
+    // OpenCode actions ACP cannot reach go through `opencode serve`.
+    server.engine().register_action_route(
+        "opencode",
+        std::sync::Arc::new(pu_engine::opencode_route::OpencodeRoute::default()),
+    );
+
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
 
