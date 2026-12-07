@@ -453,6 +453,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsStatResult { .. }
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
+        | Response::ConversationActionResult { .. }
         | Response::FsWriteResult { .. }
         | Response::FsSubscribed
         | Response::FsEvent { .. }

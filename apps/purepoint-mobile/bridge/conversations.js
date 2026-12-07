@@ -27,6 +27,10 @@ export const conversationActOperations = Object.freeze([
   "conversation_set_model",
   "conversation_set_mode",
   "conversation_set_effort",
+  "conversation_set_setting",
+  // Fork, rewind, share and the rest: they change the session or start agents,
+  // so even the read-only queries among them need act access.
+  "conversation_action",
   "conversation_steer",
   "conversation_submit",
   "conversation_submit_steered",

@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use pu_core::conversation::{
+    ActionReply, ActionToken, Capabilities, ConversationAction, SessionOrigin,
+};
+use pu_core::conversation::{
     CodexSandbox, Conversation, Decision, Delivery, DeliveryState, Driver, DriverError, DriverKind,
     Effect, Event, ItemBody, ItemStatus, NoticeLevel, OpenOptions, PermissionMode, QueueState,
     QueuedMessage, RequestStatus, RuntimeRequest, SendIds, Snapshot, SteerOutcome, Thread,
@@ -61,6 +64,8 @@ const EXIT_DRAIN: Duration = Duration::from_millis(200);
 const REMEMBERED_SENDS: usize = 16;
 /// What a queued compaction shows as in `queued`.
 const COMPACT_TEXT: &str = "/compact";
+/// How long an action waits for the agent's answer before reporting it never came.
+pub const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Everything needed to start the agent's process.
 #[derive(Debug, Clone)]
@@ -78,6 +83,11 @@ pub struct Launch {
     pub model: Option<String>,
     /// A session ID chosen at spawn, for agents that accept one.
     pub session_id: Option<String>,
+    /// Set when this chat was made to open an existing native session or a
+    /// fork of one (`open_session`, `fork`).
+    pub origin: Option<pu_core::conversation::SessionOrigin>,
+    /// Capabilities the host serves for this agent type (its action routes).
+    pub host_capabilities: Capabilities,
     /// The agent program's version, if it was probed.
     pub version: Option<String>,
     /// Shown once in the conversation: the installed agent is older than
@@ -134,6 +144,11 @@ pub enum ChatError {
     RequestConflict,
     #[error("chat delivery could not be saved: {0}")]
     SaveDelivery(String),
+    /// The agent, or the host route serving the action, reported a failure.
+    #[error("{0}")]
+    ActionFailed(String),
+    #[error("the agent did not answer {0} within {1} seconds")]
+    Timeout(&'static str, u64),
 }
 
 /// Work the daemon holds before dispatch, including the next turn's input.
@@ -192,6 +207,21 @@ impl QueuedEntry {
                 Work::Compact => None,
             },
         }
+    }
+}
+
+/// The image type a generated image's file name says, `image/png` when it says none.
+fn image_mime(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/png",
     }
 }
 
@@ -266,6 +296,12 @@ struct Inner {
     history: BTreeMap<String, Snapshot>,
     session_picker: Option<sessions::SessionPicker>,
     native_list: Option<sessions::SessionListReply>,
+    /// Actions handed to the driver and not yet answered, by token. Dropped
+    /// when the process stops, which tells each waiter it never will be.
+    pending_actions: BTreeMap<ActionToken, oneshot::Sender<Result<ActionReply, String>>>,
+    next_action: u64,
+    /// Capabilities the host serves itself (an action route), on top of the driver's.
+    extra_capabilities: Capabilities,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -666,7 +702,10 @@ impl ChatSession {
         point_guard_login: Option<Arc<crate::engine::LoginEnvironment>>,
     ) -> Arc<Self> {
         let point_guard = point_guard_login.is_some();
-        let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
+        let host_capabilities = launch.host_capabilities;
+        let capabilities = driver::open(launch.kind, OpenOptions::default())
+            .capabilities()
+            .union(host_capabilities);
         let mut saved_revision = 0;
         let mut restore_changed = false;
         let mut queue = VecDeque::new();
@@ -699,6 +738,7 @@ impl ChatSession {
                                     .then(|| message.attachments.clone()),
                                 mentions: (!message.mentions.is_empty())
                                     .then(|| message.mentions.clone()),
+                                rewind: None,
                             },
                         );
                         item.sender.clone_from(&message.sender);
@@ -719,7 +759,7 @@ impl ChatSession {
                 if launch.kind == DriverKind::Claude {
                     restored_capabilities.steer = capabilities.steer;
                 }
-                conversation.set_capabilities(restored_capabilities);
+                conversation.set_capabilities(restored_capabilities.union(host_capabilities));
                 // Messages the daemon held wait again; any the agent's own
                 // queue held went with its process.
                 let previously_dispatched: std::collections::HashSet<_> = conversation
@@ -871,6 +911,9 @@ impl ChatSession {
                 history: BTreeMap::new(),
                 session_picker: None,
                 native_list: None,
+                pending_actions: BTreeMap::new(),
+                next_action: 0,
+                extra_capabilities: host_capabilities,
             }),
             updates,
             on_change,
@@ -1532,6 +1575,101 @@ impl ChatSession {
         Ok(())
     }
 
+    /// Change one of the session's settings (`SessionInfo::settings`).
+    pub async fn set_setting(self: &Arc<Self>, id: &str, value: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        let settings = &inner.conversation.snapshot().session.settings;
+        if settings.is_empty() {
+            return Err(ChatError::Unsupported("changing settings"));
+        }
+        let Some(setting) = settings.iter().find(|s| s.id == id) else {
+            return Err(ChatError::InvalidState(format!(
+                "{id} is not one of the agent's settings"
+            )));
+        };
+        if !setting.accepts(value) {
+            return Err(ChatError::InvalidState(format!(
+                "{value} is not a value {} takes",
+                setting.label
+            )));
+        }
+        self.ensure_process(&mut inner, Start::Explicit).await?;
+        let process = inner.process.as_mut().expect("ensured above");
+        let effects = process.driver.set_setting(id, value)?;
+        self.run(&mut inner, effects);
+        Ok(())
+    }
+
+    /// Capabilities the host serves itself (an engine-side action route),
+    /// shown on top of whatever the driver reports from now on.
+    pub async fn extend_capabilities(&self, extra: Capabilities) {
+        let mut inner = self.inner.lock().await;
+        inner.extra_capabilities = inner.extra_capabilities.union(extra);
+        let capabilities = inner.conversation.snapshot().capabilities;
+        self.run(
+            &mut inner,
+            vec![Effect::event(Event::Capabilities { capabilities })],
+        );
+    }
+
+    /// Hand an action to the driver and wait, at most `within`, for its
+    /// answer. The caller has checked the capability. Never hangs: a stopped
+    /// process or a silent agent is reported as an error.
+    pub async fn action(
+        self: &Arc<Self>,
+        action: &ConversationAction,
+        within: Duration,
+    ) -> Result<ActionReply, ChatError> {
+        let (token, answer) = {
+            let mut inner = self.inner.lock().await;
+            self.ensure_process(&mut inner, Start::Explicit).await?;
+            inner.next_action += 1;
+            let token = ActionToken(inner.next_action);
+            let (tx, rx) = oneshot::channel();
+            inner.pending_actions.insert(token, tx);
+            let process = inner.process.as_mut().expect("ensured above");
+            match process.driver.action(token, action) {
+                Ok(effects) => {
+                    self.run(&mut inner, effects);
+                }
+                Err(error) => {
+                    inner.pending_actions.remove(&token);
+                    return Err(error.into());
+                }
+            }
+            (token, rx)
+        };
+        match tokio::time::timeout(within, answer).await {
+            Ok(Ok(Ok(reply))) => Ok(reply),
+            Ok(Ok(Err(message))) => Err(ChatError::ActionFailed(message)),
+            Ok(Err(_)) => Err(ChatError::ActionFailed(format!(
+                "the agent stopped before answering {}",
+                action.name()
+            ))),
+            Err(_) => {
+                self.inner.lock().await.pending_actions.remove(&token);
+                Err(ChatError::Timeout(action.name(), within.as_secs()))
+            }
+        }
+    }
+
+    /// The working directory and native session this chat runs in, for
+    /// host routes and spawning a sibling.
+    pub async fn native_session_id(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .conversation
+            .snapshot()
+            .thread
+            .native_session_id
+            .clone()
+            .or_else(|| match &self.launch.origin {
+                Some(SessionOrigin::Open { session_id }) => Some(session_id.clone()),
+                _ => None,
+            })
+    }
+
     /// Hand a queued message to the agent now (CONV-028): into the running
     /// turn where the agent takes it, as the next turn where there is none.
     pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {
@@ -2047,6 +2185,7 @@ impl ChatSession {
                     text,
                     attachments,
                     mentions,
+                    ..
                 } if item.turn_id.as_deref() == Some(&turn.id) => Some(UserMessage {
                     text: text.clone(),
                     attachments: attachments.clone().unwrap_or_default(),
@@ -2112,6 +2251,43 @@ impl ChatSession {
         index: usize,
         offset: u64,
     ) -> Result<(Vec<u8>, bool), ChatError> {
+        let generated = {
+            let inner = self.inner.lock().await;
+            inner
+                .conversation
+                .snapshot()
+                .items
+                .iter()
+                .find(|item| item.id == item_id)
+                .and_then(|item| match &item.body {
+                    ItemBody::GeneratedImage {
+                        path: Some(path), ..
+                    } if index == 0 => Some(path.clone()),
+                    _ => None,
+                })
+        };
+        if let Some(path) = generated {
+            let attachment = pu_core::conversation::Attachment {
+                mime: image_mime(&path).to_owned(),
+                path,
+            };
+            let agent_id = self.agent_id.clone();
+            let item_id = item_id.to_owned();
+            let project_root = PathBuf::from(&self.project_root);
+            let roots = vec![PathBuf::from(&self.launch.cwd)];
+            return tokio::task::spawn_blocking(move || {
+                crate::chat_attachments::read_generated(
+                    &project_root,
+                    &roots,
+                    &agent_id,
+                    &item_id,
+                    &attachment,
+                    offset,
+                )
+            })
+            .await
+            .map_err(|error| ChatError::InvalidState(error.to_string()))?;
+        }
         let attachment = {
             let inner = self.inner.lock().await;
             inner
@@ -2155,6 +2331,7 @@ impl ChatSession {
                     text,
                     attachments,
                     mentions,
+                    ..
                 } = &mut item.body
             {
                 text.clone_from(&message.text);
@@ -2727,6 +2904,8 @@ impl ChatSession {
     }
 
     fn record_stopped(&self, inner: &mut Inner) {
+        // Each waiter learns at once that its answer will not come.
+        inner.pending_actions.clear();
         if let Some(record) = inner.recovery.as_mut()
             && std::mem::replace(&mut record.running, false)
         {
@@ -2846,23 +3025,34 @@ impl ChatSession {
         // Kept until a process starts: a start that fails must not lose it.
         let known_history =
             agent_spoke || snapshot.turn.as_ref().is_some_and(|turn| turn.acknowledged);
+        // A chat made by `fork` copies its source until it has history of
+        // its own; one made by `open_session` always resumes what it opened.
+        let origin = self.launch.origin.as_ref();
+        let fork_pending = matches!(origin, Some(SessionOrigin::Fork { .. })) && !known_history;
+        let native = if fork_pending {
+            origin.map(|origin| origin.session_id().to_owned())
+        } else {
+            native.or_else(|| origin.map(|origin| origin.session_id().to_owned()))
+        };
+        let opened_existing = matches!(origin, Some(SessionOrigin::Open { .. })) || fork_pending;
         let native_ready = native.is_some()
-            && match self.launch.kind {
-                DriverKind::Claude | DriverKind::Codex => {
-                    // The committed explicit Codex selection already proved
-                    // the thread is durable, even if writing its sidecar was interrupted.
-                    (self.launch.kind == DriverKind::Codex && inner.explicit_selection)
-                        || recovering
-                            .as_ref()
-                            .map_or(known_history, |record| record.acknowledged)
-                }
-                DriverKind::Acp => {
-                    self.point_guard_login.is_some()
-                        || snapshot.capabilities.resume
-                        || agent_spoke
-                        || restoring
-                }
-            };
+            && (opened_existing
+                || match self.launch.kind {
+                    DriverKind::Claude | DriverKind::Codex => {
+                        // The committed explicit Codex selection already proved
+                        // the thread is durable, even if writing its sidecar was interrupted.
+                        (self.launch.kind == DriverKind::Codex && inner.explicit_selection)
+                            || recovering
+                                .as_ref()
+                                .map_or(known_history, |record| record.acknowledged)
+                    }
+                    DriverKind::Acp => {
+                        self.point_guard_login.is_some()
+                            || snapshot.capabilities.resume
+                            || agent_spoke
+                            || restoring
+                    }
+                });
         let selected = if start == Start::Switch {
             inner.session_switch.as_ref().map(|switch| &switch.target)
         } else {
@@ -2897,6 +3087,10 @@ impl ChatSession {
                 ),
             }
         };
+        // A session switch (`/new`, `/resume`) leaves the fork behind.
+        let fork = (fork_pending && selected.is_none() && plan == OpenPlan::Resume)
+            .then(|| origin.cloned())
+            .flatten();
         let opening_native = resume.clone().or_else(|| session_id.clone());
         let resuming = resume.is_some();
         let (model, mode) = if matches!(selected, Some(SessionTarget::Resume(_))) {
@@ -2961,6 +3155,7 @@ impl ChatSession {
                 restore_only: restoring || start == Start::List,
                 import_history: start == Start::Switch && resuming,
                 persist_fresh: start == Start::Switch && !resuming,
+                fork,
             },
         );
         let mut args = self.launch.args.clone();
@@ -3296,6 +3491,18 @@ impl ChatSession {
                         effects.push_front(Self::delivery_event(delivery));
                     }
                 }
+                Effect::ActionResult { token, result } => {
+                    match inner.pending_actions.remove(&token) {
+                        Some(waiter) => {
+                            let _ = waiter.send(result);
+                        }
+                        None => tracing::debug!(
+                            agent = %self.agent_id,
+                            token = token.0,
+                            "answer to an action no one is waiting for"
+                        ),
+                    }
+                }
                 Effect::Steer {
                     message_id,
                     outcome,
@@ -3362,7 +3569,10 @@ impl ChatSession {
                         message.text.clone_from(&earlier.text);
                         message.sender.clone_from(&earlier.sender);
                     }
-                    let event = inner.conversation.stamp(event, now_ms);
+                    let mut event = inner.conversation.stamp(event, now_ms);
+                    if let Event::Capabilities { capabilities } = &mut event {
+                        *capabilities = capabilities.union(inner.extra_capabilities);
+                    }
                     if let Event::Unqueued { id } = &event
                         && Self::handed_over(inner, id)
                     {
@@ -3832,6 +4042,7 @@ impl ChatSession {
         if inner.generation == generation
             && let Some(mut process) = inner.process.take()
         {
+            inner.pending_actions.clear();
             if process.start == Start::List {
                 let _ = done.send(true);
                 return;
@@ -4556,6 +4767,8 @@ mod tests {
             codex_sandbox: None,
             model: None,
             session_id: None,
+            origin: None,
+            host_capabilities: Capabilities::default(),
         }
     }
 
@@ -7866,6 +8079,8 @@ rl.on('line', (line) => {
             codex_sandbox: None,
             model: None,
             session_id: None,
+            origin: None,
+            host_capabilities: Capabilities::default(),
             version: None,
             version_note: None,
             workspace_context: None,
@@ -8018,5 +8233,299 @@ rl.on('line', (line) => {
             "a command outlived the agent: {:?}",
             started.iter().map(|p| p.pid).collect::<Vec<_>>()
         );
+    }
+
+    /// A driver standing in for an agent: answers `list_sessions` at once,
+    /// `stats` only when the test says the agent replied, and nothing else.
+    struct ActionDriver {
+        held: Arc<StdMutex<Option<ActionToken>>>,
+        settings: Arc<StdMutex<Vec<(String, String)>>>,
+    }
+
+    impl Driver for ActionDriver {
+        fn kind(&self) -> DriverKind {
+            DriverKind::Acp
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn launch_args(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn start(&mut self) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn handle(&mut self, _frame: &serde_json::Value) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn send(&mut self, _ids: SendIds, _text: &str) -> Result<Vec<Effect>, DriverError> {
+            Ok(Vec::new())
+        }
+        fn interrupt(&mut self) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn respond(&mut self, id: &str, _d: &Decision) -> Result<Vec<Effect>, DriverError> {
+            Err(DriverError::UnknownRequest(id.into()))
+        }
+        fn closed(&mut self, _exit_code: Option<i32>) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+        fn set_setting(&mut self, id: &str, value: &str) -> Result<Vec<Effect>, DriverError> {
+            self.settings
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), value.to_owned()));
+            Ok(Vec::new())
+        }
+        fn action(
+            &mut self,
+            token: ActionToken,
+            action: &ConversationAction,
+        ) -> Result<Vec<Effect>, DriverError> {
+            match action {
+                ConversationAction::ListSessions => Ok(vec![Effect::ActionResult {
+                    token,
+                    result: Ok(ActionReply::Result(
+                        pu_core::conversation::ActionResult::Sessions {
+                            sessions: Vec::new(),
+                        },
+                    )),
+                }]),
+                ConversationAction::Stats | ConversationAction::Share => {
+                    *self.held.lock().unwrap() = Some(token);
+                    Ok(Vec::new())
+                }
+                _ => Err(DriverError::Unsupported("this action")),
+            }
+        }
+    }
+
+    /// A session whose process runs the stand-in ACP agent but whose driver
+    /// is an [`ActionDriver`].
+    async fn action_session(
+        dir: &Path,
+    ) -> (
+        Arc<ChatSession>,
+        Arc<StdMutex<Option<ActionToken>>>,
+        Arc<StdMutex<Vec<(String, String)>>>,
+    ) {
+        let chat = session(dir, FAKE_ACP);
+        let held = Arc::new(StdMutex::new(None));
+        let settings = Arc::new(StdMutex::new(Vec::new()));
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.ensure_process(&mut inner, Start::Explicit)
+                .await
+                .unwrap();
+            inner.process.as_mut().unwrap().driver = Box::new(ActionDriver {
+                held: held.clone(),
+                settings: settings.clone(),
+            });
+        }
+        (chat, held, settings)
+    }
+
+    #[tokio::test]
+    async fn given_a_driver_that_answers_at_once_should_return_its_result() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+
+        // when
+        let reply = chat
+            .action(&ConversationAction::ListSessions, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        // then
+        assert_eq!(
+            reply,
+            ActionReply::Result(pu_core::conversation::ActionResult::Sessions {
+                sessions: Vec::new()
+            })
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_driver_that_answers_when_the_agent_replies_should_wait_for_that_answer() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, held, _) = action_session(dir.path()).await;
+
+        // when: the agent's reply arrives after the action was handed over
+        let answering = chat.clone();
+        let reply = tokio::spawn(async move {
+            answering
+                .action(&ConversationAction::Stats, Duration::from_secs(5))
+                .await
+        });
+        let token = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(token) = *held.lock().unwrap() {
+                    return token;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::ActionResult {
+                    token,
+                    result: Err("stats are off for this account".into()),
+                }],
+            );
+        }
+
+        // then: the agent's own error reaches the caller
+        let error = reply.await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, ChatError::ActionFailed(m) if m == "stats are off for this account"),
+            "{error:?}"
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_never_answers_should_time_out_and_forget_the_action() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+
+        // when
+        let error = chat
+            .action(&ConversationAction::Share, Duration::from_millis(50))
+            .await
+            .unwrap_err();
+
+        // then
+        assert!(matches!(error, ChatError::Timeout("share", _)), "{error:?}");
+        assert!(chat.inner.lock().await.pending_actions.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_the_process_stopping_before_an_answer_should_report_it_at_once() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, held, _) = action_session(dir.path()).await;
+        let waiting = chat.clone();
+        let reply = tokio::spawn(async move {
+            waiting
+                .action(&ConversationAction::Stats, Duration::from_secs(30))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while held.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // when
+        chat.stop().await;
+
+        // then: well before the 30-second timeout
+        let error = tokio::time::timeout(Duration::from_secs(10), reply)
+            .await
+            .expect("the waiter heard at once")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(&error, ChatError::ActionFailed(m) if m.contains("stopped")),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_refused_action_should_say_so_and_hold_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+        let error = chat
+            .action(&ConversationAction::Redo, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChatError::Driver(DriverError::Unsupported(_))),
+            "{error:?}"
+        );
+        assert!(chat.inner.lock().await.pending_actions.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_setting_should_check_it_before_the_driver_changes_it() {
+        // given: the agent offers a fast-mode toggle
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, changed) = action_session(dir.path()).await;
+        let none = chat.set_setting("fast_mode", "true").await.unwrap_err();
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::event(Event::SessionInfo {
+                    session: Box::new(pu_core::conversation::SessionInfoUpdate {
+                        settings: Some(vec![pu_core::conversation::SessionSetting {
+                            id: "fast_mode".into(),
+                            label: "Fast mode".into(),
+                            description: None,
+                            kind: pu_core::conversation::SettingKind::Toggle,
+                            choices: Vec::new(),
+                            current: Some("false".into()),
+                            applies: pu_core::conversation::SettingApplies::Immediately,
+                        }]),
+                        ..Default::default()
+                    }),
+                })],
+            );
+        }
+
+        // when
+        let unknown = chat.set_setting("sandbox", "read-only").await.unwrap_err();
+        let invalid = chat.set_setting("fast_mode", "maybe").await.unwrap_err();
+        chat.set_setting("fast_mode", "true").await.unwrap();
+
+        // then
+        assert!(matches!(none, ChatError::Unsupported(_)), "{none:?}");
+        assert!(matches!(unknown, ChatError::InvalidState(_)), "{unknown:?}");
+        assert!(matches!(invalid, ChatError::InvalidState(_)), "{invalid:?}");
+        assert_eq!(
+            *changed.lock().unwrap(),
+            [("fast_mode".to_owned(), "true".to_owned())]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_host_capabilities_should_keep_them_over_what_the_driver_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        chat.extend_capabilities(Capabilities {
+            share: true,
+            ..Default::default()
+        })
+        .await;
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::event(Event::Capabilities {
+                    capabilities: Capabilities {
+                        streaming: true,
+                        ..Default::default()
+                    },
+                })],
+            );
+        }
+        let caps = chat.snapshot().await.capabilities;
+        assert!(caps.share && caps.streaming, "{caps:?}");
     }
 }

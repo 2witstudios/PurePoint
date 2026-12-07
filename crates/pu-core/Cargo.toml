@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-byo-agent-kit = { git = "https://github.com/2witstudios/byo-agent-kit", tag = "v0.1.0-alpha.2", version = "=0.1.0-alpha.2" }
+byo-agent-kit = { git = "https://github.com/2witstudios/byo-agent-kit", branch = "cli-parity", version = "=0.1.0-alpha.2" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 base64 = { workspace = true }

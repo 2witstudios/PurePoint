@@ -244,8 +244,34 @@ impl ChatSession {
         ids: SendIds,
     ) -> Result<oneshot::Receiver<Result<(), ChatError>>, ChatError> {
         let (completed, result) = oneshot::channel();
-        let (response, list) = oneshot::channel();
         let request_id = ids.message_id.clone();
+        let (generation, loading) = self.load_native_list(inner, request_id.clone()).await?;
+        let chat = self.clone();
+        tokio::spawn(async move {
+            let loaded = loading.await;
+            let mut inner = chat.inner.lock().await;
+            let picked = chat.complete_session_picker(&mut inner, &request_id, generation, loaded);
+            let _ = completed.send(picked);
+        });
+        Ok(result)
+    }
+
+    /// Ask for the agent's own sessions: Claude's from disk, the others'
+    /// from the agent (starting a listing-only process when none runs).
+    /// Fences `inner.native_list` under `request_id` until
+    /// [`Self::release_native_list`].
+    async fn load_native_list(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        request_id: String,
+    ) -> Result<
+        (
+            u64,
+            impl std::future::Future<Output = Result<Vec<NativeSession>, String>> + Send + 'static,
+        ),
+        ChatError,
+    > {
+        let (response, list) = oneshot::channel();
         let initialized = if self.launch.kind == DriverKind::Claude {
             None
         } else {
@@ -262,8 +288,8 @@ impl ChatSession {
             response: Some(response),
         });
         let chat = self.clone();
-        tokio::spawn(async move {
-            let loaded = match initialized {
+        Ok((generation, async move {
+            match initialized {
                 None => {
                     let cwd = chat.launch.cwd.clone();
                     let env = chat.launch.env.clone();
@@ -275,7 +301,7 @@ impl ChatSession {
                     .and_then(|result| result.map_err(|error| error.to_string()))
                 }
                 Some(initialized) => match chat
-                    .send_native_list(generation, request_id.clone(), initialized)
+                    .send_native_list(generation, request_id, initialized)
                     .await
                 {
                     Ok(()) => match tokio::time::timeout(STARTUP_TIMEOUT, list).await {
@@ -284,12 +310,74 @@ impl ChatSession {
                     },
                     Err(error) => Err(error.to_string()),
                 },
-            };
-            let mut inner = chat.inner.lock().await;
-            let picked = chat.complete_session_picker(&mut inner, &request_id, generation, loaded);
-            let _ = completed.send(picked);
+            }
+        }))
+    }
+
+    /// Drop the `request_id` listing fence and any listing-only process.
+    /// True when the listing still belongs to the current process.
+    fn release_native_list(&self, inner: &mut Inner, request_id: &str, generation: u64) -> bool {
+        let owns_fence = inner.native_list.as_ref().is_some_and(|pending| {
+            pending.request_id == request_id && pending.generation == generation
         });
-        Ok(result)
+        let current = owns_fence && inner.generation == generation && !inner.shutting_down;
+        if owns_fence {
+            inner.native_list = None;
+        }
+        if current
+            && inner
+                .process
+                .as_ref()
+                .is_some_and(|process| process.start == Start::List)
+        {
+            self.request_process_stop(Some(generation));
+            inner.generation += 1;
+            inner.process = None;
+        }
+        current
+    }
+
+    /// The agent's own sessions in this worktree, for a `list_sessions`
+    /// action. The list is the one `/resume` offers.
+    pub(crate) async fn list_native_sessions(
+        self: &Arc<Self>,
+    ) -> Result<Vec<NativeSession>, ChatError> {
+        let request_id = format!("list-sessions:{}", pu_core::id::session_id());
+        let (generation, loading) = {
+            let mut inner = self.inner.lock().await;
+            if inner.session_switch.is_some() {
+                return Err(switch_in_progress());
+            }
+            if inner.native_list.is_some() {
+                return Err(picker_in_progress());
+            }
+            self.load_native_list(&mut inner, request_id.clone())
+                .await?
+        };
+        let loaded = loading.await;
+        let mut inner = self.inner.lock().await;
+        if !self.release_native_list(&mut inner, &request_id, generation) {
+            return Err(ChatError::NotDelivered);
+        }
+        loaded
+            .map(|sessions| self.worktree_sessions(sessions).collect())
+            .map_err(ChatError::ActionFailed)
+    }
+
+    /// Valid, distinct sessions of this worktree, at most 100.
+    fn worktree_sessions(
+        &self,
+        sessions: Vec<NativeSession>,
+    ) -> impl Iterator<Item = NativeSession> + '_ {
+        let mut seen = std::collections::BTreeSet::new();
+        sessions
+            .into_iter()
+            .filter(move |entry| {
+                crate::read_source::valid_session_id(&entry.id)
+                    && same_worktree(&entry.cwd, &self.launch.cwd)
+                    && seen.insert(entry.id.clone())
+            })
+            .take(100)
     }
 
     fn complete_session_picker(
@@ -310,19 +398,7 @@ impl ChatSession {
         } else {
             Err(ChatError::NotDelivered)
         };
-        if owns_fence {
-            inner.native_list = None;
-        }
-        if current
-            && inner
-                .process
-                .as_ref()
-                .is_some_and(|process| process.start == Start::List)
-        {
-            self.request_process_stop(Some(generation));
-            inner.generation += 1;
-            inner.process = None;
-        }
+        self.release_native_list(inner, request_id, generation);
         self.run(
             inner,
             vec![Effect::ControlComplete {
@@ -362,15 +438,7 @@ impl ChatSession {
     }
 
     fn publish_picker(&self, inner: &mut Inner, request_id: &str, sessions: Vec<NativeSession>) {
-        let mut seen = std::collections::BTreeSet::new();
-        let sessions = sessions
-            .into_iter()
-            .filter(|entry| {
-                crate::read_source::valid_session_id(&entry.id)
-                    && same_worktree(&entry.cwd, &self.launch.cwd)
-                    && seen.insert(entry.id.clone())
-            })
-            .take(100);
+        let sessions: Vec<_> = self.worktree_sessions(sessions).collect();
         let mut choices = BTreeMap::new();
         let mut options = Vec::new();
         for entry in sessions {
@@ -431,6 +499,8 @@ impl ChatSession {
                 allow_custom: false,
             }],
             status: RequestStatus::Pending,
+            server: None,
+            url: None,
         };
         inner.session_picker = Some(SessionPicker {
             request: request.clone(),
@@ -976,6 +1046,7 @@ fn claude_history(
                     text,
                     attachments: None,
                     mentions: None,
+                    rewind: None,
                 }
             }
             RecordKind::Assistant => ItemBody::AssistantMessage { text: record.text },
@@ -1100,6 +1171,8 @@ done
                 version: None,
                 version_note: None,
                 workspace_context: None,
+                origin: None,
+                host_capabilities: Default::default(),
             },
             stored,
             Some(store),
@@ -1172,6 +1245,28 @@ done
                 .is_err()
         );
         assert_eq!(inner.native_list.as_ref().unwrap().request_id, "next-list");
+    }
+
+    #[tokio::test]
+    async fn given_a_list_sessions_action_should_return_this_worktrees_sessions_and_stop_the_lister()
+     {
+        // given: no process runs yet
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+
+        // when
+        let sessions = chat.list_native_sessions().await.unwrap();
+
+        // then: the session from another directory is left out, and the
+        // listing-only process and its fence are gone
+        let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["native-1"]);
+        assert_eq!(sessions[0].label, "First");
+        let inner = chat.inner.lock().await;
+        assert!(inner.native_list.is_none());
+        assert!(inner.process.is_none());
+        drop(inner);
+        assert!(chat.send("first").await.is_ok(), "sending works again");
     }
 
     #[tokio::test]

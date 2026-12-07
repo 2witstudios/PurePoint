@@ -571,6 +571,8 @@ mod tests {
                 .collect(),
             questions: vec![],
             status: pu_core::conversation::RequestStatus::Pending,
+            server: None,
+            url: None,
         }
     }
 

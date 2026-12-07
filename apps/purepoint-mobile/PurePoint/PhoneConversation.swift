@@ -462,6 +462,26 @@ final class PhoneConversation: AgentConversationControls {
     func setModel(_ model: String) { perform("conversation_set_model", ["model": model]) }
     func setMode(_ mode: String) { perform("conversation_set_mode", ["mode": mode]) }
     func setEffort(_ effort: String) { perform("conversation_set_effort", ["effort": effort]) }
+    func setSetting(_ settingId: String, value: String) {
+        perform("conversation_set_setting", ["setting_id": settingId, "value": value])
+    }
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? {
+        guard canAct else { return nil }
+        do {
+            let reply = try await relay("conversation_action", ["action": action.jsonObject()])
+            guard reply["type"].text == "conversation_action_result", reply["agent_id"].text == scope.agent else {
+                actionFailure = "PurePoint sent an unexpected answer to \(action.name)."
+                return nil
+            }
+            actionFailure = nil
+            let result = try reply["result"].decode(ConversationActionResult.self)
+            refresh()
+            return result
+        } catch {
+            actionFailure = error.localizedDescription
+            return nil
+        }
+    }
     func sendNow(queuedId: String) {
         guard canAct else { return }
         var fields: [String: Any] = ["queued_id": queuedId]

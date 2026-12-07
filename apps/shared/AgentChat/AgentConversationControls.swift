@@ -85,6 +85,13 @@ protocol AgentConversationControls: AnyObject {
     func respond(to request: ConversationRequest, decision: ConversationDecision)
     func setModel(_ model: String)
     func setMode(_ mode: String)
+    /// Change the reasoning effort (`capabilities.setEffort`); one of `session.efforts`.
+    func setEffort(_ effort: String)
+    /// Change one of `session.settings`: a choice ID, or `"true"`/`"false"` for a toggle.
+    func setSetting(_ settingId: String, value: String)
+    /// Do or ask something of the session (`ConversationAction.isOffered(by:)`). Nil when it
+    /// failed; `error` then says why.
+    func perform(_ action: ConversationAction) async -> ConversationActionResult?
     /// Hand a queued message to the running turn now (`capabilities.steer`).
     func sendNow(queuedId: String)
     func unqueue(queuedId: String)

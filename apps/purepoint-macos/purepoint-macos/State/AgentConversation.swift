@@ -217,6 +217,31 @@ final class AgentConversation {
         perform(.conversationSetMode(agentId: agentId, mode: mode))
     }
 
+    /// Shown once the agent confirms it (`capabilities.setEffort`).
+    func setEffort(_ effort: String) {
+        perform(.conversationSetEffort(agentId: agentId, effort: effort))
+    }
+
+    /// One of the session's settings; shown once the agent confirms it.
+    func setSetting(_ settingId: String, value: String) {
+        perform(.conversationSetSetting(agentId: agentId, settingId: settingId, value: value))
+    }
+
+    /// Run a conversation action and return its answer; nil, with `error` set, when it failed.
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? {
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return nil
+        }
+        guard let response = await transmit(.conversationAction(agentId: agentId, action: action), via: client)
+        else { return nil }
+        guard case .conversationActionResult(let id, let result) = response, id == agentId else {
+            error = "PurePoint sent an unexpected answer to \(action.name)."
+            return nil
+        }
+        return result
+    }
+
     /// Hand a queued message to the agent now (`capabilities.steer`).
     func sendNow(queuedId: String) {
         guard let client else {
