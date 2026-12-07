@@ -254,6 +254,9 @@ pub fn format_request(agent_id: &str, request: &RuntimeRequest) -> String {
         clean_text(&request.title),
         request.id
     );
+    if let Some(reason) = request.reason.as_deref().filter(|r| !r.is_empty()) {
+        out.push_str(&format!("  why: {}\n", clean_text(reason)));
+    }
     if !request.detail.is_empty() {
         out.push_str(&indent(&request.detail, MAX_OUTPUT_LINES));
     }
