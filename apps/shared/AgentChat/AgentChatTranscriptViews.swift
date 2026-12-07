@@ -842,6 +842,77 @@ struct AgentChatBlockView: View {
             if let image = AgentChatGeneratedImage(item) {
                 AgentChatGeneratedImageCard(image: image, fetch: context.fetchAttachment)
             }
+        case .planProposal(let item):
+            AgentChatPlanProposalCard(item: item, actions: context.rewind, turn: context.turn)
+        }
+    }
+}
+
+/// The Codex plan card: the plan with Implement plan and Keep planning while it is the newest;
+/// a "Plan" line that opens in place once implemented or replaced.
+private struct AgentChatPlanProposalCard: View {
+    let item: ConversationItem
+    /// The snapshot and `perform`; nil (View only) hides the buttons.
+    let actions: AgentChatRewindActions?
+    let turn: ConversationTurn?
+    @Environment(\.agentChatFocusComposer) private var focusComposer
+    @State private var implementing = false
+
+    private var text: String {
+        if case .planProposal(let text) = item.body { return text }
+        return ""
+    }
+
+    private var state: AgentChatPlanCard.State {
+        let snapshot = actions?.snapshot
+        return AgentChatPlanCard.state(
+            items: snapshot?.items ?? [item], plan: item,
+            canImplement: actions != nil && snapshot?.capabilities.implementPlan == true,
+            running: snapshot?.isRunning ?? (turn?.status == "running"))
+    }
+
+    var body: some View {
+        switch state {
+        case .collapsed:
+            AgentChatInlineTool(id: "item:" + item.id, parts: [.plain(AgentChatPlanCard.title)]) {
+                ChatMarkdownView(text: text).equatable()
+                    .padding(.bottom, AgentChatTheme.space8)
+            }
+        case .open, .plain:
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    AgentChatCardLogo(size: 22)
+                    Text(AgentChatPlanCard.title).font(AgentChatTheme.titleFont).accessibilityAddTraits(.isHeader)
+                }
+                ChatMarkdownView(text: text).equatable()
+                if state == .open {
+                    HStack(spacing: 8) {
+                        Button(AgentChatPlanCard.implementLabel, action: implement)
+                            .buttonStyle(AgentChatButtonStyle(role: .primary))
+                        Button(AgentChatPlanCard.keepPlanningLabel) { focusComposer?() }
+                            .buttonStyle(AgentChatButtonStyle(role: .secondary))
+                        Spacer(minLength: 0)
+                    }
+                    .disabled(implementing)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AgentChatTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
+            .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius16).strokeBorder(AgentChatControlsStyle.cardBorder))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(AgentChatPlanCard.title)
+            .padding(.vertical, AgentChatTheme.space6)
+        }
+    }
+
+    private func implement() {
+        guard let actions, !implementing else { return }
+        implementing = true
+        Task {
+            _ = await actions.perform(.implementPlan(itemId: item.id))
+            implementing = false
         }
     }
 }
