@@ -907,3 +907,150 @@ final class AgentChatRewindTests: XCTestCase {
         XCTAssertFalse(undo.isCurrent(in: nil))
     }
 }
+
+// MARK: - CLI parity, round 2: transcript items (CP03)
+
+final class AgentChatTranscriptItemTests: XCTestCase {
+    private func decodeItem(_ json: String) -> ConversationItem {
+        try! JSONDecoder().decode(ConversationItem.self, from: Data(json.utf8))
+    }
+
+    func testRoundTwoItemsGetTheirOwnLinesBetweenActivity() {
+        let hook = item("h1", .hook(event: "PreToolUse", name: "PreToolUse:Bash", output: "ok", exitCode: 0, outcome: "success"))
+        let denied = item("d1", .permissionDenied(tool: "Bash", reason: nil, inputSummary: "touch x"))
+        let diff = item("td", .turnDiff(changes: [ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+a")]))
+        let image = item("img", .generatedImage(path: "/tmp/i.png", prompt: "a fox", revisedPrompt: nil))
+        let blocks = AgentChatTranscriptBuilder.blocks([read("r1"), hook, read("r2"), denied, diff, image])
+        XCTAssertEqual(blocks.map(\.id), ["group-r1", "h1", "group-r2", "d1", "td", "img"])
+        let empty = item("td2", .turnDiff(changes: []))
+        XCTAssertTrue(AgentChatTranscriptBuilder.blocks([empty]).isEmpty, "a turn with no changes shows no row")
+    }
+
+    func testHookLinesFoldTheirOutputAndWarnWhenTheyBlock() throws {
+        let ok = try XCTUnwrap(AgentChatHookLine(item("h", .hook(
+            event: "PreToolUse", name: "PreToolUse:Bash", output: "checked", exitCode: 0, outcome: "success"))))
+        XCTAssertEqual(ok.title, "Hook PreToolUse:Bash · exit 0")
+        XCTAssertFalse(ok.warns)
+        XCTAssertEqual(ok.output, "checked")
+        let blocking = try XCTUnwrap(AgentChatHookLine(item("h", .hook(
+            event: "PreToolUse", name: "guard.sh", output: "no writes to target/", exitCode: 2, outcome: "error"))))
+        XCTAssertEqual(blocking.title, "Hook PreToolUse · guard.sh · exit 2")
+        XCTAssertTrue(blocking.warns)
+        let silentFailure = try XCTUnwrap(AgentChatHookLine(item("h", .hook(
+            event: "Stop", name: "", output: "", exitCode: nil, outcome: "error"))))
+        XCTAssertEqual(silentFailure.title, "Hook Stop · failed")
+        XCTAssertTrue(silentFailure.warns)
+        let running = try XCTUnwrap(AgentChatHookLine(item("h", .hook(
+            event: "PostToolUse", name: "PostToolUse:Edit", output: "", exitCode: nil, outcome: nil), status: .running)))
+        XCTAssertEqual(running.title, "Hook PostToolUse:Edit")
+        XCTAssertTrue(running.running)
+        XCTAssertNil(AgentChatHookLine(read("r")))
+    }
+
+    func testDenialLinesNameTheToolTargetAndRule() throws {
+        let rule = try XCTUnwrap(AgentChatDenialLine(item("d", .permissionDenied(
+            tool: "Bash", reason: "Denied by rule Bash(touch:*)", inputSummary: "touch target/.daemon.lock\nmore"))))
+        XCTAssertEqual(rule.title, "Denied Bash · touch target/.daemon.lock")
+        XCTAssertEqual(rule.reason, "Denied by rule Bash(touch:*)")
+        let bare = try XCTUnwrap(AgentChatDenialLine(item("d", .permissionDenied(tool: "Write", reason: " ", inputSummary: nil))))
+        XCTAssertEqual(bare.title, "Denied Write")
+        XCTAssertNil(bare.reason)
+    }
+
+    func testDiagnosticsBadgeCountsErrorsOnlyAndListsEverything() {
+        let change = ConversationFileChange(
+            path: "/repo/Sources/a.swift", kind: "modify", diff: "+x",
+            diagnostics: [
+                .init(severity: "warning", message: "unused variable", line: 3, column: 9, source: "swift"),
+                .init(severity: "error", message: "cannot find 'x'", line: 12, column: 4, source: "swift"),
+                .init(severity: "error", message: "missing return", line: 20, column: nil, source: nil),
+                .init(severity: "hint", message: "consider let", line: 1, column: 1, source: nil),
+            ])
+        let diagnostics = AgentChatDiagnostics(change)
+        XCTAssertEqual(diagnostics.badge, "2 errors")
+        XCTAssertEqual(diagnostics.badgeAccessibilityLabel, "2 errors after this edit. Show")
+        XCTAssertEqual(diagnostics.listTitle, "2 errors in a.swift")
+        XCTAssertEqual(diagnostics.rows.map(\.location), ["12:4", "20", "3:9"], "errors first, hints left out")
+        XCTAssertEqual(diagnostics.rows.map(\.message), ["cannot find 'x'", "missing return", "unused variable"])
+        XCTAssertEqual(diagnostics.rows.map(\.isError), [true, true, false])
+        XCTAssertEqual(diagnostics.rows[0].source, "swift")
+
+        let warningsOnly = AgentChatDiagnostics(ConversationFileChange(
+            path: "/repo/a.swift", kind: "modify", diff: "+x",
+            diagnostics: [.init(severity: "warning", message: "w", line: 1, column: 1, source: nil)]))
+        XCTAssertNil(warningsOnly.badge, "decision 13: errors only")
+        XCTAssertEqual(warningsOnly.rows.count, 1, "listed when the row is opened")
+        XCTAssertEqual(AgentChatDiagnostics(ConversationFileChange(
+            path: "/a", kind: "add", diff: "", diagnostics: [.init(severity: "error", message: "e", line: nil, column: nil, source: nil)]
+        )).badge, "1 error")
+    }
+
+    func testTurnDiffLineCountsFilesAndLines() {
+        let changes = [
+            ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+a\n+b\n-c"),
+            ConversationFileChange(path: "/repo/b.swift", kind: "add", diff: "+x"),
+        ]
+        let parts = AgentChatTurnDiff.parts(changes)
+        XCTAssertEqual(parts.map(\.text).joined(), "Changes in this turn · 2 files +3 −1")
+        XCTAssertEqual(parts.map(\.accessibilityText).joined(), "Changes in this turn · 2 files 3 added 1 removed")
+        XCTAssertEqual(
+            AgentChatTurnDiff.parts([changes[1]]).map(\.text).joined(), "Changes in this turn · 1 file +1")
+    }
+
+    func testSubagentProgressTicksThenFreezesAtItsOwnDuration() {
+        let live = decodeItem("""
+            {"id":"s","status":"running","type":"subagent","title":"Map the browser code","agent":"Explore",
+             "started_at_ms":1000,"progress":{"tokens":12400,"tool_uses":8,"last_tool":"Read"}}
+            """)
+        XCTAssertEqual(AgentChatSubagent.progressLine(live), "12.4k tokens · 8 tool uses · Read")
+        XCTAssertEqual(
+            AgentChatSubagent.accessibilityLabel(live, turn: nil, nowMs: 43_000),
+            "Explore agent, map the browser code, running")
+        let one = decodeItem(#"{"id":"s","status":"running","type":"subagent","title":"t","progress":{"tool_uses":1}}"#)
+        XCTAssertEqual(AgentChatSubagent.progressLine(one), "1 tool use")
+        let done = decodeItem("""
+            {"id":"s","status":"completed","type":"subagent","title":"Map the browser code","agent":"Explore",
+             "started_at_ms":1000,"ended_at_ms":500000,"duration_ms":134000,"progress":{"tokens":20000}}
+            """)
+        XCTAssertNil(AgentChatSubagent.progressLine(done), "the sub-line is for a running subagent")
+        XCTAssertEqual(AgentChatSubagent.duration(done, turn: nil, nowMs: 900_000), "2m 14s", "the agent's own duration")
+        XCTAssertEqual(
+            AgentChatSubagent.accessibilityLabel(done, turn: nil, nowMs: 900_000),
+            "Explore agent, map the browser code finished, 2 minutes 14 seconds")
+        XCTAssertEqual(AgentChatDuration.spoken(ms: 1_000), "1 second")
+        XCTAssertEqual(AgentChatDuration.spoken(ms: 3_720_000), "1 hour 2 minutes")
+    }
+
+    func testReasoningSummaryOpensToItsParagraphs() {
+        let summary = decodeItem("""
+            {"id":"r","status":"completed","type":"reasoning","summary":true,"text":"**Plan**\\n\\nRead the file.\\n\\n\\nThen edit.",
+             "started_at_ms":1000,"ended_at_ms":5000}
+            """)
+        XCTAssertEqual(AgentChatThought.detail(summary), .summary(["**Plan**", "Read the file.", "Then edit."]))
+        XCTAssertEqual(AgentChatThought.detail(thought("t", "raw thinking")), .raw("raw thinking"))
+        XCTAssertNil(AgentChatThought.detail(thought("t")))
+    }
+
+    func testWebResultsAreTitledLinksWithTheirDomain() {
+        let rows = AgentChatWebResultRow.rows([
+            ConversationWebResult(title: "Swift Testing", url: "https://www.swift.org/documentation/testing", snippet: nil),
+            ConversationWebResult(title: "", url: "http://example.com/a", snippet: "s"),
+            ConversationWebResult(title: "Local", url: "file:///etc/passwd", snippet: nil),
+        ])
+        XCTAssertEqual(rows.map(\.title), ["Swift Testing", "example.com"])
+        XCTAssertEqual(rows.map(\.domain), ["swift.org", "example.com"])
+        XCTAssertEqual(rows.map(\.url.absoluteString), ["https://www.swift.org/documentation/testing", "http://example.com/a"])
+    }
+
+    func testGeneratedImageIsNamedByItsRevisedPrompt() throws {
+        let image = try XCTUnwrap(AgentChatGeneratedImage(item("i", .generatedImage(
+            path: "/tmp/i.png", prompt: "a fox", revisedPrompt: "A red fox in snow, watercolor"))))
+        XCTAssertEqual(image.caption, "A red fox in snow, watercolor")
+        XCTAssertEqual(image.accessibilityLabel, "Generated image: A red fox in snow, watercolor. Enlarge")
+        let bare = try XCTUnwrap(AgentChatGeneratedImage(item("i", .generatedImage(path: nil, prompt: nil, revisedPrompt: nil))))
+        XCTAssertNil(bare.caption)
+        XCTAssertEqual(bare.accessibilityLabel, "Generated image. Enlarge")
+        XCTAssertEqual(AgentChatGeneratedImage.dialogTitle, "Generated image")
+        XCTAssertEqual(AgentChatGeneratedImage.closeLabel, "Close image")
+    }
+}

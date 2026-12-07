@@ -192,6 +192,14 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Stats | "Stats · {project} · {period}" · "Sessions" · "Messages" · "Days" · "Tokens" · "Input" · "Output" · "Reasoning" · "Cache read · write" · "Cost" · "Models" · "Tools" · "{n} failed" · "Unavailable" (could not be read) |
 | Saved permissions | "Saved permissions · {project}" · the rule's permission and pattern · "Revoke" (label "Revoke {permission} {pattern}") · "None saved." · "Unavailable" (could not be read) · announces "Revoked {permission} {pattern}. {Agent} will ask again" |
 | Rewind | ↺ label "Rewind options for this message" · menu "Rewind to before this message" · the agent's option labels and descriptions ("Restore files", "Rewind conversation", "Restore files and conversation", "Rewind chat", "Undo to here") · "Available when {Agent} finishes the turn." (every option while a turn runs) · "Undid N messages" · "Redo" · the same options in the message's context menu (long-press on iPhone) and its accessibility actions · announces "Restored files to before this message", "Conversation rewound. Message is back in the composer", "Restored files and rewound the conversation. Message is back in the composer", "Undid N messages", "Redone. Messages and file changes restored" |
+| Subagent line | "{Agent type} agent, {task}, 0:42" · sub-line "12.4k tokens · 8 tool uses · Read" while it runs · label "{name}, {task}, running" / "{name}, {task} finished, 2 minutes 14 seconds" |
+| Hook line | "Hook PreToolUse:Bash · exit 0" (folded to its output) · "Hook {event} · {command} · exit 2" in amber, open · "Hook Stop · failed" |
+| Denial line | "Denied Bash · touch target/.daemon.lock", opening to the agent's reason |
+| Diagnostics | "· 2 errors" on the edit line (errors only) · label "2 errors after this edit. Show" · rows "12:4 cannot find 'x' swift" (errors, then warnings) · list "2 errors in {file}" |
+| Changes in this turn | "Changes in this turn · 3 files +42 −9", opening to one diff per file |
+| Thought | "Thought 12s", opening to the agent's reasoning summary as paragraphs (Codex) or its reasoning text |
+| Web search | each result a link named by its title, with its domain |
+| Generated image | label "Generated image: {revised prompt}. Enlarge" · dialog "Generated image" with the prompt · "Done" (label "Close image"; Esc) |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
 
 ### Capability gating

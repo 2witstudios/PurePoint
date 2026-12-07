@@ -55,9 +55,9 @@ Harnesses: **C** = Claude Code (stream-json driver `claude.rs`), **X** = Codex (
 |---|---|---|
 | CL-A | List background shells and stop one (`stop_task`) | driver: kit `cli/claude` b037d7a, `given_a_background_shell_should_list_it_stop_it_and_drop_it` <br> Apple UI: `AgentChatHeaderParityTests.testShellsChipCountsRunningShellsOnly` |
 | CL-B | Context-window breakdown (`get_context_usage`) | driver: kit `cli/claude` b037d7a, `given_a_context_breakdown_request_should_answer_with_claudes_categories` <br> Apple UI: `AgentChatHeaderParityTests.testContextBreakdownScalesToTheWindowAndCountsFreeSpace` |
-| CL-C | Live subagent cards/progress (`task_progress`) | driver: kit `cli/claude` b037d7a, `tests::given_the_tools_capture_should_show_hunks_a_nested_subagent_and_the_agents_own_times` |
-| CL-D | Hook output (`hook_started`/`hook_response`) | driver: kit `cli/claude` b037d7a, `given_tool_hooks_should_show_what_they_said_and_not_silent_ones`, `given_a_failing_hook_should_show_it_failed_even_when_silent` |
-| CL-E | Permission denials | driver: kit `cli/claude` b037d7a, `given_denied_tool_calls_should_show_each_once`, `given_a_denial_only_the_result_lists_should_show_it_then` |
+| CL-C | Live subagent cards/progress (`task_progress`) | driver: kit `cli/claude` b037d7a, `tests::given_the_tools_capture_should_show_hunks_a_nested_subagent_and_the_agents_own_times` <br> Apple UI: `AgentChatTranscriptItemTests.testSubagentProgressTicksThenFreezesAtItsOwnDuration` |
+| CL-D | Hook output (`hook_started`/`hook_response`) | driver: kit `cli/claude` b037d7a, `given_tool_hooks_should_show_what_they_said_and_not_silent_ones`, `given_a_failing_hook_should_show_it_failed_even_when_silent` <br> Apple UI: `AgentChatTranscriptItemTests.testHookLinesFoldTheirOutputAndWarnWhenTheyBlock`, `testRoundTwoItemsGetTheirOwnLinesBetweenActivity` |
+| CL-E | Permission denials | driver: kit `cli/claude` b037d7a, `given_denied_tool_calls_should_show_each_once`, `given_a_denial_only_the_result_lists_should_show_it_then` <br> Apple UI: `AgentChatTranscriptItemTests.testDenialLinesNameTheToolTargetAndRule` |
 | CL-F | Output-style setting | driver: kit `cli/claude` b037d7a, `given_output_styles_should_offer_them_and_show_the_one_applied` |
 | CL-G | Fast-mode setting | driver: kit `cli/claude` b037d7a, `given_a_model_with_fast_mode_should_offer_the_toggle_and_say_why_it_is_unavailable` |
 | CL-H | MCP reconnect | driver: kit `cli/claude` b037d7a, `given_mcp_actions_should_report_claudes_answers_and_refresh_the_servers` <br> Apple UI: `AgentChatHeaderParityTests.testUsagePopoverAddsReasoningLimitsAndMcpRowsWithActions` |
@@ -68,14 +68,14 @@ Harnesses: **C** = Claude Code (stream-json driver `claude.rs`), **X** = Codex (
 
 | ID | Item | Evidence |
 |---|---|---|
-| CX-A | Request and display reasoning summaries | |
-| CX-B | Whole-turn diff (`turn/diff/updated`) | |
+| CX-A | Request and display reasoning summaries | Apple UI: `AgentChatTranscriptItemTests.testReasoningSummaryOpensToItsParagraphs` |
+| CX-B | Whole-turn diff (`turn/diff/updated`) | Apple UI: `AgentChatTranscriptItemTests.testTurnDiffLineCountsFilesAndLines`, `testRoundTwoItemsGetTheirOwnLinesBetweenActivity` |
 | CX-C | Plan mode selectable at any time, with an explicit approve-plan → execute step | |
 | CX-D | `/review` against a base branch or a commit | |
 | CX-E | Sandbox control | |
 | CX-F | Fast service-tier control | |
-| CX-G | Web-search results rendered | |
-| CX-H | Generated images rendered | |
+| CX-G | Web-search results rendered | Apple UI: `AgentChatTranscriptItemTests.testWebResultsAreTitledLinksWithTheirDomain` |
+| CX-H | Generated images rendered | Apple UI: `AgentChatTranscriptItemTests.testGeneratedImageIsNamedByItsRevisedPrompt` (bytes through `conversation_attachment_read` index 0) |
 | CX-I | **LIVE**: full slash-command inventory verified; supported equivalents exposed | |
 
 ## OpenCode
@@ -84,8 +84,8 @@ Harnesses: **C** = Claude Code (stream-json driver `claude.rs`), **X** = Codex (
 |---|---|---|
 | OC-A | Provider errors shown | kit e4ce537 (see VIS-E); `opencode-errors` 14 |
 | OC-B | Overload/retry status (`_meta["opencode/retry"]`) | kit e4ce537 (see VIS-C); `opencode-retry` 13–16 |
-| OC-C | **LIVE**: post-edit LSP diagnostics shown | kit 8551b22 `given_lsp_diagnostics_after_an_opencode_edit_should_show_the_ones_for_that_file`, `given_no_lsp_diagnostics_after_an_opencode_edit_should_show_none` (1.19.6 shape). **LIVE not possible on 2.1.3**: no LSP client, even with explicit `lsp` config (`opencode-edit-no-lsp`, `opencode-lsp-configured-edit`/`-write`; captures §3) |
-| OC-D | **LIVE**: subagents rendered as subagent cards (child-session updates) | kit 237c91f `given_an_opencode_subagent_with_child_updates_should_show_it_as_a_subagent_with_its_own_items`, `given_an_opencode_subagent_without_child_updates_should_still_keep_its_output_out_of_the_reply`, `given_a_subagent_inside_a_subagent_should_nest_it_under_the_inner_tool_call`; `opencode-subagent`, `opencode-subagent-no-opt-in` |
+| OC-C | **LIVE**: post-edit LSP diagnostics shown | kit 8551b22 `given_lsp_diagnostics_after_an_opencode_edit_should_show_the_ones_for_that_file`, `given_no_lsp_diagnostics_after_an_opencode_edit_should_show_none` (1.19.6 shape). **LIVE not possible on 2.1.3**: no LSP client, even with explicit `lsp` config (`opencode-edit-no-lsp`, `opencode-lsp-configured-edit`/`-write`; captures §3) <br> Apple UI: `AgentChatTranscriptItemTests.testDiagnosticsBadgeCountsErrorsOnlyAndListsEverything` |
+| OC-D | **LIVE**: subagents rendered as subagent cards (child-session updates) | kit 237c91f `given_an_opencode_subagent_with_child_updates_should_show_it_as_a_subagent_with_its_own_items`, `given_an_opencode_subagent_without_child_updates_should_still_keep_its_output_out_of_the_reply`, `given_a_subagent_inside_a_subagent_should_nest_it_under_the_inner_tool_call`; `opencode-subagent`, `opencode-subagent-no-opt-in` <br> Apple UI: `AgentChatTranscriptItemTests.testSubagentProgressTicksThenFreezesAtItsOwnDuration` (subagent line with its steps) |
 | OC-E | Session usage totals and reasoning tokens | kit 653a575 `given_several_opencode_turns_should_add_their_tokens_up_to_the_session_total`; reasoning tokens from `thoughtTokens` (`opencode-sessions` 19) <br> Apple UI: `AgentChatHeaderParityTests.testUsagePopoverAddsReasoningLimitsAndMcpRowsWithActions` (Reasoning row) |
 | OC-F | `opencode serve` server-API connection, managed alongside ACP, on the same sessions | Daemon side. Layer 9e943e7e, manager cc8ea85b, route ab4e31be, health in `agent_health`/`pu doctor` 0a6802de. Tests: `given_chats_in_one_worktree_should_share_one_sidecar_and_stop_it_after_the_last`, `given_a_dead_sidecar_should_restart_it_on_the_next_use`, `given_a_booting_location_should_retry_503_until_it_answers`, `given_a_symlinked_worktree_should_run_in_and_report_the_canonical_path`, `given_a_finished_turn_should_read_title_usage_and_mcp_into_session_info_and_offer_undo`, `given_a_followed_chat_should_report_its_sidecar_in_agent_health`. Fixtures: `opencode-server/same-session-symlinked-cwd`, `busy-turn`, `openapi.json`. **LIVE** through a private daemon on 2.1.3, which also found that `opencode acp` runs its own `serve` child (conversation.md, verification). UI not built. |
 | OC-G | Undo/redo (via server API) | ab4e31be, with the transcript update (ItemsRemoved, re-emit on redo) in 4c607b44 and the driver-ID mapping in 74752361. Tests: `given_undo_then_redo_should_stage_the_prompt_with_files_then_clear_it`, `given_a_running_turn_should_refuse_undo_and_redo_without_calling_the_server`, `given_an_undo_should_still_show_the_undone_transcript_after_a_daemon_restart`, `given_two_undos_then_redos_should_restore_one_exchange_at_a_time`, `given_a_driver_message_id_should_find_the_user_message_that_started_it`. Fixture: `opencode-server/revert-undo-redo`. **LIVE** through the daemon: `b.txt` went two→one→two and the transcript followed (conversation.md, verification). UI not built. <br> Apple UI: `AgentChatRewindTests.testGivenTheAgentRemovesTheUndoneItemsShouldDropThemAndKeepRedo`, `testRedoLastsUntilTheNextTurnStarts` |
