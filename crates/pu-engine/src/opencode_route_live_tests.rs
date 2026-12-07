@@ -701,3 +701,113 @@ async fn given_a_summary_stats_frame_should_report_all_tools_as_one_row() {
         .collect();
     assert_eq!(tools, [("all tools", 32_052, Some(407))]);
 }
+
+/// The captured server, but the sign-in attempt's poll answers the captured
+/// `pending` body with its status (and message) set to `status`.
+async fn oauth_outcome_world(status: &'static str, message: Option<&'static str>) -> World {
+    let poll = format!("/api/integration/{INTEGRATION}/connect/oauth/{ATTEMPT}");
+    let mut body: Value = serde_json::from_str(answer(SAVED, "GET", &poll, |_, _| true)).unwrap();
+    assert_eq!(body["data"]["status"], "pending", "the captured attempt");
+    body["data"]["status"] = status.into();
+    if let Some(message) = message {
+        body["data"]["message"] = message.into();
+    }
+    let ended: &'static str = Box::leak(body.to_string().into_boxed_str());
+    let (staged, delays, inner) = captured_server();
+    let responder: Responder = Arc::new(move |seen: &Seen, n| {
+        if seen.method == "GET" && seen.path.split('?').next() == Some(poll.as_str()) {
+            Reply::Json(200, ended)
+        } else {
+            inner(seen, n)
+        }
+    });
+    world_served(
+        &captured_agent(),
+        (staged, delays, responder),
+        OpencodeRoute::with_launch,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn given_a_sign_in_that_completes_should_reconnect_the_server_and_say_signed_in() {
+    // given
+    let world = oauth_outcome_world("complete", None).await;
+    two_turns(&world).await;
+    world.until(|s| !s.session.mcp_servers.is_empty()).await;
+    let reads = world.seen("GET", "/api/mcp").len();
+
+    // when: the person signs in; the route follows the attempt in the background
+    let reply = world
+        .act(ConversationAction::McpAuthenticate {
+            server: "linear-test".into(),
+        })
+        .await;
+    assert!(
+        matches!(
+            reply,
+            Response::ConversationActionResult {
+                result: ActionResult::AuthUrl { .. },
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    let done = world
+        .until(|s| notices(s).iter().any(|n| n == "Signed in to linear-test."))
+        .await;
+
+    // then: polled the attempt for this worktree, reconnected the server,
+    // and re-read the MCP list after
+    let polled = world.seen(
+        "GET",
+        &format!("/api/integration/{INTEGRATION}/connect/oauth/{ATTEMPT}"),
+    );
+    assert!(!polled.is_empty());
+    assert!(
+        polled[0].path.contains("location%5Bdirectory%5D="),
+        "{}",
+        polled[0].path
+    );
+    let connect = world.seen("POST", "/api/experimental/mcp/linear-test/connect");
+    assert_eq!(connect.len(), 1);
+    assert!(
+        connect[0].path.contains("location%5Bdirectory%5D="),
+        "{}",
+        connect[0].path
+    );
+    world
+        .until(|_| world.seen("GET", "/api/mcp").len() > reads)
+        .await;
+    assert!(!notices(&done).iter().any(|n| n.contains("failed")));
+}
+
+#[tokio::test]
+async fn given_a_sign_in_that_fails_should_say_why_and_not_reconnect() {
+    // given
+    let world = oauth_outcome_world("failed", Some("access_denied")).await;
+    two_turns(&world).await;
+    world.until(|s| !s.session.mcp_servers.is_empty()).await;
+
+    // when
+    world
+        .act(ConversationAction::McpAuthenticate {
+            server: "linear-test".into(),
+        })
+        .await;
+    world
+        .until(|s| {
+            notices(s)
+                .iter()
+                .any(|n| n == "Signing in to linear-test failed: access_denied")
+        })
+        .await;
+
+    // then
+    assert!(world.seen("POST", "/api/experimental/mcp/").is_empty());
+    assert!(
+        !notices(&world.snapshot().await)
+            .iter()
+            .any(|n| n.starts_with("Signed in"))
+    );
+}

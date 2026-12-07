@@ -1570,7 +1570,12 @@ const LIVE_CODEX_RECORDS: [(&str, DriverKind, &str); 6] = [
     ),
 ];
 
-const LIVE_DAEMON: [(&str, DriverKind, &str); 4] = [
+const LIVE_DAEMON: [(&str, DriverKind, &str); 5] = [
+    (
+        "claude-daemon-open",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-open.ndjson"),
+    ),
     (
         "claude-daemon-effort",
         DriverKind::Claude,
