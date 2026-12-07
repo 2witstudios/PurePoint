@@ -17,6 +17,8 @@ class Mock:
         self.requests = []
         self.default = None
         self.search = []
+        # Optional: choose each reply from the request body (after `script`).
+        self.respond = None
         srv = self
         lock = threading.Lock()
 
@@ -46,6 +48,8 @@ class Mock:
                     srv.requests.append({"method": "POST", "path": self.path, "body": body})
                     if self.path.endswith("/alpha/search"):
                         entry = {"status": 200, "body": srv.search.pop(0) if srv.search else {"output": "none", "results": []}}
+                    elif srv.respond is not None and not srv.script:
+                        entry = srv.respond(body)
                     else:
                         entry = srv.script.pop(0) if srv.script else srv.default
                 if entry is None:
