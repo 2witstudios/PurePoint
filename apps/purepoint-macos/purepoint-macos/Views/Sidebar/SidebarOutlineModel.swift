@@ -56,7 +56,9 @@ struct SidebarRenderState: Equatable {
 
     struct WorkspaceRenderState: Equatable {
         enum ProcessState: Equatable {
-            case files, unresolved, running, broken
+            /// `starting`: a spawn's placeholder, waiting for its agent; `stillStarting` once it
+            /// has waited `OptimisticAgents.slowAfter`.
+            case files, unresolved, starting, stillStarting, running, broken
         }
 
         let id: String
@@ -95,6 +97,13 @@ extension SidebarRenderState {
     /// How a workspace presents itself as one row: named after its first pane's agent,
     /// with the pane count when it holds more than one.
     static func workspace(_ workspace: Workspace, in project: ProjectState, now: Date = Date()) -> WorkspaceRenderState {
+        // A spawn's placeholder row (PERF-AG-1). Same ID as the row its agent fills, so the
+        // agent arriving redraws this row in place.
+        if let spawn = project.placeholder(for: workspace) {
+            return WorkspaceRenderState(
+                id: workspace.id, title: spawn.title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
+                process: spawn.isSlow ? .stillStarting : .starting, signal: nil)
+        }
         let agentIds = workspace.agentIds
         let agents = agentIds.map { project.agent(byId: $0) }
         let primary = agents.first ?? nil
@@ -525,7 +534,7 @@ extension SidebarRenderState.WorkspaceRenderState {
         case "Idle": return .idle
         case "Suspended": return .suspended
         case "Stopped": return .stopped
-        default: return process == .unresolved ? .unresolved : .running
+        default: return [.unresolved, .starting, .stillStarting].contains(process) ? .unresolved : .running
         }
     }
 
@@ -550,7 +559,12 @@ extension SidebarRenderState.WorkspaceRenderState {
         switch glyph {
         case .document: word = "Files"
         case .running: word = "Running"
-        case .unresolved: word = "Status unavailable"
+        case .unresolved:
+            switch process {
+            case .starting: word = "Starting"
+            case .stillStarting: word = "Still starting"
+            default: word = "Status unavailable"
+            }
         case .error where attentionNote == nil: word = "Broken"
         default: word = signal?.label ?? "Running"
         }

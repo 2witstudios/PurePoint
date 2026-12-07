@@ -802,7 +802,9 @@ final class AppState {
         // Selecting a workspace shows its grid and focuses a pane. A single-pane workspace is
         // a grid of one, so one click lands the user in the terminal.
         if selection == .nav(.dashboard) {
-            if registry.activeWorkspace?.isPointGuard != true { activatePointGuardWorkspace() }
+            // Ensured every time, so a Point Guard folder changed while its workspace is active
+            // is followed; it writes only what differs.
+            activatePointGuardWorkspace()
             return
         }
         guard case .workspace(let workspaceId) = selection else {
@@ -826,7 +828,8 @@ final class AppState {
     }
 
     private func ensurePointGuardProject(root: String) {
-        pointGuardFolders.insert(root)
+        // Unchanged, the set is not written: a write would invalidate its observers.
+        if !pointGuardFolders.contains(root) { pointGuardFolders.insert(root) }
         persistOpenProjects()
         #if os(macOS)
         guard projectState(forRoot: root) == nil else { return }
@@ -843,17 +846,13 @@ final class AppState {
     @discardableResult
     func activatePointGuardWorkspace() -> String? {
         guard let registry else { return nil }
-        guard let root = pointGuardRoot else {
-            registry.activeWorkspaceId = nil
-            return nil
-        }
-        guard !isTooBroadProjectRoot(root) else {
-            registry.activeWorkspaceId = nil
+        guard let root = pointGuardRoot, !isTooBroadProjectRoot(root) else {
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
             return nil
         }
         ensurePointGuardProject(root: root)
         guard let id = try? registry.ensurePointGuardWorkspace(projectRoot: root) else {
-            registry.activeWorkspaceId = nil
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
             return nil
         }
         registry.activate(workspaceId: id)

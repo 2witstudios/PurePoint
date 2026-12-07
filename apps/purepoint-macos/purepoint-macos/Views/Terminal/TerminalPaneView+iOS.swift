@@ -57,7 +57,9 @@ class TerminalPaneNSView: UIView {
     private var spinner: UIActivityIndicatorView?
     /// Sends photos and files to the agent's machine and types their paths.
     private var attachButton: UIButton?
-    private var spinnerShownAt = Date()
+    /// Shows the spinner if no output has arrived by then (PERF-NAV-2).
+    private var spinnerTimer: Task<Void, Never>?
+    private var hasOutput = false
 
     init(agent: AgentModel) {
         self.agent = agent
@@ -81,8 +83,25 @@ class TerminalPaneNSView: UIView {
         tv.onAttachmentError = { [weak self] message in self?.showAttachmentError(message) }
         terminal = tv
         installAttachButton()
+        scheduleSpinner()
+    }
 
-        // Show a small spinner while waiting for first output
+    /// A spinner only once the wait for first output is noticeable; output that arrives
+    /// sooner draws with no spinner at all.
+    private func scheduleSpinner() {
+        guard !hasOutput, spinner == nil, spinnerTimer == nil else { return }
+        let startedAt = ContinuousClock.now
+        spinnerTimer = Task { [weak self] in
+            do { try await Task.sleep(for: TerminalSpinnerPolicy.delay) } catch { return }
+            guard let self else { return }
+            spinnerTimer = nil
+            let elapsed = ContinuousClock.now - startedAt
+            guard TerminalSpinnerPolicy.shouldShow(hasOutput: hasOutput, elapsed: elapsed) else { return }
+            showSpinner()
+        }
+    }
+
+    private func showSpinner() {
         let indicator = UIActivityIndicatorView(style: .medium)
         indicator.translatesAutoresizingMaskIntoConstraints = false
         indicator.startAnimating()
@@ -92,7 +111,6 @@ class TerminalPaneNSView: UIView {
             indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         spinner = indicator
-        spinnerShownAt = Date()
     }
 
     override func didMoveToWindow() {
@@ -186,6 +204,7 @@ class TerminalPaneNSView: UIView {
     }
 
     private func handleFirstOutput() {
+        hasOutput = true
         removeSpinner()
         #if DEBUG
         terminal?.runScriptedInputIfRequested()
@@ -228,20 +247,14 @@ class TerminalPaneNSView: UIView {
         }
     }
 
+    /// No minimum time on screen: the spinner only appears after a noticeable wait, so taking
+    /// it down the moment output arrives does not flash.
     private func removeSpinner() {
-        guard let spinner else { return }
-        let elapsed = Date().timeIntervalSince(spinnerShownAt)
-        if elapsed >= 0.5 {
-            spinner.stopAnimating()
-            spinner.removeFromSuperview()
-            self.spinner = nil
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (0.5 - elapsed)) { [weak self] in
-                self?.spinner?.stopAnimating()
-                self?.spinner?.removeFromSuperview()
-                self?.spinner = nil
-            }
-        }
+        spinnerTimer?.cancel()
+        spinnerTimer = nil
+        spinner?.stopAnimating()
+        spinner?.removeFromSuperview()
+        spinner = nil
     }
 
     // MARK: - Attachments
