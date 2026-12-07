@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
@@ -31,6 +32,11 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         case plan([String])
         /// "{Tool}?" and the agent's description.
         case other(detail: String)
+        /// An MCP server's form (elicitation): its fields, then Send, Decline and Cancel.
+        case mcpForm(AgentChatMcpQuestion, [ConversationQuestion])
+        /// An MCP server's page to open: "Open sign-in page", then "Waiting for sign-in…", with the
+        /// agent's own Done, Decline and Cancel.
+        case signIn(AgentChatMcpQuestion, url: URL?)
     }
 
     let title: String
@@ -38,6 +44,22 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
     let buttons: [Button]
 
     init(request: ConversationRequest, items: [ConversationItem] = []) {
+        if let mcp = AgentChatMcpQuestion(request) {
+            title = mcp.title
+            switch mcp.kind {
+            case .form:
+                body = .mcpForm(mcp, request.questions)
+                buttons = []
+            case .url:
+                body = .signIn(mcp, url: mcp.url)
+                buttons = request.options.map { option in
+                    Button(
+                        optionId: option.id, label: option.label,
+                        role: option.isAllow ? .primary : option.kind == "cancel" ? .deny : .secondary)
+                }
+            }
+            return
+        }
         switch request.kind {
         case "question":
             let questions = request.questions
@@ -237,5 +259,104 @@ nonisolated struct AgentChatApprovalDiffLine: Equatable, Sendable {
             default: return nil
             }
         }
+    }
+}
+
+// MARK: - MCP questions
+
+/// An MCP server's question (elicitation): a form from the server's schema, or a page to open
+/// (URL mode). Claude sends a page to open as a question and Codex as a tool request; a form is
+/// always a question. Nil for every other request, including an agent's own questions.
+nonisolated struct AgentChatMcpQuestion: Equatable, Sendable {
+    nonisolated enum Kind: Equatable, Sendable { case form, url }
+
+    /// The option IDs Claude and Codex take for a form's Decline and Cancel.
+    static let declineOptionId = "decline"
+    static let cancelOptionId = "cancel"
+
+    let kind: Kind
+    let server: String
+    /// The card's name: the server's title, else its message.
+    let title: String
+    /// The server's message under the title, when it gave a title too.
+    let message: String?
+    /// The page to open, http(s) only.
+    let url: URL?
+
+    init?(_ request: ConversationRequest) {
+        guard let server = request.server?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty else {
+            return nil
+        }
+        let link = request.url.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard !link.isEmpty || request.kind == "question" else { return nil }
+        kind = link.isEmpty ? .form : .url
+        self.server = server
+        title = request.title
+        let detail = request.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        message = detail.isEmpty ? nil : detail
+        url = URL(string: link).flatMap { $0.scheme == "https" || $0.scheme == "http" ? $0 : nil }
+    }
+
+    /// A field's label: its header, else its question.
+    static func fieldLabel(_ question: ConversationQuestion) -> String {
+        question.header.isEmpty ? question.question : question.header
+    }
+
+    /// "docs.example.com" for the sign-in card.
+    static func domain(_ url: URL?) -> String? {
+        guard let host = url?.host else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+}
+
+/// The quiet line a question leaves in the transcript once answered (round 2 decision 11);
+/// nil for approvals.
+nonisolated enum AgentChatAnsweredLine {
+    static func text(request: ConversationRequest, decision: ConversationDecision) -> String? {
+        let mcp = AgentChatMcpQuestion(request)
+        guard request.kind == "question" || mcp != nil else { return nil }
+        if let mcp {
+            switch decision.optionId {
+            case AgentChatMcpQuestion.declineOptionId: return "Declined \(mcp.server)’s request"
+            case AgentChatMcpQuestion.cancelOptionId:
+                return mcp.kind == .url ? "Sign-in cancelled · \(mcp.server)" : "Cancelled \(mcp.server)’s request"
+            default:
+                if mcp.kind == .url { return "Signed in to \(mcp.server)" }
+            }
+        }
+        let questionOrder = request.questions.map(\.id)
+        let keys = decision.answers.keys.sorted { a, b in
+            (questionOrder.firstIndex(of: a) ?? .max, a) < (questionOrder.firstIndex(of: b) ?? .max, b)
+        }
+        let answers = keys.flatMap { decision.answers[$0] ?? [] }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            .joined(separator: ", ")
+        let lead = mcp.map { "Sent to \($0.server)" } ?? "Answered"
+        return answers.isEmpty ? lead : "\(lead) · \(answers)"
+    }
+}
+
+/// The quiet lines answered questions leave, each after the transcript entry that was newest when
+/// it was answered. A line shows once its request is no longer pending, so an answer that never
+/// reached the agent leaves none. Kept for the app's lifetime; the daemon keeps no such line.
+@MainActor @Observable
+final class AgentChatAnsweredLines {
+    static let shared = AgentChatAnsweredLines()
+
+    private struct Line {
+        let requestId: String
+        let anchor: String
+        let text: String
+    }
+
+    private var entries: [Line] = []
+
+    func record(requestId: String, anchor: String, text: String) {
+        entries.removeAll { $0.requestId == requestId }
+        entries.append(Line(requestId: requestId, anchor: anchor, text: text))
+    }
+
+    func lines(after anchor: String, pending: Set<String>) -> [String] {
+        entries.filter { $0.anchor == anchor && !pending.contains($0.requestId) }.map(\.text)
     }
 }

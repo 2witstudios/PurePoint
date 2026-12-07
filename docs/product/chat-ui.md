@@ -202,6 +202,8 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Thought | "Thought 12s", opening to the agent's reasoning summary as paragraphs (Codex) or its reasoning text |
 | Web search | each result a link named by its title, with its domain |
 | Generated image | label "Generated image: {revised prompt}. Enlarge" · dialog "Generated image" with the prompt · "Done" (label "Close image"; Esc) |
+| MCP question | card named by the server's title (else its message), the server under it and its message · the server's field labels · "Send" · "Decline" · "Cancel" · URL mode: the page's domain · "Open sign-in page" · "Waiting for sign-in in your browser…" · "Open again" · the agent's "Done" |
+| Answered question | a quiet line after the entry it was asked in, once the agent has it: "Answered · {answers}" · "Sent to {server} · {answers}" · "Declined {server}’s request" · "Cancelled {server}’s request" · "Signed in to {server}" · "Sign-in cancelled · {server}" |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
 
 ### Capability gating
