@@ -259,6 +259,25 @@ pub async fn check_daemon_health(socket: &Path) -> Result<bool, CliError> {
     }
 }
 
+/// The first protocol with effort, setting and action requests.
+pub const CHAT_CONTROLS_PROTOCOL: u32 = 20;
+
+/// Refuse, with the versions, a daemon too old to parse the chat control
+/// requests (a remote one older than this CLI is otherwise accepted).
+/// Anything else is left to the request itself to report.
+pub async fn ensure_chat_controls(socket: &Path) -> Result<(), CliError> {
+    match probe_daemon_health(socket).await {
+        HealthProbe::Incompatible { protocol_version }
+            if protocol_version < CHAT_CONTROLS_PROTOCOL =>
+        {
+            Err(CliError::Other(format!(
+                "daemon protocol v{protocol_version} is incompatible with chat controls, which need protocol v{CHAT_CONTROLS_PROTOCOL} — update PurePoint on that machine"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Probe up to three times, 200 ms apart, so a busy or restarting daemon
 /// that misses one check isn't reported as not answering.
 pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
@@ -278,9 +297,11 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
+        // A v19 daemon serves all but the chat controls, which
+        // `ensure_chat_controls` checks for.
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 18,
+            protocol_version: 19,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
@@ -1066,6 +1087,71 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION + 1
             }
         );
+        server.abort();
+    }
+
+    fn health_reply(protocol_version: u32) -> String {
+        serde_json::to_string(&Response::HealthReport {
+            pid: 1,
+            uptime_seconds: 0,
+            protocol_version,
+            projects: vec![],
+            agent_count: 0,
+        })
+        .unwrap()
+            + "\n"
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_chat_controls_should_report_it_incompatible() {
+        // given: a v19 daemon, which cannot parse effort, setting or action
+        // requests. Locally it is refused outright; a remote one still
+        // serves everything else.
+        let old = PROTOCOL_VERSION - 1;
+        assert_eq!(old, 19);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let local = ensure_daemon(&sock).await.unwrap_err().to_string();
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let action = crate::commands::chat_controls::action(
+            &sock,
+            "ag-1",
+            pu_core::conversation::ConversationAction::Stats,
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        let effort =
+            crate::commands::chat_controls::effort(&sock, "ag-1", Some("high".into()), false)
+                .await
+                .unwrap_err()
+                .to_string();
+        let setting = crate::commands::chat_controls::setting(
+            &sock,
+            "ag-1",
+            Some(("fast_mode".into(), "true".into())),
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        // then: a clean incompatible-protocol message, not a parse error
+        assert!(
+            local.contains("v19") && local.contains("incompatible"),
+            "{local}"
+        );
+        assert!(remote.is_ok(), "{remote:?}");
+        for error in [action, effort, setting] {
+            assert!(
+                error.contains("v19") && error.contains("v20") && error.contains("incompatible"),
+                "{error}"
+            );
+        }
         server.abort();
     }
 

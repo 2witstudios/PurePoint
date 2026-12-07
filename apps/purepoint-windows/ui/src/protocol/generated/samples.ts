@@ -534,7 +534,7 @@ export const responseOutputs: Response[] = [
     type: 'health_report',
     pid: 1,
     uptime_seconds: 10,
-    protocol_version: 19,
+    protocol_version: 20,
     projects: ['/a'],
     agent_count: 2,
   },
