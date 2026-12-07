@@ -23,7 +23,8 @@ final class AppPerfTests: XCTestCase {
         XCTAssertEqual(
             AppPerf.Name.allCases.map(\.rawValue),
             [
-                "nav.switch", "nav.terminal.firstPaint", "nav.files.content", "nav.worktree.review",
+                "nav.switch", "nav.terminal.firstPaint", "nav.terminal.content", "nav.terminal.spinner",
+                "nav.files.content", "nav.worktree.review",
                 "sidebar.reload", "launch.sidebar", "launch.firstTerminal", "launch.pointGuard",
                 "launch.daemonHealthy",
             ])

@@ -100,7 +100,9 @@ impl Daemon {
         }
     }
 
-    pub async fn init(&self, project: &Path) -> Result<()> {
+    /// Inits `project` with the fake as `claude`, taking `knobs`
+    /// (`NAME=VALUE`, see `fake_tui.py`).
+    pub async fn init_with(&self, project: &Path, knobs: &[&str]) -> Result<()> {
         self.request(&Request::Init {
             project_root: root(project),
         })
@@ -108,11 +110,12 @@ impl Daemon {
         let perf_dir = perf_dir(project);
         std::fs::create_dir_all(&perf_dir).map_err(|e| e.to_string())?;
         let python = which::which("python3").map_err(|e| format!("python3: {e}"))?;
+        let knobs: String = knobs.iter().map(|k| format!(" --knob {k}")).collect();
         // Paths are split on whitespace by the engine; temp paths have none.
         std::fs::write(
             project.join(".pu/config.yaml"),
             format!(
-                "agents:\n  claude:\n    name: claude\n    command: {} {FAKE_TUI} --perf-dir {} --ready-delay-ms {FAKE_READY_DELAY_MS}\n    mode: terminal\n",
+                "agents:\n  claude:\n    name: claude\n    command: {} {FAKE_TUI} --perf-dir {} --ready-delay-ms {FAKE_READY_DELAY_MS}{knobs}\n    mode: terminal\n",
                 python.display(),
                 perf_dir.display(),
             ),
