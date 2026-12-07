@@ -352,6 +352,37 @@ describe('⋯ menu', () => {
     expect(within(dialog).queryByRole('button', { name: 'Open Other' })).toBeNull();
   });
 
+  it('given session times should list the newest first with its age', async () => {
+    const now = Date.now();
+    const { client } = daemon(
+      () => chat({ capabilities: { list_sessions: true } }),
+      (request) =>
+        request.type === 'conversation_action' && request.action.type === 'list_sessions'
+          ? result({
+              type: 'sessions',
+              sessions: [
+                { id: 's7', cwd: '/w', label: 'Older', updated_at_ms: now - 2 * 3_600_000 },
+                { id: 's8', cwd: '/w', label: 'Undated' },
+                { id: 's9', cwd: '/w', label: 'Newer', created_at_ms: now - 40 * 60_000 },
+              ],
+            })
+          : undefined,
+    );
+    renderChat(client, { openAgent: vi.fn() });
+    fireEvent.click(await screen.findByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sessions…' }));
+    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/^Newer.*40 min ago/),
+      expect.stringMatching(/^Older.*2 h ago/),
+      expect.stringMatching(/^Undated(?!.*ago)/),
+    ]);
+    expect(
+      within(rows[0] ?? list).getByRole('button', { name: 'Open Newer, 40 min ago' }),
+    ).toBeInTheDocument();
+  });
+
   it('opens Sessions, marks this chat Current and opens another in a new tab', async () => {
     const openAgent = vi.fn();
     const { client, actions } = daemon(

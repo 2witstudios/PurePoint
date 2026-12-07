@@ -421,12 +421,14 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case turnDiff(ConversationItem)
     /// A generated image card.
     case image(ConversationItem)
+    /// The plan the agent proposes (Codex Plan mode): Implement plan / Keep planning.
+    case planProposal(ConversationItem)
 
     var id: String {
         switch self {
         case .activity(let id, _): return "group-" + id
         case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
-            .denied(let item), .turnDiff(let item), .image(let item):
+            .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item):
             return item.id
         }
     }
@@ -540,6 +542,9 @@ nonisolated enum AgentChatTranscriptBuilder {
             case .generatedImage:
                 closeRun()
                 blocks.append(.image(item))
+            case .planProposal(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                closeRun()
+                blocks.append(.planProposal(item))
             default:
                 break
             }
@@ -1174,4 +1179,30 @@ nonisolated struct AgentChatUndo: Equatable, Sendable {
     var label: String { count == 1 ? "Undid 1 message" : "Undid \(count) messages" }
 
     static let redoneAnnouncement = "Redone. Messages and file changes restored"
+}
+
+// MARK: - Plan card
+
+/// The Codex plan card (REQ-CHATUI-027): Implement plan / Keep planning while it is the newest
+/// plan and nothing was sent after it; without buttons while a turn runs or the agent cannot
+/// implement it; a "Plan" line that opens in place once implemented or replaced (decision 14).
+nonisolated enum AgentChatPlanCard {
+    nonisolated enum State: Equatable, Sendable { case open, plain, collapsed }
+
+    static let title = "Plan"
+    static let implementLabel = "Implement plan"
+    static let keepPlanningLabel = "Keep planning"
+
+    static func state(items: [ConversationItem], plan: ConversationItem, canImplement: Bool, running: Bool) -> State {
+        if let at = items.firstIndex(where: { $0.id == plan.id }) {
+            let superseded = items[(at + 1)...].contains { item in
+                switch item.body {
+                case .userMessage, .planProposal: return item.parentItemId == nil
+                default: return false
+                }
+            }
+            if superseded { return .collapsed }
+        }
+        return canImplement && !running ? .open : .plain
+    }
 }

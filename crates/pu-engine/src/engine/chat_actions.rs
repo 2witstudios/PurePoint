@@ -53,6 +53,12 @@ pub trait ActionRoute: Send + Sync {
         Capabilities::default()
     }
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture;
+    /// How long the engine waits for this route's reply to `action`, when
+    /// not [`ACTION_TIMEOUT`]: a route whose work legitimately takes longer
+    /// says so, rather than answering `TIMEOUT` while the work finishes.
+    fn timeout(&self, _action: &ConversationAction) -> Option<Duration> {
+        None
+    }
     /// Called once when a chat of this agent type opens (spawned or
     /// restored), for a route that follows the session itself.
     fn attach(&self, _context: ActionContext) {}
@@ -183,7 +189,14 @@ impl Engine {
         agent_id: &str,
         action: ConversationAction,
     ) -> Response {
-        self.conversation_action_within(agent_id, action, ACTION_TIMEOUT)
+        let within = match self.find_chat_entry(agent_id).await {
+            Some((_, entry, _, _)) => self
+                .action_route(&entry.agent_type, &action)
+                .and_then(|route| route.timeout(&action))
+                .unwrap_or(ACTION_TIMEOUT),
+            None => ACTION_TIMEOUT,
+        };
+        self.conversation_action_within(agent_id, action, within)
             .await
     }
 
@@ -207,6 +220,16 @@ impl Engine {
             return chat_error(ChatError::Unsupported(action.name()));
         }
         let reply = match &action {
+            // The ID becomes the new agent's native session, and so an
+            // argument on its command line (`claude --resume <id>`).
+            ConversationAction::OpenSession { session_id }
+                if !crate::read_source::valid_session_id(session_id) =>
+            {
+                return Response::Error {
+                    code: "INVALID_ARGUMENT".into(),
+                    message: format!("not a session ID: {session_id:?}"),
+                };
+            }
             ConversationAction::OpenSession { session_id } => {
                 Ok(ActionReply::Spawn(SessionOrigin::Open {
                     session_id: session_id.clone(),
@@ -532,6 +555,47 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// A route that never answers, and says how long to wait for it.
+    struct Patient(Duration);
+
+    impl ActionRoute for Patient {
+        fn handles(&self, action: &ConversationAction) -> bool {
+            *action == ConversationAction::Stats
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                stats: true,
+                ..Default::default()
+            }
+        }
+        fn timeout(&self, _action: &ConversationAction) -> Option<Duration> {
+            Some(self.0)
+        }
+        fn run(&self, _context: ActionContext, _action: ConversationAction) -> ActionFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_route_with_its_own_timeout_should_wait_that_long_not_the_default() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route("fake", Arc::new(Patient(Duration::from_millis(200))));
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when: the ordinary request path, with no explicit budget
+        let started = std::time::Instant::now();
+        let response = act(&engine, &agent_id, ConversationAction::Stats).await;
+
+        // then: the route's 200 ms, not the 30 s default
+        assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn given_a_route_that_never_answers_should_report_a_timeout_not_hang() {
         // given
@@ -655,6 +719,96 @@ mod tests {
         assert_eq!(
             session.native_session_id().await.as_deref(),
             Some("ses_fake")
+        );
+    }
+
+    #[tokio::test]
+    async fn given_open_session_with_an_id_that_is_not_a_session_id_should_refuse_it() {
+        // given: the ID becomes the new agent's native session, and so
+        // Claude's `--resume <id>` argument.
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route(
+            "fake",
+            Arc::new(Sessions {
+                calls: Arc::default(),
+                hang: false,
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        for session_id in ["--dangerously-skip-permissions", "../../etc", "", "a b"] {
+            // when
+            let response = act(
+                &engine,
+                &agent_id,
+                ConversationAction::OpenSession {
+                    session_id: session_id.into(),
+                },
+            )
+            .await;
+
+            // then: no sibling is spawned
+            assert_eq!(
+                code(&response),
+                "INVALID_ARGUMENT",
+                "{session_id:?}: {response:?}"
+            );
+        }
+        let Response::StatusReport { agents, .. } = engine
+            .handle_request(Request::Status {
+                project_root: pr.clone(),
+                agent_id: None,
+            })
+            .await
+        else {
+            panic!("expected a status report");
+        };
+        assert_eq!(agents.len(), 1, "{agents:?}");
+    }
+
+    #[tokio::test]
+    async fn given_a_spawn_that_fails_after_saving_its_origin_should_leave_no_origin_behind() {
+        // given: launch arguments the stand-in ACP agent cannot take in chat
+        let (engine, pr, _tmp) = project().await;
+        let cfg = pu_core::config::load_config_strict(Path::new(&pr)).unwrap();
+        let agent_cfg = pu_core::config::resolve_agent(&cfg, "fake")
+            .cloned()
+            .unwrap();
+        let agent_id = pu_core::id::agent_id();
+
+        // when
+        let response = engine
+            .spawn_chat(crate::engine::spawn::ChatSpawn {
+                project_root: pr.clone(),
+                agent_cfg,
+                agent_id: agent_id.clone(),
+                agent_name: pu_core::id::root_agent_name(),
+                agent_type: "fake".into(),
+                prompt: String::new(),
+                cwd: pr.clone(),
+                worktree_id: None,
+                created_worktree: false,
+                base_branch: "HEAD".into(),
+                parent_worktree_id: None,
+                session_id: None,
+                extra_args: vec!["--bogus".into()],
+                plan_mode: false,
+                no_trigger: true,
+                trigger_name: None,
+                trigger_total: None,
+                bare_launch: false,
+                placement: None,
+                origin: Some(SessionOrigin::Open {
+                    session_id: "ses_fake".into(),
+                }),
+            })
+            .await;
+
+        // then
+        assert_eq!(code(&response), "INVALID_ARGUMENT", "{response:?}");
+        assert!(
+            !Engine::chat_origin_path(Path::new(&pr), &agent_id).exists(),
+            "the failed agent's origin file is left behind"
         );
     }
 }

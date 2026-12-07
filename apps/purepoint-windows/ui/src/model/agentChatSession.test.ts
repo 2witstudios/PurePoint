@@ -105,6 +105,20 @@ describe('chatStatus', () => {
     });
   });
 
+  it('given a review this client started should read Reviewing while the turn runs', () => {
+    const running = {
+      ...base,
+      turn: { id: 't', status: 'running' as const, acknowledged: true, started_at_ms: 1_000 },
+    };
+    expect(chatStatus(running, 49_500, true)).toEqual({
+      kind: 'working',
+      label: 'Reviewing · 0:48',
+      accessibleLabel: 'Status: Reviewing',
+      spinner: false,
+    });
+    expect(chatStatus({ ...base }, 49_500, true).label).toBe('Ready');
+  });
+
   const paused = (activity: NonNullable<NonNullable<Snapshot['session']>['activity']>) =>
     chatStatus(
       {
