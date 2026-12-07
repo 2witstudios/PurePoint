@@ -423,9 +423,11 @@ nonisolated struct ConversationQuestion: Decodable, Equatable, Identifiable, Sen
     let options: [ConversationQuestionOption]
     let multiSelect: Bool
     let allowCustom: Bool
+    /// The answer is a secret (a password or key): mask the input.
+    let secret: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case id, header, question, options
+        case id, header, question, options, secret
         case multiSelect = "multi_select"
         case allowCustom = "allow_custom"
     }
@@ -438,6 +440,7 @@ nonisolated struct ConversationQuestion: Decodable, Equatable, Identifiable, Sen
         options = (try? c.decodeIfPresent([ConversationQuestionOption].self, forKey: .options)) ?? []
         multiSelect = (try? c.decodeIfPresent(Bool.self, forKey: .multiSelect)) ?? false
         allowCustom = (try? c.decodeIfPresent(Bool.self, forKey: .allowCustom)) ?? false
+        secret = (try? c.decodeIfPresent(Bool.self, forKey: .secret)) ?? false
     }
 }
 

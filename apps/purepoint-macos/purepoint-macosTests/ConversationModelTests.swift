@@ -186,6 +186,18 @@ struct ConversationModelTests {
         #expect(request.questions[0].allowCustom)
     }
 
+    @Test func givenASecretQuestionShouldDecodeThatItsInputIsMasked() throws {
+        let request = try JSONDecoder().decode(
+            ConversationRequest.self,
+            from: Data(
+                #"{"id":"r","kind":"question","title":"Question","questions":[{"id":"key","question":"API key?","options":[],"allow_custom":true,"secret":true},{"id":"name","question":"Name?","options":[]}],"status":"pending"}"#
+                    .utf8))
+
+        #expect(request.questions[0].secret)
+        // A daemon from before the flag sends none: not secret.
+        #expect(!request.questions[1].secret)
+    }
+
     @Test func givenADecisionShouldEncodeOnlyWhatWasChosen() throws {
         let allow = try JSONEncoder().encode(ConversationDecision(optionId: "allow"))
         let answer = try JSONEncoder().encode(ConversationDecision(answers: ["q0": ["Stay"]]))

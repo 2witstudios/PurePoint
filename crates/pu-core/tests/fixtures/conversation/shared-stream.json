@@ -803,7 +803,8 @@
                   "label": "Spaces"
                 }
               ],
-              "question": "Do you prefer tabs or spaces?"
+              "question": "Do you prefer tabs or spaces?",
+              "secret": false
             }
           ],
           "status": "pending",
@@ -837,7 +838,8 @@
                   "label": "Spaces"
                 }
               ],
-              "question": "Do you prefer tabs or spaces?"
+              "question": "Do you prefer tabs or spaces?",
+              "secret": false
             }
           ],
           "status": "resolved",
