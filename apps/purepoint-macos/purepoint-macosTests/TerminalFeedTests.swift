@@ -16,23 +16,28 @@ struct TerminalFeedBufferTests {
         let feed = buffer.take(max: 100)
         #expect(feed?.bytes == [1, 2, 3])
         #expect(feed?.live == true)
-        #expect(buffer.take(max: 100) == nil)
+        let taken1 = buffer.take(max: 100)
+        #expect(taken1 == nil)
     }
 
     @Test func givenABacklogLargerThanAFrameShouldFeedItAcrossFrames() {
         var buffer = TerminalFeedBuffer()
         buffer.append(Array(0..<10), live: false)
 
-        #expect(buffer.take(max: 4)?.bytes == [0, 1, 2, 3])
-        #expect(buffer.take(max: 4)?.bytes == [4, 5, 6, 7])
-        #expect(buffer.take(max: 4)?.bytes == [8, 9])
+        let taken2 = buffer.take(max: 4)
+        #expect(taken2?.bytes == [0, 1, 2, 3])
+        let taken3 = buffer.take(max: 4)
+        #expect(taken3?.bytes == [4, 5, 6, 7])
+        let taken4 = buffer.take(max: 4)
+        #expect(taken4?.bytes == [8, 9])
         #expect(buffer.isEmpty)
     }
 
     @Test func givenOnlyReplayBytesShouldNotReportLiveOutput() {
         var buffer = TerminalFeedBuffer()
         buffer.append([1, 2, 3], live: false)
-        #expect(buffer.take(max: 100)?.live == false)
+        let taken5 = buffer.take(max: 100)
+        #expect(taken5?.live == false)
     }
 
     @Test func givenMoreHiddenOutputThanFitsShouldDropItAndAskForAReplay() {
@@ -50,7 +55,8 @@ struct TerminalFeedBufferTests {
         buffer.reset()
         #expect(!buffer.overflowed)
         buffer.append([4], live: false)
-        #expect(buffer.take(max: 100)?.bytes == [4])
+        let taken6 = buffer.take(max: 100)
+        #expect(taken6?.bytes == [4])
     }
 
     @Test func givenTheDefaultsShouldHoldTheDaemonsWholeReplayAndRoomForLiveOutput() {

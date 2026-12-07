@@ -77,7 +77,8 @@ struct SidebarHoverPrewarmTests {
     @Test func givenThePointerRestingOnARowShouldPrewarmItWhenTheTimerFires() throws {
         var hover = SidebarHoverPrewarm()
         #expect(SidebarHoverPrewarm.delay == .milliseconds(80))
-        let rest = try #require(hover.hover("row-a"))
+        let restHover = hover.hover("row-a")
+        let rest = try #require(restHover)
         let fired = hover.fire(rest)
         #expect(fired)
         // Fires once per rest.
@@ -87,7 +88,8 @@ struct SidebarHoverPrewarmTests {
 
     @Test func givenThePointerLeavingBeforeTheTimerShouldCancelThePrewarm() throws {
         var hover = SidebarHoverPrewarm()
-        let rest = try #require(hover.hover("row-a"))
+        let restHover = hover.hover("row-a")
+        let rest = try #require(restHover)
         let left = hover.hover(nil)
         #expect(left == nil)
         let fired = hover.fire(rest)
@@ -96,8 +98,10 @@ struct SidebarHoverPrewarmTests {
 
     @Test func givenThePointerMovingToAnotherRowShouldRestartTheTimerForThatRow() throws {
         var hover = SidebarHoverPrewarm()
-        let restA = try #require(hover.hover("row-a"))
-        let restB = try #require(hover.hover("row-b"))
+        let restAHover = hover.hover("row-a")
+        let restA = try #require(restAHover)
+        let restBHover = hover.hover("row-b")
+        let restB = try #require(restBHover)
         let firedA = hover.fire(restA)
         #expect(!firedA)
         let firedB = hover.fire(restB)
@@ -106,7 +110,8 @@ struct SidebarHoverPrewarmTests {
 
     @Test func givenMovesWithinTheSameRowShouldNotRestartTheTimer() throws {
         var hover = SidebarHoverPrewarm()
-        let rest = try #require(hover.hover("row-a"))
+        let restHover = hover.hover("row-a")
+        let rest = try #require(restHover)
         let moved = hover.hover("row-a")
         #expect(moved == nil)
         let fired = hover.fire(rest)
@@ -119,9 +124,11 @@ struct SidebarHoverPrewarmTests {
     @Test func givenThePointerLeavingAndReturningShouldNotLetTheFirstTimerFireEarly() throws {
         // Left and came back within 80ms: the first rest's timer must not prewarm the second.
         var hover = SidebarHoverPrewarm()
-        let first = try #require(hover.hover("row-a"))
+        let firstHover = hover.hover("row-a")
+        let first = try #require(firstHover)
         _ = hover.hover(nil)
-        let second = try #require(hover.hover("row-a"))
+        let secondHover = hover.hover("row-a")
+        let second = try #require(secondHover)
         let firedFirst = hover.fire(first)
         #expect(!firedFirst)
         let firedSecond = hover.fire(second)
