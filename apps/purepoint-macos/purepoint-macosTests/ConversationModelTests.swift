@@ -67,6 +67,20 @@ struct ConversationModelTests {
         #expect(session.createdAtMs == nil)
     }
 
+    @Test func givenAReviewRequestShouldDecodeItsTarget() throws {
+        let review = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"user-1","turn_id":"turn-1","status":"completed","type":"user_message","text":"/review commit fb71e83 Change add","review":{"type":"commit","sha":"fb71e83","title":"Change add"}}"#
+                    .utf8))
+        let plain = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(#"{"id":"user-2","status":"completed","type":"user_message","text":"hi"}"#.utf8))
+
+        #expect(review.review == .commit(sha: "fb71e83", title: "Change add"))
+        #expect(plain.review == nil)
+    }
+
     @Test func givenAnEndedQuestionShouldDecodeHowItEnded() throws {
         let answered = try JSONDecoder().decode(
             ConversationItem.self,

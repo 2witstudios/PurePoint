@@ -234,6 +234,7 @@ ItemBody += hook { event, name, output, exit_code?, outcome?: success|error|canc
 subagent += progress?: { tokens?, tool_uses?, last_tool?, summary? }, duration_ms?
 reasoning += summary?: bool        // the agent's summary, not the raw reasoning
 user_message += rewind?: [rewind option id]   // the options that can rewind to this message
+user_message += review?: ReviewTarget   // the review this message asked for (Codex /review); its turn is that review
 FileChange += diagnostics?: [Diagnostic { severity: error|warning|info|hint, message, line?, column?, source? }]
 WebResult += snippet?
 RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a URL elicitation to open)

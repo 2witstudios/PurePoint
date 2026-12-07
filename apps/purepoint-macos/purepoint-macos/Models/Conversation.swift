@@ -282,6 +282,9 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     var reasoningSummary = false
     /// The rewind option IDs that can rewind to this user message.
     var rewind: [String] = []
+    /// What this user message asked to have reviewed (Codex `/review`); its
+    /// turn is that review. `nil` for an ordinary message.
+    var review: ConversationReviewTarget?
     /// A subagent's live progress.
     var subagentProgress: ConversationSubagentProgress?
     /// How long a subagent ran, when the agent said.
@@ -290,7 +293,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
         case query, results, summary, agent, attachments, mentions, sender, rewind, progress, event, outcome
-        case tool, reason, path, prompt, server, page
+        case tool, reason, path, prompt, server, page, review
         case turnId = "turn_id"
         case exitCode = "exit_code"
         case parentItemId = "parent_item_id"
@@ -336,6 +339,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         case "user_message":
             body = .userMessage(text: string(.text))
             rewind = (try? c.decodeIfPresent([String].self, forKey: .rewind)) ?? []
+            review = try? c.decodeIfPresent(ConversationReviewTarget.self, forKey: .review)
         case "assistant_message": body = .assistantMessage(text: string(.text))
         case "reasoning":
             body = .reasoning(text: string(.text))
@@ -1392,13 +1396,29 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
 // MARK: - Conversation actions (`conversation_action`)
 
 /// Where to point a review (Codex `/review`).
-nonisolated enum ConversationReviewTarget: Encodable, Equatable, Sendable {
+nonisolated enum ConversationReviewTarget: Codable, Equatable, Sendable {
     case uncommitted
     case baseBranch(String)
     case commit(sha: String, title: String?)
     case custom(instructions: String)
 
     private enum CodingKeys: String, CodingKey { case type, branch, sha, title, instructions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "uncommitted": self = .uncommitted
+        case "base_branch": self = .baseBranch(try c.decode(String.self, forKey: .branch))
+        case "commit":
+            self = .commit(
+                sha: try c.decode(String.self, forKey: .sha),
+                title: try c.decodeIfPresent(String.self, forKey: .title))
+        case "custom": self = .custom(instructions: try c.decode(String.self, forKey: .instructions))
+        case let other:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type, in: c, debugDescription: "unknown review target \(other)")
+        }
+    }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
