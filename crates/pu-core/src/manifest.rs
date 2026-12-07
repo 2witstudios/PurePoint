@@ -62,7 +62,15 @@ fn perf_event(op: &'static str, started: std::time::Instant) {
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Manifest files this thread has parsed (tests assert snapshot hits).
+    pub(crate) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_manifest(project_root: &Path) -> Result<Manifest, PuError> {
+    #[cfg(test)]
+    PARSES.with(|n| n.set(n.get() + 1));
     let path = paths::manifest_path(project_root);
     let (content, stamp) = read_manifest_text(project_root)?;
     let manifest = decode_manifest(&content)?;
@@ -115,7 +123,7 @@ fn read_manifest_text(project_root: &Path) -> Result<(String, Option<snapshot::S
 fn read_with_stamp(path: &Path) -> std::io::Result<(String, Option<snapshot::Stamp>)> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
-    let stamp = snapshot::Stamp::of(&file.metadata()?);
+    let stamp = snapshot::Stamp::of(&file);
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     Ok((content, stamp))
@@ -179,7 +187,7 @@ fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<Option<snapshot:
             .into_inner()
             .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
-        let stamp = snapshot::Stamp::of(&file.metadata()?);
+        let stamp = snapshot::Stamp::of(&file);
         drop(file);
         crate::fs_retry::rename(&tmp_path, path)?;
         Ok(stamp)

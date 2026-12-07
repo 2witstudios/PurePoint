@@ -4,18 +4,15 @@
 //! Only read-only paths use it: `update_manifest` always reads the file, so a
 //! stale snapshot can never be written back over another process's change.
 //!
-//! Every lookup is validated against the file as it is now: device, inode,
-//! length and modification time. Every writer this repository ships (the
+//! Every lookup is validated against the file as it is now: device and inode
+//! (on Windows the volume serial and NTFS file index), length and
+//! modification time. Never creation time: NTFS carries a replaced file's
+//! creation time over to its replacement (file tunnelling). Every writer this repository ships (the
 //! daemon, the CLI, older binaries) replaces the file by rename, which gives
 //! it a new inode, so an edit from another process is always seen. A file
 //! read within [`RACY_WINDOW`] of its last modification is not remembered:
 //! a same-length rewrite in place could land in the same timestamp tick, the
 //! way git's index treats "racily clean" files. When in doubt, re-read.
-//!
-//! Unix only. Windows has no inode in `std::fs::Metadata`, and NTFS carries a
-//! replaced file's creation time over to its replacement (file tunnelling),
-//! so nothing a stat sees tells a rename-replace from the old file; there
-//! every read parses the file, as before.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,17 +26,31 @@ const RACY_WINDOW: Duration = Duration::from_secs(1);
 
 /// What identifies one version of the manifest file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) struct Stamp {
     len: u64,
     modified: SystemTime,
+    /// Device (Unix) or volume serial number (Windows).
     dev: u64,
+    /// Inode (Unix) or NTFS file index (Windows): which file this is, kept
+    /// through a rename, new for every file renamed into place.
     ino: u64,
 }
 
 impl Stamp {
+    /// The stamp of an open file.
     #[cfg(unix)]
-    pub(super) fn of(meta: &std::fs::Metadata) -> Option<Self> {
+    pub(super) fn of(file: &std::fs::File) -> Option<Self> {
+        Self::from_metadata(&file.metadata().ok()?)
+    }
+
+    /// The stamp of the file at `path` now.
+    #[cfg(unix)]
+    fn at(path: &Path) -> Option<Self> {
+        Self::from_metadata(&std::fs::metadata(path).ok()?)
+    }
+
+    #[cfg(unix)]
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         Some(Self {
             len: meta.len(),
@@ -49,12 +60,42 @@ impl Stamp {
         })
     }
 
-    #[cfg(not(unix))]
-    pub(super) fn of(_meta: &std::fs::Metadata) -> Option<Self> {
-        None
+    /// The stamp of an open file. `std` exposes no file index on Windows.
+    #[cfg(windows)]
+    pub(super) fn of(file: &std::fs::File) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        // SAFETY: plain-old-data out parameter, filled by the call below.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for the life of `file`.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return None;
+        }
+        let join = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+        // FILETIME counts 100ns ticks since 1601-01-01.
+        const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+        let ticks = join(
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+        );
+        let since_epoch =
+            Duration::from_nanos(ticks.checked_sub(UNIX_EPOCH_TICKS)?.checked_mul(100)?);
+        Some(Self {
+            len: join(info.nFileSizeHigh, info.nFileSizeLow),
+            modified: SystemTime::UNIX_EPOCH + since_epoch,
+            dev: u64::from(info.dwVolumeSerialNumber),
+            ino: join(info.nFileIndexHigh, info.nFileIndexLow),
+        })
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The stamp of the file at `path` now.
+    #[cfg(windows)]
+    fn at(path: &Path) -> Option<Self> {
+        Self::of(&std::fs::File::open(path).ok()?)
+    }
+
     fn is_racy(&self) -> bool {
         SystemTime::now()
             .duration_since(self.modified)
@@ -75,7 +116,7 @@ fn entries() -> &'static Mutex<HashMap<PathBuf, Entry>> {
 /// The remembered manifest, if the file at `path` is still the version it
 /// came from.
 pub(super) fn lookup(path: &Path) -> Option<Manifest> {
-    let stamp = Stamp::of(&std::fs::metadata(path).ok()?)?;
+    let stamp = Stamp::at(path)?;
     let entries = entries().lock().unwrap_or_else(|e| e.into_inner());
     let entry = entries.get(path)?;
     (entry.stamp == stamp).then(|| entry.manifest.clone())
@@ -156,8 +197,10 @@ mod tests {
         let meta = std::fs::metadata(path).unwrap();
         let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         file.write_all(&vec![b' '; meta.len() as usize]).unwrap();
-        file.set_modified(meta.modified().unwrap()).unwrap();
         file.sync_all().unwrap();
+        drop(file);
+        // Set after the writing handle closed, which may itself touch it.
+        set_modified(path, meta.modified().unwrap());
     }
 
     fn set_modified(path: &std::path::Path, at: SystemTime) {
@@ -165,7 +208,26 @@ mod tests {
         file.set_modified(at).unwrap();
     }
 
-    #[cfg(unix)] // Windows keeps no snapshot.
+    fn parses() -> usize {
+        crate::manifest::PARSES.with(|n| n.get())
+    }
+
+    /// Asserted on every CI platform: on Windows the stamp must survive the
+    /// rename (NTFS file tunnelling moves only creation times), or the
+    /// daemon's reads after its own writes would parse the file every time.
+    #[test]
+    fn given_a_read_straight_after_this_process_wrote_should_not_parse_the_file() {
+        let tmp = project();
+        write_manifest(tmp.path(), &manifest_named(tmp.path(), "alpha")).unwrap();
+        update_manifest(tmp.path(), |m| m).unwrap();
+        let before = parses();
+
+        let read = read_manifest(tmp.path()).unwrap();
+
+        assert_eq!(parses(), before, "the read was a snapshot hit");
+        assert_eq!(read.agents["ag-1"].name, "alpha");
+    }
+
     #[test]
     fn given_a_manifest_this_process_wrote_should_serve_the_next_read_from_memory() {
         let tmp = project();
@@ -178,7 +240,6 @@ mod tests {
         assert_eq!(read.agents["ag-1"].name, "alpha");
     }
 
-    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_an_update_should_serve_the_result_from_memory() {
         let tmp = project();
@@ -302,7 +363,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_a_settled_file_read_from_disk_should_serve_the_next_read_from_memory() {
         let tmp = project();
@@ -320,7 +380,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)] // Windows keeps no snapshot.
     #[test]
     fn given_a_racy_read_finishing_after_a_write_should_keep_the_written_snapshot() {
         let tmp = project();
@@ -331,7 +390,7 @@ mod tests {
             serde_json::to_string(&manifest_named(tmp.path(), "alpha")).unwrap(),
         )
         .unwrap();
-        let racy = super::Stamp::of(&std::fs::metadata(&path).unwrap()).unwrap();
+        let racy = super::Stamp::at(&path).unwrap();
         let stale = read_manifest(tmp.path()).unwrap();
         // ...this process writes meanwhile, and the read finishes last.
         write_manifest(tmp.path(), &manifest_named(tmp.path(), "beta")).unwrap();
