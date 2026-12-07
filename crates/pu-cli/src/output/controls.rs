@@ -3,6 +3,7 @@
 use pu_core::conversation::{
     ActionResult, PermissionAction, SessionInfo, SessionSetting, SettingKind,
 };
+use pu_core::read::clean_text;
 
 /// When a listed session last changed, in local time.
 fn updated_at(ms: i64) -> Option<String> {
@@ -10,8 +11,16 @@ fn updated_at(ms: i64) -> Option<String> {
     Some(at.format("%Y-%m-%d %H:%M").to_string())
 }
 
+// Every string below but our own comes from the agent or its session
+// files, so each formatter strips terminal controls from what it built
+// (`clean_text` keeps the line breaks).
+
 /// `pu effort <agent>`: the efforts offered, the current one marked.
 pub fn format_efforts(session: &SessionInfo) -> String {
+    clean_text(&efforts(session))
+}
+
+fn efforts(session: &SessionInfo) -> String {
     if session.efforts.is_empty() {
         return "This agent offers no reasoning effort choice for its current model.".into();
     }
@@ -37,6 +46,10 @@ pub fn format_efforts(session: &SessionInfo) -> String {
 
 /// `pu setting <agent>`: each setting, its current value and what it takes.
 pub fn format_settings(settings: &[SessionSetting]) -> String {
+    clean_text(&setting_lines(settings))
+}
+
+fn setting_lines(settings: &[SessionSetting]) -> String {
     if settings.is_empty() {
         return "This agent has no settings to change.".into();
     }
@@ -61,6 +74,10 @@ pub fn format_settings(settings: &[SessionSetting]) -> String {
 
 /// What an action answered, for people.
 pub fn format_action_result(agent_id: &str, result: &ActionResult) -> String {
+    clean_text(&action_result(agent_id, result))
+}
+
+fn action_result(agent_id: &str, result: &ActionResult) -> String {
     match result {
         ActionResult::Ok | ActionResult::Unknown => format!("Done for {agent_id}"),
         ActionResult::Sessions { sessions } if sessions.is_empty() => {
@@ -261,5 +278,70 @@ mod tests {
             }],
         };
         assert_eq!(format_action_result("ag-1", &rules), "p1  allow bash git *");
+    }
+
+    #[test]
+    fn given_agent_text_with_terminal_controls_should_print_none_of_them() {
+        // given: strings the agent or its session files chose
+        let hostile = "x\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[31my\u{9b}2Jz\r";
+        let session = SessionInfo {
+            efforts: vec![EffortOption {
+                id: hostile.into(),
+                label: hostile.into(),
+                description: None,
+            }],
+            ..Default::default()
+        };
+        let settings = [SessionSetting {
+            id: hostile.into(),
+            label: hostile.into(),
+            description: None,
+            kind: SettingKind::Choice,
+            choices: vec![SettingChoice {
+                id: hostile.into(),
+                label: hostile.into(),
+                description: None,
+            }],
+            current: Some(hostile.into()),
+            applies: SettingApplies::Immediately,
+        }];
+        let results = [
+            ActionResult::Sessions {
+                sessions: vec![NativeSession {
+                    id: hostile.into(),
+                    cwd: "/work".into(),
+                    label: hostile.into(),
+                    updated_at_ms: None,
+                    created_at_ms: None,
+                }],
+            },
+            ActionResult::AuthUrl {
+                url: hostile.into(),
+            },
+            ActionResult::ShareUrl {
+                url: hostile.into(),
+            },
+            ActionResult::SavedPermissions {
+                rules: vec![SavedPermission {
+                    id: hostile.into(),
+                    permission: hostile.into(),
+                    pattern: hostile.into(),
+                    action: PermissionAction::Deny,
+                }],
+            },
+        ];
+
+        // when
+        let mut printed = vec![format_efforts(&session), format_settings(&settings)];
+        printed.extend(results.iter().map(|r| format_action_result("ag-1", r)));
+
+        // then
+        for text in printed {
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{text:?}"
+            );
+            assert!(text.contains("xyz"), "{text:?}");
+        }
     }
 }
