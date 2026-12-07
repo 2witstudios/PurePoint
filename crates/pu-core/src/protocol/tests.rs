@@ -592,391 +592,181 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 19);
+    assert_eq!(PROTOCOL_VERSION, 21);
 }
 
-// --- GridCommand round-trips ---
+// --- Workspace commands ---
 
-#[test]
-fn given_grid_split_command_should_round_trip() {
-    let cmd = GridCommand::Split {
-        workspace_id: None,
-        leaf_id: Some(2),
-        axis: "v".into(),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::Split { leaf_id, axis, .. } => {
-            assert_eq!(leaf_id, Some(2));
-            assert_eq!(axis, "v");
-        }
-        _ => panic!("expected Split"),
-    }
+fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+    serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
 }
 
 #[test]
-fn given_grid_close_command_should_round_trip() {
-    let cmd = GridCommand::Close {
-        workspace_id: None,
-        leaf_id: None,
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    assert!(matches!(parsed, GridCommand::Close { leaf_id: None, .. }));
-}
-
-#[test]
-fn given_grid_focus_command_should_round_trip() {
-    let cmd = GridCommand::Focus {
-        workspace_id: None,
-        leaf_id: None,
-        direction: Some("right".into()),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::Focus {
-            leaf_id, direction, ..
-        } => {
-            assert!(leaf_id.is_none());
-            assert_eq!(direction.unwrap(), "right");
-        }
-        _ => panic!("expected Focus"),
-    }
-}
-
-#[test]
-fn given_grid_set_agent_command_should_round_trip() {
-    let cmd = GridCommand::SetAgent {
-        workspace_id: None,
-        leaf_id: Some(3),
-        agent_id: "ag-abc".into(),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::SetAgent {
-            leaf_id, agent_id, ..
-        } => {
-            assert_eq!(leaf_id, Some(3));
-            assert_eq!(agent_id, "ag-abc");
-        }
-        _ => panic!("expected SetAgent"),
-    }
-}
-
-#[test]
-fn given_grid_set_agent_without_leaf_should_target_focused_pane() {
-    // given
-    let cmd = GridCommand::SetAgent {
-        workspace_id: None,
-        leaf_id: None,
-        agent_id: "ag-abc".into(),
-    };
-
-    // when
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-
-    // then
-    assert_eq!(json, r#"{"action":"set_agent","agent_id":"ag-abc"}"#);
-    match parsed {
-        GridCommand::SetAgent {
-            leaf_id, agent_id, ..
-        } => {
-            assert_eq!(leaf_id, None);
-            assert_eq!(agent_id, "ag-abc");
-        }
-        _ => panic!("expected SetAgent"),
-    }
-}
-
-#[test]
-fn given_legacy_set_agent_payload_with_leaf_should_still_parse() {
-    let json = r#"{"action":"set_agent","leaf_id":2,"agent_id":"x"}"#;
-    let parsed: GridCommand = serde_json::from_str(json).unwrap();
-    match parsed {
-        GridCommand::SetAgent {
-            leaf_id, agent_id, ..
-        } => {
-            assert_eq!(leaf_id, Some(2));
-            assert_eq!(agent_id, "x");
-        }
-        _ => panic!("expected SetAgent"),
-    }
-}
-
-#[test]
-fn given_grid_new_tab_command_should_round_trip() {
-    let cmd = GridCommand::NewTab {
-        workspace_id: None,
-        leaf_id: Some(1),
-        agent_id: Some("ag-a".into()),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
+fn given_bare_split_pane_should_split_the_callers_pane_to_the_right() {
+    let parsed: WorkspaceCommand = serde_json::from_str(r#"{"action":"split_pane"}"#).unwrap();
     assert_eq!(
-        json,
-        r#"{"action":"new_tab","leaf_id":1,"agent_id":"ag-a"}"#
-    );
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::NewTab {
-            leaf_id, agent_id, ..
-        } => {
-            assert_eq!(leaf_id, Some(1));
-            assert_eq!(agent_id.as_deref(), Some("ag-a"));
-        }
-        _ => panic!("expected NewTab"),
-    }
-}
-
-#[test]
-fn given_bare_new_tab_payload_should_open_empty_tab_in_focused_pane() {
-    let parsed: GridCommand = serde_json::from_str(r#"{"action":"new_tab"}"#).unwrap();
-    assert!(matches!(
         parsed,
-        GridCommand::NewTab {
-            leaf_id: None,
-            agent_id: None,
-            ..
+        WorkspaceCommand::SplitPane {
+            pane: None,
+            side: PaneSide::Right
         }
-    ));
-    assert_eq!(
-        serde_json::to_string(&parsed).unwrap(),
-        r#"{"action":"new_tab"}"#
     );
 }
 
 #[test]
-fn given_grid_select_tab_by_index_should_round_trip() {
-    let cmd = GridCommand::SelectTab {
-        workspace_id: None,
-        leaf_id: Some(2),
-        index: Some(3),
-        direction: None,
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    assert_eq!(json, r#"{"action":"select_tab","leaf_id":2,"index":3}"#);
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::SelectTab {
-            leaf_id,
-            index,
-            direction,
-            ..
-        } => {
-            assert_eq!(leaf_id, Some(2));
-            assert_eq!(index, Some(3));
-            assert_eq!(direction, None);
-        }
-        _ => panic!("expected SelectTab"),
-    }
-}
-
-#[test]
-fn given_grid_select_tab_by_direction_should_round_trip() {
-    let json = r#"{"action":"select_tab","direction":"next"}"#;
-    let parsed: GridCommand = serde_json::from_str(json).unwrap();
-    match &parsed {
-        GridCommand::SelectTab {
-            leaf_id,
-            index,
-            direction,
-            ..
-        } => {
-            assert_eq!(*leaf_id, None);
-            assert_eq!(*index, None);
-            assert_eq!(direction.as_deref(), Some("next"));
-        }
-        _ => panic!("expected SelectTab"),
-    }
-    assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
-}
-
-#[test]
-fn given_grid_close_tab_command_should_round_trip() {
-    let cmd = GridCommand::CloseTab {
-        workspace_id: None,
-        leaf_id: None,
-        tab_id: Some(7),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    assert_eq!(json, r#"{"action":"close_tab","tab_id":7}"#);
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    assert!(matches!(
-        parsed,
-        GridCommand::CloseTab {
-            leaf_id: None,
-            tab_id: Some(7),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn given_grid_move_tab_command_should_round_trip() {
-    let cmd = GridCommand::MoveTab {
-        workspace_id: None,
-        tab_id: 4,
-        to_leaf: 1,
-        index: Some(2),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    assert_eq!(
-        json,
-        r#"{"action":"move_tab","tab_id":4,"to_leaf":1,"index":2}"#
-    );
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    assert!(matches!(
-        parsed,
-        GridCommand::MoveTab {
-            tab_id: 4,
-            to_leaf: 1,
+fn given_each_workspace_command_should_round_trip() {
+    let commands = [
+        WorkspaceCommand::Snapshot { all: true },
+        WorkspaceCommand::SplitPane {
+            pane: Some(2),
+            side: PaneSide::Below,
+        },
+        WorkspaceCommand::ClosePane { pane: 3 },
+        WorkspaceCommand::FocusPane {
+            pane: None,
+            direction: Some(FocusDirection::Left),
+        },
+        WorkspaceCommand::OpenTab {
+            pane: Some(1),
+            new_pane: Some(PaneSide::Right),
+            agent_id: Some("ag-b".into()),
+        },
+        WorkspaceCommand::SelectTab { tab: 4 },
+        WorkspaceCommand::MoveTab {
+            tab: 4,
+            to_pane: Some(1),
             index: Some(2),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn given_move_tab_without_index_should_append() {
-    let parsed: GridCommand =
-        serde_json::from_str(r#"{"action":"move_tab","tab_id":4,"to_leaf":1}"#).unwrap();
-    assert!(matches!(
-        parsed,
-        GridCommand::MoveTab {
-            tab_id: 4,
-            to_leaf: 1,
-            index: None,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn given_move_tab_without_destination_should_be_rejected() {
-    let result = serde_json::from_str::<GridCommand>(r#"{"action":"move_tab","tab_id":4}"#);
-    assert!(result.is_err());
-}
-
-#[test]
-fn given_grid_break_tab_command_should_round_trip() {
-    let cmd = GridCommand::BreakTab {
-        workspace_id: None,
-        tab_id: Some(5),
-        axis: "h".into(),
-    };
-    let json = serde_json::to_string(&cmd).unwrap();
-    assert_eq!(json, r#"{"action":"break_tab","tab_id":5,"axis":"h"}"#);
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    match parsed {
-        GridCommand::BreakTab { tab_id, axis, .. } => {
-            assert_eq!(tab_id, Some(5));
-            assert_eq!(axis, "h");
-        }
-        _ => panic!("expected BreakTab"),
+            new_pane: None,
+        },
+        WorkspaceCommand::CloseTab { tab: 4 },
+        WorkspaceCommand::ShowPage {
+            browser_tab: "T1".into(),
+        },
+    ];
+    for command in commands {
+        assert_eq!(round_trip(&command), command);
     }
 }
 
 #[test]
-fn given_bare_break_tab_payload_should_default_to_vertical_active_tab() {
-    let parsed: GridCommand = serde_json::from_str(r#"{"action":"break_tab"}"#).unwrap();
-    match parsed {
-        GridCommand::BreakTab { tab_id, axis, .. } => {
-            assert_eq!(tab_id, None);
-            assert_eq!(axis, "v");
-        }
-        _ => panic!("expected BreakTab"),
-    }
+fn given_a_snapshot_without_all_should_omit_it_on_the_wire() {
+    let json = serde_json::to_string(&WorkspaceCommand::Snapshot { all: false }).unwrap();
+    assert_eq!(json, r#"{"action":"snapshot"}"#);
 }
 
 #[test]
-fn given_workspace_id_should_round_trip_and_be_omitted_when_none() {
-    let cmd = GridCommand::CloseTab {
-        workspace_id: Some("ws-ag-b".into()),
-        leaf_id: None,
-        tab_id: Some(0),
+fn given_a_workspace_request_from_an_agent_should_carry_the_caller() {
+    let req = Request::Workspace {
+        project_root: "/p".into(),
+        caller: Some("ag-a".into()),
+        workspace: None,
+        command: WorkspaceCommand::ShowPage {
+            browser_tab: "T1".into(),
+        },
     };
-    let json = serde_json::to_string(&cmd).unwrap();
+    let json = serde_json::to_string(&req).unwrap();
     assert_eq!(
         json,
-        r#"{"action":"close_tab","workspace_id":"ws-ag-b","tab_id":0}"#
+        r#"{"type":"workspace","project_root":"/p","caller":"ag-a","command":{"action":"show_page","browser_tab":"T1"}}"#
     );
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
     assert!(matches!(
-        parsed,
-        GridCommand::CloseTab { workspace_id: Some(ref ws), tab_id: Some(0), .. } if ws == "ws-ag-b"
+        serde_json::from_str::<Request>(&json).unwrap(),
+        Request::Workspace { caller: Some(ref c), workspace: None, .. } if c == "ag-a"
     ));
 }
 
 #[test]
-fn given_grid_get_layout_command_should_round_trip() {
-    let cmd = GridCommand::GetLayout;
-    let json = serde_json::to_string(&cmd).unwrap();
-    let parsed: GridCommand = serde_json::from_str(&json).unwrap();
-    assert!(matches!(parsed, GridCommand::GetLayout));
-}
-
-#[test]
-fn given_subscribe_grid_request_should_round_trip() {
-    let req = Request::SubscribeGrid {
-        project_root: "/test".into(),
-    };
-    let json = serde_json::to_string(&req).unwrap();
-    let parsed: Request = serde_json::from_str(&json).unwrap();
-    match parsed {
-        Request::SubscribeGrid { project_root } => assert_eq!(project_root, "/test"),
-        _ => panic!("expected SubscribeGrid"),
-    }
-}
-
-#[test]
-fn given_grid_command_request_should_round_trip() {
-    let req = Request::GridCommand {
-        project_root: "/test".into(),
-        command: GridCommand::Split {
-            workspace_id: None,
-            leaf_id: Some(1),
-            axis: "h".into(),
-        },
-    };
-    let json = serde_json::to_string(&req).unwrap();
-    let parsed: Request = serde_json::from_str(&json).unwrap();
-    match parsed {
-        Request::GridCommand {
-            project_root,
-            command,
-        } => {
-            assert_eq!(project_root, "/test");
-            assert!(matches!(command, GridCommand::Split { .. }));
-        }
-        _ => panic!("expected GridCommand"),
-    }
-}
-
-#[test]
-fn given_grid_event_response_should_round_trip() {
-    let resp = Response::GridEvent {
-        project_root: "/test".into(),
-        command: GridCommand::Focus {
-            workspace_id: None,
-            leaf_id: Some(2),
-            direction: None,
-        },
+fn given_a_workspace_event_should_carry_its_request_id() {
+    let resp = Response::WorkspaceEvent {
+        project_root: "/p".into(),
+        request_id: "w-1".into(),
+        caller: None,
+        workspace: Some("ws-ag-a".into()),
+        command: WorkspaceCommand::CloseTab { tab: 2 },
     };
     let json = serde_json::to_string(&resp).unwrap();
-    let parsed: Response = serde_json::from_str(&json).unwrap();
-    match parsed {
-        Response::GridEvent {
-            project_root,
-            command,
-        } => {
-            assert_eq!(project_root, "/test");
-            assert!(matches!(command, GridCommand::Focus { .. }));
-        }
-        _ => panic!("expected GridEvent"),
+    assert_eq!(
+        json,
+        r#"{"type":"workspace_event","project_root":"/p","request_id":"w-1","workspace":"ws-ag-a","command":{"action":"close_tab","tab":2}}"#
+    );
+}
+
+fn sample_answer() -> WorkspaceAnswer {
+    WorkspaceAnswer {
+        outcome: WorkspaceOutcome::Applied,
+        message: "Opened the page in a new pane to the right (p1).".into(),
+        snapshot: Some(WorkspaceSnapshot {
+            id: "ws-ag-a".into(),
+            name: "question-interface".into(),
+            on_screen: false,
+            person_in: Some("perf-ops".into()),
+            panes: vec![PaneSnapshot {
+                id: 1,
+                x: 0.5,
+                y: 0.0,
+                width: 0.5,
+                height: 1.0,
+                focused: false,
+                tabs: vec![TabSnapshot {
+                    id: 3,
+                    shown: true,
+                    content: TabContent::Page,
+                    title: "Question card".into(),
+                    agent_id: None,
+                    url: Some("file:///q.html".into()),
+                    path: None,
+                    opened_by: Some("ag-a".into()),
+                    opened_at_ms: Some(1),
+                }],
+            }],
+        }),
+        others: vec![],
     }
+}
+
+#[test]
+fn given_an_answer_should_round_trip_through_request_and_result() {
+    let answer = sample_answer();
+    let req = Request::AnswerWorkspace {
+        project_root: "/p".into(),
+        request_id: "w-1".into(),
+        answer: answer.clone(),
+    };
+    match round_trip(&req) {
+        Request::AnswerWorkspace { answer: back, .. } => assert_eq!(back, answer),
+        other => panic!("expected AnswerWorkspace, got {other:?}"),
+    }
+    match round_trip(&Response::WorkspaceResult {
+        answer: answer.clone(),
+    }) {
+        Response::WorkspaceResult { answer: back } => assert_eq!(back, answer),
+        other => panic!("expected WorkspaceResult, got {other:?}"),
+    }
+}
+
+#[test]
+fn given_subscribe_workspace_should_round_trip() {
+    let json = r#"{"type":"subscribe_workspace","project_root":"/p"}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(json).unwrap(),
+        Request::SubscribeWorkspace { .. }
+    ));
+    assert_eq!(
+        serde_json::to_string(&Response::WorkspaceSubscribed).unwrap(),
+        r#"{"type":"workspace_subscribed"}"#
+    );
+}
+
+#[test]
+fn given_a_browser_open_without_opener_should_default_to_the_person() {
+    let op: BrowserOp = serde_json::from_str(r#"{"action":"open","url":"x"}"#).unwrap();
+    assert_eq!(
+        op,
+        BrowserOp::Open {
+            url: Some("x".into()),
+            opener: None
+        }
+    );
 }
 
 // --- Suspend/Resume round-trips ---
@@ -2878,6 +2668,8 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
         ItemBody::Subagent {
             title: "Explore".into(),
             agent: None,
+            progress: None,
+            duration_ms: None,
         },
     );
     item.parent_item_id = Some("s1".into());
@@ -2994,6 +2786,22 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
             "conversation_set_mode",
         ),
         (
+            r#"{"type":"conversation_set_effort","agent_id":"ag-1","effort":"high"}"#,
+            "conversation_set_effort",
+        ),
+        (
+            r#"{"type":"conversation_set_setting","agent_id":"ag-1","setting_id":"fast_mode","value":"true"}"#,
+            "conversation_set_setting",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"fork","at_item_id":"u1"}}"#,
+            "conversation_action",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"review","target":{"type":"base_branch","branch":"main"}}}"#,
+            "conversation_action",
+        ),
+        (
             r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
             "conversation_steer",
         ),
@@ -3043,4 +2851,44 @@ fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_
         serde_json::to_value(response).unwrap()["data_base64"],
         "YQ=="
     );
+}
+
+#[test]
+fn given_an_action_result_should_round_trip_as_a_response() {
+    let json = r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000},{"id":"s2","cwd":"/work","label":"Older"}]}}"#;
+    let response: Response = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        response,
+        Response::ConversationActionResult { .. }
+    ));
+    assert_eq!(serde_json::to_string(&response).unwrap(), json);
+}
+
+#[test]
+fn given_an_action_this_daemon_does_not_know_should_still_read_the_request() {
+    let json = r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"teleport","to":"mars"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        request,
+        Request::ConversationAction {
+            action: crate::conversation::ConversationAction::Unknown,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn given_review_sources_should_round_trip_the_request_and_reply() {
+    let request = r#"{"type":"conversation_review_sources","agent_id":"ag-1"}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(request).unwrap(),
+        Request::ConversationReviewSources { ref agent_id } if agent_id == "ag-1"
+    ));
+    let reply = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},"base_branch":"main","branches":["main","pu/other"],"commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}"#;
+    let response: Response = serde_json::from_str(reply).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), reply);
+    // No recorded base: the field is left out.
+    let bare = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}"#;
+    let response: Response = serde_json::from_str(bare).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), bare);
 }

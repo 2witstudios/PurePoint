@@ -3,6 +3,8 @@ mod attach_file;
 mod build_cache;
 mod channel;
 mod chat;
+mod chat_actions;
+pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod definitions;
@@ -19,7 +21,9 @@ mod scheduler;
 mod session_repair;
 mod spawn;
 mod status;
+mod status_feed;
 mod subscriptions;
+pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
 mod worktree_ops;
 
@@ -34,7 +38,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
-use pu_core::protocol::{AgentConfigInfo, GridCommand, PROTOCOL_VERSION, Request, Response};
+use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
@@ -82,6 +86,8 @@ pub(super) struct SaveTriggerParams {
 
 // Project root, agent type, and the configured command at the time of the spawn.
 type ChatFallbackKey = (String, String, String);
+type ProbeFlights =
+    std::sync::Mutex<HashMap<String, Weak<Mutex<Option<pu_core::protocol::AgentHealth>>>>>;
 type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
 #[cfg(test)]
@@ -89,6 +95,11 @@ type EarlyChatStartProbe = (
     tokio::sync::oneshot::Sender<bool>,
     tokio::sync::oneshot::Sender<()>,
 );
+
+/// The longest the login shell may take to report its environment, and so
+/// the longest any background work that waits on it, like probe warm-up,
+/// may run.
+pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
@@ -113,10 +124,21 @@ pub struct Engine {
     other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<LoginEnvironment>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
-    /// Per-project broadcast channels for grid commands.
-    grid_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<GridCommand>>>>,
+    /// Per-project queues carrying workspace commands to the apps, oldest subscriber first.
+    workspace_channels: Arc<
+        Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<subscriptions::WorkspaceRequest>>>>,
+    >,
+    /// Workspace commands waiting for an app's answer, by request id.
+    workspace_waiters: Arc<
+        std::sync::Mutex<
+            HashMap<String, tokio::sync::oneshot::Sender<pu_core::protocol::WorkspaceAnswer>>,
+        >,
+    >,
+    workspace_seq: std::sync::atomic::AtomicU64,
     /// Per-project broadcast channels for status push updates.
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
+    /// Per-project status feeds: one build per change, sent to every subscriber.
+    status_feeds: status_feed::StatusFeeds,
     /// Projects added with `Init` and not removed since — scheduler scans these —
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
@@ -137,16 +159,29 @@ pub struct Engine {
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
     #[cfg(test)]
     early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
+    /// Holds a spawn after its process starts, before it takes the project
+    /// lock to publish the agent.
+    #[cfg(test)]
+    before_spawn_publish: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// Per project, held while Git adds or removes a worktree for a spawn or
+    /// worktree creation: Git cannot add worktrees to one repository at once.
+    worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// Probes in progress by probe key, so concurrent callers share one.
+    agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
+    /// Engine-side handlers for conversation actions, by agent type.
+    action_routes: Arc<std::sync::Mutex<chat_actions::ActionRoutes>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
+    /// Held while deleting trashed worktrees, so one deletion runs at a time.
+    trash_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl Default for Engine {
@@ -267,8 +302,11 @@ impl Engine {
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
             login_env: Arc::new(OnceCell::new()),
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
-            grid_channels: Arc::new(Mutex::new(HashMap::new())),
+            workspace_channels: Arc::new(Mutex::new(HashMap::new())),
+            workspace_waiters: Arc::default(),
+            workspace_seq: std::sync::atomic::AtomicU64::new(1),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
+            status_feeds: Arc::default(),
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
@@ -279,13 +317,19 @@ impl Engine {
             chat_epochs: None,
             #[cfg(test)]
             early_chat_start_probe: Default::default(),
+            #[cfg(test)]
+            before_spawn_publish: Default::default(),
             point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
+            agent_probe_flights: Default::default(),
+            worktree_git: Default::default(),
             chat_fallbacks: Arc::default(),
+            action_routes: Arc::default(),
             browsers: Arc::default(),
+            trash_lock: Arc::default(),
         }
     }
 
@@ -296,7 +340,7 @@ impl Engine {
         let sessions = self.sessions.clone();
         let signal_states = self.signal_states.clone();
         let pending_initial_inputs = self.pending_initial_inputs.clone();
-        let grid_channels = self.grid_channels.clone();
+        let workspace_channels = self.workspace_channels.clone();
         let status_channels = self.status_channels.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -326,10 +370,13 @@ impl Engine {
                     tracing::debug!(count = dead_ids.len(), "reaped dead session handles");
                 }
 
-                // Clean up grid channels with no subscribers
+                // Forget workspace streams that have ended
                 {
-                    let mut channels = grid_channels.lock().await;
-                    channels.retain(|_, tx| tx.receiver_count() > 0);
+                    let mut channels = workspace_channels.lock().await;
+                    channels.retain(|_, apps| {
+                        apps.retain(|tx| !tx.is_closed());
+                        !apps.is_empty()
+                    });
                 }
 
                 // Clean up status channels with no subscribers
@@ -363,7 +410,7 @@ impl Engine {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), probe).await {
+        match tokio::time::timeout(LOGIN_SHELL_TIMEOUT, probe).await {
             Ok(Ok(output)) if output.status.success() => output
                 .stdout
                 .split(|&b| b == 0)
@@ -408,7 +455,8 @@ impl Engine {
         let _ = tokio::time::timeout(budget, async {
             tokio::join!(
                 self.stop_all_chats(budget),
-                self.kill_all_sessions(pty_grace)
+                self.kill_all_sessions(pty_grace),
+                self.shutdown_routes()
             )
         })
         .await;
@@ -446,17 +494,15 @@ impl Engine {
                     .map(|h| h.pid),
             );
         }
-        // Every agent runs the same stop sequence as `kill`, concurrently, so
+        // Every agent runs the same stop sequence as `kill`, as one batch, so
         // the whole drain takes one grace period.
-        let mut stops = tokio::task::JoinSet::new();
-        for handle in handles {
-            stops.spawn(async move {
-                if let Err(e) = NativePtyHost::new().kill(&handle, grace).await {
-                    tracing::debug!(pid = handle.pid, "kill failed: {e}");
-                }
-            });
+        let batch: Vec<&AgentHandle> = handles.iter().collect();
+        let results = NativePtyHost::new().kill_many(&batch, grace).await;
+        for (handle, result) in handles.iter().zip(results) {
+            if let Err(e) = result {
+                tracing::debug!(pid = handle.pid, "kill failed: {e}");
+            }
         }
-        while stops.join_next().await.is_some() {}
     }
 
     /// Drain every active session and kill its process group (SIGTERM, brief wait, SIGKILL).
@@ -477,7 +523,7 @@ impl Engine {
         if handles.is_empty() {
             return;
         }
-        // One `ps` snapshot for all handles — cheaper than one per agent.
+        // One process-tree snapshot for all handles — cheaper than one per agent.
         let tree = snapshot_process_tree().await;
         let all_descendants: Vec<i32> = handles
             .iter()
@@ -515,14 +561,14 @@ impl Engine {
             }
         }
 
+        // Wait for every exit report together, up to one shared deadline.
         let deadline = tokio::time::Instant::now() + grace;
-        loop {
-            let all_done = handles.iter().all(|h| h.exit_rx.borrow().is_some());
-            if all_done || tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        futures_util::future::join_all(
+            handles
+                .iter()
+                .map(|h| crate::pty_manager::wait_for_exit(h, deadline)),
+        )
+        .await;
 
         for handle in &handles {
             if handle.exit_rx.borrow().is_some() {
@@ -871,6 +917,24 @@ impl Engine {
             Request::ConversationSetMode { agent_id, mode } => {
                 self.handle_conversation_set_mode(&agent_id, &mode).await
             }
+            Request::ConversationSetEffort { agent_id, effort } => {
+                self.handle_conversation_set_effort(&agent_id, &effort)
+                    .await
+            }
+            Request::ConversationSetSetting {
+                agent_id,
+                setting_id,
+                value,
+            } => {
+                self.handle_conversation_set_setting(&agent_id, &setting_id, &value)
+                    .await
+            }
+            Request::ConversationAction { agent_id, action } => {
+                self.handle_conversation_action(&agent_id, action).await
+            }
+            Request::ConversationReviewSources { agent_id } => {
+                self.handle_conversation_review_sources(&agent_id).await
+            }
             Request::ConversationSteer {
                 agent_id,
                 queued_id,
@@ -955,16 +1019,27 @@ impl Engine {
                 cols,
                 rows,
             } => self.handle_legacy_resize(&agent_id, cols, rows).await,
-            Request::SubscribeGrid { project_root } => {
-                self.handle_subscribe_grid(&project_root).await
+            Request::SubscribeWorkspace { project_root } => {
+                self.handle_subscribe_workspace(&project_root).await
             }
             Request::SubscribeStatus { project_root } => {
                 self.handle_subscribe_status(&project_root).await
             }
-            Request::GridCommand {
+            Request::Workspace {
                 project_root,
+                caller,
+                workspace,
                 command,
-            } => self.handle_grid_command(&project_root, command).await,
+            } => {
+                self.handle_workspace(&project_root, caller, workspace, command)
+                    .await
+            }
+            Request::AnswerWorkspace {
+                request_id, answer, ..
+            } => {
+                self.answer_workspace(&request_id, answer);
+                Response::Ok
+            }
             Request::DeleteWorktree {
                 project_root,
                 worktree_id,
@@ -1341,7 +1416,8 @@ impl Engine {
         // Nothing holds the sessions lock while waiting on the manifest lock,
         // so taking it inside the manifest update cannot deadlock.
         let sessions = self.sessions.clone();
-        tokio::task::spawn_blocking(move || {
+        let root_name = project_root.clone();
+        let response = tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
             let initial = Manifest::new(project_root.clone());
             match pu_core::manifest::initialize_manifest(root, &initial) {
@@ -1368,7 +1444,12 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
-        })
+        });
+        // Reconcile may have retired agents a previous daemon left running.
+        if matches!(response, Response::InitResult { .. }) {
+            self.notify_status_change(&root_name).await;
+        }
+        response
     }
 
     /// Load the machine settings, or save `update` first when given.

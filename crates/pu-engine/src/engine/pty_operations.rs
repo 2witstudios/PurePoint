@@ -341,6 +341,7 @@ impl Engine {
         agent_id: &str,
         text: &str,
     ) -> Result<bool, DeliveryError> {
+        let _perf = crate::perf::span("deliver_text");
         // Serialize per agent so two senders can't interleave keystrokes.
         let lock = {
             let mut locks = self.delivery_locks.lock().await;
@@ -497,6 +498,13 @@ impl Engine {
                     .to_string_lossy()
                     .into_owned();
         }
+        // User terminals keep these; CLAUDE_CODE_* stays, as on Unix it is
+        // the user's own provider config.
+        env.retain(|(key, _)| {
+            !crate::pty_manager::AGENT_STRIPPED_ENV
+                .iter()
+                .any(|stripped| key.eq_ignore_ascii_case(stripped))
+        });
         #[cfg(windows)]
         {
             env.retain(|(key, _)| !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
@@ -682,6 +690,48 @@ mod tests {
                 Some(expected),
             );
         }
+    }
+
+    // Windows strips these from terminals too (WINAPP-007).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_daemon_started_from_a_claude_shell_should_keep_its_markers_out_of_agents_only()
+    {
+        // given: NO_COLOR and the nesting marker leak in from the launching
+        // shell; CLAUDE_CODE_* is the user's own provider config
+        let engine = super::Engine::new();
+        engine
+            .login_env
+            .set(vec![
+                ("PATH".into(), "/usr/bin".into()),
+                ("NO_COLOR".into(), "1".into()),
+                ("CLAUDECODE".into(), "1".into()),
+                ("CLAUDE_CODE_USE_BEDROCK".into(), "1".into()),
+            ])
+            .unwrap();
+        let has = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
+
+        // when
+        let shell = engine.terminal_env().await;
+        let agent = engine.agent_env().await;
+
+        // then: agents lose the leaked markers, user terminals keep them,
+        // and provider config reaches both
+        assert_eq!(
+            (has(&agent, "NO_COLOR"), has(&agent, "CLAUDECODE")),
+            (false, false)
+        );
+        assert_eq!(
+            (has(&shell, "NO_COLOR"), has(&shell, "CLAUDECODE")),
+            (true, true)
+        );
+        assert_eq!(
+            (
+                has(&agent, "CLAUDE_CODE_USE_BEDROCK"),
+                has(&shell, "CLAUDE_CODE_USE_BEDROCK")
+            ),
+            (true, true)
+        );
     }
 
     #[tokio::test]

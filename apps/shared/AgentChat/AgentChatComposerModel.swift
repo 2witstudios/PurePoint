@@ -20,6 +20,12 @@ nonisolated struct AgentChatMenuRow: Equatable, Sendable, Identifiable {
     /// The description, or a file's folder (dimmed).
     let detail: String
     let action: Action
+    /// "after this turn": the agent refuses this command while a turn runs (Codex).
+    var waits: String? = nil
+
+    var accessibilityLabel: String {
+        [title, detail, waits ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 }
 
 nonisolated struct AgentChatMenuGroup: Equatable, Sendable, Identifiable {
@@ -38,7 +44,7 @@ nonisolated enum AgentChatMenu {
     /// each ranked for `query`; empty groups are left out.
     static func slashGroups(
         query: String, commands: [ConversationCommand], savedPrompts: [ConversationSavedPrompt],
-        skillsOnly: Bool = false
+        skillsOnly: Bool = false, waiting: Set<String> = []
     ) -> [AgentChatMenuGroup] {
         func commandRows(_ kinds: Set<String>) -> [AgentChatMenuRow] {
             let matching = commands.filter { kinds.contains($0.kind) }
@@ -47,7 +53,8 @@ nonisolated enum AgentChatMenu {
             ).map { command in
                 AgentChatMenuRow(
                     id: "\(command.kind):\(command.name)", title: "/\(command.name)", detail: command.description,
-                    action: .command(name: command.name, hint: command.argumentHint.flatMap { $0.isEmpty ? nil : $0 }))
+                    action: .command(name: command.name, hint: command.argumentHint.flatMap { $0.isEmpty ? nil : $0 }),
+                    waits: waiting.contains(command.name) ? "after this turn" : nil)
             }
         }
         let skills = AgentChatMenuGroup(title: "Skills", rows: commandRows(["skill"]))
@@ -64,6 +71,24 @@ nonisolated enum AgentChatMenu {
             skills,
             AgentChatMenuGroup(title: "Saved prompts", rows: prompts),
         ].filter { !$0.rows.isEmpty }
+    }
+
+    /// Commands Codex refuses while a turn runs; the menu dims them with "after this turn".
+    static func waitingCommands(_ snapshot: ConversationSnapshot?) -> Set<String> {
+        guard let snapshot, snapshot.thread.driver == "codex", snapshot.isRunning else { return [] }
+        return ["review", "compact", "plan", "fork", "init", "resume", "new"]
+    }
+
+    /// `/review` opens Review… when the agent takes review targets.
+    static func opensReview(_ row: AgentChatMenuRow, capabilities: ConversationCapabilities) -> Bool {
+        guard capabilities.reviewTargets, case .command("review", _) = row.action else { return false }
+        return true
+    }
+
+    /// `/review` sent alone opens Review… too (as Windows); any other command, including the
+    /// Codex terminal commands, goes to the agent, whose refusal names the equivalent.
+    static func opensReview(sending text: String, capabilities: ConversationCapabilities) -> Bool {
+        capabilities.reviewTargets && text.trimmingCharacters(in: .whitespacesAndNewlines) == "/review"
     }
 
     /// The `@` menu: project files ranked by name, then path.
@@ -161,6 +186,10 @@ nonisolated struct AgentChatComposerGating: Equatable, Sendable {
     var attachments = false
     var modeChip = false
     var modelChip = false
+    /// REQ-CHATUI-061: `set_effort` and the current model lists effort levels.
+    var effortChip = false
+    /// The ⚙ Options chip: the agent lists settings beyond model, mode and effort.
+    var optionsChip = false
     var sendNow = false
     var stop = false
 
@@ -171,6 +200,8 @@ nonisolated struct AgentChatComposerGating: Equatable, Sendable {
         attachments = caps.attachments
         modeChip = caps.setMode && !session.modes.isEmpty
         modelChip = caps.setModel && !session.models.isEmpty
+        effortChip = caps.setEffort && !session.efforts.isEmpty
+        optionsChip = !AgentChatOptionRow.rows(session.settings).isEmpty
         sendNow = caps.steer
         stop = caps.interrupt && snapshot.isRunning
     }
@@ -189,6 +220,130 @@ nonisolated struct AgentChatComposerGating: Equatable, Sendable {
 
     static func modelLabel(current: String?, options: [ConversationOption]) -> String {
         label(current: current, options: options) ?? "Model"
+    }
+
+    /// The effort chip's label: the confirmed (or staged Codex) level, else "Effort".
+    static func effortLabel(current: String?, options: [ConversationOption]) -> String {
+        label(current: current, options: options) ?? "Effort"
+    }
+}
+
+/// Shift+Tab's mode step (KEY-A) in the agent's own order (`session.mode_cycle`).
+nonisolated enum AgentChatModeCycle {
+    /// The mode after `current` in `cycle`, wrapping; the first when `current` is not in it.
+    /// Nil when the agent gives no order or there is nowhere else to go.
+    static func next(current: String?, cycle: [String]) -> String? {
+        guard !cycle.isEmpty else { return nil }
+        guard let current, let index = cycle.firstIndex(of: current) else { return cycle[0] }
+        let next = cycle[(index + 1) % cycle.count]
+        return next == current ? nil : next
+    }
+
+    /// What the chip's change announces: "Mode: Plan".
+    static func announcement(_ label: String) -> String { "Mode: \(label)" }
+}
+
+/// What a model change does to the effort chip, announced when it moves or hides the effort
+/// ("Model: Opus 4.6. Effort: High", "Model: Haiku 4.5. Effort unavailable").
+nonisolated enum AgentChatEffortAnnouncement {
+    static func afterModelChange(
+        from before: ConversationSessionInfo, to after: ConversationSessionInfo, canSetEffort: Bool
+    ) -> String? {
+        guard let model = after.currentModel, !model.isEmpty, model != before.currentModel else { return nil }
+        let modelLabel = AgentChatComposerGating.modelLabel(current: model, options: after.models)
+        func effort(_ session: ConversationSessionInfo) -> String? {
+            guard canSetEffort, !session.efforts.isEmpty else { return nil }
+            return AgentChatComposerGating.effortLabel(current: session.currentEffort, options: session.efforts)
+        }
+        let old = effort(before), new = effort(after)
+        guard old != new else { return nil }
+        guard let new else { return "Model: \(modelLabel). Effort unavailable" }
+        return "Model: \(modelLabel). Effort: \(new)"
+    }
+}
+
+/// One labelled row of the ⚙ Options popover, from a `SessionSetting`.
+nonisolated struct AgentChatOptionRow: Equatable, Sendable, Identifiable {
+    nonisolated enum Control: Equatable, Sendable {
+        /// A pop-up menu: a choice with more options than fit side by side.
+        case menu
+        /// Side-by-side buttons; ←/→ move between them.
+        case segmented
+        /// A switch: `"true"` / `"false"`.
+        case toggle
+    }
+
+    nonisolated struct Choice: Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+    }
+
+    let id: String
+    let label: String
+    /// The agent's own words, such as why a setting is unavailable right now.
+    let description: String?
+    let control: Control
+    let choices: [Choice]
+    let current: String?
+
+    /// Choices up to this many sit side by side; more become a menu.
+    static let segmentedLimit = 4
+
+    /// The rows for the agent's settings; a choice without choices or an unknown kind is left out.
+    static func rows(_ settings: [ConversationSetting]) -> [AgentChatOptionRow] {
+        settings.compactMap { setting in
+            let description = setting.description.flatMap { $0.isEmpty ? nil : $0 }
+            switch setting.kind {
+            case "toggle":
+                return AgentChatOptionRow(
+                    id: setting.id, label: setting.label, description: description, control: .toggle, choices: [],
+                    current: setting.current)
+            case "choice" where !setting.choices.isEmpty:
+                return AgentChatOptionRow(
+                    id: setting.id, label: setting.label, description: description,
+                    control: setting.choices.count <= segmentedLimit ? .segmented : .menu,
+                    choices: setting.choices.map { Choice(id: $0.id, label: $0.label) }, current: setting.current)
+            default:
+                return nil
+            }
+        }
+    }
+
+    var isOn: Bool { current == "true" }
+
+    /// The current value's label: the choice's, "On"/"Off" for a switch.
+    var valueLabel: String? {
+        if control == .toggle { return isOn ? "On" : "Off" }
+        guard let current else { return nil }
+        return choices.first { $0.id == current }?.label ?? current
+    }
+
+    /// The value `conversation_set_setting` sends for a switch.
+    static func toggleValue(_ on: Bool) -> String { on ? "true" : "false" }
+
+    /// "Sandbox: Read only", "Fast mode: On".
+    func announcement(value: String) -> String {
+        let label = control == .toggle
+            ? (value == "true" ? "On" : "Off") : (choices.first { $0.id == value }?.label ?? value)
+        return "\(self.label): \(label)"
+    }
+}
+
+/// Posts what a VoiceOver user should hear after a change the screen does not otherwise say.
+@MainActor
+enum AgentChatAnnouncer {
+    static func post(_ text: String) {
+        AccessibilityNotification.Announcement(text).post()
+    }
+}
+
+/// The red lines above the message box: the chat's error in the agent's or daemon's own words
+/// (a Codex terminal command's refusal names its equivalent), then files that could not be added.
+nonisolated enum AgentChatComposerErrors {
+    static func lines(error: String?, dropErrors: [String]) -> [String] {
+        let error = error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let drops = dropErrors.joined(separator: "\n")
+        return [error, drops].filter { !$0.isEmpty }
     }
 }
 

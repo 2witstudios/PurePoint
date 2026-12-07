@@ -34,8 +34,8 @@ struct PurePointiPadApp: App {
                 .macControlDefaults()
                 .onAppear { [appState] in
                     appState.registry = registry
-                    viewCache.agentStatus = { [weak appState] agentId in
-                        appState?.agent(byId: agentId)?.status
+                    viewCache.agentLookup = { [weak appState] agentId in
+                        appState?.agent(byId: agentId)
                     }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)
@@ -50,6 +50,15 @@ struct PurePointiPadApp: App {
                         else { return false }
                         let content = SurfaceContent.browser(tabId: nil, url: url.absoluteString)
                         return registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId, content: content) != nil
+                    }
+                    registry.agentName = { projectId, agentId in
+                        appState.projectState(forId: projectId)?.agent(byId: agentId)?.displayName
+                    }
+                    registry.workspaceName = { workspace, projectId in
+                        guard let project = appState.projectState(forId: projectId) else {
+                            return workspace.primaryAgentId ?? workspace.id
+                        }
+                        return SidebarRenderState.workspace(workspace, in: project).title
                     }
                     registry.onCloseBrowserTab = { projectId, tabId in
                         guard let project = appState.projectState(forId: projectId) else { return }

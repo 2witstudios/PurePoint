@@ -17,4 +17,8 @@ export type BrowserTabInfo = {
    */
   width: number;
   height: number;
+  /**
+   * The agent that opened the tab; `None` when the person did.
+   */
+  opener?: string | null;
 };

@@ -68,7 +68,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | DaemonAttachSession.swift | Streaming attach session for live PTY output |
 | DaemonClient.swift | NDJSON-over-Unix-socket client for daemon IPC |
 | DaemonConnection.swift | Connection state management for daemon socket |
-| DaemonGridSubscription.swift | Subscribe to grid layout updates from daemon |
+| DaemonWorkspaceSubscription.swift | Receive workspace commands from the daemon and send the app's answers on the same connection |
 | DaemonLifecycle.swift | Daemon auto-start, health check, graceful shutdown |
 | DaemonProtocol.swift | Full daemon request/response protocol types (DaemonRequest, DaemonResponse, payloads) |
 | DaemonStatusSubscription.swift | Subscribe to workspace status updates from daemon |
@@ -97,7 +97,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | File | Purpose |
 |---|---|
 | DraggableSplit.swift | Draggable split handle for pane resizing |
-| WorkspacePersistence.swift | Workspace layout save/load (`.pu/workspaces.json`, version 4 with per-leaf tab stacks and Point Guard tabs), including version 3 compatibility and migration from version 2 and the legacy `grid-layout.json` |
+| WorkspacePersistence.swift | Workspace layout save/load (`.pu/workspaces.json`, version 4 with per-leaf tab stacks, Point Guard tabs and each tab's `openedBy`/`openedAtMs`), including version 3 compatibility and migration from version 2 and the legacy `grid-layout.json` |
 | PaneCellView.swift | Individual pane cell in grid: tab strip above the active tab's content (terminal, file navigator, or empty-tab placeholder) |
 | FileTabStore.swift (State/) | Per-tab file navigator/editor sessions (`FileTabSession`), kept while a file tab is hidden or moved; pruned by WorkspaceRegistry when tabs close |
 | PaneTabBar.swift | A pane's always-visible tab strip: tabs (status icon, unseen-output dot, close, drag to reorder/move) and pane actions; also the close confirmation (unsaved edits, several running agents) |
@@ -151,6 +151,7 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | AgentChat/AgentChatApprovalCards.swift | Approval, question and plan cards |
 | AgentChat/AgentChatHeaderModel.swift | Status pill, usage and cost formatting, plan progress (pure) |
 | AgentChat/AgentChatHeaderBar.swift | Header, context ring, usage popover, plan panel |
+| AgentChat/AgentChatSessionViews.swift | Header ⋯ menu and its panels, background shells, usage limits, context breakdown, MCP rows |
 | AgentChat/AgentChatComposerModel.swift | `/` and `@` menus, mentions, composer capability gating (pure) |
 | AgentChat/AgentChatComposerBox.swift | Composer: menus, attachment and queue chips, mode and model chips, Send/Stop |
 | AgentChat/ChatFuzzyMatch.swift | The command palette's ranking, shared with the composer menus (pure) |

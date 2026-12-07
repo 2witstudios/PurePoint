@@ -42,6 +42,11 @@ struct ChatComposerTextView {
     /// Escape with no menu open (macOS, hardware keyboards): true when the host used it, such
     /// as Stop while the composer is empty.
     var onEscape: (() -> Bool)? = nil
+    /// Shift+Tab with no menu open (macOS, hardware keyboards): steps the mode (KEY-A). Nil
+    /// leaves Shift+Tab to the system, which moves focus back.
+    var onCycleMode: (() -> Void)? = nil
+    /// Control+Shift+Tab moved focus out of the composer.
+    var onLeave: (() -> Void)? = nil
 
     static let fontSize: CGFloat = 15
 }
@@ -231,6 +236,7 @@ extension ChatComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
+            ChatPerf.event("composer.keystroke")
             parent.text = textView.string
             reportTrigger()
         }
@@ -267,6 +273,9 @@ extension ChatComposerTextView: NSViewRepresentable {
                 key = .returnKey
                 modifiers.insert(.option)
             case #selector(NSResponder.insertTab(_:)): key = .tab
+            case #selector(NSResponder.insertBacktab(_:)):
+                key = .tab
+                modifiers.insert(.shift)
             case #selector(NSResponder.cancelOperation(_:)): key = .escape
             case #selector(NSResponder.moveUp(_:)): key = .upArrow
             case #selector(NSResponder.moveDown(_:)): key = .downArrow
@@ -281,6 +290,13 @@ extension ChatComposerTextView: NSViewRepresentable {
             case .send: parent.onSend()
             case .insertNewline: textView.insertNewlineIgnoringFieldEditor(nil)
             case .moveCompletion, .acceptCompletion, .dismissCompletion: parent.onCompletionKey(action)
+            case .cycleMode:
+                guard let cycle = parent.onCycleMode else { return false }
+                cycle()
+            case .focusPrevious:
+                textView.window?.selectPreviousKeyView(nil)
+                parent.onLeave?()
+            case .ignore: break
             }
             return true
         }
@@ -442,6 +458,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         textView.onImages = onImages
         textView.textDropDelegate = context.coordinator
         textView.handlesEscape = onEscape != nil
+        textView.handlesModeCycle = onCycleMode != nil
         textView.onKey = { [weak coordinator = context.coordinator] key, modifiers in
             coordinator?.handle(key, modifiers: modifiers) ?? false
         }
@@ -461,6 +478,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         textView.onImages = onImages
         textView.isEditable = isEditable
         textView.handlesEscape = onEscape != nil
+        textView.handlesModeCycle = onCycleMode != nil
         if textView.text != text, textView.markedTextRange == nil {
             textView.text = text
             let end = textView.endOfDocument
@@ -487,6 +505,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         var onMovedToWindow: (() -> Void)?
         var completionOpen = false
         var handlesEscape = false
+        var handlesModeCycle = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -514,22 +533,27 @@ extension ChatComposerTextView: UIViewRepresentable {
 
         override var keyCommands: [UIKeyCommand]? {
             // While an input method is composing, Return confirms the composition.
-            guard markedTextRange == nil else { return super.keyCommands }
-            var commands = [
-                command("\r", []), command("\r", .shift), command("\r", .alternate), command("\r", .command),
-            ]
-            if completionOpen {
-                commands += [
-                    command("\t", []), command(UIKeyCommand.inputUpArrow, []),
-                    command(UIKeyCommand.inputDownArrow, []), command(UIKeyCommand.inputEscape, []),
-                ]
-            } else if handlesEscape {
-                commands.append(command(UIKeyCommand.inputEscape, []))
-            }
-            return commands + (super.keyCommands ?? [])
+            let presses = ChatComposerHardwareKeys.claimed(
+                composing: markedTextRange != nil, completionOpen: completionOpen, handlesEscape: handlesEscape,
+                handlesModeCycle: handlesModeCycle)
+            return presses.compactMap(command) + (super.keyCommands ?? [])
         }
 
-        private func command(_ input: String, _ flags: UIKeyModifierFlags) -> UIKeyCommand {
+        private func command(_ press: ChatComposerHardwareKeys.Press) -> UIKeyCommand? {
+            let input: String
+            switch press.key {
+            case .returnKey: input = "\r"
+            case .tab: input = "\t"
+            case .upArrow: input = UIKeyCommand.inputUpArrow
+            case .downArrow: input = UIKeyCommand.inputDownArrow
+            case .escape: input = UIKeyCommand.inputEscape
+            case .other: return nil
+            }
+            var flags: UIKeyModifierFlags = []
+            if press.modifiers.contains(.shift) { flags.insert(.shift) }
+            if press.modifiers.contains(.option) { flags.insert(.alternate) }
+            if press.modifiers.contains(.command) { flags.insert(.command) }
+            if press.modifiers.contains(.control) { flags.insert(.control) }
             let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(keyPressed(_:)))
             command.wantsPriorityOverSystemBehavior = true
             return command
@@ -550,8 +574,10 @@ extension ChatComposerTextView: UIViewRepresentable {
             if command.modifierFlags.contains(.alternate) { modifiers.insert(.option) }
             if command.modifierFlags.contains(.command) { modifiers.insert(.command) }
             if command.modifierFlags.contains(.control) { modifiers.insert(.control) }
-            if onKey?(key, modifiers) != true, key == .returnKey || key == .tab {
-                insertText(key == .tab ? "\t" : "\n")
+            if onKey?(key, modifiers) != true,
+                let text = ChatComposerHardwareKeys.fallbackText(.init(key, modifiers))
+            {
+                insertText(text)
             }
         }
     }
@@ -592,6 +618,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            ChatPerf.event("composer.keystroke")
             parent.text = textView.text
             reportTrigger()
         }
@@ -648,6 +675,13 @@ extension ChatComposerTextView: UIViewRepresentable {
             case .send: parent.onSend()
             case .insertNewline: textView.insertText("\n")
             case .moveCompletion, .acceptCompletion, .dismissCompletion: parent.onCompletionKey(action)
+            case .cycleMode:
+                guard let cycle = parent.onCycleMode else { return false }
+                cycle()
+            case .focusPrevious:
+                textView.resignFirstResponder()
+                parent.onLeave?()
+            case .ignore: break
             }
             return true
         }

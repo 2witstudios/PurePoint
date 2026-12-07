@@ -12,9 +12,18 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     var projectNodes: [SidebarNode] = []
     private var compact = false
     private var lastRenderState: SidebarRenderState?
+    /// What every row drew at the last rebuild, to find the rows the next one changes.
+    private var rowSnapshots: [SidebarRowSnapshot] = []
 
     /// Callback when user clicks a row — maps to SidebarSelection.
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
+
+    /// The root whose files a workspace's sidebar shows, for `nav.files.content`.
+    var filesRoot: ((String) -> String?)?
+    /// Callback when the pointer has rested on a workspace row: its agents' ids, to create
+    /// and attach their terminals off screen before the click.
+    var onPrewarmAgents: (([String]) -> Void)?
+    private var hoverPrewarm = SidebarHoverPrewarm()
 
     /// Callback for showing the command palette for a project+selection context.
     var onShowMachinePalette: ((MachineState?) -> Void)?
@@ -48,14 +57,11 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// there is no agent list to filter, so a pane cannot leak out as its own row.
     var workspacesByProject: [String: [Workspace]] = [:]
 
-    /// The workspace whose grid is on screen, for the active-row marker.
-    var activeWorkspaceId: String?
-
     /// Prevents feedback loops during programmatic selection changes.
     private var suppressSelectionCallback = false
 
-    /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and every
-    /// rebuild reloads, so the answer is kept here and replayed after each one.
+    /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and a rebuild
+    /// that adds, removes or moves rows reloads, so the answer is kept here and replayed.
     private let expansionStore: SidebarExpansionStore
 
     /// Set while the recorded state is replayed, so the notifications a real expand or
@@ -141,21 +147,40 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId, localName: localName, localHome: localHome, now: now)
+            localName: localName, localHome: localHome, now: now)
         guard nextRenderState != lastRenderState else { return }
+        lastRenderState = nextRenderState
+
+        let nextNodes = SidebarTree.build(
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
+        let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)
+        let change = SidebarTree.change(from: rowSnapshots, to: nextSnapshots)
+        rowSnapshots = nextSnapshots
+        guard change == .structure else {
+            // Same rows in the same places: keep the nodes the outline knows (and with them
+            // expansion, selection, hover and scroll) and redraw only the rows that changed.
+            for (node, next) in zip(projectNodes, nextNodes) { node.adopt(next) }
+            if case .rows(let keys) = change { redrawRows(Set(keys)) }
+            recordClosedRows(SidebarTree.expansion(projectNodes, closedRowKeys: expansionStore.closedRowKeys).closed)
+            return
+        }
 
         let oldSelectedKey = selectedNode()?.rowKey
         let scrollOrigin = scrollView.contentView.bounds.origin
 
-        projectNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
-        lastRenderState = nextRenderState
+        projectNodes = nextNodes
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
         isRestoringExpansion = true
-        outlineView.reloadData()
-        restoreExpansionState()
+        AppPerf.measureEvent(.sidebarReload) {
+            outlineView.reloadData()
+            restoreExpansionState()
+        }
         isRestoringExpansion = false
+        AppPerf.updateLoad(PerfLoad.sidebar(projects: projects, machines: machines, rows: outlineView.numberOfRows))
+        if !projects.isEmpty || machines.contains(where: { !$0.projects.isEmpty }) {
+            AppPerf.reachLaunchMilestoneAfterCommit(.launchSidebar)
+        }
 
         if let oldSelectedKey {
             selectNode { $0.rowKey == oldSelectedKey }
@@ -166,11 +191,27 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         updateVisibleRowAppearance()
     }
 
+    /// Reconfigures the cells on hand for these rows in place. Rows without a cell — off
+    /// screen or inside a closed row — are configured from their node when they appear.
+    private func redrawRows(_ keys: Set<String>) {
+        outlineView.enumerateAvailableRowViews { _, row in
+            guard let node = outlineView.item(atRow: row) as? SidebarNode, keys.contains(node.rowKey),
+                let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell
+            else { return }
+            configure(cell, node: node, animateDisclosure: false)
+        }
+        updateVisibleRowAppearance()
+    }
+
     /// Close the rows the user closed and leave the rest open. `reloadData()` above leaves
     /// every row collapsed, so the recorded rows stay collapsed and everything else is
     /// expanded.
     private func restoreExpansionState() {
-        let liveClosed = applyExpansionState(projectNodes, parentOpen: true)
+        recordClosedRows(applyExpansionState(projectNodes, parentOpen: true))
+    }
+
+    /// Records the closed rows still in the tree as the whole closed set.
+    private func recordClosedRows(_ liveClosed: Set<String>) {
         // Rows that no longer exist are dropped here, so a removed row cannot resurrect
         // itself when it comes back. Until the tree is settled, though, a row with nothing
         // under it has simply not loaded yet, and recording that as the whole tree would
@@ -354,6 +395,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     @objc private func updateVisibleRowAppearance() {
         let hoveredRow = outlineView.hoveredRow
+        updateHoverPrewarm(hoveredRow: hoveredRow)
         let visibleRect = outlineView.visibleRect
         outlineView.enumerateAvailableRowViews { view, row in
             guard let view = view as? SidebarMacRowView, row >= 0, row < self.outlineView.numberOfRows else { return }
@@ -361,6 +403,26 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             view.isHovered = visible && row == hoveredRow
             view.cell?.isRowSelected = view.isSelected
             view.cell?.setVisible(visible, hovered: view.isHovered)
+        }
+    }
+
+    /// Starts the prewarm timer when the pointer comes to rest on a workspace row, and drops
+    /// it when the pointer leaves the row first (PERF-NAV-2).
+    private func updateHoverPrewarm(hoveredRow: Int) {
+        let node = hoveredRow >= 0 ? outlineView.item(atRow: hoveredRow) as? SidebarNode : nil
+        var key: String?
+        if let node, case .workspace(let workspace) = node.kind, !workspace.agentIds.isEmpty {
+            key = node.rowKey
+        }
+        guard let rest = hoverPrewarm.hover(key), let key else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: SidebarHoverPrewarm.delay)
+            guard let self, hoverPrewarm.fire(rest) else { return }
+            let row = outlineView.hoveredRow
+            guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode, node.rowKey == key,
+                case .workspace(let workspace) = node.kind
+            else { return }
+            onPrewarmAgents?(workspace.agentIds)
         }
     }
 
@@ -378,7 +440,23 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         }
 
         guard let selection = SidebarTree.selection(for: node) else { return }
+        beginNavigationIntervals(to: node)
         onSelectionChanged?(selection)
+    }
+
+    /// A click on a workspace starts `nav.switch`, ended when its focused terminal becomes first
+    /// responder, and `nav.files.content`, ended when a new root's files first load. Any click
+    /// ends the launch: time to a launch milestone after it measures the user, not the launch.
+    private func beginNavigationIntervals(to node: SidebarNode) {
+        AppPerf.abandonLaunchMilestones([.launchSidebar, .launchFirstTerminal])
+        guard case .workspace(let workspace) = node.kind else { return }
+        if let agentId = workspace.focusedAgentId {
+            AppPerf.beginPending(.navSwitch, key: agentId)
+            AppPerf.beginPending(.navTerminalContent, key: agentId)
+        }
+        if let root = filesRoot?(workspace.id) {
+            AppPerf.beginPending(.navFilesContent, key: root)
+        }
     }
 
     func setCompact(_ compact: Bool) {
@@ -437,6 +515,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
             row.includePath(path)
         }
+        // UI tests (the perf suite) find a row by its stable key.
+        cell.setAccessibilityIdentifier("sidebar-row:" + node.rowKey)
         cell.configure(
             row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
@@ -501,7 +581,8 @@ extension SidebarOutlineViewController: NSMenuDelegate {
 
     /// Turns a workspace row's name into an inline rename field.
     func beginRename(_ node: SidebarNode) {
-        guard case .workspace(let workspace) = node.kind else { return }
+        // Renaming renames the agent through the daemon, which has not confirmed it yet.
+        guard case .workspace(let workspace) = node.kind, node.owner?.isProvisional != true else { return }
         let clickedRow = outlineView.row(forItem: node)
         guard clickedRow >= 0,
             let cellView = outlineView.view(atColumn: 0, row: clickedRow, makeIfNecessary: false),
@@ -610,7 +691,7 @@ extension SidebarOutlineViewController: NSTextFieldDelegate {
         // Renaming a workspace renames the agent it is named after.
         if !newName.isEmpty, newName != editingOriginalName,
             let agentId = findWorkspace(id: workspaceId)?.primaryAgentId,
-            let project = findProject(forWorkspaceId: workspaceId)
+            let project = findProject(forWorkspaceId: workspaceId), !project.isProvisional
         {
             onRenameAgent?(project, agentId, newName)
         } else if let original = editingOriginalName {
@@ -641,6 +722,15 @@ private class SidebarMenuItemContext: NSObject {
 
 /// The sidebar outline, with Return acting on a selected machine row.
 final class SidebarKeyOutlineView: NSOutlineView {
+    /// Full reloads so far. A refresh that only changes row content must not add one
+    /// (PERF-NAV-5); tests assert on it.
+    private(set) var fullReloadCount = 0
+
+    override func reloadData() {
+        fullReloadCount += 1
+        super.reloadData()
+    }
+
     /// Return pressed; true if handled.
     var onReturn: (() -> Bool)?
     /// Called once this view has joined a window, so a focus request made before that can land.
@@ -712,5 +802,18 @@ final class SidebarKeyOutlineView: NSOutlineView {
     }
 
     @objc private func windowKeyStatusChanged() { onPointerOrViewportChange?() }
+}
+
+extension PerfLoad {
+    /// The load the sidebar shows: every project, local and on machines, and its agents.
+    @MainActor
+    static func sidebar(projects: [ProjectState], machines: [MachineState], rows: Int) -> PerfLoad {
+        let all = projects + machines.flatMap(\.projects)
+        let agents = all.flatMap(\.allAgents)
+        return PerfLoad(
+            projects: all.count, sidebarRows: rows,
+            liveAgents: agents.count(where: { $0.status.isAlive }),
+            streamingAgents: agents.count(where: { $0.status.isAlive && $0.signal?.activity == "working" }))
+    }
 }
 #endif

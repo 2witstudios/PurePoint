@@ -114,8 +114,8 @@ checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
 
 [[package]]
 name = "byo-agent-kit"
-version = "0.1.0-alpha.2"
-source = "git+https://github.com/2witstudios/byo-agent-kit?tag=v0.1.0-alpha.2#cde2629e4edee745590cafa8336942d60441481b"
+version = "0.1.0-alpha.4"
+source = "git+https://github.com/2witstudios/byo-agent-kit?tag=v0.1.0-alpha.4#5725476971b0b771271c46a9a8c32dbfb90b52d6"
 dependencies = [
  "base64",
  "chrono",
@@ -1009,6 +1009,7 @@ dependencies = [
  "shell-words",
  "tempfile",
  "thiserror",
+ "tracing",
  "ts-rs",
  "uuid",
  "windows-sys",
@@ -1021,6 +1022,7 @@ dependencies = [
  "base64",
  "chrono",
  "fs4",
+ "futures-util",
  "indexmap",
  "libc",
  "nix",
@@ -1227,9 +1229,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

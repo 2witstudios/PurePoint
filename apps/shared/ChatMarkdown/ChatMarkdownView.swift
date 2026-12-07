@@ -21,7 +21,7 @@ struct ChatMarkdownView: View, Equatable {
     private var scopedDocument: Document? { document?.agentNames == agentNames ? document : nil }
     private struct Input: Hashable { let text: String; let agentNames: [String: String] }
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.agentNames == rhs.agentNames
+        ChatPerf.measure("ChatMarkdownView.==") { lhs.text == rhs.text && lhs.agentNames == rhs.agentNames }
     }
     var body: some View {
         Group {

@@ -165,7 +165,7 @@ Agent-name branches (`"claude"`, `"codex"`, `"opencode"`) appear in about 30 non
 | Triggers and swarms | Idle triggers fire after 30 seconds of output silence (`trigger_executor.rs:35`). AL-001 says silence is never completion, so this is the one place the engine still acts on that heuristic. | Fire on the turn-completed event. |
 | `pu status`, `pu pulse`, `pu watch`, `pu agents list` | Signal snapshot on a 30-second lease. Falls to Unknown on any gap. Pending requests are visible but `actionability` is false. | Authoritative turn state and request list for as long as the session is open. |
 | `pu spawn`, `pu play` | Per-agent launch and resume argument building (`agent_lifecycle.rs:579-604`). Session identity is preassigned for OpenCode and discovered from file descriptors for Codex. | Open or resume by thread ID through one interface. |
-| `pu attach`, `pu logs`, `pu grid` | Work on the PTY. | No meaning for an owned session. These stay terminal-only. |
+| `pu attach`, `pu logs`, `pu workspace`/`pu pane`/`pu tab` | Work on the PTY. | No meaning for an owned session. These stay terminal-only. |
 | `pu channel`, `pu diff`, `pu clean`, schedules | Unaffected. | Unaffected. |
 
 Commands that become possible and are not today: `pu wait AGENT` (block until the turn ends, with its outcome), `pu approve` and `pu answer` (respond to a pending request), `pu stop` (interrupt the turn without killing the agent), `pu read --follow`.

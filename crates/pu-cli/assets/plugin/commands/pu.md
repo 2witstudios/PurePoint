@@ -256,7 +256,7 @@ pu swarm run <name>                # run a swarm
 ### Browser
 The project has one headless browser on this machine, shared with the person's browser pane in the app. Use it to check pages you build (`localhost` is this machine) and for web tasks.
 ```bash
-pu browser open localhost:3000 --show   # open a tab (and show it in the app)
+pu browser open localhost:3000          # open a page off screen, for your own checks
 pu browser snapshot                     # page outline; interactive elements carry [ref=eN]
 pu browser click e3                     # click by ref from the latest snapshot
 pu browser type e5 "hello" --submit     # replace a field's text, then press Enter
@@ -270,6 +270,19 @@ pu browser goto /path | back | forward | reload
 pu browser tabs                         # --tab <id> targets a tab; default is the last used
 ```
 Re-run `snapshot` after the page changes: refs do not survive navigation. `BROWSER_HUMAN_DRIVING` means the person took control of the tab in their pane; wait and retry rather than working around it.
+
+### Showing work in the app
+```bash
+pu workspace                            # your workspace: panes p1.., tabs t1.., who opened them, where the person is
+pu workspace --all                      # also list the project's other workspaces
+pu browser show localhost:3000          # show a page to the person (also ./file.html); reuses one you have open
+pu pane split p1 [--below]              # new empty pane; refused when panes would get too narrow
+pu pane close p2 | pu pane focus p1 | pu pane focus --direction left
+pu tab open --in p2 --agent <id>        # or --new-pane right|below
+pu tab select t3 | pu tab close t3
+pu tab move t3 --to p1 [--index 1]      # or --new-pane right|below
+```
+Each command acts on your own workspace (`--workspace <id>` for another) and answers with what changed and the workspace afterwards; `--json` gives the structured answer.
 
 ### Other
 ```bash

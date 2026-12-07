@@ -13,7 +13,7 @@
 //! So a replay fails if a driver sends anything the recorded client did not,
 //! leaves out anything it did, or sends it at a different point.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Value, json};
 
@@ -32,6 +32,9 @@ struct Replay {
     unmatched: VecDeque<Value>,
     requests: Vec<RuntimeRequest>,
     events: Vec<Event>,
+    /// Every action answer the driver gave, in order.
+    #[allow(dead_code)] // for drivers' action tests
+    actions: Vec<(super::ActionToken, Result<super::ActionReply, String>)>,
     script: VecDeque<Value>,
 }
 
@@ -58,6 +61,7 @@ impl Replay {
             unmatched: VecDeque::new(),
             requests: Vec::new(),
             events: Vec::new(),
+            actions: Vec::new(),
             script,
         };
         replay.absorb(effects);
@@ -73,10 +77,44 @@ impl Replay {
                 | Effect::NativeSessions { .. }
                 | Effect::NativeGoalRead { .. }
                 | Effect::NativeHistory { .. } => {}
+                Effect::ActionResult { token, result } => self.actions.push((token, result)),
+                // OpenCode title lookups have their own ids and are
+                // answered apart; the recorded client made none.
+                Effect::Write(frame)
+                    if frame["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("title-")) => {}
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
+                    }
+                    if self.driver.kind() == DriverKind::Claude {
+                        // These captures predate the message `uuid` Claude
+                        // now gets with every message (rewind goes back to
+                        // it), and the settings read-backs and AI title the
+                        // driver asks for by itself.
+                        if frame["type"] == "user"
+                            && frame.get("priority").is_none()
+                            && let Some(object) = frame.as_object_mut()
+                        {
+                            object.remove("uuid");
+                        }
+                        if frame["type"] == "control_request"
+                            && matches!(
+                                frame["request"]["subtype"].as_str(),
+                                Some("get_settings" | "generate_session_title")
+                            )
+                        {
+                            self.writes.push(frame);
+                            continue;
+                        }
+                    }
+                    if self.driver.kind() == DriverKind::Codex && frame["method"] == "config/read" {
+                        // These captures predate the config read for Plan's
+                        // effort (kit `codex-config` records it); left unanswered.
+                        self.writes.push(frame);
+                        continue;
                     }
                     self.writes.push(frame.clone());
                     self.unmatched.push_back(frame);
@@ -147,8 +185,20 @@ impl Replay {
                     line["frame"]
                 )
             });
+            let mut expected = line["frame"].clone();
+            if expected["method"] == "initialize"
+                && let Some(capabilities) = expected.pointer_mut("/params/clientCapabilities")
+                && capabilities.get("terminal").is_some()
+            {
+                // ACP client capabilities declared since these captures: form
+                // questions (OpenCode asks none without it), OpenCode's
+                // child-session updates and compaction progress.
+                capabilities["elicitation"] = serde_json::json!({"form": {}});
+                capabilities["_meta"] = serde_json::json!({"opencode/child-session-updates": true});
+                capabilities["session"] = serde_json::json!({"compaction": {}});
+            }
             assert_eq!(
-                written, line["frame"],
+                written, expected,
                 "the driver sent a different frame than the recorded client"
             );
         } else {
@@ -830,6 +880,35 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         usage: None,
     });
     events.extend(protocol_17_turn());
+    // An approval saying why the agent asks (Claude's safety check), apart
+    // from its plain title, then answered.
+    let checked = RuntimeRequest {
+        id: "req-why".into(),
+        turn_id: None,
+        item_id: None,
+        kind: RequestKind::Command,
+        title: "Run a command".into(),
+        detail: "rm -rf $(cat stale.txt)".into(),
+        reason: Some(
+            "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation on \
+             statically-unresolvable target: command substitution output"
+                .into(),
+        ),
+        options: Vec::new(),
+        questions: Vec::new(),
+        status: super::RequestStatus::Pending,
+        server: None,
+        url: None,
+    };
+    events.push(Event::Request {
+        request: checked.clone(),
+    });
+    events.push(Event::Request {
+        request: RuntimeRequest {
+            status: super::RequestStatus::Resolved,
+            ..checked
+        },
+    });
     let mut capabilities = open(DriverKind::Claude, options()).capabilities();
     capabilities.questions = false;
     capabilities.set_model = true;
@@ -888,7 +967,17 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         "the shared fixture is out of date: see this test's comment"
     );
     let last = &built["final"];
-    assert_eq!(last["items"].as_array().unwrap().len(), 14);
+    // 15 with the answered question the Claude recording leaves.
+    assert_eq!(last["items"].as_array().unwrap().len(), 15);
+    assert!(
+        last["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "question"
+                && item["outcome"] == "answered"
+                && item["summary"] == "Spaces")
+    );
     assert_eq!(last["turn"]["id"], "turn-v17");
     assert_eq!(last["turn"]["usage"]["total"]["output_tokens"], 400);
     assert_eq!(last["session"]["usage"]["cost"]["currency"], "USD");
@@ -919,8 +1008,8 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
 /// closes, and the turn's usage.
 fn protocol_17_turn() -> Vec<Event> {
     use super::{
-        Account, CommandKind, Cost, FileChange, FileChangeKind, Hunk, Item, McpServer,
-        McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
+        Account, CommandKind, Cost, EffortOption, FileChange, FileChangeKind, Hunk, Item,
+        McpServer, McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
         RateLimitStatus, SessionCommand, SessionInfoUpdate, TokenCounts, Usage, WebResult,
     };
     let turn = || Some("turn-v17".to_owned());
@@ -950,6 +1039,8 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemBody::Subagent {
                 title: "Explore the parser".into(),
                 agent: Some("Explore".into()),
+                progress: None,
+                duration_ms: None,
             },
         )
     };
@@ -967,6 +1058,7 @@ fn protocol_17_turn() -> Vec<Event> {
                     .map(|n| WebResult {
                         title: format!("Result {n}"),
                         url: format!("https://example.com/{n}"),
+                        snippet: None,
                     })
                     .collect(),
             },
@@ -992,6 +1084,7 @@ fn protocol_17_turn() -> Vec<Event> {
                         "+let x = 2;".into(),
                     ],
                 }],
+                diagnostics: Vec::new(),
             }],
         },
     );
@@ -1074,6 +1167,12 @@ fn protocol_17_turn() -> Vec<Event> {
                     },
                 ]),
                 current_mode: Some("default".into()),
+                efforts: Some(vec![EffortOption {
+                    id: "high".into(),
+                    label: "High".into(),
+                    description: None,
+                }]),
+                current_effort: Some("high".into()),
                 usage: Some(usage(10_000, 500, 12_800, 0.042)),
                 rate_limit: Some(RateLimit {
                     status: RateLimitStatus::Ok,
@@ -1098,6 +1197,11 @@ fn protocol_17_turn() -> Vec<Event> {
                     label: "dev@example.com".into(),
                     plan: Some("Max".into()),
                 }),
+                rate_limits: None,
+                settings: None,
+                mode_cycle: None,
+                rewind_options: None,
+                background_tasks: None,
             }),
         },
         queued("q1", "also add tests", QueueState::Held),
@@ -1112,6 +1216,8 @@ fn protocol_17_turn() -> Vec<Event> {
                 text: "Clean up the parser.".into(),
                 attachments: None,
                 mentions: None,
+                rewind: None,
+                review: None,
             },
         ),
         Event::TurnAcknowledged {
@@ -1152,6 +1258,7 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemStatus::Running,
             ItemBody::Reasoning {
                 text: "Checking the tests".into(),
+                summary: false,
             },
         ),
         Event::TurnEnded {
@@ -1171,7 +1278,7 @@ fn protocol_17_turn() -> Vec<Event> {
 /// by a scripted client rather than the drivers: see `live/README.md`. They
 /// hold requests today's drivers do not send yet, so they are checked for
 /// shape and scrubbing and folded through the drivers, not replayed exactly.
-const LIVE: [(&str, DriverKind, &str); 16] = [
+const LIVE: [(&str, DriverKind, &str); 28] = [
     (
         "claude-startup",
         DriverKind::Claude,
@@ -1201,6 +1308,66 @@ const LIVE: [(&str, DriverKind, &str); 16] = [
         "claude-steer",
         DriverKind::Claude,
         include_str!("../../tests/fixtures/conversation/live/claude-steer.ndjson"),
+    ),
+    (
+        "claude-effort",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-effort.ndjson"),
+    ),
+    (
+        "claude-effort-launch",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-effort-launch.ndjson"),
+    ),
+    (
+        "claude-rewind",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-rewind.ndjson"),
+    ),
+    (
+        "claude-rewind-off",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-rewind-off.ndjson"),
+    ),
+    (
+        "claude-rewind-settings",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-rewind-settings.ndjson"),
+    ),
+    (
+        "claude-sessions",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-sessions.ndjson"),
+    ),
+    (
+        "claude-fork",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-fork.ndjson"),
+    ),
+    (
+        "claude-fork-at",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-fork-at.ndjson"),
+    ),
+    (
+        "claude-errors",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-errors.ndjson"),
+    ),
+    (
+        "claude-background",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-background.ndjson"),
+    ),
+    (
+        "claude-mcp",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-mcp.ndjson"),
+    ),
+    (
+        "claude-hooks",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-hooks.ndjson"),
     ),
     (
         "codex-startup",
@@ -1254,9 +1421,226 @@ const LIVE: [(&str, DriverKind, &str); 16] = [
     ),
 ];
 
+/// OpenCode 2.1.3 captures for the CLI-parity work
+/// (`docs/research/cli-parity-audits/opencode-acp-captures.md`). Most open
+/// with the cold-service `session/new` failure, which the driver retries.
+/// Checked for shape and scrubbing and folded like [`LIVE`].
+const LIVE_PARITY: [(&str, DriverKind, &str); 17] = [
+    (
+        "opencode-question",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-question.ndjson"),
+    ),
+    (
+        "opencode-subagent",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent.ndjson"),
+    ),
+    (
+        "opencode-subagent-no-opt-in",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent-no-opt-in.ndjson"),
+    ),
+    (
+        "opencode-edit-no-lsp",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-edit-no-lsp.ndjson"),
+    ),
+    (
+        "opencode-lsp-configured-edit",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-lsp-configured-edit.ndjson"),
+    ),
+    (
+        "opencode-lsp-configured-write",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-lsp-configured-write.ndjson"),
+    ),
+    (
+        "opencode-1196-lsp-diagnostics",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-1196-lsp-diagnostics.ndjson"),
+    ),
+    (
+        "opencode-quota",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-quota.ndjson"),
+    ),
+    (
+        "opencode-subagent-nested",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent-nested.ndjson"),
+    ),
+    (
+        "opencode-retry",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-retry.ndjson"),
+    ),
+    (
+        "opencode-errors",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-errors.ndjson"),
+    ),
+    (
+        "opencode-retry-cancel",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-retry-cancel.ndjson"),
+    ),
+    (
+        "opencode-sessions",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-sessions.ndjson"),
+    ),
+    (
+        "opencode-title",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title.ndjson"),
+    ),
+    (
+        "opencode-title-id",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-title-id.ndjson"),
+    ),
+    (
+        "opencode-fork",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-fork.ndjson"),
+    ),
+    (
+        "opencode-skills",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-skills.ndjson"),
+    ),
+];
+
+/// Codex 0.173.0 captures for the CLI-parity work, copied from the kit's
+/// own fixtures (`docs/research/cli-parity-audits/codex-captures.md`). All
+/// six are MOCK PROVIDER runs: the real `codex app-server` against a
+/// scripted Responses API, so every app-server frame is Codex's own and only
+/// the model's output is scripted (`live/README.md`). Checked and folded like
+/// [`LIVE`].
+const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 7] = [
+    (
+        "codex-usage-limit",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-usage-limit.ndjson"),
+    ),
+    (
+        "codex-slash",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-slash.ndjson"),
+    ),
+    (
+        "codex-sessions",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-sessions.ndjson"),
+    ),
+    (
+        "codex-status",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-status.ndjson"),
+    ),
+    (
+        "codex-review",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-review.ndjson"),
+    ),
+    (
+        "codex-review-targets",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-review-targets.ndjson"),
+    ),
+    (
+        "codex-plan",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-plan.ndjson"),
+    ),
+];
+
+/// Claude driven through a real PurePoint daemon with a real model
+/// (`docs/research/cli-parity-audits/claude-capture-scripts/live_verify.py`),
+/// and Shift+Tab in Claude's own TUI (`tui_shift_tab.py`). Checked for shape
+/// and scrubbing and folded like [`LIVE`]; `claude_live_tests` checks what
+/// they show.
+/// Codex captures the kit's driver tests replay one request at a time
+/// (`codex_tests.rs`): history reads, settings and config probes, and turns
+/// that need their own scripted answers. Here they are checked for shape and
+/// scrubbing only.
+const LIVE_CODEX_RECORDS: [(&str, DriverKind, &str); 6] = [
+    (
+        "codex-image",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-image.ndjson"),
+    ),
+    (
+        "codex-summary",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-summary.ndjson"),
+    ),
+    (
+        "codex-settings",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-settings.ndjson"),
+    ),
+    (
+        "codex-web",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-web.ndjson"),
+    ),
+    (
+        "codex-elicit",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-elicit.ndjson"),
+    ),
+    (
+        "codex-config",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-config.ndjson"),
+    ),
+];
+
+const LIVE_DAEMON: [(&str, DriverKind, &str); 6] = [
+    (
+        "claude-daemon-modes",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-modes.ndjson"),
+    ),
+    (
+        "claude-daemon-open",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-open.ndjson"),
+    ),
+    (
+        "claude-daemon-effort",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-effort.ndjson"),
+    ),
+    (
+        "claude-daemon-parity",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-parity.ndjson"),
+    ),
+    (
+        "claude-daemon-fork",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-daemon-fork.ndjson"),
+    ),
+    (
+        "claude-tui-shift-tab",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-tui-shift-tab.ndjson"),
+    ),
+];
+
 #[test]
 fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_account_details() {
-    for (name, _, text) in LIVE {
+    for (name, _, text) in LIVE
+        .iter()
+        .chain(LIVE_PARITY.iter())
+        .chain(LIVE_CODEX_PARITY.iter())
+        .chain(LIVE_CODEX_RECORDS.iter())
+        .chain(LIVE_DAEMON.iter())
+    {
         for (n, line) in text.lines().enumerate() {
             // given
             let value: Value = serde_json::from_str(line)
@@ -1267,7 +1651,7 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
                 || (matches!(value["dir"].as_str(), Some("in" | "out"))
                     && value["frame"].is_object());
             assert!(shaped, "{name}:{} is neither a frame nor a call", n + 1);
-            for leak in ["/Users/", "/private/", "claude-501", "@gmail"] {
+            for leak in ["/Users/", "/private/", "claude-501", "@gmail", "2b74cc74"] {
                 assert!(!line.contains(leak), "{name}:{} holds {leak}", n + 1);
             }
             for word in line.split(|c: char| c == '"' || c.is_whitespace()) {
@@ -1285,7 +1669,12 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
 
 #[test]
 fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
-    for (name, kind, text) in LIVE {
+    for (name, kind, text) in LIVE
+        .into_iter()
+        .chain(LIVE_PARITY)
+        .chain(LIVE_CODEX_PARITY)
+        .chain(LIVE_DAEMON)
+    {
         // given
         let mut driver = open(kind, options());
         let thread = super::Thread {
@@ -1325,10 +1714,220 @@ fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
         }
 
         // then
-        let replied =
-            conversation.snapshot().items.iter().any(
-                |i| matches!(&i.body, ItemBody::AssistantMessage { text } if !text.is_empty()),
-            );
-        assert!(replied, "{name} folds to no reply from the agent");
+        if !text
+            .lines()
+            .any(|line| line.starts_with(r#"{"call":"send""#))
+        {
+            continue; // a capture of controls only, with no turn
+        }
+        // An API failure Claude reports in place of a reply is an error
+        // notice (`claude-errors`).
+        let replied = conversation.snapshot().items.iter().any(|i| match &i.body {
+            ItemBody::AssistantMessage { text } => !text.is_empty(),
+            ItemBody::Notice { level, text } => {
+                *level == super::NoticeLevel::Error && text.starts_with("API Error")
+            }
+            _ => false,
+        });
+        // A turn the account's usage limit refuses answers with its failure
+        // (`codex-usage-limit`).
+        let refused = conversation.snapshot().turn.as_ref().is_some_and(|turn| {
+            turn.status == super::TurnStatus::Failed
+                && turn.failure == Some(super::FailureKind::UsageLimit)
+        });
+        assert!(
+            replied || refused,
+            "{name} folds to no reply from the agent"
+        );
     }
+}
+
+#[test]
+fn given_codexs_recorded_usage_limit_should_fail_the_turn_as_one_with_when_it_resets() {
+    // given: the real-account capture, where Codex refused the turn with
+    // `usageLimitExceeded` (VIS-E) after reporting when the window resets.
+    let text = include_str!("../../tests/fixtures/conversation/live/codex-usage-limit.ndjson");
+    let resets_at_s = text
+        .lines()
+        .find_map(|line| {
+            let at = line.find(r#""resetsAt":"#)? + r#""resetsAt":"#.len();
+            line[at..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<i64>()
+                .ok()
+        })
+        .expect("the capture reports a reset time");
+    let mut driver = open(DriverKind::Codex, options());
+    let thread = super::Thread {
+        agent_version: None,
+        driver: DriverKind::Codex,
+        native_session_id: None,
+        model: None,
+    };
+    let mut conversation = Conversation::new("ag-limit", thread, driver.capabilities());
+    // The driver's own requests carry its IDs; the recorded answers carry
+    // the scripted client's. Pair them by method, as the replay harness does.
+    let mut asked: HashMap<String, Value> = HashMap::new();
+    fn fold(
+        conversation: &mut Conversation,
+        asked: &mut HashMap<String, Value>,
+        effects: Vec<Effect>,
+    ) {
+        for effect in effects {
+            match effect {
+                Effect::Event(event) => {
+                    conversation.apply(&event, 1_000);
+                }
+                Effect::Write(frame) => {
+                    if let Some(method) = frame["method"].as_str() {
+                        asked.insert(method.to_owned(), frame["id"].clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let started = driver.start();
+    fold(&mut conversation, &mut asked, started);
+    let methods: HashMap<String, String> = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["dir"] == "out" && line["frame"]["id"].is_number())
+        .map(|line| {
+            (
+                line["frame"]["id"].to_string(),
+                line["frame"]["method"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+
+    // when
+    for line in text.lines() {
+        let value: Value = serde_json::from_str(line).unwrap();
+        if value["call"] == "send" {
+            let ids = SendIds {
+                message_id: "user-1".into(),
+                turn_id: "turn-1".into(),
+            };
+            let effects = driver.send(ids, value["text"].as_str().unwrap()).unwrap();
+            fold(&mut conversation, &mut asked, effects);
+        } else if value["dir"] == "in" {
+            let mut frame = value["frame"].clone();
+            if frame.get("method").is_none()
+                && let Some(method) = methods.get(&frame["id"].to_string())
+            {
+                let Some(id) = asked.get(method) else {
+                    continue; // the driver did not ask this
+                };
+                frame["id"] = id.clone();
+            }
+            let effects = driver.handle(&frame);
+            fold(&mut conversation, &mut asked, effects);
+        }
+    }
+
+    // then
+    let snapshot = conversation.snapshot();
+    let turn = snapshot.turn.as_ref().expect("the refused turn");
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.failure, Some(FailureKind::UsageLimit));
+    assert_eq!(turn.retry_at_ms, Some(resets_at_s * 1000));
+    assert!(snapshot.items.iter().any(|item| matches!(
+        &item.body,
+        ItemBody::Notice { level: super::NoticeLevel::Error, text }
+            if text.contains("hit your usage limit")
+    )));
+}
+
+#[test]
+fn given_the_codex_daemon_run_should_hold_every_step_passing_with_what_the_model_saw() {
+    // given: live_verify.py through a real daemon, pu CLI and codex
+    // app-server, against a scripted Responses API (MOCK PROVIDER).
+    let capture =
+        include_str!("../../tests/fixtures/conversation/live/codex-daemon-live-verify.ndjson");
+    let lines: Vec<Value> = capture
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let step = |name: &str| {
+        lines
+            .iter()
+            .find(|line| line["step"].as_str().is_some_and(|s| s.contains(name)))
+            .unwrap_or_else(|| panic!("no step {name}"))
+    };
+
+    // then: labelled, on the shipped kit, and every step passed
+    assert!(
+        lines[0]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("MOCK PROVIDER")
+    );
+    assert_eq!(lines[0]["codex"], "codex-cli 0.173.0");
+    assert!(lines[0]["build"].as_str().unwrap().contains("b6fa382"));
+    assert_eq!(lines.len(), 19);
+    for line in &lines[1..] {
+        assert_eq!(line["result"], "PASS", "{}", line["step"]);
+    }
+    // No typed slash command reached the model as text.
+    for line in &lines[1..] {
+        for seen in line["model_saw"].as_array().unwrap() {
+            let text = seen["last_user"].as_str().unwrap_or_default();
+            assert!(
+                !text.trim_start().starts_with('/'),
+                "{}: {text}",
+                line["step"]
+            );
+        }
+    }
+    // /model, /goal, /compact and /review typed as text ran natively.
+    let typed = &step("typed as text")["commands"];
+    assert_eq!(
+        typed["/model"]["added"][0][2],
+        "gpt-6.2-sol runs from the next turn."
+    );
+    assert_eq!(
+        typed["/goal"]["goal"]["current"]["objective"],
+        "Ship the add() test"
+    );
+    assert!(
+        typed["/compact"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a[0] == "compaction")
+    );
+    assert_eq!(
+        typed["/review"]["added"][1][2],
+        "Code review started: Check the error handling"
+    );
+    // Every inventory command the driver neither runs nor leaves to the host
+    // failed its receipt, with nothing sent to the model.
+    let refused = step("Codex TUI commands the driver neither runs");
+    let answers = refused["refused"].as_object().unwrap();
+    assert_eq!(answers.len(), 61);
+    for (name, answer) in answers {
+        assert_eq!(answer["state"], "failed", "/{name}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("/{name} is a Codex terminal command")),
+            "/{name}"
+        );
+    }
+    assert_eq!(
+        answers["ps"]["error"],
+        "/ps is a Codex terminal command, not available in PurePoint: PurePoint does not list Codex's background terminals."
+    );
+    assert!(refused["model_saw"].as_array().unwrap().is_empty());
+    // Fork and rewind (SES-B, SES-D) through the daemon.
+    assert_eq!(step("SES-D")["files_kept"], true);
+    assert_eq!(step("SES-D")["model_history_forgot_it"], true);
+    assert_eq!(step("SES-B")["fork_history_user_messages"][0], "Say hi");
+    // The usage limit fails the turn as one, with when it resets (VIS-E).
+    let limit = &step("VIS-E")["turn"];
+    assert_eq!(limit["failure"], "usage_limit");
+    assert!(limit["retry_at_ms"].as_i64().is_some());
 }

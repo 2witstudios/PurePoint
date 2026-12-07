@@ -1,19 +1,19 @@
 mod browser;
 mod encoding;
-mod grid;
 mod inventory;
 mod payloads;
 mod targets;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
 
 pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, ChannelReference};
 pub use browser::*;
-pub use grid::*;
 pub use inventory::*;
 pub use payloads::*;
 pub use targets::*;
+pub use workspace::*;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -329,6 +329,34 @@ pub enum Request {
         agent_id: String,
         mode: String,
     },
+    /// Change the agent's reasoning effort. Needs `set_effort`.
+    ConversationSetEffort {
+        agent_id: String,
+        effort: String,
+    },
+    /// Change one of the session's `settings`: a choice ID, or `"true"` /
+    /// `"false"` for a toggle. `NOT_SUPPORTED` when the agent lists no
+    /// settings, `INVALID_STATE` for an unknown setting or value.
+    ConversationSetSetting {
+        agent_id: String,
+        setting_id: String,
+        value: String,
+    },
+    /// Do or ask something of the agent's session (list sessions, fork,
+    /// rewind, share, ...). Answered with `conversation_action_result`, or
+    /// an error: `NOT_SUPPORTED` when the capability is off, `TIMEOUT` when
+    /// the agent never answered.
+    ConversationAction {
+        agent_id: String,
+        action: crate::conversation::ConversationAction,
+    },
+    /// What a review of this chat agent's folder can target: the
+    /// uncommitted changes, the recorded base branch, other branches and this
+    /// branch's commits. Answered with `conversation_review_sources`; for
+    /// clients without git (a phone, a remote machine).
+    ConversationReviewSources {
+        agent_id: String,
+    },
     /// Send a queued message now instead of after the running turn. Needs `steer`.
     ConversationSteer {
         agent_id: String,
@@ -433,15 +461,33 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
-    SubscribeGrid {
+    /// Receive `WorkspaceEvent`s for the project and answer them with `AnswerWorkspace` on the
+    /// same connection (the app that owns the project's layout).
+    SubscribeWorkspace {
         project_root: String,
     },
     SubscribeStatus {
         project_root: String,
     },
-    GridCommand {
+    /// A workspace command for the app showing the project. → `WorkspaceResult` once the app
+    /// answers; an error when no app is subscribed or none answers in time.
+    Workspace {
         project_root: String,
-        command: GridCommand,
+        /// The agent asking (`PU_AGENT_ID`): commands act on its workspace and record it as the
+        /// opener of what they create. `None` for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<String>,
+        /// A workspace named explicitly by id; `None` means the caller's, or the
+        /// one on screen when there is no caller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        command: WorkspaceCommand,
+    },
+    /// The subscribed app's answer to the `WorkspaceEvent` with `request_id`.
+    AnswerWorkspace {
+        project_root: String,
+        request_id: String,
+        answer: WorkspaceAnswer,
     },
     /// A browser operation on the project's headless browser (`docs/product/browser.md`).
     Browser {
@@ -901,6 +947,10 @@ pub enum Response {
     },
     BrowserTab {
         tab: BrowserTabInfo,
+        /// `Open` answered an existing tab of the same opener on the same address.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        reused: bool,
     },
     BrowserTabs {
         tabs: Vec<BrowserTabInfo>,
@@ -943,13 +993,19 @@ pub enum Response {
     BrowserTabClosed {
         tab_id: String,
     },
-    GridSubscribed,
-    GridLayout {
-        layout: serde_json::Value,
-    },
-    GridEvent {
+    WorkspaceSubscribed,
+    /// A command for the subscribed app to apply and answer (`Request::AnswerWorkspace`).
+    WorkspaceEvent {
         project_root: String,
-        command: GridCommand,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        command: WorkspaceCommand,
+    },
+    WorkspaceResult {
+        answer: WorkspaceAnswer,
     },
     Conversation {
         snapshot: Box<crate::conversation::Snapshot>,
@@ -979,6 +1035,14 @@ pub enum Response {
         data_base64: String,
         done: bool,
     },
+    ConversationActionResult {
+        agent_id: String,
+        result: crate::conversation::ActionResult,
+    },
+    ConversationReviewSources {
+        agent_id: String,
+        sources: ReviewSources,
+    },
     ConversationUpdates {
         agent_id: String,
         /// The revision after the last event, or the one asked about when nothing changed.
@@ -988,6 +1052,10 @@ pub enum Response {
     },
     AgentHealthReport {
         agents: Vec<AgentHealth>,
+        /// Processes running beside chat agents (the OpenCode server sidecar).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        companions: Vec<CompanionHealth>,
     },
     StatusSubscribed,
     StatusEvent {
@@ -1187,9 +1255,10 @@ impl Request {
             | Self::Kill { project_root, .. }
             | Self::Suspend { project_root, .. }
             | Self::Resume { project_root, .. }
-            | Self::SubscribeGrid { project_root, .. }
+            | Self::SubscribeWorkspace { project_root, .. }
             | Self::SubscribeStatus { project_root, .. }
-            | Self::GridCommand { project_root, .. }
+            | Self::Workspace { project_root, .. }
+            | Self::AnswerWorkspace { project_root, .. }
             | Self::Browser { project_root, .. }
             | Self::BrowserAttach { project_root, .. }
             | Self::Rename { project_root, .. }

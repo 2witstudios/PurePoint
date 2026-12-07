@@ -202,7 +202,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 - REQ-WINAPP-045: Given `rename`, `remove_file` or `remove_dir_all` anywhere in pu-core, pu-engine or pu-cli, should go through `fs_retry`. On `ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED` or `ERROR_LOCK_VIOLATION`, it retries at least 10 times over at least 2 s, clearing read-only attributes first. On Unix it is a passthrough.
 - REQ-WINAPP-046: Given a file inside the worktree held open by another process past the retry budget, should fail with an error whose message names the locked path. Given that file then closed, a retried request should succeed.
 
-The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), runs `git worktree remove --force`, and falls back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Both worktree removal choices use this flow. The worktree row's Delete key opens the local-only confirmation. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
+The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), then moves the directory into the project's `.pu/trash` and deletes it in the background. Windows refuses that rename while a file in the tree is held open, so the delete then runs in place: `git worktree remove --force`, falling back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Both worktree removal choices use this flow. The worktree row's Delete key opens the local-only confirmation. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
 
 ### Signals, hooks and introspection
 
@@ -225,7 +225,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 - REQ-WINAPP-057: Given `apps/purepoint-windows`, should hold `src-tauri` (its own Cargo workspace, excluded from the root `Cargo.toml`) and `ui` (Vite, React 19, TypeScript strict, ESLint, Prettier, Vitest), laid out as in Interfaces.
 - REQ-WINAPP-058: Given `npm run gen:protocol`, should regenerate `ui/src/protocol/generated/*.ts` from `pu-core` with the `ts` feature. CI should fail when the committed files differ. Hex byte fields are typed `string`.
-- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport` (local) or the ssh relay (remote). One-shot requests use their own connection with a 30 s timeout. Attach, status, grid, projects and fs streams each hold a dedicated connection, as the Swift services do.
+- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport` (local) or the ssh relay (remote). One-shot requests use their own connection with a 30 s timeout. Attach, status, workspace, projects and fs streams each hold a dedicated connection, as the Swift services do.
 - REQ-WINAPP-060: Given attach output, should send raw bytes to the UI over a Tauri `Channel` (`InvokeResponseBody::Raw`), never as JSON number arrays. A 50 MB stream should produce no main-thread task over 50 ms, and a byte-exact checksum.
 - REQ-WINAPP-061: Given a terminal pane, should render xterm.js with the WebGL renderer (canvas fallback), the theme tokens, bracketed paste, SGR mouse, OSC 8 links, IME composition, `resize` on pane resize and `claim_size` on focus. Hidden panes are evicted 30 s after hiding.
 - REQ-WINAPP-062: Given each Swift `@Observable` state class the parity matrix maps, should have exactly one Zustand store with the same fields and actions, and the platform-neutral Swift tests ported to Vitest.
@@ -321,7 +321,7 @@ Command line per launch form:
 | any other `.cmd`/`.bat` | `cmd.exe /d /s /c "<"shim"> <args>"`. An argument is quoted if it is empty or contains a space, tab or any of `"&|<>^()%!,;=`. Inside the quotes `"` becomes `""` and `%` becomes `%%cd:~,%`, backslash runs before a quote are doubled, and newline or NUL is rejected |
 | `shell` sentinel / `terminal` agent | first found of `pwsh.exe`, `powershell.exe`, `%COMSPEC%` |
 
-Stop sequence (`kill(grace)`, also used by `kill_all_sessions`, `Engine::drop` and `stop_process_group`):
+Stop sequence (`kill(grace)`, also used by `kill_all_sessions`, `Engine::drop` and `stop_process_group`). A batch (`kill_many`) takes one Toolhelp32 snapshot for all its agents and runs their sequences at once, sharing one grace deadline:
 
 | Step | Claude | Codex | Other agents and shells |
 |---|---|---|---|
@@ -472,7 +472,7 @@ ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAl
 - The probe and the start command pass `-o ConnectTimeout=10 -o TCPKeepAlive=yes` too (MACH-017). A relay whose stdout closes while ssh exits 255 is a dropped link, reported as an error, not as the daemon closing the stream, so an attach reattaches instead of ending as exited.
 - Connection resilience (MACH-014 – MACH-018), per machine:
   - The front end's supervisor (`MachineConnection`, `ui/src/services/machines.ts`) is the only thing that decides reachability. It reports every change with the `machine_set_reachable { machineId, reachable }` command: reachable while the machine is connected with its daemon running. A connected state reaches the rest of the app only after that call returns.
-  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and grid subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
+  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and workspace subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
   - A remote stream that fails while the gate is still open waits for a probe that reached the daemon after its failure, and raises `machine-suspect` (the machine's id; at most once per 5 s per machine), on which the supervisor probes at once.
   - Offline verdicts carry `cause` (`pu_core::ssh_failure::SshFailureCause`) and its `summary`. The machine row names causes the user can act on, and its context menu's Connection Log… lists the last 50 drops in memory, newest first.
   - Offline backoff is 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1]. Coming online, `navigator.connection` changes, the window returning to the foreground or gaining focus (at most one probe per 2 s), and a wake from sleep (a 5 s timer seen more than 20 s late) reset it and probe at once. While `navigator.onLine` is false the machine shows "Waiting for network" and nothing is tried.
@@ -484,7 +484,7 @@ src-tauri/   Cargo workspace (excluded from root), deps: pu-core (feature ts), p
              tauri-plugin-{dialog,opener,notification,updater}, notify, keyring
   src/daemon         one-shot client + lifecycle (DaemonClient, DaemonLifecycle)
   src/attach         per-pane attach connections → Tauri Channel (raw bytes)
-  src/subscriptions  status, grid, projects, fs streams → typed events
+  src/subscriptions  status, workspace, projects, fs streams → typed events
   src/watchers       manifest, worktree, file tree, machine registry (notify)
   src/git            git/gh for local projects
   src/conversations  Claude, Codex, OpenCode indexes + transcript parser
@@ -495,7 +495,7 @@ ui/src/
   model/ state/ services/ views/ theme/   mirror the Swift folders
 ```
 
-Tauri surface (typed wrappers in `ui/src/services`): commands `daemon_request(json)`, `daemon_health()`, `attach_open/attach_input/attach_resize/attach_claim_size/attach_close`. Events: `status_event`, `grid_event`, `projects_event`, `fs_event`, `daemon_lost`.
+Tauri surface (typed wrappers in `ui/src/services`): commands `daemon_request(json)`, `daemon_health()`, `attach_open/attach_input/attach_resize/attach_claim_size/attach_close`, `subscriptions_answer_workspace` (the app's answer to a workspace command, written on that project's workspace stream). Events: `status_event`, `workspace_event`, `projects_event`, `fs_event`, `daemon_lost`.
 
 ### Hotkey defaults (DEC-8)
 

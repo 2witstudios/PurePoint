@@ -259,6 +259,15 @@ impl OutputBuffer {
             .as_secs()
     }
 
+    /// How long since anything was written.
+    pub fn quiet_for(&self) -> std::time::Duration {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_write
+            .elapsed()
+    }
+
     pub fn idle_seconds(&self) -> u64 {
         self.inner
             .read()

@@ -1,35 +1,35 @@
 //! Long-lived daemon subscriptions forwarded to the UI as Tauri events (WIN-5.5).
 //!
-//! Ports `Services/{DaemonStatusSubscription,DaemonGridSubscription,DaemonProjectsSubscription}.swift`.
+//! Ports `Services/{DaemonStatusSubscription,DaemonWorkspaceSubscription,DaemonProjectsSubscription}.swift`.
 //! Each stream runs on its own connection from [`DaemonClient::connect`]:
 //!
 //! - [`status`]: `subscribe_status` per project root, raising `status-event`. A dropped
 //!   established stream, or [`RetryPolicy::STATUS`]'s fourth failed attempt, raises
 //!   `subscription-state` `daemon_lost` and ends the loop (the Swift `onDaemonLost`).
-//! - [`grid`]: `subscribe_grid` per project root, raising `grid-event`; grid commands are
-//!   written on the same connection ([`Subscriptions::send_grid_command`]).
+//! - [`workspace`]: `subscribe_workspace` per project root, raising `workspace-event`; the
+//!   app's answers are written on the same connection ([`Subscriptions::answer_workspace`]).
 //! - [`projects`]: `subscribe_projects` for the app, raising `projects-changed`; it never
 //!   gives up while running.
 //!
 //! Every stream also raises `subscription-state` (`subscribed`, `retrying`, `daemon_lost`,
 //! `failed`). Stopping a stream aborts its task, which closes its connection.
 //!
-//! A remote project's status and grid streams (WIN-8.14) run on its machine's daemon, through
+//! A remote project's status and workspace streams (WIN-8.14) run on its machine's daemon, through
 //! the ssh relay; their events carry the machine's id (`machineId`) beside the project root,
 //! and the running streams are keyed by both. They follow the machine's connection gate
 //! (MACH-014, `crate::daemon::gate`): no attempt while the machine is down, a uniformly random
 //! 0–1 s after it is back, and a failure while it is down does not count against the stream's
 //! retries. A failure while it still looks up waits for the supervisor's next probe. A remote
-//! grid stream that subscribed starts its retry count again. Local streams are unchanged.
+//! workspace stream that subscribed starts its retry count again. Local streams are unchanged.
 //!
 //! Tauri surface (front end: `ui/src/services/subscriptions.ts`): commands
 //! `subscriptions_start_project`, `subscriptions_stop_project`,
 //! `subscriptions_start_projects`, `subscriptions_stop_projects` and
-//! `subscriptions_grid_command`.
+//! `subscriptions_answer_workspace`.
 
-pub mod grid;
 pub mod projects;
 pub mod status;
+pub mod workspace;
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +39,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pu_core::protocol::{AgentStatusReport, GridCommand, Response};
+use pu_core::protocol::{AgentStatusReport, Response, WorkspaceAnswer, WorkspaceCommand};
 use pu_core::types::WorktreeEntry;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -51,7 +51,7 @@ use crate::daemon::gate::MachineGate;
 use crate::daemon::machine::MachineClients;
 
 pub const STATUS_EVENT: &str = "status-event";
-pub const GRID_EVENT: &str = "grid-event";
+pub const WORKSPACE_EVENT: &str = "workspace-event";
 pub const PROJECTS_EVENT: &str = "projects-changed";
 pub const STATE_EVENT: &str = "subscription-state";
 
@@ -76,8 +76,8 @@ impl RetryPolicy {
         max_retries: Some(20),
         daemon_lost_after: Some(4),
     };
-    /// `DaemonGridSubscription`: 0.5 s doubling to 5 s, 20 retries.
-    pub const GRID: Self = Self {
+    /// The workspace stream: 0.5 s doubling to 5 s, 20 retries.
+    pub const WORKSPACE: Self = Self {
         initial: Duration::from_millis(500),
         max: Duration::from_secs(5),
         max_retries: Some(20),
@@ -96,7 +96,7 @@ impl RetryPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policies {
     pub status: RetryPolicy,
-    pub grid: RetryPolicy,
+    pub workspace: RetryPolicy,
     pub projects: RetryPolicy,
 }
 
@@ -104,7 +104,7 @@ impl Default for Policies {
     fn default() -> Self {
         Self {
             status: RetryPolicy::STATUS,
-            grid: RetryPolicy::GRID,
+            workspace: RetryPolicy::WORKSPACE,
             projects: RetryPolicy::PROJECTS,
         }
     }
@@ -115,7 +115,7 @@ impl Default for Policies {
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionKind {
     Status,
-    Grid,
+    Workspace,
     Projects,
 }
 
@@ -163,10 +163,14 @@ pub enum SubscriptionEvent {
         worktrees: Vec<WorktreeEntry>,
         agents: Vec<AgentStatusReport>,
     },
-    /// `grid-event`: a grid command for the app to apply (`grid_event`).
-    Grid {
+    /// `workspace-event`: a workspace command for the app to apply and answer
+    /// (`workspace_event`).
+    Workspace {
         project_root: String,
-        command: GridCommand,
+        request_id: String,
+        caller: Option<String>,
+        workspace: Option<String>,
+        command: WorkspaceCommand,
     },
     /// `projects-changed`: the daemon's registered roots (`projects_changed`).
     Projects { projects: Vec<String> },
@@ -209,7 +213,7 @@ impl SubscriptionEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Status { .. } => STATUS_EVENT,
-            Self::Grid { .. } => GRID_EVENT,
+            Self::Workspace { .. } => WORKSPACE_EVENT,
             Self::Projects { .. } => PROJECTS_EVENT,
             Self::State(_) => STATE_EVENT,
             Self::Remote(remote) => remote.name,
@@ -342,14 +346,14 @@ impl Gated {
 
 struct ProjectSubscriptions {
     status: JoinHandle<()>,
-    grid: JoinHandle<()>,
-    grid_writer: grid::GridWriter,
+    workspace: JoinHandle<()>,
+    answers: workspace::AnswerWriter,
 }
 
 impl Drop for ProjectSubscriptions {
     fn drop(&mut self) {
         self.status.abort();
-        self.grid.abort();
+        self.workspace.abort();
     }
 }
 
@@ -389,8 +393,8 @@ impl Subscriptions {
         self.running.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Start `project_root`'s status and grid subscriptions, replacing any running ones
-    /// (`ProjectState.startStatusSubscription` and `startGridSubscription`). Must be called
+    /// Start `project_root`'s status and workspace subscriptions, replacing any running ones
+    /// (`ProjectState.startStatusSubscription` and `startWorkspaceSubscription`). Must be called
     /// inside a Tokio runtime.
     pub fn start_project(&self, client: &DaemonClient, project_root: &str) {
         self.start_project_on(client, project_root, None);
@@ -416,26 +420,26 @@ impl Subscriptions {
                 }) as Emit
             }
         };
-        let grid_writer = grid::GridWriter::default();
+        let answers = workspace::AnswerWriter::default();
         let status = tokio::spawn(status::run(
             client.clone(),
             project_root.to_owned(),
             self.policies.status,
             emit.clone(),
         ));
-        let grid = tokio::spawn(grid::run(
+        let workspace = tokio::spawn(workspace::run(
             client.clone(),
             project_root.to_owned(),
-            self.policies.grid,
+            self.policies.workspace,
             emit,
-            grid_writer.clone(),
+            answers.clone(),
         ));
         let previous = self.running().projects.insert(
             project_key(project_root, machine_id),
             ProjectSubscriptions {
                 status,
-                grid,
-                grid_writer,
+                workspace,
+                answers,
             },
         );
         drop(previous);
@@ -485,26 +489,23 @@ impl Subscriptions {
         task.map(|task| task.abort()).is_some()
     }
 
-    /// Write a grid command on `project_root`'s grid connection; false when it has none
-    /// (`DaemonGridSubscription.sendCommand`).
-    pub async fn send_grid_command(&self, project_root: &str, command: GridCommand) -> bool {
-        self.send_grid_command_on(project_root, None, command).await
-    }
-
-    /// [`Self::send_grid_command`] for a project on `machine_id`'s daemon (or the local one).
-    pub async fn send_grid_command_on(
+    /// Write the app's answer to workspace request `request_id` on `project_root`'s
+    /// workspace connection (on `machine_id`'s daemon, or the local one); false when it has
+    /// none or the write failed.
+    pub async fn answer_workspace(
         &self,
         project_root: &str,
         machine_id: Option<&str>,
-        command: GridCommand,
+        request_id: &str,
+        answer: WorkspaceAnswer,
     ) -> bool {
         let writer = self
             .running()
             .projects
             .get(&project_key(project_root, machine_id))
-            .map(|subs| subs.grid_writer.clone());
+            .map(|subs| subs.answers.clone());
         match writer {
-            Some(writer) => writer.send(project_root, command).await,
+            Some(writer) => writer.answer(project_root, request_id, answer).await,
             None => false,
         }
     }
@@ -523,7 +524,7 @@ impl Subscriptions {
         projects.len()
     }
 
-    /// Roots with running status and grid subscriptions.
+    /// Roots with running status and workspace subscriptions.
     pub fn project_roots(&self) -> Vec<String> {
         let mut roots: Vec<String> = self.running().projects.keys().cloned().collect();
         roots.sort();
@@ -531,7 +532,7 @@ impl Subscriptions {
     }
 }
 
-/// Start (or restart) a project's status and grid subscriptions, on `machine_id`'s daemon
+/// Start (or restart) a project's status and workspace subscriptions, on `machine_id`'s daemon
 /// when given.
 #[tauri::command]
 pub async fn subscriptions_start_project(
@@ -584,15 +585,16 @@ pub fn subscriptions_stop_projects(subscriptions: State<'_, Subscriptions>) -> b
     subscriptions.stop_projects()
 }
 
-/// Send a grid command on a project's grid subscription; false when it has none.
+/// Answer a workspace command on a project's workspace subscription; false when it has none.
 #[tauri::command]
-pub async fn subscriptions_grid_command(
+pub async fn subscriptions_answer_workspace(
     subscriptions: State<'_, Subscriptions>,
     project_root: String,
-    command: GridCommand,
+    request_id: String,
+    answer: WorkspaceAnswer,
     machine_id: Option<String>,
 ) -> Result<bool, DaemonError> {
     Ok(subscriptions
-        .send_grid_command_on(&project_root, machine_id.as_deref(), command)
+        .answer_workspace(&project_root, machine_id.as_deref(), &request_id, answer)
         .await)
 }

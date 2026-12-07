@@ -24,6 +24,7 @@ pub enum BrowserDriver {
 /// One open tab, as every client sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub struct BrowserTabInfo {
     pub tab_id: String,
     pub url: String,
@@ -35,6 +36,9 @@ pub struct BrowserTabInfo {
     /// The page viewport in CSS pixels (what clicks are measured against).
     pub width: u32,
     pub height: u32,
+    /// The agent that opened the tab; `None` when the person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,10 +149,15 @@ pub enum BrowserHistory {
 #[serde(tag = "action", rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub enum BrowserOp {
-    /// Open a tab (starting the project's browser if needed). → `BrowserTab`
+    /// Open a tab (starting the project's browser if needed). → `BrowserTab`. When `opener`
+    /// already has a tab on `url`, that tab is answered instead (`reused`), so asking twice never
+    /// opens a duplicate.
     Open {
         #[serde(default)]
         url: Option<String>,
+        /// The agent opening it (`PU_AGENT_ID`); `None` for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opener: Option<String>,
     },
     /// → `BrowserTabs`. Never starts the browser.
     List,

@@ -399,3 +399,200 @@ async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
         "{r:?}"
     );
 }
+
+/// ASCII words of exactly `len` bytes ending in a marker, like a long brief.
+#[cfg(unix)]
+fn long_prompt(len: usize) -> String {
+    let mut text = String::new();
+    let mut word = 0;
+    while text.len() < len {
+        text.push_str(&format!("w{word:04} lorem ipsum dolor "));
+        word += 1;
+    }
+    text.truncate(len - 4);
+    text.push_str("ENDZ");
+    text
+}
+
+/// Waits until the fake has drawn its box and gone quiet, so a timed
+/// delivery starts from a ready input box.
+#[cfg(unix)]
+async fn ready(f: &Fake) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.handle.output_buffer.input_phase().eq("input_ready") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fake never drew its input box");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+// The knobs below exist only in the Unix fake.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_prompt_taller_than_a_scrolling_box_should_deliver_it_once() {
+    // given: like Claude Code, the box shows its last 3 rows under `↑ N more`
+    let f = spawn_fake(&[("BOX_ROWS", "3"), ("DRAW_PER_READ", "1")]).await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_ready_box_should_submit_a_4kb_prompt_well_within_a_second() {
+    // given
+    let f = spawn_fake(&[("BOX_ROWS", "10"), ("DRAW_PER_READ", "1")]).await;
+    ready(&f).await;
+    let text = long_prompt(4096);
+    // when
+    let started = std::time::Instant::now();
+    let r = deliver(&f, &text).await;
+    let elapsed = started.elapsed();
+    settle().await;
+    // then: PERF-AG-3's budget is 400ms; this bound only has to catch
+    // typing at 8 bytes per 6ms (3.5s), on any CI machine.
+    assert!(r.is_ok(), "{r:?}");
+    assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_busy_tui_that_pastes_large_reads_should_type_without_a_paste_placeholder() {
+    // given: each read takes 10ms to render, and a read of more than 300
+    // characters becomes `[Pasted text #N]`, as Claude Code does
+    let f = spawn_fake(&[
+        ("BOX_ROWS", "10"),
+        ("DRAW_PER_READ", "1"),
+        ("RENDER_DELAY_MS", "10"),
+        ("PASTE_THRESHOLD", "300"),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(4096);
+    // when
+    let started = std::time::Instant::now();
+    let r = deliver(&f, &text).await;
+    let elapsed = started.elapsed();
+    settle().await;
+    // then: the full text, typed on the first attempt (a pasted attempt
+    // would stall, clear and retype slowly, taking several seconds)
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+    assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_prompt_taller_than_the_terminal_should_deliver_it_once() {
+    // given: the box grows past the 24-row terminal, scrolling its top
+    // border and first rows into the terminal's scrollback, as Claude Code's
+    // does with a 4KB prompt at 120x40
+    let f = spawn_fake(&[("DRAW_PER_READ", "1")]).await;
+    let text = long_prompt(2048);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_keystrokes_dropping_under_a_scrolled_box_should_never_submit() {
+    // given: the box shows only its last 3 rows, and keystrokes keep dropping
+    let f = spawn_fake(&[
+        ("BOX_ROWS", "3"),
+        ("DRAW_PER_READ", "1"),
+        ("DROP_EVERY", "7"),
+    ])
+    .await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then
+    assert!(r.unwrap_err().contains("never fully appeared"));
+    assert!(f.submits().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_keystroke_lost_above_a_scrolled_box_should_retype_and_submit_the_whole_prompt() {
+    // given: the 5th character is lost, then scrolls out of the 3-row box
+    // long before typing ends, so the final screen alone looks correct
+    let f = spawn_fake(&[
+        ("BOX_ROWS", "3"),
+        ("DRAW_PER_READ", "1"),
+        ("DROP_ONLY", "5"),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then: never the truncated text
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_tui_slower_to_echo_than_its_spinner_should_type_without_a_paste_placeholder() {
+    // given: each read takes 400ms to render while a spinner repaints every
+    // 10ms, and a read of more than 300 characters becomes a paste
+    let f = spawn_fake(&[
+        ("BOX_ROWS", "10"),
+        ("DRAW_PER_READ", "1"),
+        ("RENDER_DELAY_MS", "400"),
+        ("PASTE_THRESHOLD", "300"),
+        ("SPINNER_MS", "10"),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(1024);
+    // when
+    let started = std::time::Instant::now();
+    let r = deliver(&f, &text).await;
+    let elapsed = started.elapsed();
+    settle().await;
+    // then: typed on the first attempt (6 writes of 400ms); a pasted attempt
+    // stalls, clears and retypes in smaller writes, taking seconds longer
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+    assert!(elapsed < Duration::from_secs(8), "took {elapsed:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_narrow_scrolling_box_should_type_the_prompt_on_the_first_attempt() {
+    // given: a 20-column pane whose box shows 3 rows of 14 characters, far
+    // less than one full-size write
+    let logs = tempfile::TempDir::new().unwrap();
+    let clears = logs.path().join("clears");
+    let clears_env = clears.display().to_string();
+    let f = spawn_fake(&[
+        ("BOX_COLS", "20"),
+        ("BOX_ROWS", "3"),
+        ("DRAW_PER_READ", "1"),
+        ("CLEAR_LOG", &clears_env),
+    ])
+    .await;
+    ready(&f).await;
+    let text = long_prompt(1024);
+    // when
+    let r = deliver(&f, &text).await;
+    settle().await;
+    // then: delivered without a failed attempt to clear
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.submits(), vec![text]);
+    assert!(!clears.exists(), "an attempt stalled and was cleared");
+}

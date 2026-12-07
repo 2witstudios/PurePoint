@@ -55,7 +55,7 @@ const SUMMARY_PART: Record<ActivityKind, (n: number) => string> = {
 
 export type ActivityLabel = {
   readonly text: string;
-  readonly tone?: 'add' | 'remove' | 'error';
+  readonly tone?: 'add' | 'remove' | 'error' | 'warning';
   readonly accessibleText?: string;
   readonly monospace?: boolean;
 };
@@ -90,6 +90,7 @@ export function activitySummaryParts(items: readonly Item[]): ActivityLabel[] {
   const edits = new Map<Kind, { paths: Set<string>; added: number; removed: number }>();
   let thoughtMs: number | null = null;
   let failures = 0;
+  let hooks = 0;
 
   const record = (kind: Kind) => {
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -104,7 +105,9 @@ export function activitySummaryParts(items: readonly Item[]): ActivityLabel[] {
   };
   for (const item of items) {
     if (isFailedItem(item)) failures += 1;
-    if (item.type === 'reasoning') {
+    if (item.type === 'hook') {
+      hooks += 1;
+    } else if (item.type === 'reasoning') {
       record('thought');
       if (item.started_at_ms !== undefined && item.ended_at_ms !== undefined) {
         thoughtMs = (thoughtMs ?? 0) + Math.max(0, item.ended_at_ms - item.started_at_ms);
@@ -141,6 +144,9 @@ export function activitySummaryParts(items: readonly Item[]): ActivityLabel[] {
     }
     if (edit !== undefined) parts.push(...lineCountLabels(edit.added, edit.removed));
   }
+  // Passing hooks fold into the group silently; a group of nothing else names them.
+  if (parts.length === 0 && hooks > 0)
+    parts.push({ text: `Ran ${plural(hooks, 'hook', 'hooks')}` });
   if (failures > 0) {
     if (parts.length > 0) parts.push({ text: ', ' });
     parts.push({ text: `${String(failures)} failed`, tone: 'error' });
@@ -367,7 +373,15 @@ export type TranscriptBlock =
       readonly kind: 'subagent';
       readonly item: Extract<Item, { type: 'subagent' }>;
       readonly childrenByParent: ReadonlyMap<string, readonly Item[]>;
-    };
+    }
+  /** A hook that is running, blocked or failed: its own line (a passing one joins a group). */
+  | { readonly kind: 'hook'; readonly item: Extract<Item, { type: 'hook' }> }
+  | { readonly kind: 'denied'; readonly item: Extract<Item, { type: 'permission_denied' }> }
+  | { readonly kind: 'turn_diff'; readonly item: Extract<Item, { type: 'turn_diff' }> }
+  | { readonly kind: 'image'; readonly item: Extract<Item, { type: 'generated_image' }> }
+  | { readonly kind: 'plan_proposal'; readonly item: Extract<Item, { type: 'plan_proposal' }> }
+  /** A question that stopped pending: a quiet line where it happened (decision 11). */
+  | { readonly kind: 'question'; readonly item: Extract<Item, { type: 'question' }> };
 
 export type TranscriptSection =
   | { readonly kind: 'user'; readonly item: Extract<Item, { type: 'user_message' }> }
@@ -439,13 +453,25 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
     if (sectionId === null) sectionId = item.id;
     sectionTurn ??= item.turn_id;
 
-    if (isInlineActivity(item)) {
+    if (item.type === 'hook' && (item.status === 'running' || isLoudHook(item))) {
+      push({ kind: 'hook', item });
+    } else if (isInlineActivity(item)) {
       if (item.status === 'running') push({ kind: 'running', item });
       else run.push(item);
     } else if (item.type === 'assistant_message' && item.text !== '') {
       push({ kind: 'text', item });
     } else if (item.type === 'subagent') {
       push({ kind: 'subagent', item, childrenByParent: children });
+    } else if (item.type === 'permission_denied') {
+      push({ kind: 'denied', item });
+    } else if (item.type === 'turn_diff' && item.changes.length > 0) {
+      push({ kind: 'turn_diff', item });
+    } else if (item.type === 'generated_image') {
+      push({ kind: 'image', item });
+    } else if (item.type === 'plan_proposal') {
+      push({ kind: 'plan_proposal', item });
+    } else if (item.type === 'question') {
+      push({ kind: 'question', item });
     }
   }
   flushSection();
@@ -460,7 +486,13 @@ export function isInlineActivity(item: Item): boolean {
     );
   }
   if (item.type === 'file_change') return item.changes.length > 0;
+  if (item.type === 'hook') return true;
   return activityKind(item) !== null;
+}
+
+/** A hook that blocked or failed (non-zero exit, or an error outcome). */
+export function isLoudHook(item: Extract<Item, { type: 'hook' }>): boolean {
+  return item.exit_code === undefined ? item.outcome === 'error' : item.exit_code !== 0;
 }
 
 /** Keep textless completed thoughts only when the item measured at least one second. */

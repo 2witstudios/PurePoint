@@ -83,25 +83,26 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
 }
 
 private func snapshot(
-    capabilities: String = "{}", session: String = "{}", turn: String? = nil, items: String = "[]",
-    requests: String = "[]"
+    driver: String = "claude", capabilities: String = "{}", session: String = "{}", turn: String? = nil,
+    items: String = "[]", requests: String = "[]"
 ) -> ConversationSnapshot {
     decode(
         ConversationSnapshot.self,
         """
-        {"agent_id":"a1","revision":1,"thread":{"driver":"claude","model":"claude-opus"},
+        {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)","model":"claude-opus"},
          "capabilities":\(capabilities),"turn":\(turn ?? "null"),"items":\(items),"requests":\(requests),
          "session":\(session)}
         """)
 }
 
-private func request(kind: String, title: String = "Bash", detail: String = "", options: String, itemId: String? = nil)
-    -> ConversationRequest
-{
+private func request(
+    kind: String, title: String = "Bash", detail: String = "", reason: String? = nil, options: String, itemId: String? = nil
+) -> ConversationRequest {
     decode(
         ConversationRequest.self,
         """
         {"id":"r1","kind":"\(kind)","title":"\(title)","detail":\(String(reflecting: detail)),"status":"pending",
+         "reason":\(reason.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"),
          "item_id":\(itemId.map { "\"\($0)\"" } ?? "null"),"options":\(options)}
         """)
 }
@@ -216,6 +217,48 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Start building", "Keep planning"])
     }
 
+    func testACardShowsTheRequestsReasonUnderItsHeading() {
+        let reason = "Claude's safety check asks even in Bypass permissions: Dangerous rm operation on statically-unresolvable target: command substitution output"
+        let card = AgentChatApproval(
+            request: request(
+                kind: "command", detail: "rm -rf $(cat dirs)", reason: "  \(reason)\n",
+                options: #"[{"id":"y","label":"Allow","kind":"allow_once"},{"id":"n","label":"Deny","kind":"deny"}]"#))
+        XCTAssertEqual(card.title, "Run this command?")
+        XCTAssertEqual(card.reason, reason, "the field, trimmed")
+        XCTAssertEqual(card.body, .command("rm -rf $(cat dirs)"))
+
+        for kind in ["file_change", "tool", "plan"] {
+            XCTAssertEqual(
+                AgentChatApproval(request: request(kind: kind, reason: "Outside the workspace", options: "[]")).reason,
+                "Outside the workspace", kind)
+        }
+    }
+
+    func testACardWithoutAReasonIsUnchangedAndTheTitleIsNeverParsed() {
+        let card = AgentChatApproval(request: request(kind: "command", detail: "cargo test", options: "[]"))
+        XCTAssertEqual(card.title, "Run this command?")
+        XCTAssertNil(card.reason)
+        XCTAssertNil(
+            AgentChatApproval(request: request(kind: "tool", reason: " \n ", options: "[]")).reason,
+            "a blank reason is none")
+
+        let dashed = AgentChatApproval(request: request(kind: "tool", title: "Fetch — docs.rs", options: "[]"))
+        XCTAssertEqual(dashed.title, "Fetch — docs.rs?", "a plain title is shown whole, dash and all")
+        XCTAssertNil(dashed.reason)
+        let bare = AgentChatApproval(request: request(kind: "command", title: "Bash — Delete the build", options: "[]"))
+        XCTAssertEqual(bare.body, .command("Bash — Delete the build"))
+        XCTAssertNil(bare.reason)
+
+        let question = decode(
+            ConversationRequest.self,
+            #"{"id":"r","kind":"question","title":"Questions","reason":"Why","status":"pending","questions":[{"id":"a","question":"A?"},{"id":"b","question":"B?"}]}"#)
+        XCTAssertNil(AgentChatApproval(request: question).reason, "question cards carry no reason")
+        let mcp = decode(
+            ConversationRequest.self,
+            #"{"id":"e","kind":"question","title":"Sign in","reason":"Why","status":"pending","server":"docs","url":"https://docs.example.com/login","options":[{"id":"accept","label":"Done","kind":"allow_once"}]}"#)
+        XCTAssertNil(AgentChatApproval(request: mcp).reason, "MCP cards carry no reason")
+    }
+
     func testOtherToolAsksWithAQuestionMarkAndKeepsTheAgentsOptions() {
         let card = AgentChatApproval(
             request: request(
@@ -244,13 +287,156 @@ final class AgentChatApprovalTests: XCTestCase {
             "text is ignored where the agent takes no custom answer")
     }
 
-    func testRadioReplacesAndCheckboxToggles() {
+    func testASecretQuestionMasksItsTypedAnswer() {
+        let secret = decode(
+            ConversationQuestion.self,
+            #"{"id":"key","question":"API key?","options":[],"allow_custom":true,"secret":true}"#)
+        let plain = decode(
+            ConversationQuestion.self,
+            #"{"id":"q","question":"Which apps first?","options":[{"label":"macOS"}],"allow_custom":true}"#)
+        XCTAssertEqual(
+            AgentChatApproval.TypedAnswer(secret, label: "API key"),
+            .init(placeholder: "API key", accessibilityLabel: "API key", masked: true))
+        XCTAssertEqual(
+            AgentChatApproval.TypedAnswer(plain, label: "Apps"),
+            .init(placeholder: "Something else…", accessibilityLabel: "Something else", masked: false),
+            "a question with choices offers Something else, unmasked")
+        XCTAssertEqual(
+            AgentChatApproval.answers(for: [secret], picked: [:], typed: ["key": " sk-123 "]), ["key": ["sk-123"]],
+            "the masked text is still the answer")
+    }
+
+        func testRadioReplacesAndCheckboxToggles() {
         let radio = decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"},{"label":"B"}]}"#)
         let check = decode(
             ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"multi_select":true}"#)
         XCTAssertEqual(AgentChatApproval.toggle("B", in: radio, current: ["A"]), ["B"])
         XCTAssertEqual(AgentChatApproval.toggle("A", in: check, current: ["A"]), [])
         XCTAssertEqual(AgentChatApproval.toggle("B", in: check, current: ["A"]), ["A", "B"])
+    }
+
+    func testGivenTypedTextWhereTheAgentTakesNoCustomAnswerShouldLeaveTheQuestionUnanswered() {
+        let closed = decode(
+            ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"multi_select":true}"#)
+        let open = decode(ConversationQuestion.self, #"{"id":"o","question":"Why?"}"#)
+        XCTAssertEqual(AgentChatApproval.answer(for: closed, picked: [], typed: "C"), [])
+        XCTAssertEqual(AgentChatApproval.answer(for: open, picked: [], typed: " because "), ["because"])
+    }
+
+    func testGivenTheSecondPageWithTheFirstAnsweredShouldMarkAnsweredCurrentAndOpenSteps() {
+        let questions = ["a", "b", "c"].map {
+            decode(ConversationQuestion.self, #"{"id":"\#($0)","question":"?","options":[{"label":"A"}]}"#)
+        }
+        XCTAssertEqual(
+            AgentChatApproval.steps(for: questions, page: 1, picked: ["a": ["A"], "c": []], typed: [:]),
+            [.answered, .current, .open])
+    }
+
+    func testGivenSeveralQuestionsShouldCountThePageAndGivenOneShouldShowNoCounter() {
+        XCTAssertEqual(AgentChatApproval.counter(page: 1, count: 3), "2 of 3")
+        XCTAssertNil(AgentChatApproval.counter(page: 0, count: 1))
+    }
+
+    func testGivenASingleChoicePickBeforeTheLastPageShouldMoveOnAndOtherwiseStay() {
+        let radio = decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}]}"#)
+        let check = decode(
+            ConversationQuestion.self, #"{"id":"m","question":"?","options":[{"label":"A"}],"multi_select":true}"#)
+        XCTAssertTrue(AgentChatApproval.advancesOnPick(radio, page: 0, count: 3))
+        XCTAssertFalse(AgentChatApproval.advancesOnPick(radio, page: 1, count: 2), "the last page waits for Answer")
+        XCTAssertFalse(AgentChatApproval.advancesOnPick(check, page: 0, count: 3), "multi-select waits for Next")
+    }
+
+    func testGivenANumberKeyShouldPickTheMatchingOptionAndIgnoreKeysPastTheList() {
+        XCTAssertEqual(AgentChatApproval.shortcut("1", optionCount: 2), 0)
+        XCTAssertEqual(AgentChatApproval.shortcut("2", optionCount: 2), 1)
+        XCTAssertNil(AgentChatApproval.shortcut("3", optionCount: 2))
+        XCTAssertNil(AgentChatApproval.shortcut("0", optionCount: 9))
+        XCTAssertNil(AgentChatApproval.shortcut("a", optionCount: 9))
+    }
+
+    func testGivenQuestionKeysShouldPickGoOnAndGoBack() {
+        func action(_ key: AgentChatQuestionKey, page: Int = 1, canGoOn: Bool = true) -> AgentChatQuestionKeyAction? {
+            AgentChatApproval.keyAction(key, modified: false, typing: false, enabled: true, canGoOn: canGoOn, page: page, optionCount: 3)
+        }
+        XCTAssertEqual(action(.character("2")), .pick(1))
+        XCTAssertEqual(action(.enter), .goOn)
+        XCTAssertEqual(action(.escape), .back)
+        XCTAssertNil(action(.escape, page: 0), "nothing before the first page")
+        XCTAssertNil(action(.enter, canGoOn: false), "an unanswered page waits")
+    }
+
+    func testGivenAModifierHeldShouldLeaveTheKeyToTheApp() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: true, typing: false, enabled: true, canGoOn: true, page: 0, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .enter, modified: true, typing: false, enabled: true, canGoOn: true, page: 0, optionCount: 3))
+    }
+
+    func testGivenTypingInSomethingElseShouldTreatNumbersAndEscapeAsText() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: false, typing: true, enabled: true, canGoOn: true, page: 1, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .escape, modified: false, typing: true, enabled: true, canGoOn: true, page: 1, optionCount: 3))
+    }
+
+    func testGivenACardThatIsSendingShouldIgnoreEveryKey() {
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .escape, modified: false, typing: false, enabled: false, canGoOn: true, page: 1, optionCount: 3))
+        XCTAssertNil(AgentChatApproval.keyAction(
+            .character("1"), modified: false, typing: false, enabled: false, canGoOn: true, page: 1, optionCount: 3))
+    }
+
+    func testGivenMoreThanNineOptionsShouldNumberOnlyTheFirstNine() {
+        XCTAssertEqual(AgentChatApproval.keyLabel(0), "1")
+        XCTAssertEqual(AgentChatApproval.keyLabel(8), "9")
+        XCTAssertNil(AgentChatApproval.keyLabel(9))
+    }
+
+    private var radio: ConversationQuestion {
+        decode(ConversationQuestion.self, #"{"id":"q","question":"?","options":[{"label":"A"}],"allow_custom":true}"#)
+    }
+
+    func testGivenASingleChoicePickShouldMoveOnOnceTheDelayPasses() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        XCTAssertTrue(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 1)
+    }
+
+    func testGivenBackBeforeTheDelayPassesShouldCancelTheMove() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.go(to: 1)
+        pager.picked(radio)
+        pager.go(to: 0)
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 0)
+    }
+
+    func testGivenTypingBeforeTheDelayPassesShouldStayOnThePage() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        pager.cancelAdvance()
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 0)
+    }
+
+    func testGivenAPickOnTheLastPageShouldNotMoveOn() {
+        var pager = AgentChatQuestionPager(count: 2)
+        pager.go(to: 1)
+        pager.picked(radio)
+        XCTAssertFalse(pager.advance(at: 10))
+        XCTAssertEqual(pager.page, 1)
+    }
+
+    func testGivenATapJustAfterAPickMovedOnShouldIgnoreItAsADoubleClick() {
+        var pager = AgentChatQuestionPager(count: 3)
+        pager.picked(radio)
+        _ = pager.advance(at: 10)
+        XCTAssertFalse(pager.acceptsTap(at: 10.1))
+        XCTAssertTrue(pager.acceptsTap(at: 10.3))
+        var manual = AgentChatQuestionPager(count: 3)
+        manual.go(to: 1)
+        XCTAssertTrue(manual.acceptsTap(at: 0), "Next and Back take the next click at once")
     }
 
     func testQuestionCardTitleIsTheQuestion() {
@@ -411,6 +597,64 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertEqual(groups.map(\.title), ["Commands", "Saved prompts"])
         XCTAssertEqual(groups[0].rows.map(\.title), ["/review", "/resume", "/Explore"], "prefix matches before contains")
         XCTAssertTrue(AgentChatMenu.slashGroups(query: "zzz", commands: commands, savedPrompts: prompts).isEmpty)
+    }
+
+    func testCodexCommandsRefusedDuringATurnSayAfterThisTurn() {
+        let running = snapshot(driver: "codex", turn: #"{"id":"t","status":"running"}"#)
+        let waiting = AgentChatMenu.waitingCommands(running)
+        XCTAssertEqual(waiting, ["review", "compact", "plan", "fork", "init", "resume", "new"])
+        XCTAssertTrue(AgentChatMenu.waitingCommands(snapshot(driver: "codex")).isEmpty)
+        XCTAssertTrue(AgentChatMenu.waitingCommands(snapshot(driver: "claude", turn: #"{"id":"t","status":"running"}"#)).isEmpty)
+        let rows = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: [], waiting: waiting)[0].rows
+        XCTAssertEqual(rows.map(\.waits), ["after this turn", "after this turn", nil])
+        XCTAssertEqual(rows[0].accessibilityLabel, "/review, Review the changes, after this turn")
+        XCTAssertEqual(rows[2].accessibilityLabel, "/Explore, Explore agent")
+    }
+
+    func testTheIPhoneContextLineIsReadInFull() {
+        XCTAssertEqual(
+            AgentChatHeaderText.placeLabel(project: "purepoint", branch: "main", machine: "Studio"),
+            "Project purepoint, branch main, machine Studio")
+        XCTAssertEqual(
+            AgentChatHeaderText.placeLabel(project: "purepoint", branch: nil, machine: "Studio"),
+            "Project purepoint, machine Studio")
+    }
+
+    func testChoosingReviewOpensTheReviewPickerWhenOffered() {
+        let row = AgentChatMenu.slashGroups(query: "review", commands: commands, savedPrompts: [])[0].rows[0]
+        var caps = ConversationCapabilities()
+        XCTAssertFalse(AgentChatMenu.opensReview(row, capabilities: caps))
+        caps.reviewTargets = true
+        XCTAssertTrue(AgentChatMenu.opensReview(row, capabilities: caps))
+        let resume = AgentChatMenu.slashGroups(query: "resume", commands: commands, savedPrompts: [])[0].rows[0]
+        XCTAssertFalse(AgentChatMenu.opensReview(resume, capabilities: caps))
+    }
+
+    func testReviewSentAloneOpensThePickerAndOtherCommandsGoToTheAgent() {
+        var caps = ConversationCapabilities()
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review", capabilities: caps), "not offered: sent as typed")
+        caps.reviewTargets = true
+        XCTAssertTrue(AgentChatMenu.opensReview(sending: " /review\n", capabilities: caps))
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/review look at errors", capabilities: caps), "the driver takes arguments")
+        XCTAssertFalse(AgentChatMenu.opensReview(sending: "/permissions", capabilities: caps))
+    }
+
+    /// CX-I: a Codex terminal command goes to the agent as typed; its refusal ("/permissions is a
+    /// Codex terminal command. Choose what Codex may do with …") is the chat's error and the
+    /// draft stays, as Windows.
+    @MainActor
+    func testARefusedCodexTerminalCommandKeepsTheDraftForTheAgentsEquivalent() async {
+        let composer = AgentChatComposerDraft()
+        var draft = "/permissions"
+        let text = Binding(get: { draft }, set: { draft = $0 })
+        var sent: [String] = []
+        let accepted = await composer.submit(text: text, includesAttachments: false) { message, _, _ in
+            sent.append(message)
+            return false
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(sent, ["/permissions"], "sent to the driver, not handled here")
+        XCTAssertEqual(draft, "/permissions")
     }
 
     func testInlineSlashMenuOnlyOffersSkills() {
@@ -629,5 +873,929 @@ final class AgentChatFileDropTests: XCTestCase {
         XCTAssertEqual(
             ChatComposerFileDrop.insertion(["/work/a b.txt", "/work/don't.txt"]),
             " '/work/a b.txt' '/work/don'\\''t.txt' ")
+    }
+}
+
+// MARK: - CLI parity, round 1: composer (CP01)
+
+final class AgentChatComposerParityTests: XCTestCase {
+    private let efforts = #"[{"id":"low","label":"Low"},{"id":"high","label":"High"},{"id":"xhigh","label":"Extra high"}]"#
+
+    func testGivenSetEffortAndLevelsShouldShowTheEffortChip() {
+        let session = #"{"efforts":\#(efforts),"current_effort":"xhigh"}"#
+        XCTAssertTrue(AgentChatComposerGating(snapshot: snapshot(capabilities: #"{"set_effort":true}"#, session: session)).effortChip)
+        XCTAssertFalse(AgentChatComposerGating(snapshot: snapshot(session: session)).effortChip, "no capability")
+        XCTAssertFalse(
+            AgentChatComposerGating(snapshot: snapshot(capabilities: #"{"set_effort":true}"#, session: #"{"efforts":[]}"#)).effortChip,
+            "a model without effort levels hides the chip")
+        let s = snapshot(session: session)
+        XCTAssertEqual(AgentChatComposerGating.effortLabel(current: s.session.currentEffort, options: s.session.efforts), "Extra high")
+        XCTAssertEqual(AgentChatComposerGating.effortLabel(current: nil, options: s.session.efforts), "Effort")
+    }
+
+    func testGivenAModelChangeShouldAnnounceWhatHappenedToTheEffort() {
+        let models = #"[{"id":"opus55","label":"Opus 5.5"},{"id":"opus46","label":"Opus 4.6"},{"id":"haiku45","label":"Haiku 4.5"}]"#
+        func session(_ model: String, _ efforts: String, _ current: String?) -> ConversationSessionInfo {
+            snapshot(session: """
+                {"models":\(models),"current_model":"\(model)","efforts":\(efforts),
+                 "current_effort":\(current.map { "\"\($0)\"" } ?? "null")}
+                """).session
+        }
+        let before = session("opus55", efforts, "xhigh")
+        XCTAssertEqual(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("opus46", efforts, "high"), canSetEffort: true),
+            "Model: Opus 4.6. Effort: High")
+        XCTAssertEqual(
+            AgentChatEffortAnnouncement.afterModelChange(from: before, to: session("haiku45", "[]", nil), canSetEffort: true),
+            "Model: Haiku 4.5. Effort unavailable")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("opus46", efforts, "xhigh"), canSetEffort: true),
+            "the effort did not move")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(from: before, to: before, canSetEffort: true), "no model change")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("haiku45", "[]", nil), canSetEffort: false),
+            "no effort chip to talk about")
+    }
+
+    func testShiftTabStepsThroughTheAgentsOrderAndWraps() {
+        let cycle = ["default", "acceptEdits", "plan"]
+        XCTAssertEqual(AgentChatModeCycle.next(current: "default", cycle: cycle), "acceptEdits")
+        XCTAssertEqual(AgentChatModeCycle.next(current: "plan", cycle: cycle), "default")
+        XCTAssertEqual(AgentChatModeCycle.next(current: "bypassPermissions", cycle: cycle), "default", "outside the order")
+        XCTAssertEqual(AgentChatModeCycle.next(current: nil, cycle: cycle), "default")
+        XCTAssertNil(AgentChatModeCycle.next(current: "default", cycle: []), "no order: nothing special")
+        XCTAssertNil(AgentChatModeCycle.next(current: "plan", cycle: ["plan"]), "nowhere else to go")
+        XCTAssertEqual(AgentChatModeCycle.announcement("Plan"), "Mode: Plan")
+    }
+
+    /// KEY-A on iPhone and iPad: Shift+Tab reaches the composer only from a hardware keyboard,
+    /// through the `UIKeyCommand`s the text view registers from this list.
+    func testAHardwareKeyboardsShiftTabIsClaimedOnlyWhenItStepsTheMode() {
+        typealias Keys = ChatComposerHardwareKeys
+        let shiftTab = Keys.Press(.tab, .shift)
+        let steps = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: true)
+        XCTAssertTrue(steps.contains(shiftTab))
+        XCTAssertEqual(
+            ChatComposerKeyHandling.action(for: .tab, modifiers: [.shift], hasMarkedText: false, completionOpen: false),
+            .cycleMode, "the claimed press steps the mode")
+        let noOrder = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertFalse(noOrder.contains(shiftTab), "no mode order: Shift+Tab moves focus as the system does")
+        XCTAssertTrue(noOrder.contains(Keys.Press(.tab, [.shift, .control])), "Control+Shift+Tab always leaves")
+        let menu = Keys.claimed(composing: false, completionOpen: true, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertTrue(menu.contains(shiftTab), "held while a menu is open, so it does nothing")
+        XCTAssertTrue([Keys.Press(.tab), Keys.Press(.upArrow), Keys.Press(.downArrow), Keys.Press(.escape)].allSatisfy(menu.contains))
+        XCTAssertFalse(noOrder.contains(Keys.Press(.escape)))
+        XCTAssertTrue(Keys.claimed(composing: false, completionOpen: false, handlesEscape: true, handlesModeCycle: false)
+            .contains(Keys.Press(.escape)))
+        XCTAssertEqual(Keys.claimed(composing: true, completionOpen: true, handlesEscape: true, handlesModeCycle: true), [],
+            "an input method composing keeps every key")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.returnKey, .shift)), "\n")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.tab)), "\t")
+        XCTAssertNil(Keys.fallbackText(shiftTab), "an unhandled Shift+Tab types nothing")
+    }
+
+    /// Decision 3 (as Windows): no client-side refusal. Every change is sent; only one the agent
+    /// took is announced, and Codex's refusal during its turn is the chat's error.
+    func testEveryModeChangeIsSentAndOnlyAnAcceptedOneIsAnnounced() async {
+        let session = decode(ConversationSessionInfo.self, """
+            {"current_mode":"default","modes":[{"id":"default","label":"Default"},{"id":"plan","label":"Plan"}],
+             "mode_cycle":["default","plan"]}
+            """)
+        var sent: [String] = []
+        let accepted = await AgentChatCommands.changeMode("plan", session: session) { sent.append($0); return true }
+        XCTAssertEqual(accepted, "Mode: Plan")
+        let refused = await AgentChatCommands.changeMode("default", session: session) { sent.append($0); return false }
+        XCTAssertNil(refused, "a refusal is not announced; the chip shakes and the error says why")
+        XCTAssertEqual(sent, ["plan", "default"], "sent even while Codex's turn runs")
+        XCTAssertEqual(session.modes.map(\.label), ["Default", "Plan"], "the picker offers Plan at any time")
+    }
+
+    func testOptionsRowsFollowTheSettingKinds() {
+        let s = snapshot(session: """
+            {"settings":[
+              {"id":"output_style","label":"Output style","kind":"choice","current":"concise","choices":[
+                {"id":"default","label":"Default"},{"id":"proactive","label":"Proactive"},{"id":"concise","label":"Concise"},
+                {"id":"explanatory","label":"Explanatory"},{"id":"learning","label":"Learning"}]},
+              {"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"true","description":"Unavailable on this plan"},
+              {"id":"sandbox","label":"Sandbox","kind":"choice","current":"workspace-write","choices":[
+                {"id":"read-only","label":"Read only"},{"id":"workspace-write","label":"Workspace write"},
+                {"id":"danger-full-access","label":"Full access"}]},
+              {"id":"empty","label":"Empty","kind":"choice","choices":[]},
+              {"id":"future","label":"Future","kind":"slider"}]}
+            """)
+        let rows = AgentChatOptionRow.rows(s.session.settings)
+        XCTAssertEqual(rows.map(\.id), ["output_style", "fast_mode", "sandbox"], "empty choices and unknown kinds are left out")
+        XCTAssertEqual(rows.map(\.control), [.menu, .toggle, .segmented])
+        XCTAssertEqual(rows.map(\.valueLabel), ["Concise", "On", "Workspace write"])
+        XCTAssertEqual(rows[1].description, "Unavailable on this plan")
+        XCTAssertTrue(rows[1].isOn)
+        XCTAssertEqual(AgentChatOptionRow.toggleValue(false), "false")
+        XCTAssertEqual(rows[1].announcement(value: "false"), "Fast mode: Off")
+        XCTAssertEqual(rows[2].announcement(value: "read-only"), "Sandbox: Read only")
+        XCTAssertTrue(AgentChatComposerGating(snapshot: s).optionsChip)
+        XCTAssertFalse(AgentChatComposerGating(snapshot: snapshot()).optionsChip, "no settings: no ⚙ chip")
+    }
+}
+
+// MARK: - CLI parity, round 1: header, status, limits, usage, ⋯ menu (CP02)
+
+final class AgentChatHeaderParityTests: XCTestCase {
+    private let utc = TimeZone(identifier: "UTC")!
+    private let us = Locale(identifier: "en_US")
+    /// Thursday 2026-12-03 12:00:00 UTC.
+    private let noon: Int64 = 1_796_299_200_000
+
+    /// Times use a narrow no-break space before AM/PM.
+    private func clean(_ text: String?) -> String? { text?.replacingOccurrences(of: "\u{202F}", with: " ") }
+
+    private func activity(_ json: String) -> ConversationActivity { decode(ConversationActivity.self, json) }
+    private let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1_000_000)
+
+    func testGivenATransientActivityShouldShowItInThePill() {
+        let now: Int64 = 1_010_000
+        let retrying = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"retrying","message":"","attempt":2,"max_attempts":5,"since_ms":1002000}"#), nowMs: now)
+        XCTAssertEqual(retrying, .retrying(attempt: 2, maxAttempts: 5, seconds: 8))
+        XCTAssertEqual(retrying.label, "Retrying 2/5 · 0:08")
+        XCTAssertEqual(retrying.accessibilityLabel, "Status: Retrying, attempt 2 of 5")
+        XCTAssertEqual(retrying.tone, .amber)
+
+        let overloaded = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"overloaded","message":"","next_retry_at_ms":1017500,"since_ms":1000000}"#), nowMs: now)
+        XCTAssertEqual(overloaded.label, "Overloaded · retry in 8s")
+        XCTAssertEqual(overloaded.accessibilityLabel, "Status: Overloaded, retrying")
+        XCTAssertTrue(overloaded.ticks)
+
+        let compacting = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"compacting","message":"","since_ms":989000}"#), nowMs: now)
+        XCTAssertEqual(compacting.label, "Compacting · 0:21")
+        XCTAssertEqual(compacting.tone, .accent)
+        XCTAssertEqual(compacting.accessibilityLabel, "Status: Compacting")
+
+        XCTAssertEqual(AgentChatStatus.rateLimited(retryIn: nil).label, "Rate limited")
+        XCTAssertEqual(AgentChatStatus.retrying(attempt: nil, maxAttempts: nil, seconds: 3).label, "Retrying · 0:03")
+        XCTAssertEqual(AgentChatStatus.error.tone, .failed)
+        XCTAssertFalse(AgentChatStatus.overloaded(retryIn: nil).ticks)
+    }
+
+    func testAnOpenRequestOrAnUnknownActivityKeepsThePillAsTheTurnSays() {
+        let retry = activity(#"{"kind":"retrying","message":"","since_ms":0}"#)
+        XCTAssertEqual(AgentChatStatus.derive(turn: running, pendingRequests: 1, activity: retry, nowMs: 1_000_000), .waiting)
+        let other = activity(#"{"kind":"other","message":"Thinking hard","since_ms":0}"#)
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running, pendingRequests: 0, activity: other, nowMs: 1_048_000), .working(seconds: 48))
+        XCTAssertEqual(AgentChatStatus.ready.accessibilityLabel, "Status: Ready")
+        XCTAssertEqual(AgentChatStatus.working(seconds: 4).accessibilityLabel, "Status: Working")
+        XCTAssertEqual(AgentChatStatus.failed.accessibilityLabel, "Status: Failed")
+    }
+
+    func testLimitChipAppearsOnceAnyWindowWarns() {
+        let windows = decode([ConversationRateLimitWindow].self, """
+            [{"id":"five_hour","label":"5-hour","status":"warning","utilization":0.86,"resets_at_ms":\(noon + 4 * 3_600_000)},
+             {"id":"weekly","label":"Weekly","status":"ok","utilization":0.41,"resets_at_ms":\(noon + 3 * 86_400_000 - 3 * 3_600_000)}]
+            """)
+        let limits = AgentChatLimits(windows: windows, nowMs: noon, locale: us, timeZone: utc)
+        XCTAssertTrue(limits.hasChip)
+        XCTAssertEqual(limits.chipText, "Limit 86%")
+        XCTAssertEqual(limits.chipAccessibilityLabel, "Usage limit 86 percent used. Show limits")
+        XCTAssertEqual(limits.windows.map(\.percent), [86, 41])
+        XCTAssertEqual(limits.windows.map(\.warns), [true, false])
+        XCTAssertEqual(clean(limits.windows[0].resets), "Resets 4:00 PM")
+        XCTAssertEqual(clean(limits.windows[1].resets), "Resets Sun 9:00 AM")
+
+        let derived = decode([ConversationRateLimitWindow].self,
+            #"[{"id":"primary","label":"5-hour","status":"ok","utilization":0.91}]"#)
+        XCTAssertEqual(AgentChatLimits(windows: derived, nowMs: noon).chipText, "Limit 91%", "warning derived from use")
+        let calm = decode([ConversationRateLimitWindow].self, #"[{"id":"weekly","label":"Weekly","status":"ok","utilization":0.2}]"#)
+        XCTAssertFalse(AgentChatLimits(windows: calm, nowMs: noon).hasChip)
+        let limitedNoUse = decode([ConversationRateLimitWindow].self, #"[{"id":"weekly","label":"Weekly","status":"limited"}]"#)
+        XCTAssertEqual(AgentChatLimits(windows: limitedNoUse, nowMs: noon).chipText, "Limit")
+    }
+
+    func testCodexWarnsAtEightyPercentOfEitherWindow() {
+        let windows = decode([ConversationRateLimitWindow].self, """
+            [{"id":"primary","label":"5-hour","status":"ok","utilization":0.5},
+             {"id":"secondary","label":"Weekly","status":"ok","utilization":0.8}]
+            """)
+        let limits = AgentChatLimits(windows: windows, nowMs: noon)
+        XCTAssertEqual(limits.chipText, "Limit 80%")
+        XCTAssertEqual(limits.windows.map(\.warns), [false, true])
+        let below = decode([ConversationRateLimitWindow].self,
+            #"[{"id":"primary","label":"5-hour","status":"ok","utilization":0.79}]"#)
+        XCTAssertFalse(AgentChatLimits(windows: below, nowMs: noon).hasChip)
+    }
+
+    func testOpenCodeMcpRowsOfferSignInAndReconnect() {
+        let s = snapshot(
+            driver: "opencode", capabilities: #"{"mcp_actions":true}"#,
+            session: #"{"mcp_servers":[{"name":"docs","status":"needs_auth"},{"name":"jira","status":"failed"}]}"#)
+        let rows = AgentChatUsageSummary(snapshot: s, nowMs: noon).mcpServers
+        XCTAssertEqual(rows.map(\.actionLabel), ["Sign in", "Reconnect"])
+        XCTAssertEqual(rows.map(\.conversationAction), [.mcpAuthenticate(server: "docs"), .mcpReconnect(server: "jira")])
+    }
+
+    func testResetAndDurationFormats() {
+        XCTAssertEqual(
+            clean(AgentChatFormat.resets(atMs: noon + 8 * 86_400_000, nowMs: noon, locale: us, timeZone: utc)),
+            "Resets Dec 11, 12:00 PM")
+        XCTAssertNil(AgentChatFormat.resets(atMs: noon - 1, nowMs: noon), "passed")
+        XCTAssertEqual(AgentChatFormat.duration(sinceMs: noon - 12 * 60_000, nowMs: noon), "12 min")
+    }
+
+    func testUsagePopoverAddsReasoningLimitsAndMcpRowsWithActions() {
+        let s = snapshot(
+            capabilities: #"{"mcp_actions":true,"context_breakdown":true}"#,
+            session: """
+                {"usage":{"total":{"input_tokens":91400,"cache_read_tokens":58000,"output_tokens":7900,"reasoning_tokens":4200}},
+                 "rate_limits":[{"id":"primary","label":"5-hour","status":"warning","utilization":0.91}],
+                 "mcp_servers":[{"name":"pagespace","status":"connected"},{"name":"github","status":"needs_auth"},
+                                {"name":"sentry","status":"failed"},{"name":"linear","status":"pending"}]}
+                """)
+        let usage = AgentChatUsageSummary(snapshot: s, nowMs: noon)
+        XCTAssertEqual(usage.tokenRows.map(\.label), ["Input", "Cached", "Output", "Reasoning"])
+        XCTAssertEqual(usage.tokenRows.last?.value, "4.2k")
+        XCTAssertEqual(usage.limits.windows.map(\.label), ["5-hour"])
+        XCTAssertTrue(usage.canBreakDownContext)
+        XCTAssertEqual(usage.mcpServers.map(\.statusText), ["Connected", "Needs sign-in", "Failed", "Connecting…"])
+        XCTAssertEqual(usage.mcpServers.map(\.actionLabel), [nil, "Sign in", "Reconnect", nil])
+        XCTAssertEqual(usage.mcpServers[1].actionAccessibilityLabel, "Sign in to github")
+        XCTAssertEqual(usage.mcpServers[2].actionAccessibilityLabel, "Reconnect sentry")
+        XCTAssertEqual(usage.mcpServers[1].conversationAction, .mcpAuthenticate(server: "github"))
+        XCTAssertEqual(usage.mcpServers[2].conversationAction, .mcpReconnect(server: "sentry"))
+
+        let summaryOnly = AgentChatUsageSummary(snapshot: snapshot(session: #"{"mcp_servers":[{"name":"a","status":"failed"}]}"#))
+        XCTAssertTrue(summaryOnly.mcpServers.isEmpty, "without mcp_actions the summary row stays")
+        XCTAssertFalse(summaryOnly.canBreakDownContext)
+    }
+
+    func testContextBreakdownScalesToTheWindowAndCountsFreeSpace() throws {
+        let result = decode(ConversationActionResult.self, """
+            {"type":"context_breakdown","total":76000,"window":200000,"categories":[
+              {"name":"System prompt","tokens":3100},{"name":"Messages","tokens":72900},{"name":"Empty","tokens":0}]}
+            """)
+        let breakdown = try XCTUnwrap(AgentChatContextBreakdown(result))
+        XCTAssertEqual(breakdown.categories.map(\.name), ["System prompt", "Messages"])
+        XCTAssertEqual(breakdown.categories[1].fraction, 0.3645, accuracy: 0.0001)
+        XCTAssertEqual(breakdown.free, 124_000)
+        XCTAssertEqual(breakdown.accessibilityLabel, "Context: System prompt 3.1k, Messages 72.9k, free 124k")
+        XCTAssertNil(AgentChatContextBreakdown(.ok))
+    }
+
+    func testShellsChipCountsRunningShellsOnly() {
+        let s = snapshot(
+            capabilities: #"{"background_tasks":true}"#,
+            session: """
+                {"background_tasks":[
+                  {"id":"b1","kind":"shell","description":"Watch tests","status":"running","command":"cargo watch","started_at_ms":\(noon - 12 * 60_000)},
+                  {"id":"b2","kind":"shell","description":"Dev server","status":"running"},
+                  {"id":"b3","kind":"shell","description":"Done","status":"completed","command":"ls"},
+                  {"id":"b4","kind":"agent","description":"Explore","status":"running"}]}
+                """)
+        let shells = AgentChatShells(snapshot: s, nowMs: noon)
+        XCTAssertEqual(shells.rows.map(\.title), ["cargo watch", "Dev server"])
+        XCTAssertEqual(shells.rows.map(\.status), ["Running · 12 min", "Running"])
+        XCTAssertEqual(shells.chipText, "2 shells")
+        XCTAssertEqual(shells.chipAccessibilityLabel, "2 background shells running")
+        XCTAssertTrue(shells.canStop)
+        XCTAssertNil(AgentChatShells(snapshot: snapshot(), nowMs: noon).chipText, "hidden at zero")
+    }
+
+    func testMoreMenuItemsFollowCapabilitiesAndAccess() {
+        let all = decode(ConversationCapabilities.self, """
+            {"list_sessions":true,"fork":true,"rename":true,"review_targets":true,"stats":true,"saved_permissions":true}
+            """)
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: true, canOpenAgent: true, canReview: true).map(\.title),
+            ["Sessions…", "Fork this chat", "Rename…", "Review…", "Stats", "Saved permissions"])
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: false, canOpenAgent: true, canReview: true),
+            [.sessions, .stats, .savedPermissions], "View only keeps what reads")
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: true, canOpenAgent: false, canReview: false),
+            [.sessions, .rename, .stats, .savedPermissions], "Fork needs a host that opens the chat; Review… the picker")
+        XCTAssertTrue(
+            AgentChatMoreItem.items(capabilities: ConversationCapabilities(), canAct: true, canOpenAgent: true, canReview: true)
+                .isEmpty)
+    }
+
+    func testSessionAgesAreCoarse() {
+        func age(_ ago: Int64) -> String? { AgentChatFormat.age(ms: noon - ago, nowMs: noon, locale: us, timeZone: utc) }
+        XCTAssertEqual(age(20_000), "now")
+        XCTAssertEqual(age(40 * 60_000), "40 min ago")
+        XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
+        XCTAssertEqual(age(23 * 3_600_000), "23 h ago", "elapsed hours, as Windows, not calendar days")
+        XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(47 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(48 * 3_600_000), "2 days ago")
+        XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
+        XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
+        XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
+    }
+
+    func testSessionRowsAreNewestFirstWithThisChatCurrent() {
+        let sessions = decode([ConversationNativeSession].self, """
+            [{"id":"old","cwd":"/w","label":"Windows quiet scrollbars","updated_at_ms":\(noon - 3 * 86_400_000)},
+             {"id":"cur","cwd":"/w","label":"Fix stale daemon","updated_at_ms":\(noon - 20_000)},
+             {"id":"blank","cwd":"/w","label":"  "},
+             {"id":"first","cwd":"/w","label":"Look at the build\\nIt fails on CI","created_at_ms":\(noon - 40 * 60_000)},
+             {"id":"bare"}]
+            """)
+        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur", nowMs: noon, locale: us, timeZone: utc)
+        XCTAssertEqual(rows.map(\.id), ["cur", "first", "old", "blank", "bare"], "untimed keep the agent's order, after")
+        XCTAssertEqual(
+            rows.map(\.title), ["Fix stale daemon", "Look at the build", "Windows quiet scrollbars", "Untitled", "Untitled"])
+        XCTAssertEqual(rows.map(\.age), ["now", "40 min ago", "3 days ago", nil, nil])
+        XCTAssertEqual(rows.map(\.isCurrent), [true, false, false, false, false])
+        XCTAssertEqual(rows[1].openLabel, "Open Look at the build, 40 min ago")
+        XCTAssertEqual(rows[3].openLabel, "Open Untitled")
+        XCTAssertFalse(AgentChatSessionRow.rows(sessions, currentId: nil, nowMs: noon).contains(where: \.isCurrent))
+    }
+
+    func testStatsSummaryShowsOnlyWhatTheAgentReported() {
+        let stats = decode(ConversationStats.self, """
+            {"period":"last 30 days","sessions":42,"messages":3110,
+             "tokens":{"input_tokens":18400000,"output_tokens":1200000,"reasoning_tokens":402000,
+                       "cache_read_tokens":61000000,"cache_write_tokens":3100000},
+             "cost":{"amount":48.12,"currency":"USD"},
+             "models":[{"model":"claude-sonnet","tokens":{"input_tokens":1000,"output_tokens":500}}],
+             "tools":[{"name":"bash","calls":5812,"failures":96},{"name":"read","calls":3}]}
+            """)
+        let summary = AgentChatStatsSummary(stats, project: "purepoint")
+        XCTAssertEqual(summary.title, "Stats · purepoint · last 30 days")
+        XCTAssertEqual(summary.counts.map(\.label), ["Sessions", "Messages"])
+        XCTAssertEqual(summary.counts.map(\.value), ["42", "3,110"])
+        XCTAssertEqual(summary.tokens.map(\.label), ["Input", "Output", "Reasoning", "Cache read · write", "Cost"])
+        XCTAssertEqual(summary.tokens.map(\.value), ["18.4M", "1.2M", "402k", "61M · 3.1M", "$48.12"])
+        XCTAssertEqual(summary.models.map(\.value), ["1.5k"])
+        XCTAssertEqual(summary.tools.map(\.value), ["5,812 · 96 failed", "3"])
+        XCTAssertEqual(AgentChatStatsSummary(decode(ConversationStats.self, "{}"), project: nil).title, "Stats")
+    }
+}
+
+// MARK: - CLI parity, round 2: MCP questions (CP03)
+
+final class AgentChatMcpQuestionTests: XCTestCase {
+    private func request(_ json: String) -> ConversationRequest { decode(ConversationRequest.self, json) }
+
+    private let form = """
+        {"id":"e1","kind":"question","title":"Pick a project","detail":"PageSpace needs a project to read.",
+         "status":"pending","server":"pagespace","options":[],
+         "questions":[{"id":"project","header":"Project","question":"Project","options":[{"label":"Docs"},{"label":"Web"}],
+                       "multi_select":false,"allow_custom":false},
+                      {"id":"note","header":"Note","question":"Note","options":[],"multi_select":false,"allow_custom":true}]}
+        """
+
+    private let signIn = """
+        {"id":"e2","kind":"question","title":"Sign in to continue","detail":"","status":"pending","server":"docs",
+         "url":"https://docs.example.com/login","questions":[],
+         "options":[{"id":"accept","label":"Done","kind":"allow_once"},{"id":"decline","label":"Decline","kind":"deny"},
+                    {"id":"cancel","label":"Cancel","kind":"cancel"}]}
+        """
+
+    func testAnMcpFormIsACardNamedByItsMessageWithTheServersFields() throws {
+        let r = request(form)
+        let mcp = try XCTUnwrap(AgentChatMcpQuestion(r))
+        XCTAssertEqual(mcp.kind, .form)
+        XCTAssertEqual(mcp.server, "pagespace")
+        XCTAssertEqual(mcp.title, "Pick a project")
+        XCTAssertEqual(mcp.message, "PageSpace needs a project to read.")
+        let model = AgentChatApproval(request: r)
+        XCTAssertEqual(model.title, "Pick a project")
+        guard case .mcpForm(let question, let fields) = model.body else { return XCTFail("\(model.body)") }
+        XCTAssertEqual(question, mcp)
+        XCTAssertEqual(fields.map(\.id), ["project", "note"])
+        XCTAssertEqual(AgentChatMcpQuestion.fieldLabel(fields[1]), "Note")
+        XCTAssertEqual(AgentChatMcpQuestion.declineOptionId, "decline")
+        XCTAssertEqual(AgentChatMcpQuestion.cancelOptionId, "cancel")
+        XCTAssertNil(AgentChatMcpQuestion(request(form.replacingOccurrences(of: #""server":"pagespace","#, with: ""))),
+            "an agent's own question keeps the question card")
+    }
+
+    func testAPageToOpenIsASignInCardWithTheAgentsDoneDeclineAndCancel() throws {
+        let r = request(signIn)
+        let model = AgentChatApproval(request: r)
+        guard case .signIn(let mcp, let url) = model.body else { return XCTFail("\(model.body)") }
+        XCTAssertEqual(mcp.kind, .url)
+        XCTAssertEqual(url?.absoluteString, "https://docs.example.com/login")
+        XCTAssertEqual(AgentChatMcpQuestion.domain(url), "docs.example.com")
+        XCTAssertEqual(model.buttons.map(\.label), ["Done", "Decline", "Cancel"])
+        XCTAssertEqual(model.buttons.map(\.optionId), ["accept", "decline", "cancel"])
+        let codex = request("""
+            {"id":"e3","kind":"tool","title":"docs asks you to open a link","detail":"Sign in","status":"pending",
+             "server":"docs","url":"https://docs.example.com/login",
+             "options":[{"id":"accept","label":"Done","kind":"allow_once"},{"id":"decline","label":"Decline","kind":"deny"}]}
+            """)
+        XCTAssertEqual(AgentChatMcpQuestion(codex)?.kind, .url, "Codex sends a page to open as a tool request")
+        XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
+    }
+
+    func testQuestionLinesComeBackAfterAReload() {
+        // A snapshot as the daemon sends it on reconnect: no client state, only the transcript.
+        let reloaded = snapshot(driver: "codex", items: """
+            [{"id":"u1","turn_id":"t1","status":"completed","type":"user_message","text":"Set it up"},
+             {"id":"m1","turn_id":"t1","status":"completed","type":"assistant_message","text":"Asking pagespace."},
+             {"id":"question:e1","turn_id":"t1","status":"completed","type":"question","title":"Pick a project",
+              "server":"pagespace","outcome":"answered","summary":"Docs"},
+             {"id":"question:e2","turn_id":"t1","status":"completed","type":"question","title":"Sign in",
+              "server":"docs","page":true,"outcome":"cancelled"},
+             {"id":"question:e3","turn_id":"t1","status":"completed","type":"question","title":"Which?",
+              "outcome":"declined"}]
+            """)
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(reloaded.items).last else {
+            return XCTFail("no agent section")
+        }
+        let lines = blocks.compactMap { block -> String? in
+            guard case .questionOutcome(let item) = block else { return nil }
+            return AgentChatAnsweredLine.text(item)
+        }
+        XCTAssertEqual(lines, ["Sent to pagespace · Docs", "Sign-in cancelled · docs", "Declined the question"])
+        XCTAssertTrue(reloaded.requests.isEmpty, "nothing pending: the lines need no client record")
+    }
+
+    func testReviewingComesBackAfterAReload() {
+        let running = snapshot(driver: "codex", turn: #"{"id":"t2","status":"running","started_at_ms":1000}"#, items: """
+            [{"id":"u2","turn_id":"t2","status":"completed","type":"user_message","text":"/review",
+              "review":{"type":"commit","sha":"fb71e83d218b","title":"Change add"}},
+             {"id":"n1","turn_id":"t2","status":"completed","type":"notice","level":"info","text":"commit fb71e83: Change add"}]
+            """)
+        XCTAssertTrue(AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn))
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running.turn, pendingRequests: 0, nowMs: 49_000,
+                                   reviewing: AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn)),
+            .reviewing(seconds: 48))
+        XCTAssertEqual(AgentChatReviewResult.runningReviewId(items: running.items, turn: running.turn), "u2")
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(running.items).last,
+              case .reviewStart(let line, "u2") = blocks.first else { return XCTFail() }
+        XCTAssertEqual(blocks.count, 1, "Codex's notice is not drawn")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing commit fb71e83: Change add")
+        let finished = snapshot(driver: "codex", turn: #"{"id":"t2","status":"completed","started_at_ms":1000}"#,
+                                items: "[\(#"{"id":"u2","status":"completed","type":"user_message","text":"/review","review":{"type":"uncommitted"}}"#)]")
+        XCTAssertNil(AgentChatReviewResult.runningReviewId(items: finished.items, turn: finished.turn))
+    }
+
+    func testAQuestionsOutcomeIsAQuietLine() {
+        func line(_ fields: String) -> String? {
+            let item = decode(ConversationItem.self, """
+                {"id":"question:e1","turn_id":"t1","status":"completed","type":"question",\(fields)}
+                """)
+            return AgentChatAnsweredLine.text(item)
+        }
+        XCTAssertEqual(
+            line(#""title":"Pick a project","server":"pagespace","outcome":"answered","summary":"Docs, fast""#),
+            "Sent to pagespace · Docs, fast")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"answered""#), "Sent to pagespace")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"declined""#), "Declined pagespace’s request")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"cancelled""#), "Cancelled pagespace’s request")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"answered","summary":"Left""#), "Answered · Left")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined the question")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled the question")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"answered""#), "Signed in to docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"cancelled""#), "Sign-in cancelled · docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"declined""#), "Declined docs’s request")
+        XCTAssertNil(AgentChatAnsweredLine.text(ConversationItem(
+            id: "x", turnId: nil, status: .completed, body: .assistantMessage(text: "hi"))))
+    }
+}
+
+// MARK: - What each panel and button sends (gap round)
+
+/// A `perform` that records what it was asked and answers with `reply`.
+@MainActor
+private final class ActionRecorder {
+    var sent: [ConversationAction] = []
+    var reply: ConversationActionResult?
+
+    init(reply: ConversationActionResult? = .ok) { self.reply = reply }
+
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? {
+        sent.append(action)
+        return reply
+    }
+}
+
+@MainActor
+final class AgentChatCommandTests: XCTestCase {
+    func testRenameSendsTheTrimmedNameAndNothingWhenBlank() async {
+        let agent = ActionRecorder()
+        let renamed = await AgentChatCommands.rename("  Fix the parser \n", perform: agent.perform)
+        XCTAssertEqual(renamed, "Fix the parser")
+        XCTAssertEqual(agent.sent, [.rename(title: "Fix the parser")])
+        let blank = await AgentChatCommands.rename("   ", perform: agent.perform)
+        XCTAssertNil(blank)
+        XCTAssertEqual(agent.sent.count, 1, "a blank name sends nothing")
+        let refused = ActionRecorder(reply: nil)
+        let failed = await AgentChatCommands.rename("x", perform: refused.perform)
+        XCTAssertNil(failed, "a refusal keeps the panel open")
+    }
+
+    func testStatsAsksTheAgentAndSummarizesItsAnswer() async {
+        let agent = ActionRecorder(reply: .stats(decode(ConversationStats.self, #"{"period":"last 30 days","sessions":4}"#)))
+        let summary = await AgentChatCommands.stats(project: "purepoint", perform: agent.perform)
+        XCTAssertEqual(agent.sent, [ConversationAction.stats])
+        XCTAssertEqual(summary?.title, "Stats · purepoint · last 30 days")
+        XCTAssertEqual(summary?.counts.first?.value, "4")
+        let unanswered = await AgentChatCommands.stats(project: nil, perform: ActionRecorder(reply: .ok).perform)
+        XCTAssertNil(unanswered)
+    }
+
+    func testSavedPermissionsListThenRevokeOne() async {
+        let rule = decode(ConversationSavedPermission.self, #"{"id":"r1","permission":"bash","pattern":"git *","action":"allow"}"#)
+        let agent = ActionRecorder(reply: .savedPermissions([rule]))
+        let rules = await AgentChatCommands.savedPermissions(perform: agent.perform)
+        XCTAssertEqual(rules, [rule])
+        agent.reply = .ok
+        let revoked = await AgentChatCommands.revoke(rule, perform: agent.perform)
+        XCTAssertTrue(revoked)
+        XCTAssertEqual(agent.sent, [ConversationAction.savedPermissions, .revokePermission(id: "r1")])
+        let refusedList = await AgentChatCommands.savedPermissions(perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(refusedList, "Unavailable")
+    }
+
+    func testStopSendsStopTaskForTheShell() async {
+        let agent = ActionRecorder()
+        let stopped = await AgentChatCommands.stop(taskId: "bash-7", perform: agent.perform)
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(agent.sent, [.stopTask(taskId: "bash-7")])
+        let refused = await AgentChatCommands.stop(taskId: "bash-7", perform: ActionRecorder(reply: nil).perform)
+        XCTAssertFalse(refused)
+    }
+
+    func testSignInOpensThePageTheAgentReturnsAndReconnectOpensNothing() async {
+        let signIn = AgentChatMcpRow(decode(ConversationMcpServer.self, #"{"name":"linear","status":"needs_auth"}"#))
+        let agent = ActionRecorder(reply: .authUrl("https://linear.app/oauth?state=1"))
+        let page = await AgentChatCommands.mcp(signIn, perform: agent.perform)
+        XCTAssertEqual(page, .open(URL(string: "https://linear.app/oauth?state=1")!))
+        XCTAssertEqual(agent.sent, [.mcpAuthenticate(server: "linear")])
+        let reconnect = AgentChatMcpRow(decode(ConversationMcpServer.self, #"{"name":"github","status":"failed"}"#))
+        let ok = ActionRecorder()
+        let reconnected = await AgentChatCommands.mcp(reconnect, perform: ok.perform)
+        XCTAssertEqual(reconnected, .sent)
+        XCTAssertEqual(ok.sent, [.mcpReconnect(server: "github")])
+        let unsafe = await AgentChatCommands.mcp(signIn, perform: ActionRecorder(reply: .authUrl("javascript:alert(1)")).perform)
+        XCTAssertEqual(unsafe, .sent, "only web pages open")
+        let refused = await AgentChatCommands.mcp(signIn, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertEqual(refused, .failed)
+    }
+
+    func testOpenAndForkHandTheNewChatToTheHost() async {
+        let agent = ActionRecorder(reply: .spawned(agentId: "ag-new"))
+        let opened = await AgentChatCommands.spawn(.openSession(sessionId: "s1"), perform: agent.perform)
+        XCTAssertEqual(opened, "ag-new")
+        let forked = await AgentChatCommands.spawn(.fork(atItemId: nil), perform: agent.perform)
+        XCTAssertEqual(forked, "ag-new")
+        XCTAssertEqual(agent.sent, [.openSession(sessionId: "s1"), .fork(atItemId: nil)])
+        let refused = await AgentChatCommands.spawn(.fork(atItemId: nil), perform: ActionRecorder(reply: .ok).perform)
+        XCTAssertNil(refused, "no new chat, nothing opens")
+    }
+
+    func testSessionsReadsTheAgentsListOrSaysUnavailable() async {
+        let agent = ActionRecorder(reply: .sessions(decode([ConversationNativeSession].self, #"[{"id":"s1","label":"Old"},{"id":"s2","label":"Here"}]"#)))
+        let rows = await AgentChatCommands.sessions(currentId: "s2", perform: agent.perform)
+        XCTAssertEqual(agent.sent, [ConversationAction.listSessions])
+        XCTAssertEqual(rows?.map(\.isCurrent), [false, true])
+        let failed = await AgentChatCommands.sessions(currentId: nil, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(failed)
+    }
+
+    func testStartReviewSendsThePickersTarget() async {
+        var picker = AgentChatReviewPicker(source: AgentChatReviewSource(recordedBase: "main"))
+        let agent = ActionRecorder()
+        let started = await AgentChatCommands.review(picker, running: false, perform: agent.perform)
+        XCTAssertTrue(started)
+        picker.kind = .custom
+        picker.instructions = "Look at errors"
+        _ = await AgentChatCommands.review(picker, running: false, perform: agent.perform)
+        XCTAssertEqual(agent.sent, [.review(.baseBranch("main")), .review(.custom(instructions: "Look at errors"))])
+        let waiting = await AgentChatCommands.review(picker, running: true, perform: agent.perform)
+        XCTAssertFalse(waiting)
+        XCTAssertEqual(agent.sent.count, 2, "nothing is sent while a turn runs")
+    }
+
+    func testImplementPlanSendsThePlansItem() async {
+        let agent = ActionRecorder()
+        let sent = await AgentChatCommands.implementPlan(itemId: "plan-3", perform: agent.perform)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(agent.sent, [.implementPlan(itemId: "plan-3")])
+    }
+
+    // MARK: Fork from here (SES-B)
+
+    private let forkItems = """
+        [{"id":"u1","status":"completed","type":"user_message","text":"First"},
+         {"id":"a1","status":"completed","type":"assistant_message","text":"Done"},
+         {"id":"u2","status":"completed","type":"user_message","text":"Try it with a cache"}]
+        """
+
+    func testForkFromHereIsOfferedOnLaterMessagesForClaudeAndCodexOnly() {
+        for driver in ["claude", "codex"] {
+            let s = snapshot(driver: driver, capabilities: #"{"fork":true}"#, items: forkItems)
+            let fork = AgentChatForkFromHere(item: s.items[2], items: s.items, snapshot: s)
+            XCTAssertEqual(fork?.action, .fork(atItemId: "u2"), driver)
+            XCTAssertEqual(fork?.text, "Try it with a cache")
+            XCTAssertNil(AgentChatForkFromHere(item: s.items[0], items: s.items, snapshot: s), "nothing before the first message")
+            XCTAssertNil(AgentChatForkFromHere(item: s.items[1], items: s.items, snapshot: s), "user messages only")
+        }
+        let acp = snapshot(driver: "acp", capabilities: #"{"fork":true}"#, items: forkItems)
+        XCTAssertNil(AgentChatForkFromHere(item: acp.items[2], items: acp.items, snapshot: acp), "ACP forks whole sessions only")
+        let noFork = snapshot(driver: "claude", items: forkItems)
+        XCTAssertNil(AgentChatForkFromHere(item: noFork.items[2], items: noFork.items, snapshot: noFork))
+        XCTAssertEqual(AgentChatForkFromHere.label, "Fork from here")
+        XCTAssertEqual(AgentChatForkFromHere.tooltip, "Fork a new chat from this message")
+    }
+
+    func testTheFirstShownMessageForksWhenEarlierHistoryWasLeftOut() {
+        let s = decode(
+            ConversationSnapshot.self,
+            """
+            {"agent_id":"a1","revision":1,"thread":{"driver":"codex"},"capabilities":{"fork":true},"turn":null,
+             "items":\(forkItems),"requests":[],"session":{},"omitted_items":40}
+            """)
+        XCTAssertEqual(AgentChatForkFromHere(item: s.items[0], items: s.items, snapshot: s)?.action, .fork(atItemId: "u1"))
+    }
+
+    func testForkFromHereForksAtTheMessageAndHandsItToTheNewChat() async {
+        let s = snapshot(driver: "claude", capabilities: #"{"fork":true}"#, items: forkItems)
+        let fork = AgentChatForkFromHere(item: s.items[2], items: s.items, snapshot: s)!
+        let agent = ActionRecorder(reply: .spawned(agentId: "ag-new"))
+        let opened = await AgentChatCommands.forkFromHere(fork, perform: agent.perform)
+        XCTAssertEqual(opened, "ag-new", "the host opens this agent as a new tab")
+        XCTAssertEqual(agent.sent, [.fork(atItemId: "u2")])
+        await MainActor.run {
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-other", draft: ""))
+            XCTAssertEqual(AgentChatDraftHandoff.receive(agentId: "ag-new", draft: " "), "Try it with a cache")
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-new", draft: ""), "handed once")
+            AgentChatDraftHandoff.hand("Kept", to: "ag-typed")
+            XCTAssertNil(AgentChatDraftHandoff.receive(agentId: "ag-typed", draft: "my words"), "a typed draft stays")
+            XCTAssertEqual(AgentChatForkFromHere.announcement, "Forked into a new tab. The message is in its message box")
+        }
+        let refused = await AgentChatCommands.forkFromHere(fork, perform: ActionRecorder(reply: nil).perform)
+        XCTAssertNil(refused, "a refusal opens nothing; the chat's error says why")
+    }
+}
+
+// MARK: - Effort and Options send the change (EFF-E, CL-F, CL-G, CX-E, CX-F)
+
+/// Records what the shared screen asks of the conversation.
+@MainActor
+private final class RecordingControls: AgentConversationControls {
+    var snapshot: ConversationSnapshot?
+    var error: String?
+    var steeringFeedback: String?
+    var draft = ""
+    var answering: Set<String> = []
+    var canAct = true
+    var calls: [String] = []
+    var acceptsMode = true
+
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        calls.append("send \(text)")
+        return true
+    }
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool { true }
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool { true }
+    func interrupt() {}
+    func respond(to request: ConversationRequest, decision: ConversationDecision) {}
+    func setModel(_ model: String) { calls.append("model \(model)") }
+    func setMode(_ mode: String) async -> Bool {
+        calls.append("mode \(mode)")
+        if !acceptsMode { error = "Codex can't change mode during a turn." }
+        return acceptsMode
+    }
+    func setEffort(_ effort: String) { calls.append("effort \(effort)") }
+    func setSetting(_ settingId: String, value: String) { calls.append("setting \(settingId)=\(value)") }
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? { nil }
+    func sendNow(queuedId: String) {}
+    func unqueue(queuedId: String) {}
+    func compact() {}
+    func retry() {}
+    func upload(name: String, mime: String, data: Data) async throws -> ConversationAttachment { throw CancellationError() }
+    func listFiles() async -> [ConversationFileEntry] { [] }
+    func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+    func reviewSource() async -> AgentChatReviewSource? {
+        calls.append("review sources")
+        return AgentChatReviewSource(recordedBase: "main")
+    }
+}
+
+@MainActor
+final class AgentChatSettingSendTests: XCTestCase {
+    private let settings = snapshot(driver: "codex", session: """
+        {"efforts":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],"current_effort":"low",
+         "settings":[
+          {"id":"output_style","label":"Output style","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Default"},{"id":"proactive","label":"Proactive"},{"id":"concise","label":"Concise"},
+            {"id":"explanatory","label":"Explanatory"},{"id":"learning","label":"Learning"}]},
+          {"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"false"},
+          {"id":"sandbox","label":"Sandbox","kind":"choice","current":"workspace-write","choices":[
+            {"id":"read-only","label":"Read only"},{"id":"workspace-write","label":"Workspace write"},
+            {"id":"danger-full-access","label":"Full access"}]},
+          {"id":"service_tier","label":"Speed","kind":"choice","current":"default","choices":[
+            {"id":"default","label":"Standard"},{"id":"priority","label":"Fast"}]}]}
+        """)
+
+    func testChoosingAnEffortSendsItThroughTheConversation() {
+        let controls = RecordingControls()
+        let actions = AgentChatActions(controls: controls)
+        let said = AgentChatCommands.setEffort("high", efforts: settings.session.efforts, set: actions.setEffort!)
+        XCTAssertEqual(controls.calls, ["effort high"], "conversation_set_effort on macOS and iPhone")
+        XCTAssertEqual(said, "Effort: High")
+    }
+
+    func testEachOptionsRowSendsItsSetting() {
+        let controls = RecordingControls()
+        let set = AgentChatActions(controls: controls).setSetting!
+        let rows = Dictionary(uniqueKeysWithValues: AgentChatOptionRow.rows(settings.session.settings).map { ($0.id, $0) })
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["output_style"]!, value: "explanatory", set: set), "Output style: Explanatory")
+        XCTAssertEqual(
+            AgentChatCommands.setSetting(rows["fast_mode"]!, value: AgentChatOptionRow.toggleValue(true), set: set),
+            "Fast mode: On")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["sandbox"]!, value: "danger-full-access", set: set), "Sandbox: Full access")
+        XCTAssertEqual(AgentChatCommands.setSetting(rows["service_tier"]!, value: "priority", set: set), "Speed: Fast",
+            "Codex's own tier ID (kit codex.rs: Standard is `default`, Fast is `priority`)")
+        XCTAssertNil(AgentChatCommands.setSetting(rows["service_tier"]!, value: "default", set: set), "already Standard")
+        XCTAssertEqual(rows["service_tier"]!.choices.map(\.label), ["Standard", "Fast"])
+        XCTAssertEqual(controls.calls, [
+            "setting output_style=explanatory", "setting fast_mode=true", "setting sandbox=danger-full-access",
+            "setting service_tier=priority",
+        ])
+    }
+
+    func testReviewListsWhatTheConversationsHostReports() async {
+        let controls = RecordingControls()
+        let source = await AgentChatActions(controls: controls).reviewSource?()
+        XCTAssertEqual(source?.recordedBase, "main")
+        XCTAssertEqual(controls.calls, ["review sources"], "git on the Mac, conversation_review_sources on iPhone")
+    }
+
+    func testAModeChangeReachesTheConversationAndItsRefusalIsTheError() async {
+        let controls = RecordingControls()
+        controls.acceptsMode = false
+        let session = decode(ConversationSessionInfo.self, #"{"modes":[{"id":"plan","label":"Plan"}]}"#)
+        let said = await AgentChatCommands.changeMode(
+            "plan", session: session, setMode: AgentChatActions(controls: controls).setMode!)
+        XCTAssertNil(said)
+        XCTAssertEqual(controls.calls, ["mode plan"])
+        XCTAssertEqual(controls.error, "Codex can't change mode during a turn.")
+    }
+}
+
+// MARK: - Final re-audit (CL-B, CX-D, CX-I, SES-C)
+
+@MainActor
+final class AgentChatFinalAuditTests: XCTestCase {
+    /// CL-B: opening Usage asks for the breakdown and shows what came back; nothing is asked
+    /// when the agent offers none.
+    func testOpeningUsageAsksForTheContextBreakdown() async throws {
+        let offered = AgentChatUsageSummary(snapshot: snapshot(capabilities: #"{"context_breakdown":true}"#))
+        let agent = ActionRecorder(reply: decode(ConversationActionResult.self, """
+            {"type":"context_breakdown","total":76000,"window":200000,"categories":[
+              {"name":"System prompt","tokens":3100},{"name":"Messages","tokens":72900}]}
+            """))
+        let breakdown = await AgentChatCommands.contextBreakdown(offered, perform: agent.perform)
+        XCTAssertEqual(agent.sent, [ConversationAction.contextBreakdown])
+        XCTAssertEqual(breakdown?.categories.map(\.name), ["System prompt", "Messages"])
+        XCTAssertEqual(breakdown?.free, 124_000)
+        let notOffered = ActionRecorder()
+        let none = await AgentChatCommands.contextBreakdown(
+            AgentChatUsageSummary(snapshot: snapshot()), perform: notOffered.perform)
+        XCTAssertNil(none)
+        XCTAssertEqual(notOffered.sent, [], "no context_breakdown without the capability")
+    }
+
+    /// CX-D: Review… asks the daemon (`conversation_review_sources`) first and uses the host's own
+    /// list only when the daemon cannot say. Mac/iPad pass git as the fallback, iPhone none.
+    func testReviewAsksTheDaemonFirstAndFallsBackOnlyWhenItCannotSay() async throws {
+        let reply = decode(AgentChatReviewSourcesReply.self, """
+            {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":1,"added":2,"removed":0},
+             "base_branch":"main","branches":["main"],"commits":[]}}
+            """)
+        var asked: [String] = []
+        let fromDaemon = await AgentChatCommands.reviewSource(
+            nowMs: 0,
+            daemon: { asked.append("daemon"); return reply },
+            fallback: { asked.append("git"); return AgentChatReviewSource(recordedBase: "git-base") })
+        XCTAssertEqual(fromDaemon?.recordedBase, "main")
+        XCTAssertEqual(asked, ["daemon"], "git is not read when the daemon answers")
+        asked = []
+        let older = await AgentChatCommands.reviewSource(
+            nowMs: 0,
+            daemon: { asked.append("daemon"); return nil },
+            fallback: { asked.append("git"); return AgentChatReviewSource(recordedBase: "git-base") })
+        XCTAssertEqual(older?.recordedBase, "git-base")
+        XCTAssertEqual(asked, ["daemon", "git"])
+        let phone = await AgentChatCommands.reviewSource(nowMs: 0, daemon: { nil }, fallback: { nil })
+        XCTAssertNil(phone, "the iPhone then offers Uncommitted changes and Custom instructions")
+    }
+
+    /// CX-I: Codex refuses a terminal command naming its equivalent; the chat shows that text
+    /// above the message box and the draft stays.
+    func testARefusedCodexCommandShowsTheEquivalentAboveTheMessageBox() async {
+        let controls = RefusingControls(
+            refusal: "/permissions is a Codex terminal command. Choose what Codex may do with the mode picker and the sandbox setting.")
+        let actions = AgentChatActions(controls: controls)
+        let composer = AgentChatComposerDraft()
+        var draft = "/permissions"
+        let sent = await composer.submit(
+            text: Binding(get: { draft }, set: { draft = $0 }), includesAttachments: false, send: actions.send)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(controls.sent, ["/permissions"])
+        XCTAssertEqual(draft, "/permissions")
+        XCTAssertEqual(
+            AgentChatComposerErrors.lines(error: controls.error, dropErrors: []),
+            ["/permissions is a Codex terminal command. Choose what Codex may do with the mode picker and the sandbox setting."])
+        XCTAssertEqual(AgentChatComposerErrors.lines(error: "  ", dropErrors: []), [], "nothing shown without an error")
+    }
+
+    /// SES-C: the iPhone long-press menu on a user message: "Message actions" with Copy, then
+    /// "Rewind to before this message" with the agent's options, then Fork from here.
+    func testTheIPhoneLongPressMenuHoldsCopyTheRewindOptionsAndFork() throws {
+        let s = snapshot(driver: "codex", capabilities: #"{"rewind":true,"fork":true}"#, session: """
+            {"rewind_options":[{"id":"conversation","label":"Rewind conversation",
+              "description":"Removes this message and everything after it from Codex's history. Files are not restored.",
+              "restores_files":false,"rewinds_conversation":true}]}
+            """, items: """
+            [{"id":"u1","status":"completed","type":"user_message","text":"First","rewind":["conversation"]},
+             {"id":"u2","status":"completed","type":"user_message","text":"Second","rewind":["conversation"]}]
+            """)
+        let item = s.items[1]
+        let menu = AgentChatMessageMenu(
+            touch: true, rewind: AgentChatRewindMenu(item: item, snapshot: s, agentName: "Codex"),
+            fork: AgentChatForkFromHere(item: item, items: s.items, snapshot: s))
+        XCTAssertEqual(menu.sections.map(\.title), ["Message actions", "Rewind to before this message", nil])
+        XCTAssertEqual(menu.sections.map { $0.items.map(\.label) }, [["Copy"], ["Rewind conversation"], ["Fork from here"]])
+        let first = AgentChatMessageMenu(
+            touch: true, rewind: AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "Codex"),
+            fork: AgentChatForkFromHere(item: s.items[0], items: s.items, snapshot: s))
+        XCTAssertEqual(first.sections.flatMap { $0.items.map(\.label) }, ["Copy", "Rewind conversation"], "no fork on the first")
+        let assistant = AgentChatMessageMenu(touch: true, rewind: nil, fork: nil)
+        XCTAssertEqual(assistant.sections, [.init(title: "Message actions", items: [.copy])])
+        XCTAssertNil(AgentChatMessageMenu(touch: false, rewind: nil, fork: nil).sections[0].title, "the Mac lists Copy alone")
+        XCTAssertEqual(AgentChatMessageActionsCopy.userBubbleLabel("Second"), "Your message: Second. Actions available")
+    }
+}
+
+/// A conversation whose agent refuses every message with `refusal`, as the hosts report it.
+@MainActor
+private final class RefusingControls: AgentConversationControls {
+    let refusal: String
+    init(refusal: String) { self.refusal = refusal }
+    var snapshot: ConversationSnapshot?
+    var error: String?
+    var steeringFeedback: String?
+    var draft = ""
+    var answering: Set<String> = []
+    var canAct = true
+    var sent: [String] = []
+
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        sent.append(text)
+        error = refusal
+        return false
+    }
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool { false }
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool { false }
+    func interrupt() {}
+    func respond(to request: ConversationRequest, decision: ConversationDecision) {}
+    func setModel(_ model: String) {}
+    func setMode(_ mode: String) async -> Bool { false }
+    func setEffort(_ effort: String) {}
+    func setSetting(_ settingId: String, value: String) {}
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? { nil }
+    func sendNow(queuedId: String) {}
+    func unqueue(queuedId: String) {}
+    func compact() {}
+    func retry() {}
+    func upload(name: String, mime: String, data: Data) async throws -> ConversationAttachment { throw CancellationError() }
+    func listFiles() async -> [ConversationFileEntry] { [] }
+    func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+}
+
+@MainActor
+final class AgentChatScreenDraftIsolationTests: XCTestCase {
+    /// A `@Binding` is a dynamic property: SwiftUI refreshes its value on every update of the view
+    /// that holds it, so the screen would read the host's observable draft and re-evaluate its whole
+    /// body, transcript included, on each keystroke. Only the composer box may read the draft.
+    func testGivenTheScreenContentShouldHoldTheDraftWithoutReadingItOnUpdate() {
+        let screen = AgentChatScreenContent(
+            snapshot: nil, draft: .constant(""),
+            actions: AgentChatActions(send: { _, _, _ in true }, interrupt: {}, respond: { _, _ in }),
+            agentName: "Agent"
+        ) { EmptyView() }
+
+        let draft = Mirror(reflecting: screen).children.first { $0.label == "draft" || $0.label == "_draft" }
+
+        XCTAssertEqual(draft?.label, "draft")
+        XCTAssertFalse(draft?.value is any DynamicProperty)
     }
 }

@@ -2,7 +2,8 @@
 // strip splits and closes panes (a split or New Tab opens the palette for its empty tab, closed
 // with Escape); the divider drags; tabs reorder, move and split off by HTML5 drag
 // and drop; the layout saves to `.pu/workspaces.json` (a valid version 4 document) and comes back
-// after a relaunch; and `pu grid` run from the CLI changes the app's layout.
+// after a relaunch; and `pu workspace`, `pu pane` and `pu tab` run from the CLI change the
+// app's layout.
 //
 // Tab drags are synthesized DOM drag events (`dragstart`, `dragenter`, `dragover`, `drop`,
 // `dragend`, each carrying one script-made `DataTransfer`), dispatched in the page: msedgedriver's
@@ -276,32 +277,34 @@ describe('Pane grid', () => {
   });
 
   it('moves tabs by drag and drop: reorder, to another pane, and onto an edge', async () => {
-    // `pu grid assign` puts the second agent in the focused (new) pane.
-    await fixture.pu(['grid', 'assign', second]);
+    // `pu tab open` shows the second agent as t2 beside the new pane's empty tab t1.
+    await fixture.pu(['tab', 'open', '--in', 'p1', '--agent', second, '--workspace', workspaceId]);
     await expect($(`[data-testid="terminal-pane"][data-agent-id="${second}"]`)).toBeExisting({
       wait: 15_000,
     });
-    await waitForTabs({ 0: [0], 1: [1] }, 'assign');
+    await waitForTabs({ 0: [0], 1: [1, 2] }, 'pu tab open');
+    await fixture.pu(['tab', 'close', 't1', '--workspace', workspaceId]);
+    await waitForTabs({ 0: [0], 1: [2] }, 'pu tab close');
     await clickBarButton(1, 'New Tab');
-    await waitForTabs({ 0: [0], 1: [1, 2] }, 'New Tab');
+    await waitForTabs({ 0: [0], 1: [2, 3] }, 'New Tab');
     await dismissEmptyTabPalette();
 
-    await dragTab(2, { kind: 'tab', surfaceId: 1 });
-    await waitForTabs({ 0: [0], 1: [2, 1] }, 'reorder within a pane');
+    await dragTab(3, { kind: 'tab', surfaceId: 2 });
+    await waitForTabs({ 0: [0], 1: [3, 2] }, 'reorder within a pane');
 
-    await dragTab(1, { kind: 'strip', leafId: 0 });
-    await waitForTabs({ 0: [0, 1], 1: [2] }, 'move to another pane');
+    await dragTab(2, { kind: 'strip', leafId: 0 });
+    await waitForTabs({ 0: [0, 2], 1: [3] }, 'move to another pane');
 
-    await dragTab(1, { kind: 'pane', leafId: 1, zone: 'bottom' });
+    await dragTab(2, { kind: 'pane', leafId: 1, zone: 'bottom' });
     await waitForPaneCount(3, 'drop on the bottom edge');
-    await waitForTabs({ 0: [0], 1: [2], 2: [1] }, 'split off on an edge');
+    await waitForTabs({ 0: [0], 1: [3], 2: [2] }, 'split off on an edge');
     const saved = await waitForSavedLeaves(3);
-    expect(saved.panes[2]?.tabs.map((tab) => tab.id)).toEqual([1]);
+    expect(saved.panes[2]?.tabs.map((tab) => tab.id)).toEqual([2]);
   });
 
   it('asks before closing a pane with two running agents', async () => {
-    await dragTab(1, { kind: 'pane', leafId: 0, zone: 'center' });
-    await waitForTabs({ 0: [0, 1], 1: [2] }, 'drop in the centre');
+    await dragTab(2, { kind: 'pane', leafId: 0, zone: 'center' });
+    await waitForTabs({ 0: [0, 2], 1: [3] }, 'drop in the centre');
     await clickBarButton(0, 'Close Pane');
     const dialog = await $('[data-testid="close-confirmation"]');
     await expect(dialog).toBeDisplayed();
@@ -316,7 +319,7 @@ describe('Pane grid', () => {
     await browser.reloadSession();
     await selectWorkspaceOf(first);
     await waitForPaneCount(2, 'after relaunch');
-    await waitForTabs({ 0: [0, 1], 1: [2] }, 'after relaunch');
+    await waitForTabs({ 0: [0, 2], 1: [3] }, 'after relaunch');
     const restored = layoutOnDisk();
     expect(restored?.root).toEqual(saved.root);
     // Pane 0 shows its active tab, the second agent (the last tab moved there).
@@ -327,37 +330,52 @@ describe('Pane grid', () => {
     ).toBeDisplayed();
   });
 
-  it('follows pu grid show, split, focus, assign and close from the CLI', async () => {
-    const shown = await fixture.pu(['grid', 'show']);
-    expect(shown.stdout).toContain(workspaceId);
+  it('follows pu workspace, pane and tab commands from the CLI, answering each', async () => {
+    const ws = ['--workspace', workspaceId];
+    const shown = await fixture.pu(['workspace', ...ws]);
+    expect(shown.stdout).toContain('p0');
+    expect(shown.stdout).toContain('t2');
 
-    await fixture.pu(['grid', 'split', '--axis', 'h', '--leaf', '1']);
-    await waitForPaneCount(3, 'pu grid split');
-    const newLeaf = await browser.execute(
-      () =>
-        document.querySelector<HTMLElement>('[data-testid="pane-cell"][data-focused="true"]')
-          ?.dataset.leafId,
-    );
-    expect(newLeaf).toBe('3');
+    const focused = async () =>
+      browser.execute(
+        () =>
+          document.querySelector<HTMLElement>('[data-testid="pane-cell"][data-focused="true"]')
+            ?.dataset.leafId,
+      );
+    const before = await focused();
+    const split = await fixture.pu(['pane', 'split', 'p1', '--below', ...ws]);
+    expect(split.stdout).toContain('Split p1; new empty pane p3 is below.');
+    await waitForPaneCount(3, 'pu pane split');
+    // An agent's split leaves the person's focus where it was.
+    expect(await focused()).toBe(before);
 
-    await fixture.pu(['grid', 'focus', '--leaf', '0']);
+    await fixture.pu(['pane', 'focus', 'p0', ...ws]);
     await expect(
       $('[data-testid="pane-cell"][data-leaf-id="0"][data-focused="true"]'),
     ).toBeExisting({
       wait: 10_000,
     });
 
-    // Assign the second agent to the new pane: it leaves pane 0 (one tab per agent).
-    await fixture.pu(['grid', 'assign', second, '--leaf', '3']);
-    await waitForTabs({ 0: [0], 1: [2], 3: [3] }, 'pu grid assign');
+    // Move the second agent's tab into the new pane, beside its empty tab t4.
+    await fixture.pu(['tab', 'move', 't2', '--to', 'p3', ...ws]);
+    await waitForTabs({ 0: [0], 1: [3], 3: [4, 2] }, 'pu tab move');
     await expect(
       $(
         `[data-testid="pane-cell"][data-leaf-id="3"] [data-testid="terminal-pane"][data-agent-id="${second}"]`,
       ),
     ).toBeExisting({ wait: 10_000 });
 
-    await fixture.pu(['grid', 'close', '--leaf', '1']);
-    await waitForPaneCount(2, 'pu grid close');
+    // A fourth pane is refused: agents keep workspaces readable.
+    // (A refusal may exit non-zero; either way it says why.)
+    const refused = await fixture.pu(['pane', 'split', 'p0', ...ws]).then(
+      (result) => result.stdout + result.stderr,
+      (error: unknown) => String(error),
+    );
+    expect(refused).toContain('already has 3 panes');
+    expect(await paneCount()).toBe(3);
+
+    await fixture.pu(['pane', 'close', 'p1', ...ws]);
+    await waitForPaneCount(2, 'pu pane close');
     await browser.waitUntil(
       () => {
         const saved = layoutOnDisk();
@@ -365,9 +383,5 @@ describe('Pane grid', () => {
       },
       { timeout: 15_000, timeoutMsg: 'the saved layout never became panes 0 and 3' },
     );
-    const json = JSON.parse((await fixture.pu(['grid', 'show', '--json'])).stdout) as {
-      version: number;
-    };
-    expect(json.version).toBe(CURRENT_DOCUMENT_VERSION);
   });
 });

@@ -53,12 +53,18 @@ struct PaneCellView: View {
     private var content: some View {
         switch activeTab?.content {
         case .agent(let agentId):
-            if let agent = appState.agent(byId: agentId) {
+            if let project = appState.projectAwaitingDaemon(agentId: agentId) {
+                // Drawn from last session's files: the daemon has not confirmed this agent yet,
+                // so attaching now would find no terminal. The pane holds until it does.
+                AwaitingDaemonView(failure: project.daemonWaitFailure)
+                    .background(Color(nsColor: TerminalTheme.background))
+                    .onTapGesture(perform: focus)
+            } else if let agent = appState.observedAgent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
                     AgentChatPane(
                         agent: agent, workspaceProjectId: registry.projectRoot(forWorkspace: workspaceId),
-                        isFocused: isFocused, onFocus: focus, onOpenFile: openFile)
+                        isFocused: isFocused, onFocus: focus, onOpenFile: openFile, onOpenAgent: openAgentTab)
                         .id(agent.id)
                 } else if agent.agentType == "terminal", !agent.status.isAlive,
                     let home = appState.projectState(forWorkspace: workspaceId, registry: registry),
@@ -75,6 +81,13 @@ struct PaneCellView: View {
                 } else {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
                 }
+            } else if let surface = activeTab,
+                let spawn = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholder(workspaceId: workspaceId, surface: surface)
+            {
+                // The spawn reply named this agent; the snapshot has not listed it yet.
+                SpawningTabView(title: spawn.title, isSlow: spawn.isSlow)
+                    .onTapGesture(perform: focus)
             } else {
                 // Bound to an agent the manifest has not delivered yet.
                 Color(nsColor: TerminalTheme.background)
@@ -99,7 +112,8 @@ struct PaneCellView: View {
             }
         case .browser(let tabId, let url):
             if let surface = activeTab,
-                let project = appState.projectState(forWorkspace: workspaceId, registry: registry)
+                let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                !project.isProvisional
             {
                 // The project's daemon runs the browser, so a remote project's pane shows its
                 // machine's browser through the same connection as its terminals.
@@ -108,6 +122,13 @@ struct PaneCellView: View {
                     projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry, onFocus: focus
                 )
                 .id(surface.id)
+            } else if let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                project.isProvisional
+            {
+                // The daemon that runs the browser has not confirmed the project yet.
+                AwaitingDaemonView(failure: project.daemonWaitFailure)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: focus)
             } else {
                 Text("The project is not connected")
                     .foregroundStyle(.secondary)
@@ -116,15 +137,34 @@ struct PaneCellView: View {
             }
         case .empty, nil:
             if let surface = activeTab {
-                EmptyTabView(workspaceId: workspaceId, surfaceId: surface.id)
-                    .id(surface.id)
-                    .onTapGesture(perform: focus)
+                if let spawn = appState.projectState(forWorkspace: workspaceId, registry: registry)?
+                    .placeholder(workspaceId: workspaceId, surface: surface)
+                {
+                    // Waiting on its spawn (PERF-AG-1): the agent replaces this when it arrives.
+                    SpawningTabView(title: spawn.title, isSlow: spawn.isSlow)
+                        .id(surface.id)
+                        .onTapGesture(perform: focus)
+                } else {
+                    EmptyTabView(workspaceId: workspaceId, surfaceId: surface.id)
+                        .id(surface.id)
+                        .onTapGesture(perform: focus)
+                }
             }
         }
     }
 
     private func focus() {
         registry.setFocus(workspaceId: workspaceId, leafId: leafId)
+    }
+
+    /// A chat the daemon started from this one (Sessions… Open, Fork this chat): a new tab after
+    /// this one in the same pane. The agent lives in the same worktree, so the tab belongs here;
+    /// `setAgent` also takes it back from a workspace the manifest may already have adopted it into.
+    private func openAgentTab(_ agentId: String) {
+        guard let surfaceId = registry.newTab(workspaceId: workspaceId, leafId: leafId) else { return }
+        registry.setAgent(agentId, workspaceId: workspaceId, surfaceId: surfaceId)
+        registry.selectTab(workspaceId: workspaceId, surfaceId: surfaceId)
+        focus()
     }
 
     /// Apply the palette result to the surface that opened it.
@@ -163,7 +203,56 @@ struct PaneCellView: View {
     }
 }
 
+/// A pane of a project drawn from the last session's files (PERF-LAUNCH-1): waiting for the
+/// daemon to confirm it, or not connected once that failed.
+private struct AwaitingDaemonView: View {
+    let failure: String?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let failure {
+                Text("The project is not connected")
+                    .foregroundStyle(.secondary)
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Waiting for daemon…")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 /// An empty tab can be filled with an agent, files, or a browser from the command palette.
+/// A tab whose agent is being spawned.
+/// Past `OptimisticAgents.slowAfter` it says the daemon is still working on it, never that it
+/// failed: only the request's own outcome ends a spawn.
+private struct SpawningTabView: View {
+    let title: String
+    let isSlow: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(isSlow ? "Still starting \(title)\u{2026}" : "Starting \(title)\u{2026}")
+                .foregroundStyle(.secondary)
+            if isSlow {
+                Text("Creating a worktree or running setup can take a while.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct EmptyTabView: View {
     let workspaceId: String
     let surfaceId: Int

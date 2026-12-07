@@ -17,7 +17,7 @@ final class ProjectState: Identifiable {
     var isRemote: Bool { key.isRemote }
     var homeInfo: MachineHomeInfo?
     var isMachineHome: Bool { homeInfo != nil }
-    var projectName: String { isMachineHome ? "Home" : URL(fileURLWithPath: projectRoot).lastPathComponent }
+    var projectName: String { isMachineHome ? "Home" : ProjectKey.name(ofRoot: projectRoot) }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
     @ObservationIgnored let endpoint: DaemonEndpoint
@@ -38,8 +38,10 @@ final class ProjectState: Identifiable {
 
     let channel: ChannelState
 
-    var rootAgents: [AgentModel] = []
-    var worktrees: [WorktreeModel] = []
+    var rootAgents: [AgentModel] = [] { didSet { agentIndex.update(allAgents) } }
+    var worktrees: [WorktreeModel] = [] { didSet { agentIndex.update(allAgents) } }
+    /// This project's agents by id, each observable on its own (PERF-NAV-1).
+    @ObservationIgnored let agentIndex = AgentIndex()
 
     /// Whether a snapshot of this project's manifest has been applied at least once.
     /// `worktrees` is empty both before that and for a project that genuinely has none, so a
@@ -47,6 +49,51 @@ final class ProjectState: Identifiable {
     /// reads this instead.
     private(set) var hasLoadedWorktrees = false
     private(set) var worktreeMigrationMessage: String?
+
+    /// Shown from what the last session left on disk (its manifest and layout) because the
+    /// daemon has not reported this project yet (PERF-LAUNCH-1). Agent status may be stale,
+    /// so anything that needs the live daemon (attaching a terminal, killing, removing) waits
+    /// until the daemon's first status replaces it.
+    private(set) var isProvisional = false
+    /// Why the daemon has not confirmed this provisional project: it could not be started, or
+    /// it did not report the project within `provisionalBudget`. Shown on the project's rows
+    /// and panes as not connected; the daemon's first report still confirms the project.
+    private(set) var daemonWaitFailure: String?
+    @ObservationIgnored private var provisionalTimeout: Task<Void, Never>?
+
+    /// A daemon start this open may rely on instead of confirming the daemon again: the app's
+    /// launch confirms the local daemon once for every project it opens (PERF-LAUNCH-1).
+    /// Used by the next `startWatching` only; a reopen after the daemon was lost checks again.
+    @ObservationIgnored var confirmedDaemon: Task<Void, Error>?
+
+    #if os(macOS)
+    /// How long a provisional project waits for the daemon before it shows as not connected:
+    /// the daemon's startup budget, then the wait for the project's first status.
+    nonisolated static var provisionalBudget: Duration { DaemonStartupPolicy.startupBudget + firstStatusFallback }
+
+    /// Show the last session's worktrees, agents and layout until the daemon reports its own.
+    func showProvisional(
+        _ snapshot: WorkspaceSnapshot?, layout: LaunchSnapshot.Layout?, waitingAtMost budget: Duration = provisionalBudget
+    ) {
+        isProvisional = true
+        daemonWaitFailure = nil
+        provisionalTimeout?.cancel()
+        provisionalTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: budget) } catch { return }
+            self?.noteDaemonWaitFailed("The daemon did not report this project within \(budget.components.seconds) seconds.")
+        }
+        registry?.showProvisionally(projectRoot: projectId, layout: layout?.workspaces, modifiedMs: layout?.modifiedMs)
+        guard let snapshot else { return }
+        apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+    }
+
+    /// While the project is provisional, show it as not connected for `reason`. Keeps the
+    /// first reason: a later retry failing says the same thing less precisely.
+    private func noteDaemonWaitFailed(_ reason: String) {
+        guard isProvisional, daemonWaitFailure == nil else { return }
+        daemonWaitFailure = reason
+    }
+    #endif
 
     /// Marks the snapshot as applied. Production sets it where the snapshot is read; tests
     /// use this to stand in for the daemon, which unit tests cannot run.
@@ -63,23 +110,49 @@ final class ProjectState: Identifiable {
     /// Watches this project's `.pu/workspaces.json`, which a Mac working on it over SSH writes too.
     @ObservationIgnored private var layoutWatcher: ManifestWatcher?
     #endif
-    @ObservationIgnored private var gridSubscription: DaemonGridSubscription?
+    @ObservationIgnored private var workspaceSubscription: DaemonWorkspaceSubscription?
     @ObservationIgnored private var statusSubscription: DaemonStatusSubscription?
     @ObservationIgnored private var statusSubscriptionTask: Task<Void, Never>?
+    /// Whether the status stream has delivered an event and is still open. While it is, every
+    /// state change already arrives on it, so a manifest write needs no status load of its own.
+    @ObservationIgnored private(set) var isStatusStreamLive = false
+    /// When the status stream last delivered an event.
+    @ObservationIgnored private var lastStatusEventAt: ContinuousClock.Instant?
+    /// The pending check for a manifest write the status stream may never report.
+    @ObservationIgnored private var externalWriteCheck: Task<Void, Never>?
+    /// How long a manifest write may go without a status event before it is taken to be another
+    /// process's (the daemon pushes every write it makes) and the project loads status itself.
+    static let externalWriteGrace: Duration = .milliseconds(250)
     /// The one status load in flight, nil when none is.
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// A refresh was asked for while `refreshTask` ran; one more load follows it.
     @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private var openTask: Task<Void, Never>?
-    @ObservationIgnored private var gridSubscriptionTask: Task<Void, Never>?
+    @ObservationIgnored private var workspaceSubscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var remoteLayoutTask: Task<Void, Never>?
     /// The delayed resubscribe after a remote daemon was lost.
     @ObservationIgnored private var resubscribeTask: Task<Void, Never>?
 
-    /// Agents killed locally whose removal the daemon has not written to the manifest yet.
-    /// Without this, a refresh landing in that window would re-adopt the dead agent into a
-    /// brand-new workspace — a row appearing for a pane the user just closed.
-    @ObservationIgnored private var killedAgentIds = Set<String>()
+    /// Spawns and kills the daemon has not reported yet. `rootAgents`, `worktrees` and the
+    /// layout show the last snapshot with these applied (`publish`). A killed agent stays
+    /// hidden until the snapshot drops it, so a refresh landing in between cannot re-adopt it
+    /// into a new row; a spawn shows as a placeholder row until the snapshot lists its agent.
+    private(set) var optimistic = OptimisticAgents()
+    /// The last snapshot as the daemon reported it, before `optimistic` is applied: what a
+    /// refused kill restores at once.
+    @ObservationIgnored private var authoritativeRootAgents: [AgentModel] = []
+    @ObservationIgnored private var authoritativeWorktrees: [WorktreeModel] = []
+    /// Each pending spawn's timer: marking it slow while the request is out, then dropping it
+    /// if the snapshot has not listed its agent `spawnSettleTimeout` after the reply.
+    @ObservationIgnored private var spawnTimers: [SpawnPlacement: Task<Void, Never>] = [:]
+    /// The `OptimisticAgents` clocks, which tests shorten.
+    @ObservationIgnored var spawnSlowAfter: Duration = OptimisticAgents.slowAfter
+    @ObservationIgnored var spawnSettleTimeout: Duration = OptimisticAgents.settleTimeout
+    @ObservationIgnored var killSettleTimeout: Duration = OptimisticAgents.killSettleTimeout
+    /// How many `sendDaemonRequest` requests have been answered, failed or been cancelled, with
+    /// their handlers run. Nothing on screen reads it; tests await it for a reply that changes
+    /// nothing else.
+    private(set) var answeredRequests = 0
 
     /// How long to keep retrying daemon start + init before surfacing an error.
     private static let daemonConnectBudget: Duration = .seconds(20)
@@ -154,6 +227,8 @@ final class ProjectState: Identifiable {
         let registration = registrationRequest
         registrationRequest = nil
         isRegistering = registration != nil
+        var confirmedDaemon = self.confirmedDaemon
+        self.confirmedDaemon = nil
         openTask?.cancel()
         cancelRefresh()
         manifestWatcher?.stop()
@@ -173,12 +248,20 @@ final class ProjectState: Identifiable {
             var attempt = 0
             while true {
                 do {
-                    try await DaemonLifecycle.ensureDaemon()
+                    if let confirmed = confirmedDaemon {
+                        // Confirmed for every project opening at launch; a failure retries below.
+                        confirmedDaemon = nil
+                        try await confirmed.value
+                    } else {
+                        try await DaemonLifecycle.ensureDaemon()
+                    }
                     break
                 } catch is CancellationError {
                     return
                 } catch {
                     attempt += 1
+                    // Rows drawn from the last session say why they are not confirmed.
+                    self?.noteDaemonWaitFailed("Could not start the daemon: \(error.localizedDescription)")
                     guard ContinuousClock.now < deadline else {
                         DaemonLog.background(error, context: "opening \(root), giving up after \(attempt) attempts")
                         return
@@ -219,12 +302,7 @@ final class ProjectState: Identifiable {
             }
             let manifestPath = svc.manifestPath(projectRoot: root)
             self.manifestWatcher = ManifestWatcher(path: manifestPath) { [weak self] in
-                guard let self else { return }
-                if self.registrationRequest != nil {
-                    self.startWatching()
-                } else {
-                    self.refresh()
-                }
+                self?.manifestDidChange()
             }
             let projectId = self.projectId
             self.layoutWatcher = ManifestWatcher(
@@ -234,25 +312,17 @@ final class ProjectState: Identifiable {
             }
 
             self.channel.startBackground()
-            self.startGridSubscription()
-            self.startStatusSubscription()
+            self.startWorkspaceSubscription()
+            let firstStatus = self.startStatusSubscription()
             // Resume from the snapshot taken after init, not after a fixed delay: a
             // slow first load would otherwise resume against the agents from before
             // init (or a daemon restart) and leave the newly suspended ones paused.
-            do {
-                let snapshot = try await svc.loadWorkspace(projectRoot: root)
-                guard !Task.isCancelled else { return }
-                if self.registrationRequest != nil {
-                    // Migration may have completed before the watcher was installed.
-                    self.startWatching()
-                    return
-                }
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
-            } catch {
-                self.captureWorktreeMigration(error)
-                // The manifest watcher and the status stream load it again.
-                DaemonLog.background(error, context: "loading \(root) after opening it")
+            // The status stream's first event is that snapshot, so the project's status
+            // is computed once (PERF-LAUNCH-1).
+            guard await self.loadFirstStatus(firstStatus, context: "loading \(root) after opening it") else { return }
+            if self.registrationRequest != nil {
+                // Migration may have completed before the watcher was installed.
+                self.startWatching()
                 return
             }
             if !keepsSuspendedAgents { self.resumeSuspendedAgents() }
@@ -264,11 +334,9 @@ final class ProjectState: Identifiable {
 
     /// A remote daemon is never started or initialized from here (MACH-003): the machine's
     /// connection owns reachability, and the project is already registered there. Load the
-    /// layout through the host, then follow status and grid like a local project.
+    /// layout through the host, then follow status and workspace commands like a local project.
     private func startWatchingRemote() {
-        let root = projectRoot
         let projectId = self.projectId
-        let svc = service
         openTask?.cancel()
         cancelRefresh()
         resubscribeTask?.cancel()
@@ -285,18 +353,10 @@ final class ProjectState: Identifiable {
         openTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             if !self.isMachineHome { self.channel.startBackground() }
-            self.startGridSubscription()
-            self.startStatusSubscription()
-            do {
-                let snapshot = try await svc.loadWorkspace(projectRoot: root)
-                guard !Task.isCancelled else { return }
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
-            } catch {
-                self.captureWorktreeMigration(error)
-                // The machine row reports reachability; the status stream retries on its own.
-                DaemonLog.background(error, context: "loading remote project \(projectId)")
-            }
+            self.startWorkspaceSubscription()
+            let firstStatus = self.startStatusSubscription()
+            // The machine row reports reachability; the status stream retries on its own.
+            _ = await self.loadFirstStatus(firstStatus, context: "loading remote project \(projectId)")
         }
     }
 
@@ -371,13 +431,16 @@ final class ProjectState: Identifiable {
         resubscribeTask?.cancel()
         resubscribeTask = nil
         cancelRefresh()
-        gridSubscriptionTask?.cancel()
+        workspaceSubscriptionTask?.cancel()
         statusSubscriptionTask?.cancel()
-        let currentGrid = gridSubscription
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
+        let currentWorkspace = workspaceSubscription
         let currentStatus = statusSubscription
-        gridSubscription = nil
+        workspaceSubscription = nil
         statusSubscription = nil
-        Task { await currentGrid?.stop() }
+        isStatusStreamLive = false
+        Task { await currentWorkspace?.stop() }
         Task { await currentStatus?.stop() }
         #if os(macOS)
         manifestWatcher?.stop()
@@ -392,10 +455,10 @@ final class ProjectState: Identifiable {
     /// where iOS suspends it and its SSH streams drop or stall. Nothing to do for a project
     /// that is not being watched.
     func resumeStreams() {
-        guard !isUnavailable, statusSubscription != nil || gridSubscription != nil else { return }
+        guard !isUnavailable, statusSubscription != nil || workspaceSubscription != nil else { return }
         resubscribeTask?.cancel()
         resubscribeTask = nil
-        startGridSubscription()
+        startWorkspaceSubscription()
         startStatusSubscription()
         refresh()
     }
@@ -404,12 +467,54 @@ final class ProjectState: Identifiable {
     // MARK: - Data
 
     private func invalidateSignals() {
-        rootAgents = rootAgents.map { var agent = $0; agent.signal = nil; return agent }
-        worktrees = worktrees.map { worktree in
-            var copy = worktree
-            copy.agents = copy.agents.map { var agent = $0; agent.signal = nil; return agent }
-            return copy
+        let clearRoot = { (agents: [AgentModel]) in agents.map { var agent = $0; agent.signal = nil; return agent } }
+        let clearTrees = { (trees: [WorktreeModel]) in
+            trees.map { worktree in
+                var copy = worktree
+                copy.agents = clearRoot(copy.agents)
+                return copy
+            }
         }
+        rootAgents = clearRoot(rootAgents)
+        worktrees = clearTrees(worktrees)
+        authoritativeRootAgents = clearRoot(authoritativeRootAgents)
+        authoritativeWorktrees = clearTrees(authoritativeWorktrees)
+    }
+
+    #if os(macOS)
+    /// The manifest file was written. A pending migration reopens the project. With the status
+    /// stream down, load status here. While it is live, the daemon pushes every write it makes,
+    /// so asking again would only repeat the decode and apply; but another process (the CLI, an
+    /// older daemon) can write the file without the daemon knowing. A write with no status event
+    /// within `externalWriteGrace` either side of it is such a write, and loads status once
+    /// however many writes came in that time.
+    func manifestDidChange() {
+        if registrationRequest != nil {
+            startWatching()
+        } else if isStatusStreamLive {
+            layoutWatcher?.retry()  // as `refresh` would: the layout file may be new
+            let changedAt = ContinuousClock.now
+            externalWriteCheck?.cancel()
+            externalWriteCheck = Task { [weak self] in
+                do { try await Task.sleep(for: ProjectState.externalWriteGrace) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.externalWriteCheck = nil
+                if let last = self.lastStatusEventAt, last >= changedAt - ProjectState.externalWriteGrace {
+                    return
+                }
+                self.refresh()
+            }
+        } else {
+            refresh()
+        }
+    }
+    #endif
+
+    /// Apply a status event pushed by the daemon. The stream is live from its first event.
+    func applyStatusEvent(rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
+        isStatusStreamLive = true
+        lastStatusEventAt = ContinuousClock.now
+        applyStatus(rootAgents: rootAgents, worktrees: worktrees)
     }
 
     /// Load the project's status and apply it.
@@ -446,8 +551,7 @@ final class ProjectState: Identifiable {
                     return
                 }
                 #endif
-                self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
-                self.hasLoadedWorktrees = true
+                self.applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
             } catch {
                 if !Task.isCancelled { self?.captureWorktreeMigration(error) }
                 // The next manifest write or status event loads it again.
@@ -465,6 +569,8 @@ final class ProjectState: Identifiable {
         refreshTask?.cancel()
         refreshTask = nil
         refreshPending = false
+        externalWriteCheck?.cancel()
+        externalWriteCheck = nil
     }
 
     private func captureWorktreeMigration(_ error: Error) {
@@ -506,8 +612,39 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
 
+        let container: WorkspaceContainer = target.worktree.map { .worktree($0) } ?? .projectRoot
+        let title = OptimisticAgents.placeholderTitle(name: name, agent: agent)
+
+        // The placeholder row and tab go in now, on the main actor, before anything awaits: the
+        // click shows in the sidebar on the next frame (PERF-AG-1). The agent fills this same
+        // workspace when it arrives, so the row is reconfigured and the selection stays put.
+        guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
+        else {
+            sendUnplacedSpawn(
+                agent: agent, prompt: prompt, name: name, target: target, command: command)
+            return
+        }
+        beginSpawn(placement, title: title, container: container)
+        if appState?.projectState(forId: projectId) != nil {
+            appState?.activeProjectRoot = projectId
+        }
+        appState?.pendingSelectWorkspaceId = placement.workspace
+
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
+            name: name, root: target.root, worktree: target.worktree,
+            command: command, placement: placement, mode: AgentChatPreference.spawnMode())
+        let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
+        sendReservedSpawn(request, placement: placement)
+    }
+
+    /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
+    /// shows once the manifest lists it.
+    private func sendUnplacedSpawn(
+        agent: String, prompt: String, name: String?, target: SpawnTarget, command: String?
+    ) {
+        let spawn = DaemonRequest.spawn(
+            projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
             command: command, mode: AgentChatPreference.spawnMode())
         sendDaemonRequest(isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)) { response in
@@ -540,18 +677,31 @@ final class ProjectState: Identifiable {
         let spawnWorktree = workspace.container.worktreeId
 
         registry.reserveSurface(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+        let placement = SpawnPlacement(workspace: workspaceId, surface: surfaceId)
+        beginSpawn(
+            placement, title: OptimisticAgents.placeholderTitle(name: name, agent: agent),
+            container: workspace.container)
         let request = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
-            placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId),
+            placement: placement,
             mode: AgentChatPreference.spawnMode()
         )
+        sendReservedSpawn(spawnRequest(request), placement: placement)
+    }
+
+    /// Send a spawn for a reserved tab and settle its placeholder with the outcome.
+    private func sendReservedSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
+        guard let registry else { return }
+        let root = projectId
+        let workspaceId = placement.workspace
+        let surfaceId = placement.surface
 
         // Another Mac showing this project must see the new tab before the agent appears, or
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
+            sendSurfaceSpawn(request, placement: placement)
             return
         }
         Task {
@@ -564,29 +714,133 @@ final class ProjectState: Identifiable {
             }
             // The tab may have been closed, or the project closed, while the layout was written.
             guard registry.workspace(id: workspaceId)?.surface(id: surfaceId)?.content == .empty else {
-                registry.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+                self.endSpawn(placement)
                 return
             }
-            self.sendSurfaceSpawn(self.spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
+            self.sendSurfaceSpawn(request, placement: placement)
         }
     }
 
-    private func sendSurfaceSpawn(_ request: DaemonRequest, workspaceId: String, surfaceId: Int) {
-        let root = projectId
-        let registry = self.registry
+    private func sendSurfaceSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
         sendDaemonRequest(
             request,
-            onFailure: { [weak registry] in
-                registry?.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
-            }
-        ) { [weak registry] response in
+            onFailure: { [weak self] in self?.endSpawn(placement) }
+        ) { [weak self] response in
+            guard let self else { return }
             if case .spawnResult(_, let agentId, _) = response {
-                registry?.fulfillReservation(
-                    projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId, agentId: agentId)
+                self.spawnReturned(placement, agentId: agentId)
             } else {
-                registry?.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
+                self.endSpawn(placement)
             }
         }
+    }
+
+    // MARK: - Optimistic spawns and kills
+
+    /// Record a spawn whose placeholder (a reserved tab) is on screen. It waits as long as the
+    /// request does, saying so once `spawnSlowAfter` has passed; only the request ends it.
+    private func beginSpawn(_ placement: SpawnPlacement, title: String, container: WorkspaceContainer) {
+        optimistic.requestSpawn(token: placement, title: title, container: container, now: .now)
+        let slowAfter = spawnSlowAfter
+        startSpawnTimer(placement, after: slowAfter) { project in
+            var next = project.optimistic
+            if next.markSlow(now: .now, after: slowAfter) { project.optimistic = next }
+        }
+    }
+
+    private func startSpawnTimer(
+        _ placement: SpawnPlacement, after delay: Duration, _ fire: @escaping (ProjectState) -> Void
+    ) {
+        spawnTimers[placement]?.cancel()
+        spawnTimers[placement] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self else { return }
+            fire(self)
+        }
+    }
+
+    /// The spawn reply named the agent: bind it to its tab. A snapshot that does not list the
+    /// agent yet keeps the tab bound through `OptimisticAgents.pendingLive`, for at most
+    /// `spawnSettleTimeout`.
+    private func spawnReturned(_ placement: SpawnPlacement, agentId: String) {
+        let settleWithin = spawnSettleTimeout
+        let wasPending = optimistic.spawnReturned(
+            token: placement, agentId: agentId, now: .now, settleWithin: settleWithin)
+        if wasPending {
+            startSpawnTimer(placement, after: settleWithin) { project in
+                // No snapshot listed it in time: the agent is already gone. No error; its exit is
+                // the daemon's to report.
+                for spawn in project.optimistic.expire(now: .now) { project.settleSpawn(spawn) }
+            }
+        }
+        if wasPending, registry?.workspace(id: placement.workspace)?.surface(id: placement.surface) == nil {
+            // The user closed the placeholder row or tab while it waited: that cancels the spawn.
+            endSpawn(placement)
+            killAgent(agentId)
+            return
+        }
+        // The snapshot may have delivered and placed the agent already. Binding again is a no-op,
+        // and binding a tab that timed out and was removed does nothing either.
+        registry?.fulfillReservation(
+            projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface, agentId: agentId)
+    }
+
+    /// The spawn is over without an agent, or its agent has arrived: drop its placeholder and
+    /// stop holding its tab. A reserved workspace left with only its empty tab goes with it.
+    private func endSpawn(_ placement: SpawnPlacement) {
+        guard let spawn = optimistic.spawnFailed(token: placement) else {
+            // Already settled; a tab still reserved for it (an unplaced remote save) is let go.
+            spawnTimers.removeValue(forKey: placement)?.cancel()
+            registry?.releaseReservation(
+                projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface)
+            return
+        }
+        settleSpawn(spawn)
+    }
+
+    /// Finish a spawn `optimistic` no longer holds.
+    private func settleSpawn(_ spawn: OptimisticAgents.PendingSpawn) {
+        spawnTimers.removeValue(forKey: spawn.token)?.cancel()
+        // A tab bound to an agent the snapshot never listed is held by `pendingLive` alone.
+        if spawn.agentId != nil { publish() }
+        registry?.releaseReservation(
+            projectRoot: projectId, workspaceId: spawn.token.workspace, surfaceId: spawn.token.surface)
+    }
+
+    /// Hide agents being killed, at once. If the daemon refuses, never confirms, or answers
+    /// with anything but a kill result, they come back: a refusal shows the daemon's message,
+    /// and the row reappearing is what a lost connection shows (`sendDaemonRequest`). Agents
+    /// the daemon skipped come back too, and so does any the snapshot still lists
+    /// `killSettleTimeout` after the daemon confirmed it (its manifest write failed).
+    private func killOptimistically(_ agentIds: [String], target: KillTarget) {
+        optimistic.requestKill(agentIds)
+        publish()
+        sendDaemonRequest(
+            .kill(projectRoot: projectRoot, target: target),
+            onFailure: { [weak self] in self?.restoreKilled(agentIds) }
+        ) { [weak self] response in
+            guard let self else { return }
+            guard case .killResult(let killed) = response else {
+                self.restoreKilled(agentIds)
+                return
+            }
+            let settleWithin = self.killSettleTimeout
+            self.optimistic.killReturned(requested: agentIds, killed: killed, now: .now, settleWithin: settleWithin)
+            self.publish()
+            Task { [weak self] in
+                do { try await Task.sleep(for: settleWithin) } catch { return }
+                guard let self else { return }
+                var next = self.optimistic
+                guard !next.expireKills(now: .now).isEmpty else { return }
+                self.optimistic = next
+                self.publish()
+            }
+        }
+    }
+
+    private func restoreKilled(_ agentIds: [String]) {
+        optimistic.killFailed(agentIds)
+        publish()
     }
 
     func createWorktree(name: String?, parentWorktreeId: String? = nil) {
@@ -654,29 +908,14 @@ final class ProjectState: Identifiable {
         }
     }
 
-    /// Eagerly remove an agent from the local model, then async kill via daemon.
-    /// Used by pane-close to prevent sidebar flash.
+    /// Remove an agent's row at once, then kill it through the daemon. Used by pane-close and
+    /// every other single-agent kill.
     func removeAndKillAgent(_ agentId: String) {
-        killedAgentIds.insert(agentId)
-        rootAgents.removeAll { $0.id == agentId }
-        for i in worktrees.indices {
-            worktrees[i].agents.removeAll { $0.id == agentId }
-        }
-        registry?.reconcile(projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees)
         killAgent(agentId)
     }
 
     func killAgent(_ agentId: String) {
-        killedAgentIds.insert(agentId)
-        // The agent stays hidden while the request is pending; if the daemon refuses, it is
-        // still alive and must come back.
-        sendDaemonRequest(
-            .kill(projectRoot: projectRoot, target: .agent(agentId)),
-            onFailure: { [weak self] in
-                self?.killedAgentIds.remove(agentId)
-                self?.refresh()
-            }
-        ) { _ in }
+        killOptimistically([agentId], target: .agent(agentId))
     }
 
     func renameAgent(_ agentId: String, to name: String) {
@@ -684,7 +923,8 @@ final class ProjectState: Identifiable {
     }
 
     func killAllAgents() {
-        sendDaemonCommand(.kill(projectRoot: projectRoot, target: .all))
+        let ids = (authoritativeRootAgents + authoritativeWorktrees.flatMap(\.agents)).map(\.id)
+        killOptimistically(ids, target: .all)
     }
 
     func deleteWorktree(_ worktreeId: String, localOnly: Bool) {
@@ -696,7 +936,8 @@ final class ProjectState: Identifiable {
     }
 
     func killWorktreeAgents(_ worktreeId: String) {
-        sendDaemonCommand(.kill(projectRoot: projectRoot, target: .worktree(worktreeId)))
+        let ids = authoritativeWorktrees.first { $0.id == worktreeId }?.agents.map(\.id) ?? []
+        killOptimistically(ids, target: .worktree(worktreeId))
     }
 
     // MARK: - Resume
@@ -730,25 +971,50 @@ final class ProjectState: Identifiable {
     /// in step: there is no window in which an agent exists but its workspace does not.
     private func apply(rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel]) {
         worktreeMigrationMessage = nil
-        var filteredRoot = incoming
-        var filteredWorktrees = incomingWorktrees
+        authoritativeRootAgents = incoming
+        authoritativeWorktrees = incomingWorktrees
 
-        if !killedAgentIds.isEmpty {
-            // A kill the manifest has caught up on can stop being suppressed.
-            let stillPresent = Set((incoming + incomingWorktrees.flatMap(\.agents)).map(\.id))
-            killedAgentIds.formIntersection(stillPresent)
+        // Spawns the snapshot lists and kills it has dropped are done.
+        let live = WorkspaceReconciler.liveAgents(rootAgents: incoming, worktrees: incomingWorktrees)
+            .map { $0.placementRekeyed(projectRoot: projectId) }
+        var next = optimistic
+        let settled = next.reconcile(live: live)
+        if next != optimistic { optimistic = next }
 
-            filteredRoot = incoming.filter { !killedAgentIds.contains($0.id) }
-            filteredWorktrees = incomingWorktrees.map { worktree in
-                var copy = worktree
-                copy.agents = worktree.agents.filter { !killedAgentIds.contains($0.id) }
-                return copy
-            }
+        publish()
+        // After the layout has placed their agents: releasing a reservation first would let
+        // its now-empty tab go as a ghost.
+        for spawn in settled { settleSpawn(spawn) }
+    }
+
+    /// Show `authoritative ⊕ pending`: the last snapshot without the agents being killed, laid
+    /// out with the agents spawn replies named that the snapshot does not list yet.
+    private func publish() {
+        let (visibleRoot, visibleWorktrees) = optimistic.visible(
+            rootAgents: authoritativeRootAgents, worktrees: authoritativeWorktrees)
+        mergeWorktrees(visibleWorktrees)
+        mergeRootAgents(visibleRoot)
+        let live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
+        registry?.reconcile(
+            projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees,
+            pending: optimistic.pendingLive(excluding: live))
+    }
+
+    /// The pending spawn a sidebar row is a placeholder for: one holding nothing else.
+    func placeholder(for workspace: Workspace) -> OptimisticAgents.PendingSpawn? {
+        guard !optimistic.spawns.isEmpty else { return nil }
+        let unresolved = workspace.agentIds.filter { agent(byId: $0) == nil }
+        guard unresolved.count == workspace.agentIds.count else { return nil }
+        return optimistic.placeholder(workspaceId: workspace.id, agentIds: unresolved)
+    }
+
+    /// The pending spawn a tab is waiting on, or whose agent the snapshot does not list yet.
+    func placeholder(workspaceId: String, surface: Surface) -> OptimisticAgents.PendingSpawn? {
+        switch surface.content {
+        case .empty: optimistic.spawn(workspaceId: workspaceId, surfaceId: surface.id)
+        case .agent(let agentId): agent(byId: agentId) == nil ? optimistic.spawn(agentId: agentId) : nil
+        default: nil
         }
-
-        mergeWorktrees(filteredWorktrees)
-        mergeRootAgents(filteredRoot)
-        registry?.reconcile(projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees)
     }
 
     // MARK: - Selective Merge
@@ -786,7 +1052,8 @@ final class ProjectState: Identifiable {
     /// - A transport failure is retried once when that is safe (`sendRetryingOnce`). If it
     ///   still fails it is logged, not shown: `onFailure` puts the UI back as it was, which
     ///   is the visible part.
-    /// - Cancellation is neither.
+    /// - Cancellation is neither, except for a kill: its rows were hidden before it went out,
+    ///   and `onFailure` is what brings them back.
     @discardableResult
     func sendDaemonRequest(
         _ request: DaemonRequest,
@@ -796,6 +1063,7 @@ final class ProjectState: Identifiable {
         let client = self.client
         let retryDelay = self.retryDelay
         return Task {
+            defer { answeredRequests += 1 }
             do {
                 let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
                 if case .error(let code, let message) = response {
@@ -811,6 +1079,8 @@ final class ProjectState: Identifiable {
                     onSuccess(response)
                 }
             } catch is CancellationError {
+                // A kill hid its rows before it went out; nothing else would bring them back.
+                if case .kill = request { onFailure?() }
                 return
             } catch {
                 DaemonLog.background(error, context: "\(request.logName) request")
@@ -819,6 +1089,9 @@ final class ProjectState: Identifiable {
                     self.appState?.showError("The daemon did not confirm removal. Refresh the project before retrying.")
                 case .spawnMachineHome:
                     self.appState?.showError("The daemon did not confirm the launch. Check Home sessions before trying again.")
+                case .spawn, .nestedWorktree(_, _, .spawn):
+                    // The placeholder goes; the agent may still have started, and then shows up.
+                    self.appState?.showError("The daemon did not confirm the spawn. Check the sidebar before trying again.")
                 default: break
                 }
                 onFailure?()
@@ -853,22 +1126,111 @@ final class ProjectState: Identifiable {
         }
     }
 
-    private func startStatusSubscription() {
+    /// How long an opening project waits for the status stream's first event before asking
+    /// for its status directly. The stream sends nothing when the daemon cannot read the
+    /// manifest (for example one that needs migrating), and the request reports why.
+    static let firstStatusFallback: Duration = .seconds(3)
+
+    /// Wait for the status stream's first event, which applied the project's status; if it
+    /// does not come within `firstStatusFallback`, load the status once directly. False when
+    /// the project has no status (the reason is recorded) or the open was cancelled.
+    private func loadFirstStatus(_ firstStatus: AsyncStream<Void>, context: String) async -> Bool {
+        let service = self.service
+        let root = projectRoot
+        let outcome = await Self.firstStatus(from: firstStatus, fallbackAfter: Self.firstStatusFallback) {
+            try await service.loadWorkspace(projectRoot: root)
+        }
+        guard !Task.isCancelled else { return false }
+        switch outcome {
+        case .streamed:
+            return true
+        case .loaded(let snapshot):
+            applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+            return true
+        case .failed(let error):
+            captureWorktreeMigration(error)
+            // The manifest watcher and the status stream load it again.
+            DaemonLog.background(error, context: context)
+            return false
+        }
+    }
+
+    enum FirstStatus {
+        /// The status stream delivered (and applied) the first status.
+        case streamed
+        /// The stream stayed silent; this is the status loaded instead.
+        case loaded(WorkspaceSnapshot)
+        case failed(Error)
+    }
+
+    /// The project's first status: the stream's first event, or after `fallbackAfter`
+    /// without one, a single `load`. Either way the status is computed once when the stream
+    /// works, which is every open but one whose manifest the daemon cannot read.
+    nonisolated static func firstStatus(
+        from stream: AsyncStream<Void>, fallbackAfter: Duration,
+        load: @escaping @Sendable () async throws -> WorkspaceSnapshot
+    ) async -> FirstStatus {
+        let streamed = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream { return true }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: fallbackAfter)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if streamed { return .streamed }
+        do {
+            try Task.checkCancellation()
+            return .loaded(try await load())
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    /// Apply a status the daemon reported: the project is then current, not provisional.
+    private func applyStatus(rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
+        // Confirmed first, so this reconcile loads and saves the layout as any other does.
+        registry?.confirmProject(projectId)
+        // Written only on a change: every status event lands here, and an equal write would
+        // still invalidate each view that reads the flag.
+        if isProvisional { isProvisional = false }
+        if daemonWaitFailure != nil { daemonWaitFailure = nil }
+        provisionalTimeout?.cancel()
+        provisionalTimeout = nil
+        apply(rootAgents: rootAgents, worktrees: worktrees)
+        if !hasLoadedWorktrees { hasLoadedWorktrees = true }
+    }
+
+    /// Start following the project's status. The returned stream yields once, after the
+    /// first event was applied.
+    @discardableResult
+    private func startStatusSubscription() -> AsyncStream<Void> {
         statusSubscriptionTask?.cancel()
         let previousStatus = statusSubscription
         Task { await previousStatus?.stop() }
         let sub = DaemonStatusSubscription(projectRoot: projectRoot, client: client)
         statusSubscription = sub
+        let (firstStatus, firstStatusContinuation) = AsyncStream<Void>.makeStream()
+        isStatusStreamLive = false
         statusSubscriptionTask = Task { [weak self] in
             await sub.start(
                 onEvent: { worktrees, agents in
-                    self?.apply(rootAgents: agents, worktrees: worktrees)
+                    guard let self, self.statusSubscription === sub else { return }
+                    self.applyStatusEvent(rootAgents: agents, worktrees: worktrees)
+                    firstStatusContinuation.yield()
+                    firstStatusContinuation.finish()
                 },
                 // The daemon is gone (crashed, or exited with the app instance
                 // that launched it). startWatching ensures a daemon, then inits and
                 // resumes, so this project's agents come back on the new one.
                 onDaemonLost: {
                     guard let self else { return }
+                    if self.statusSubscription === sub { self.isStatusStreamLive = false }
                     self.invalidateSignals()
                     if self.isRemote {
                         // Never start a remote daemon; resubscribe once it answers again.
@@ -886,20 +1248,25 @@ final class ProjectState: Identifiable {
                     }
                 }
             )
+            firstStatusContinuation.finish()
+            // However it ended, manifest writes load status again until a new stream delivers.
+            guard let self, self.statusSubscription === sub else { return }
+            self.isStatusStreamLive = false
         }
+        return firstStatus
     }
 
-    private func startGridSubscription() {
-        gridSubscriptionTask?.cancel()
+    private func startWorkspaceSubscription() {
+        workspaceSubscriptionTask?.cancel()
         // Capture before reassigning: the Task runs later and would otherwise stop
         // the new subscription and leak the old one.
-        let previousGrid = gridSubscription
-        gridSubscription = nil
-        Task { await previousGrid?.stop() }
+        let previousWorkspace = workspaceSubscription
+        workspaceSubscription = nil
+        Task { await previousWorkspace?.stop() }
         guard let registry else { return }
-        let sub = DaemonGridSubscription(projectRoot: projectRoot, projectId: projectId, registry: registry, client: client)
-        gridSubscription = sub
-        gridSubscriptionTask = Task { await sub.start() }
+        let sub = DaemonWorkspaceSubscription(projectRoot: projectRoot, projectId: projectId, registry: registry, client: client)
+        workspaceSubscription = sub
+        workspaceSubscriptionTask = Task { await sub.start() }
     }
 }
 

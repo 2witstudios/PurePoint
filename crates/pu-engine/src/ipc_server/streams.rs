@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use crate::engine::{AttachmentCursor, Engine};
 use pu_core::protocol::{Request, Response};
+use tokio::io::AsyncWriteExt;
 
 use super::{
     ATTACH_OUTPUT_CHUNK_SIZE, Frame, IpcReader, IpcWriter, parse_stream_request, read_frame,
@@ -180,37 +183,34 @@ async fn write_size(
     .await
 }
 
-/// Streaming grid subscription: forwards GridEvent broadcasts to subscriber,
-/// accepts incoming GridCommand requests from the subscriber connection.
-pub(super) async fn handle_grid_stream(
+/// Streaming workspace subscription: writes the workspace commands queued for this app and reads its
+/// `AnswerWorkspace` frames back (answers get no reply on the stream).
+pub(super) async fn handle_workspace_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
     project_root: &str,
+    mut rx: tokio::sync::mpsc::Receiver<crate::engine::WorkspaceRequest>,
 ) -> bool {
-    let mut rx = engine.subscribe_grid(project_root).await;
     let pr = project_root.to_string();
 
-    tracing::debug!(project_root, "grid stream started");
+    tracing::debug!(project_root, "workspace stream started");
 
+    let mut keep = true;
     loop {
         tokio::select! {
-            result = rx.recv() => {
-                match result {
-                    Ok(command) => {
-                        let resp = Response::GridEvent {
-                            project_root: pr.clone(),
-                            command,
-                        };
-                        if write_response(writer, &resp).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(project_root, "grid subscriber lagged {n} messages");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            request = rx.recv() => {
+                let Some(request) = request else { break };
+                let resp = Response::WorkspaceEvent {
+                    project_root: pr.clone(),
+                    request_id: request.request_id,
+                    caller: request.caller,
+                    workspace: request.workspace,
+                    command: request.command,
+                };
+                if write_response(writer, &resp).await.is_err() {
+                    break;
                 }
             }
             frame = read_frame(reader, partial) => {
@@ -219,74 +219,58 @@ pub(super) async fn handle_grid_stream(
                     Ok(Frame::Eof) => break,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;
-                        return false;
+                        keep = false;
+                        break;
                     }
                     // Unreadable input leaves no trustworthy line boundary.
-                    Err(_) => return false,
+                    Err(_) => {
+                        keep = false;
+                        break;
+                    }
                 };
                 match parse_stream_request(&line) {
-                    Some(Request::GridCommand { command, .. }) => {
-                        let resp = engine.handle_grid_command(&pr, command).await;
-                        if write_response(writer, &resp).await.is_err() {
-                            break;
-                        }
+                    Some(Request::AnswerWorkspace { request_id, answer, .. }) => {
+                        engine.answer_workspace(&request_id, answer);
                     }
                     _ => break,
                 }
             }
         }
     }
-    tracing::debug!(project_root, "grid stream ended");
-    true
-}
-
-/// Computes and sends a full status snapshot. Returns `false` if the write failed.
-async fn send_status(writer: &mut IpcWriter, engine: &Engine, project_root: &str) -> bool {
-    if let Ok((worktrees, agents)) = engine.compute_full_status(project_root).await {
-        let resp = Response::StatusEvent { worktrees, agents };
-        write_response(writer, &resp).await.is_ok()
-    } else {
-        true
+    // Commands queued for this app go to the next one (or fail fast as NO_APP).
+    rx.close();
+    while let Ok(request) = rx.try_recv() {
+        engine.redeliver_workspace(project_root, request).await;
     }
+    tracing::debug!(project_root, "workspace stream ended");
+    keep
 }
 
-/// Streaming status subscription: pushes full StatusEvent on every state change.
-/// Client receives real-time updates without polling.
+/// Streaming status subscription: pushes a full StatusEvent on every state
+/// change. The project's status feed builds each event once and every
+/// subscriber writes the same bytes (see `engine::status_feed`).
 pub(super) async fn handle_status_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
-    engine: &Engine,
+    engine: &Arc<Engine>,
     project_root: &str,
 ) -> bool {
     let mut rx = engine.subscribe_status(project_root).await;
-    let pr = project_root.to_string();
 
     tracing::debug!(project_root, "status stream started");
 
-    // Send initial status immediately
-    if !send_status(writer, engine, &pr).await {
-        return true;
-    }
-
     loop {
         tokio::select! {
-            result = rx.recv() => {
-                match result {
-                    Ok(()) => {
-                        // Drain any queued signals (batch rapid changes)
-                        while rx.try_recv().is_ok() {}
-                        if !send_status(writer, engine, &pr).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(project_root, "status subscriber lagged {n} messages");
-                        if !send_status(writer, engine, &pr).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let frame = rx.borrow_and_update().clone();
+                if let Some(frame) = frame
+                    && writer.write_all(&frame.line).await.is_err()
+                {
+                    break;
                 }
             }
             frame = read_frame(reader, partial) => {

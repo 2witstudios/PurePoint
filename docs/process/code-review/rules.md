@@ -19,6 +19,7 @@ Follow these steps in order. For each step, show your work.
 ## Constraints
 
 - **Don't make changes** — Review only. Output serves as input for planning.
+- **Don't run tests, builds, type checks or linters** — The implementer runs them before handoff and CI runs them on every push. Read check results from CI (`gh pr checks`); review by reading the code.
 - **Avoid unfounded assumptions** — If unsure, note it and ask in the review response.
 - Use docblocks for public APIs — but keep them minimal.
 - Ensure there are no unused stray files or dead code.

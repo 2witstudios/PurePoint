@@ -1,4 +1,5 @@
 mod agents;
+pub mod controls;
 pub mod conversation;
 mod definitions;
 mod execution;
@@ -49,7 +50,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             conversation::print_snapshot(snapshot);
         }
         Response::ConversationUpdate { .. } | Response::ConversationUpdates { .. } => {}
-        Response::AgentHealthReport { agents } => {
+        Response::AgentHealthReport { agents, companions } => {
             use pu_core::protocol::ChatSupport;
             for agent in agents {
                 let installed = match (&agent.version, agent.installed) {
@@ -87,6 +88,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                     agent.agent, installed, signed_in
                 );
             }
+            for line in companion_lines(companions) {
+                println!("{line}");
+            }
         }
         Response::ConversationReceipt {
             agent_id, delivery, ..
@@ -96,7 +100,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ConversationSent { agent_id, turn_id } => {
             println!("Sent to {agent_id} (turn {turn_id})");
         }
-        Response::BrowserTab { tab }
+        Response::BrowserTab { tab, reused: true } => {
+            println!("{} (already open; reloaded)", browser_tab_line(tab));
+        }
+        Response::BrowserTab { tab, .. }
         | Response::BrowserAttached { tab }
         | Response::BrowserTabState { tab } => println!("{}", browser_tab_line(tab)),
         Response::BrowserTabs { tabs } => {
@@ -291,17 +298,18 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::AttachReady { buffered_bytes } => {
             println!("Attached ({buffered_bytes} bytes buffered)");
         }
-        Response::GridSubscribed => {
-            println!("Grid subscription active");
+        Response::WorkspaceSubscribed => {
+            println!("Workspace subscription active");
         }
-        Response::GridLayout { layout } => {
-            println!("{}", serde_json::to_string_pretty(layout)?);
-        }
-        Response::GridEvent {
-            project_root,
+        Response::WorkspaceEvent {
+            request_id,
             command,
+            ..
         } => {
-            println!("Grid event for {project_root}: {command:?}");
+            println!("Workspace request {request_id}: {command:?}");
+        }
+        Response::WorkspaceResult { answer } => {
+            crate::commands::workspace::print_answer(answer, false)?;
         }
         Response::StatusSubscribed => {
             println!("Status subscription active");
@@ -453,6 +461,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsStatResult { .. }
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
+        | Response::ConversationActionResult { .. }
+        | Response::ConversationReviewSources { .. }
         | Response::FsWriteResult { .. }
         | Response::FsSubscribed
         | Response::FsEvent { .. }
@@ -477,4 +487,42 @@ pub fn browser_tab_line(tab: &pu_core::protocol::BrowserTabInfo) -> String {
         line.push_str("  (a person is driving)");
     }
     line
+}
+
+/// `pu doctor` lines for the processes running beside chat agents.
+fn companion_lines(companions: &[pu_core::protocol::CompanionHealth]) -> Vec<String> {
+    companions
+        .iter()
+        .map(|c| {
+            let state = if c.running { "running" } else { "not running" };
+            let address = match (c.port, c.loopback) {
+                (Some(port), true) => format!("loopback:{port}"),
+                (Some(port), false) => format!("port {port} NOT loopback"),
+                (None, _) => "no address".into(),
+            };
+            let refreshed = c.last_refresh_ms.map_or_else(
+                || "never re-read".to_owned(),
+                |ms| {
+                    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
+                        || "re-read".to_owned(),
+                        |at| {
+                            format!(
+                                "re-read {}",
+                                at.with_timezone(&chrono::Local).format("%H:%M:%S")
+                            )
+                        },
+                    )
+                },
+            );
+            let error = c
+                .last_error
+                .as_ref()
+                .map(|e| format!("  error: {e}"))
+                .unwrap_or_default();
+            format!(
+                "  {} {} for {}: {state}, {address}, {refreshed}{error}",
+                c.agent, c.kind, c.agent_id
+            )
+        })
+        .collect()
 }

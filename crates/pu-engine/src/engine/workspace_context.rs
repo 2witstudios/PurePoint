@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use pu_core::conversation::DriverKind;
@@ -82,13 +83,29 @@ impl WorkspaceContext {
         );
         if self.browser {
             note.push_str("- Project browser: `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes.\n");
+            let _ = writeln!(
+                note,
+                "- To design an interface (a mock-up the person can look at), follow the PurePoint design skill at `{}`. Claude Code agents use `/design` instead.",
+                self.design_path().display()
+            );
         }
         note.push_str("- If your adapter lists the PurePoint `pu` skill or `/pu` slash command (Claude plugin: `/pu:pu`), open it in the adapter’s skill/command picker for the CLI reference.");
         if self.worktree.is_none() {
             note.push_str(" If assigned as Point Guard, look there for `/orchestrate` (Claude plugin: `/pu:orchestrate`).");
         }
         note.push_str(" These are adapter entries. Run CLI commands in the shell.\n");
+        if self.browser {
+            note.push('\n');
+            note.push_str(pu_core::guidance::WORKSPACE);
+        }
         note
+    }
+
+    /// The design skill, published beside the notes.
+    fn design_path(&self) -> PathBuf {
+        pu_core::paths::pu_dir(Path::new(&self.project))
+            .join("agent-context")
+            .join("design.md")
     }
 
     async fn publish(&self, note: &str) -> std::io::Result<()> {
@@ -96,6 +113,7 @@ impl WorkspaceContext {
             return Err(std::io::Error::other("invalid managed agent ID"));
         }
         let path = self.path();
+        let design = (!self.machine_home).then(|| self.design_path());
         let bytes = note.as_bytes().to_vec();
         tokio::task::spawn_blocking(move || {
             let dir = path.parent().expect("context directory");
@@ -109,6 +127,12 @@ impl WorkspaceContext {
                     pu_core::private_fs::check_private(dir)?;
                 }
                 Err(error) => return Err(error),
+            }
+            if let Some(design) = design {
+                pu_core::private_fs::write_private_file(
+                    &design,
+                    pu_core::guidance::DESIGN.as_bytes(),
+                )?;
             }
             pu_core::private_fs::write_private_file(&path, &bytes)
         })
@@ -184,11 +208,7 @@ impl WorkspaceContext {
         let Some(note) = self.write().await else {
             return Vec::new();
         };
-        // Wrapper and arbitrary terminal commands have no inferred flag contract.
-        if Path::new(command).file_stem() != Some(std::ffi::OsStr::new(agent_type)) {
-            return Vec::new();
-        }
-        match DriverKind::for_agent(agent_type) {
+        match flag_contract(agent_type, command) {
             Some(DriverKind::Claude) => self.claude_args(args, resume_version),
             Some(DriverKind::Codex)
                 if !args
@@ -205,6 +225,33 @@ impl WorkspaceContext {
         }
     }
 }
+
+/// The driver whose instruction flags `command` takes, when it is that agent's own CLI.
+/// Wrapper and arbitrary terminal commands have no inferred flag contract.
+fn flag_contract(agent_type: &str, command: &str) -> Option<DriverKind> {
+    if Path::new(command).file_stem() != Some(std::ffi::OsStr::new(agent_type)) {
+        return None;
+    }
+    DriverKind::for_agent(agent_type)
+        .filter(|kind| matches!(kind, DriverKind::Claude | DriverKind::Codex))
+}
+
+/// The opening prompt of a terminal agent launch. An agent the note cannot reach through
+/// launch flags (a wrapper command, or an agent without an instruction flag) is told
+/// where to read it, after the task.
+pub(crate) fn terminal_prompt(agent_type: &str, command: &str, prompt: &str) -> String {
+    if prompt.is_empty() || agent_type == "terminal" || flag_contract(agent_type, command).is_some()
+    {
+        return prompt.to_string();
+    }
+    format!("{prompt}\n\n{CONTEXT_POINTER}")
+}
+
+/// What an agent without the note in its instructions is asked to read. It follows the task, so
+/// it never competes with a task that must come first (plan mode).
+pub(crate) const CONTEXT_POINTER: &str = "Also read your PurePoint workspace context early on: \
+the file at the path in the PU_AGENT_CONTEXT environment variable. It says who you are, how to \
+reach other agents, and how to show the person your work.";
 
 #[cfg(test)]
 mod tests {
@@ -304,5 +351,38 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn given_a_project_agent_should_learn_workspace_habits_and_find_the_design_skill() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pu_core::paths::pu_dir(temp.path())).unwrap();
+        let context = WorkspaceContext {
+            project: temp.path().display().to_string(),
+            id: "ag-design".into(),
+            name: "Ada".into(),
+            worktree: None,
+            cwd: temp.path().display().to_string(),
+            browser: true,
+            machine_home: false,
+        };
+        let note = context.write().await.unwrap();
+        assert!(note.contains(pu_core::guidance::WORKSPACE));
+        assert!(note.contains(&format!("`{}`", context.design_path().display())));
+        assert_eq!(
+            std::fs::read_to_string(context.design_path()).unwrap(),
+            pu_core::guidance::DESIGN
+        );
+    }
+
+    #[test]
+    fn given_a_launch_the_note_cannot_reach_should_point_the_prompt_at_it() {
+        let pointed = terminal_prompt("claude", "my-claude-wrapper", "fix the bug");
+        assert_eq!(pointed, format!("fix the bug\n\n{CONTEXT_POINTER}"));
+        assert!(terminal_prompt("opencode", "opencode", "go").ends_with(CONTEXT_POINTER));
+        assert_eq!(terminal_prompt("claude", "claude", "go"), "go");
+        assert_eq!(terminal_prompt("codex", "/usr/bin/codex", "go"), "go");
+        assert_eq!(terminal_prompt("terminal", "zsh", "ls"), "ls");
+        assert_eq!(terminal_prompt("opencode", "opencode", ""), "");
     }
 }

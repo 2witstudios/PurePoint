@@ -238,11 +238,17 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
         .join("profiles")
         .join(pu_engine::browser::launch::profile_key(root));
     let page = serve().await;
-    let request = browser(root, BrowserOp::Open { url: Some(page) });
+    let request = browser(
+        root,
+        BrowserOp::Open {
+            url: Some(page),
+            opener: None,
+        },
+    );
     let (mut first, mut client) = daemon(&home, &socket).await;
     let opened = client.call(&request).await;
     assert!(
-        matches!(&opened, Response::BrowserTab { tab } if tab.title == "Fixture"),
+        matches!(&opened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
         "{opened:?}"
     );
     pu_core::private_fs::check_private(&profile).unwrap();
@@ -258,7 +264,7 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
     let (mut second, mut client) = daemon(&home, &socket).await;
     let reopened = client.call(&request).await;
     assert!(
-        matches!(&reopened, Response::BrowserTab { tab } if tab.title == "Fixture"),
+        matches!(&reopened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
         "{reopened:?}"
     );
     assert_exited(&processes);

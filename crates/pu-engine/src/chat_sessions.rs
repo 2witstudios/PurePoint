@@ -244,8 +244,34 @@ impl ChatSession {
         ids: SendIds,
     ) -> Result<oneshot::Receiver<Result<(), ChatError>>, ChatError> {
         let (completed, result) = oneshot::channel();
-        let (response, list) = oneshot::channel();
         let request_id = ids.message_id.clone();
+        let (generation, loading) = self.load_native_list(inner, request_id.clone()).await?;
+        let chat = self.clone();
+        tokio::spawn(async move {
+            let loaded = loading.await;
+            let mut inner = chat.inner.lock().await;
+            let picked = chat.complete_session_picker(&mut inner, &request_id, generation, loaded);
+            let _ = completed.send(picked);
+        });
+        Ok(result)
+    }
+
+    /// Ask for the agent's own sessions: Claude's from disk, the others'
+    /// from the agent (starting a listing-only process when none runs).
+    /// Fences `inner.native_list` under `request_id` until
+    /// [`Self::release_native_list`].
+    async fn load_native_list(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        request_id: String,
+    ) -> Result<
+        (
+            u64,
+            impl std::future::Future<Output = Result<Vec<NativeSession>, String>> + Send + 'static,
+        ),
+        ChatError,
+    > {
+        let (response, list) = oneshot::channel();
         let initialized = if self.launch.kind == DriverKind::Claude {
             None
         } else {
@@ -262,8 +288,8 @@ impl ChatSession {
             response: Some(response),
         });
         let chat = self.clone();
-        tokio::spawn(async move {
-            let loaded = match initialized {
+        Ok((generation, async move {
+            match initialized {
                 None => {
                     let cwd = chat.launch.cwd.clone();
                     let env = chat.launch.env.clone();
@@ -275,7 +301,7 @@ impl ChatSession {
                     .and_then(|result| result.map_err(|error| error.to_string()))
                 }
                 Some(initialized) => match chat
-                    .send_native_list(generation, request_id.clone(), initialized)
+                    .send_native_list(generation, request_id, initialized)
                     .await
                 {
                     Ok(()) => match tokio::time::timeout(STARTUP_TIMEOUT, list).await {
@@ -284,12 +310,78 @@ impl ChatSession {
                     },
                     Err(error) => Err(error.to_string()),
                 },
-            };
-            let mut inner = chat.inner.lock().await;
-            let picked = chat.complete_session_picker(&mut inner, &request_id, generation, loaded);
-            let _ = completed.send(picked);
+            }
+        }))
+    }
+
+    /// Drop the `request_id` listing fence and any listing-only process.
+    /// True when the listing still belongs to the current process.
+    fn release_native_list(&self, inner: &mut Inner, request_id: &str, generation: u64) -> bool {
+        let owns_fence = inner.native_list.as_ref().is_some_and(|pending| {
+            pending.request_id == request_id && pending.generation == generation
         });
-        Ok(result)
+        let current = owns_fence && inner.generation == generation && !inner.shutting_down;
+        if owns_fence {
+            inner.native_list = None;
+        }
+        if current
+            && inner
+                .process
+                .as_ref()
+                .is_some_and(|process| process.start == Start::List)
+        {
+            self.request_process_stop(Some(generation));
+            inner.generation += 1;
+            inner.process = None;
+        }
+        current
+    }
+
+    /// The agent's own sessions in this worktree, for a `list_sessions`
+    /// action. The list is the one `/resume` offers.
+    pub(crate) async fn list_native_sessions(
+        self: &Arc<Self>,
+    ) -> Result<Vec<NativeSession>, ChatError> {
+        let request_id = format!("list-sessions:{}", pu_core::id::session_id());
+        let (generation, loading) = {
+            let mut inner = self.inner.lock().await;
+            if inner.session_switch.is_some() {
+                return Err(switch_in_progress());
+            }
+            if inner.native_list.is_some() {
+                return Err(picker_in_progress());
+            }
+            self.load_native_list(&mut inner, request_id.clone())
+                .await?
+        };
+        let loaded = loading.await;
+        let mut inner = self.inner.lock().await;
+        if !self.release_native_list(&mut inner, &request_id, generation) {
+            return Err(ChatError::NotDelivered);
+        }
+        let can_list = self.launch.kind == DriverKind::Claude
+            || inner.conversation.snapshot().capabilities.list_sessions;
+        match loaded {
+            Ok(sessions) => Ok(self.worktree_sessions(sessions).collect()),
+            Err(_) if !can_list => Err(ChatError::Unsupported("list_sessions")),
+            Err(error) => Err(ChatError::ActionFailed(error)),
+        }
+    }
+
+    /// Valid, distinct sessions of this worktree, at most 100.
+    fn worktree_sessions(
+        &self,
+        sessions: Vec<NativeSession>,
+    ) -> impl Iterator<Item = NativeSession> + '_ {
+        let mut seen = std::collections::BTreeSet::new();
+        sessions
+            .into_iter()
+            .filter(move |entry| {
+                crate::read_source::valid_session_id(&entry.id)
+                    && same_worktree(&entry.cwd, &self.launch.cwd)
+                    && seen.insert(entry.id.clone())
+            })
+            .take(100)
     }
 
     fn complete_session_picker(
@@ -310,19 +402,7 @@ impl ChatSession {
         } else {
             Err(ChatError::NotDelivered)
         };
-        if owns_fence {
-            inner.native_list = None;
-        }
-        if current
-            && inner
-                .process
-                .as_ref()
-                .is_some_and(|process| process.start == Start::List)
-        {
-            self.request_process_stop(Some(generation));
-            inner.generation += 1;
-            inner.process = None;
-        }
+        self.release_native_list(inner, request_id, generation);
         self.run(
             inner,
             vec![Effect::ControlComplete {
@@ -362,15 +442,7 @@ impl ChatSession {
     }
 
     fn publish_picker(&self, inner: &mut Inner, request_id: &str, sessions: Vec<NativeSession>) {
-        let mut seen = std::collections::BTreeSet::new();
-        let sessions = sessions
-            .into_iter()
-            .filter(|entry| {
-                crate::read_source::valid_session_id(&entry.id)
-                    && same_worktree(&entry.cwd, &self.launch.cwd)
-                    && seen.insert(entry.id.clone())
-            })
-            .take(100);
+        let sessions: Vec<_> = self.worktree_sessions(sessions).collect();
         let mut choices = BTreeMap::new();
         let mut options = Vec::new();
         for entry in sessions {
@@ -421,6 +493,7 @@ impl ChatSession {
             kind: RequestKind::Question,
             title: "Resume a session".into(),
             detail: String::new(),
+            reason: None,
             options: Vec::new(),
             questions: vec![Question {
                 id: "session".into(),
@@ -429,8 +502,11 @@ impl ChatSession {
                 options,
                 multi_select: false,
                 allow_custom: false,
+                secret: false,
             }],
             status: RequestStatus::Pending,
+            server: None,
+            url: None,
         };
         inner.session_picker = Some(SessionPicker {
             request: request.clone(),
@@ -945,6 +1021,32 @@ fn unscoped_item_id(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, native)| native)
 }
 
+/// The history of a Claude session a chat resumes: the session it opened,
+/// or for a fork its source, through the assistant message it was cut at
+/// (`--resume-session-at`). Claude replays none of it over stream-json, so
+/// the host reads it from the transcript.
+pub(super) fn claude_resumed_history(
+    session_id: &str,
+    native_at: Option<&str>,
+    cwd: &str,
+    env: &[(String, String)],
+) -> Result<Vec<Item>, ChatError> {
+    let mut items = claude_history(session_id, cwd, env)?;
+    if let Some(at) = native_at {
+        // `history:<session>:<uuid>`, or `…:<uuid>:<block>` for a message
+        // made of content blocks.
+        let (whole, block) = (format!(":{at}"), format!(":{at}:"));
+        let end = items
+            .iter()
+            .rposition(|item| item.id.ends_with(&whole) || item.id.contains(&block))
+            .ok_or_else(|| {
+                ChatError::InvalidState("The fork point is not in the Claude session.".into())
+            })?;
+        items.truncate(end + 1);
+    }
+    Ok(items)
+}
+
 fn claude_history(
     id: &str,
     cwd: &str,
@@ -968,7 +1070,11 @@ fn claude_history(
         let body = match record.kind {
             RecordKind::User => {
                 let text = record.text;
-                if text.starts_with("<local-command-caveat>") {
+                // The daemon's sender context rides along as its own text
+                // block for the model; it was never part of what was said.
+                if text.starts_with("<local-command-caveat>")
+                    || text.starts_with(pu_core::conversation::input::SENDER_CONTEXT_PREFIX)
+                {
                     continue;
                 }
                 turn_id = Some(item_id.clone());
@@ -976,6 +1082,8 @@ fn claude_history(
                     text,
                     attachments: None,
                     mentions: None,
+                    rewind: None,
+                    review: None,
                 }
             }
             RecordKind::Assistant => ItemBody::AssistantMessage { text: record.text },
@@ -1023,6 +1131,171 @@ fn claude_history(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// LIVE through the daemon (`claude-live-verify.md`): `list_sessions`,
+    /// `open_session` on the listed session, what the opened chat showed, and
+    /// a turn in it; with the Claude transcript `open_session` read.
+    const LIVE_OPEN: &str =
+        include_str!("../../pu-core/tests/fixtures/conversation/live/claude-daemon-open.ndjson");
+    const LIVE_OPEN_TRANSCRIPT: &str = include_str!(
+        "../../pu-core/tests/fixtures/conversation/live/claude-daemon-open-transcript.jsonl"
+    );
+
+    #[test]
+    fn given_the_live_open_session_capture_should_read_back_what_the_opened_chat_showed() {
+        // given: the capture, and the transcript where Claude keeps the session
+        let lines: Vec<serde_json::Value> = LIVE_OPEN
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let call = |name: &str| {
+            lines
+                .iter()
+                .find(|line| line["call"] == name)
+                .unwrap_or_else(|| panic!("no {name} call"))
+        };
+        let listed = call("listed")["sessions"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        let id = listed[0]["id"].as_str().unwrap();
+        let opened = lines
+            .iter()
+            .find(|line| line["action"]["type"] == "open_session")
+            .unwrap();
+        assert_eq!(
+            opened["action"]["session_id"], id,
+            "opens the listed session"
+        );
+        let argv: Vec<&str> = call("launch")["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let resume = argv.iter().position(|arg| *arg == "--resume").unwrap();
+        assert_eq!(argv[resume + 1], id, "Claude resumes that session");
+        let shown: Vec<&str> = call("opened")["user_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| text.as_str().unwrap())
+            .collect();
+        let config = tempfile::tempdir().unwrap();
+        let projects = config.path().join("projects").join("-work");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{id}.jsonl")), LIVE_OPEN_TRANSCRIPT).unwrap();
+        let env = vec![
+            ("HOME".to_owned(), "/home/user".to_owned()),
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().to_string_lossy().into_owned(),
+            ),
+        ];
+
+        // when
+        let items = claude_resumed_history(id, None, "/work", &env).unwrap();
+
+        // then: the host reads back exactly what the opened chat showed
+        let said: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, shown);
+        let question = "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than \
+                        the ball. How much does the ball cost? Answer in one sentence.";
+        assert_eq!(said, ["Reply with just the word ok", question, question]);
+        let replies: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::AssistantMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.first(), Some(&"ok"));
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert!(replies[1..].iter().all(|reply| reply.contains("$0.05")));
+
+        // and Claude itself resumed it: asked what came before, it knew
+        let recall = lines
+            .iter()
+            .find(|line| line["call"] == "api_request")
+            .unwrap();
+        assert!(
+            recall["last_user"]
+                .as_str()
+                .unwrap()
+                .contains("what was my previous question about")
+        );
+        assert!(
+            recall["reply"]["text"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("bat")
+        );
+    }
+
+    #[test]
+    fn given_a_claude_fork_should_copy_its_source_history_through_the_fork_point() {
+        // given: a Claude session on disk with two exchanges
+        let config = tempfile::tempdir().unwrap();
+        let cwd = "/work/project";
+        let folder: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = config.path().join("projects").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = "11111111-1111-4111-8111-111111111111";
+        let record = |uuid: &str, parent: Option<&str>, kind: &str, content: serde_json::Value| {
+            serde_json::json!({"type": kind, "uuid": uuid, "parentUuid": parent, "cwd": cwd,
+                "sessionId": source, "message": {"role": kind, "content": content}})
+            .to_string()
+        };
+        let text = |t: &str| serde_json::json!([{"type": "text", "text": t}]);
+        let lines = [
+            record("u1", None, "user", "Say hi".into()),
+            record("a1", Some("u1"), "assistant", text("hi")),
+            // As the daemon sends it: the message, then its sender context,
+            // which is for the model, not the transcript.
+            record(
+                "u2",
+                Some("a1"),
+                "user",
+                serde_json::json!([{"type": "text", "text": "Say bye"}, {"type": "text",
+                    "text": "PurePoint sender context (informational): {\"source\":\"cli\"}"}]),
+            ),
+            record("a2", Some("u2"), "assistant", text("bye")),
+        ];
+        std::fs::write(dir.join(format!("{source}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let env = vec![
+            ("HOME".to_owned(), "/home/user".to_owned()),
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().to_string_lossy().into_owned(),
+            ),
+        ];
+        let texts = |items: Vec<Item>| -> Vec<String> {
+            items
+                .into_iter()
+                .filter_map(|item| match item.body {
+                    ItemBody::UserMessage { text, .. } | ItemBody::AssistantMessage { text } => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // then: a whole fork copies everything, a cut one stops at its point
+        let whole = claude_resumed_history(source, None, cwd, &env).unwrap();
+        assert_eq!(texts(whole), ["Say hi", "hi", "Say bye", "bye"]);
+        let cut = claude_resumed_history(source, Some("a1"), cwd, &env).unwrap();
+        assert_eq!(texts(cut), ["Say hi", "hi"]);
+        assert!(claude_resumed_history(source, Some("missing"), cwd, &env).is_err());
+    }
     use serde_json::json;
 
     const CODEX: &str = r#"
@@ -1099,7 +1372,12 @@ done
                 session_id: None,
                 version: None,
                 version_note: None,
+                remote_control: None,
+                allow_safety_checks: false,
+                launch_notes: Vec::new(),
                 workspace_context: None,
+                origin: None,
+                host_capabilities: Default::default(),
             },
             stored,
             Some(store),
@@ -1144,6 +1422,8 @@ done
                         id: "native-1".into(),
                         cwd: chat.launch.cwd.clone(),
                         label: "First".into(),
+                        updated_at_ms: None,
+                        created_at_ms: None,
                     }]),
                 }],
             );
@@ -1172,6 +1452,28 @@ done
                 .is_err()
         );
         assert_eq!(inner.native_list.as_ref().unwrap().request_id, "next-list");
+    }
+
+    #[tokio::test]
+    async fn given_a_list_sessions_action_should_return_this_worktrees_sessions_and_stop_the_lister()
+     {
+        // given: no process runs yet
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+
+        // when
+        let sessions = chat.list_native_sessions().await.unwrap();
+
+        // then: the session from another directory is left out, and the
+        // listing-only process and its fence are gone
+        let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["native-1"]);
+        assert_eq!(sessions[0].label, "First");
+        let inner = chat.inner.lock().await;
+        assert!(inner.native_list.is_none());
+        assert!(inner.process.is_none());
+        drop(inner);
+        assert!(chat.send("first").await.is_ok(), "sending works again");
     }
 
     #[tokio::test]

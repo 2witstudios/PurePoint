@@ -38,158 +38,6 @@ nonisolated enum SuspendTarget: Encodable {
     }
 }
 
-/// Grid command payload matching Rust GridCommand: one action, plus the workspace it targets.
-/// Leaf and tab IDs are only unique within a workspace, so a command may name its workspace;
-/// `nil` means the workspace on screen.
-nonisolated struct GridCommandPayload: Codable {
-    var workspaceId: String?
-    var action: GridAction
-
-    init(_ action: GridAction, workspaceId: String? = nil) {
-        self.action = action
-        self.workspaceId = workspaceId
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case workspaceId = "workspace_id"
-    }
-
-    init(from decoder: Decoder) throws {
-        // The workspace rides alongside the action's own fields in one flat object.
-        workspaceId = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .workspaceId)
-        action = try GridAction(from: decoder)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        try action.encode(to: encoder)
-        if action != .getLayout {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
-        }
-    }
-}
-
-/// One grid action. Optional leaf IDs mean the focused pane; tab positions (`index`) are
-/// 1-based; tab IDs are surface IDs.
-nonisolated enum GridAction: Codable, Equatable {
-    case split(leafId: Int?, axis: String)
-    case close(leafId: Int?)
-    case focus(leafId: Int?, direction: String?)
-    case setAgent(leafId: Int?, agentId: String)
-    case newTab(leafId: Int?, agentId: String?)
-    case selectTab(leafId: Int?, index: Int?, direction: String?)
-    case closeTab(leafId: Int?, tabId: Int?)
-    case moveTab(tabId: Int, toLeaf: Int, index: Int?)
-    case breakTab(tabId: Int?, axis: String)
-    /// Open a tab showing a browser tab (an id from `pu browser`), from `pu browser open --show`.
-    case openBrowser(leafId: Int?, browserTab: String)
-    case getLayout
-
-    private enum CodingKeys: String, CodingKey {
-        case action
-        case leafId = "leaf_id"
-        case axis
-        case direction
-        case agentId = "agent_id"
-        case index
-        case tabId = "tab_id"
-        case toLeaf = "to_leaf"
-        case browserTab = "browser_tab"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let action = try container.decode(String.self, forKey: .action)
-        let leafId = try container.decodeIfPresent(Int.self, forKey: .leafId)
-        switch action {
-        case "split":
-            let axis = try container.decodeIfPresent(String.self, forKey: .axis) ?? "v"
-            self = .split(leafId: leafId, axis: axis)
-        case "close":
-            self = .close(leafId: leafId)
-        case "focus":
-            let direction = try container.decodeIfPresent(String.self, forKey: .direction)
-            self = .focus(leafId: leafId, direction: direction)
-        case "set_agent":
-            let agentId = try container.decode(String.self, forKey: .agentId)
-            self = .setAgent(leafId: leafId, agentId: agentId)
-        case "new_tab":
-            let agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
-            self = .newTab(leafId: leafId, agentId: agentId)
-        case "select_tab":
-            let index = try container.decodeIfPresent(Int.self, forKey: .index)
-            let direction = try container.decodeIfPresent(String.self, forKey: .direction)
-            self = .selectTab(leafId: leafId, index: index, direction: direction)
-        case "close_tab":
-            let tabId = try container.decodeIfPresent(Int.self, forKey: .tabId)
-            self = .closeTab(leafId: leafId, tabId: tabId)
-        case "move_tab":
-            let tabId = try container.decode(Int.self, forKey: .tabId)
-            let toLeaf = try container.decode(Int.self, forKey: .toLeaf)
-            let index = try container.decodeIfPresent(Int.self, forKey: .index)
-            self = .moveTab(tabId: tabId, toLeaf: toLeaf, index: index)
-        case "break_tab":
-            let tabId = try container.decodeIfPresent(Int.self, forKey: .tabId)
-            let axis = try container.decodeIfPresent(String.self, forKey: .axis) ?? "v"
-            self = .breakTab(tabId: tabId, axis: axis)
-        case "open_browser":
-            let browserTab = try container.decode(String.self, forKey: .browserTab)
-            self = .openBrowser(leafId: leafId, browserTab: browserTab)
-        default:
-            self = .getLayout
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .split(let leafId, let axis):
-            try container.encode("split", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encode(axis, forKey: .axis)
-        case .close(let leafId):
-            try container.encode("close", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-        case .focus(let leafId, let direction):
-            try container.encode("focus", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encodeIfPresent(direction, forKey: .direction)
-        case .setAgent(let leafId, let agentId):
-            try container.encode("set_agent", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encode(agentId, forKey: .agentId)
-        case .newTab(let leafId, let agentId):
-            try container.encode("new_tab", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encodeIfPresent(agentId, forKey: .agentId)
-        case .selectTab(let leafId, let index, let direction):
-            try container.encode("select_tab", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encodeIfPresent(index, forKey: .index)
-            try container.encodeIfPresent(direction, forKey: .direction)
-        case .closeTab(let leafId, let tabId):
-            try container.encode("close_tab", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encodeIfPresent(tabId, forKey: .tabId)
-        case .moveTab(let tabId, let toLeaf, let index):
-            try container.encode("move_tab", forKey: .action)
-            try container.encode(tabId, forKey: .tabId)
-            try container.encode(toLeaf, forKey: .toLeaf)
-            try container.encodeIfPresent(index, forKey: .index)
-        case .breakTab(let tabId, let axis):
-            try container.encode("break_tab", forKey: .action)
-            try container.encodeIfPresent(tabId, forKey: .tabId)
-            try container.encode(axis, forKey: .axis)
-        case .openBrowser(let leafId, let browserTab):
-            try container.encode("open_browser", forKey: .action)
-            try container.encodeIfPresent(leafId, forKey: .leafId)
-            try container.encode(browserTab, forKey: .browserTab)
-        case .getLayout:
-            try container.encode("get_layout", forKey: .action)
-        }
-    }
-}
-
 nonisolated struct SwarmRosterEntryPayload: Codable {
     let agentDef: String
     let role: String
@@ -355,6 +203,8 @@ nonisolated enum DaemonRequest: Encodable {
         preferChat: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
+    /// What Review… can target in the agent's folder (protocol 20).
+    case conversationReviewSources(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -378,6 +228,12 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSetModel(agentId: String, model: String)
     /// Needs `capabilities.setMode`.
     case conversationSetMode(agentId: String, mode: String)
+    /// Needs `capabilities.setEffort`.
+    case conversationSetEffort(agentId: String, effort: String)
+    /// One of the session's `settings`: a choice ID, or `"true"`/`"false"` for a toggle.
+    case conversationSetSetting(agentId: String, settingId: String, value: String)
+    /// Answered with `conversationActionResult`. Each action needs its capability.
+    case conversationAction(agentId: String, action: ConversationAction)
     /// Send a queued message now. Needs `capabilities.steer`.
     case conversationSteer(agentId: String, queuedId: String)
     case conversationSteerTracked(agentId: String, queuedId: String, expectedTurnId: String?)
@@ -393,9 +249,10 @@ nonisolated enum DaemonRequest: Encodable {
     case rename(projectRoot: String, agentId: String, name: String)
     case suspend(projectRoot: String, target: SuspendTarget)
     case resume(projectRoot: String, agentId: String)
-    case subscribeGrid(projectRoot: String)
+    case subscribeWorkspace(projectRoot: String)
     case subscribeStatus(projectRoot: String)
-    case gridCommand(projectRoot: String, command: GridCommandPayload)
+    /// This app's answer to a `workspace_event`, written on the workspace stream.
+    case answerWorkspace(projectRoot: String, requestId: String, answer: WorkspaceAnswer)
     /// An op on the project's browser, on the daemon's machine (protocol 15).
     case browser(projectRoot: String, op: BrowserOp)
     /// Watch and drive a browser tab: frames and tab state until it closes.
@@ -563,6 +420,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encodeIfPresent(limit, forKey: .key("limit"))
             try container.encodeIfPresent(beforeItemId, forKey: .key("before_item_id"))
+        case .conversationReviewSources(let agentId):
+            try container.encode("conversation_review_sources", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -614,6 +474,19 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("conversation_set_mode", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(mode, forKey: .key("mode"))
+        case .conversationSetEffort(let agentId, let effort):
+            try container.encode("conversation_set_effort", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(effort, forKey: .key("effort"))
+        case .conversationSetSetting(let agentId, let settingId, let value):
+            try container.encode("conversation_set_setting", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(settingId, forKey: .key("setting_id"))
+            try container.encode(value, forKey: .key("value"))
+        case .conversationAction(let agentId, let action):
+            try container.encode("conversation_action", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(action, forKey: .key("action"))
         case .conversationSteer(let agentId, let queuedId):
             try container.encode("conversation_steer", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -658,16 +531,17 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("resume", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(agentId, forKey: .key("agent_id"))
-        case .subscribeGrid(let projectRoot):
-            try container.encode("subscribe_grid", forKey: .key("type"))
+        case .subscribeWorkspace(let projectRoot):
+            try container.encode("subscribe_workspace", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
         case .subscribeStatus(let projectRoot):
             try container.encode("subscribe_status", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
-        case .gridCommand(let projectRoot, let command):
-            try container.encode("grid_command", forKey: .key("type"))
+        case .answerWorkspace(let projectRoot, let requestId, let answer):
+            try container.encode("answer_workspace", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
-            try container.encode(command, forKey: .key("command"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(answer, forKey: .key("answer"))
         case .browser(let projectRoot, let op):
             try container.encode("browser", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -904,9 +778,8 @@ nonisolated enum DaemonResponse: Decodable {
     case suspendResult(suspended: [String])
     case resumeResult(agentId: String, status: String)
     case renameResult(agentId: String, name: String)
-    case gridSubscribed
-    case gridLayout(layout: Data)
-    case gridEvent(projectRoot: String, command: GridCommandPayload)
+    case workspaceSubscribed
+    case workspaceEvent(WorkspaceEvent)
     case browserTab(BrowserTabInfo)
     case browserAttached(BrowserTabInfo)
     case browserTabState(BrowserTabInfo)
@@ -947,11 +820,13 @@ nonisolated enum DaemonResponse: Decodable {
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(AgentChatAttachmentChunk)
+    case conversationReviewSources(AgentChatReviewSourcesReply)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
     case conversationSent(agentId: String, turnId: String)
     case conversationReceipt(agentId: String, delivery: ConversationDelivery)
+    case conversationActionResult(agentId: String, result: ConversationActionResult)
     case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
@@ -1015,19 +890,15 @@ nonisolated enum DaemonResponse: Decodable {
         case "rename_result":
             let p = try RenameResultPayload(from: decoder)
             self = .renameResult(agentId: p.agentId, name: p.name)
-        case "grid_subscribed":
-            self = .gridSubscribed
+        case "workspace_subscribed":
+            self = .workspaceSubscribed
         case "status_subscribed":
             self = .statusSubscribed
         case "status_event":
             let p = try StatusReportPayload(from: decoder)
             self = .statusEvent(worktrees: p.worktrees, agents: p.agents)
-        case "grid_layout":
-            let p = try GridLayoutPayload(from: decoder)
-            self = .gridLayout(layout: p.layoutData)
-        case "grid_event":
-            let p = try GridEventPayload(from: decoder)
-            self = .gridEvent(projectRoot: p.projectRoot, command: p.command)
+        case "workspace_event":
+            self = .workspaceEvent(try WorkspaceEvent(from: decoder))
         case "browser_tab":
             self = .browserTab(try BrowserTabPayload(from: decoder).tab)
         case "browser_attached":
@@ -1117,6 +988,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
             self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
+        case "conversation_review_sources":
+            self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
         case "conversation":
             self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
         case "conversation_subscribed":
@@ -1129,6 +1002,9 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_receipt":
             let p = try ConversationReceiptPayload(from: decoder)
             self = .conversationReceipt(agentId: p.agentId, delivery: p.delivery)
+        case "conversation_action_result":
+            let p = try ConversationActionResultPayload(from: decoder)
+            self = .conversationActionResult(agentId: p.agentId, result: p.result)
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
@@ -1209,6 +1085,16 @@ nonisolated private struct ConversationReceiptPayload: Decodable {
     private enum CodingKeys: String, CodingKey {
         case agentId = "agent_id"
         case delivery
+    }
+}
+
+nonisolated struct ConversationActionResultPayload: Decodable {
+    let agentId: String
+    let result: ConversationActionResult
+
+    private enum CodingKeys: String, CodingKey {
+        case result
+        case agentId = "agent_id"
     }
 }
 
@@ -1502,70 +1388,6 @@ private nonisolated struct ErrorPayload: Decodable {
     let message: String
 }
 
-private nonisolated struct GridLayoutPayload: Decodable {
-    let layout: AnyCodable
-
-    var layoutData: Data {
-        (try? JSONEncoder().encode(layout)) ?? Data()
-    }
-
-    enum CodingKeys: String, CodingKey { case layout }
-}
-
-/// Minimal wrapper so we can round-trip arbitrary JSON.
-private nonisolated struct AnyCodable: Codable {
-    let value: Any
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let dict = try? container.decode([String: AnyCodable].self) {
-            value = dict.mapValues(\.value)
-        } else if let arr = try? container.decode([AnyCodable].self) {
-            value = arr.map(\.value)
-        } else if let str = try? container.decode(String.self) {
-            value = str
-        } else if let num = try? container.decode(Double.self) {
-            value = num
-        } else if let bool = try? container.decode(Bool.self) {
-            value = bool
-        } else if container.decodeNil() {
-            value = NSNull()
-        } else {
-            value = NSNull()
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch value {
-        case let dict as [String: Any]:
-            try container.encode(dict.mapValues { AnyCodable(value: $0) })
-        case let arr as [Any]:
-            try container.encode(arr.map { AnyCodable(value: $0) })
-        case let str as String:
-            try container.encode(str)
-        case let num as Double:
-            try container.encode(num)
-        case let bool as Bool:
-            try container.encode(bool)
-        default:
-            try container.encodeNil()
-        }
-    }
-
-    init(value: Any) { self.value = value }
-}
-
-private nonisolated struct GridEventPayload: Decodable {
-    let projectRoot: String
-    let command: GridCommandPayload
-
-    enum CodingKeys: String, CodingKey {
-        case projectRoot = "project_root"
-        case command
-    }
-}
-
 // MARK: - Helpers
 
 nonisolated struct DynamicCodingKey: CodingKey {
@@ -1584,10 +1406,13 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 19
+    static let version = 21
 
-    // v18 only adds explicit reopen. Remote v17 daemons can still open
-    // projects via Init and serve the rest of the desktop protocol.
+    // v18 only adds explicit reopen, v20 the chat controls (effort,
+    // settings, actions), which a chat offers only when its daemon's
+    // capabilities list them, and v21 the workspace commands, which an older
+    // daemon never sends. Remote v17 daemons can still open projects via
+    // Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
     }

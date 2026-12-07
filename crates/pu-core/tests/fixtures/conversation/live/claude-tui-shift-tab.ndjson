@@ -1,0 +1,36 @@
+{"call": "launch", "argv": ["claude", "--model", "haiku"], "version": "2.1.337 (Claude Code)", "terminal": "pty 160x40"}
+{"call": "screen", "mode": "auto", "footer": "auto mode on (shift+tab to cycle) \u00b7 \u2190 for agents"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "default", "footer": ""}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "acceptEdits", "footer": "accept edits on (shift+tab to cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "plan", "footer": "plan mode on (shift+tab o cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "auto", "footer": "auto mode on (shift+tab to cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "default", "footer": ""}
+{"call": "launch", "argv": ["claude", "--model", "haiku", "--permission-mode", "default"], "version": "2.1.337 (Claude Code)", "terminal": "pty 160x40"}
+{"call": "screen", "mode": "default", "footer": ""}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "acceptEdits", "footer": "accept edits on (shift+tab to cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "plan", "footer": "plan mode on (shift+tab o cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "auto", "footer": "auto mode on (shift+tab to cycle) \u2237 Auto mode lets"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "default", "footer": ""}
+{"call": "launch", "argv": ["claude", "--model", "haiku", "--allow-dangerously-skip-permissions"], "version": "2.1.337 (Claude Code)", "terminal": "pty 160x40"}
+{"call": "screen", "mode": "auto", "footer": "auto mode on (shift+tab to cycle) \u00b7 \u2190 for agents"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "default", "footer": ""}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "acceptEdits", "footer": "accept edits on (shift+tab to cycle) \u00b7 \u2190 for agents"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "plan", "footer": "plan mode on (shift+tab o cycle) \u2237 Session was s"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "bypassPermissions", "footer": "bypass permissions on (shift+tab to cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "auto", "footer": "auto mode on (shift+tab to cycle)"}
+{"call": "key", "key": "shift+tab"}
+{"call": "screen", "mode": "default", "footer": ""}

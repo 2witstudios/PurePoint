@@ -29,9 +29,9 @@ struct TerminalPaneView: UIViewRepresentable {
 class TerminalPaneNSView: UIView {
     let agent: AgentModel
     var onMouseDown: (() -> Void)?
-    /// Live status lookup. `agent` is a snapshot from creation, so its status
+    /// Live view of the agent. `agent` is a snapshot from creation, so its status
     /// is stale; set by `TerminalViewCache`.
-    var isAgentAlive: () -> Bool = { true }
+    var agentPresence: () -> AgentAttachPresence = { .starting }
     /// Called when output arrives while this terminal is not on screen — a background tab.
     /// Set by `TerminalViewCache`.
     var onBackgroundOutput: (() -> Void)?
@@ -57,7 +57,9 @@ class TerminalPaneNSView: UIView {
     private var spinner: UIActivityIndicatorView?
     /// Sends photos and files to the agent's machine and types their paths.
     private var attachButton: UIButton?
-    private var spinnerShownAt = Date()
+    /// Shows the spinner if no output has arrived by then (PERF-NAV-2).
+    private var spinnerTimer: Task<Void, Never>?
+    private var hasOutput = false
 
     init(agent: AgentModel) {
         self.agent = agent
@@ -81,8 +83,25 @@ class TerminalPaneNSView: UIView {
         tv.onAttachmentError = { [weak self] message in self?.showAttachmentError(message) }
         terminal = tv
         installAttachButton()
+        scheduleSpinner()
+    }
 
-        // Show a small spinner while waiting for first output
+    /// A spinner only once the wait for first output is noticeable; output that arrives
+    /// sooner draws with no spinner at all.
+    private func scheduleSpinner() {
+        guard !hasOutput, spinner == nil, spinnerTimer == nil else { return }
+        let startedAt = ContinuousClock.now
+        spinnerTimer = Task { [weak self] in
+            do { try await Task.sleep(for: TerminalSpinnerPolicy.delay) } catch { return }
+            guard let self else { return }
+            spinnerTimer = nil
+            let elapsed = ContinuousClock.now - startedAt
+            guard TerminalSpinnerPolicy.shouldShow(hasOutput: hasOutput, elapsed: elapsed) else { return }
+            showSpinner()
+        }
+    }
+
+    private func showSpinner() {
         let indicator = UIActivityIndicatorView(style: .medium)
         indicator.translatesAutoresizingMaskIntoConstraints = false
         indicator.startAnimating()
@@ -92,7 +111,6 @@ class TerminalPaneNSView: UIView {
             indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         spinner = indicator
-        spinnerShownAt = Date()
     }
 
     override func didMoveToWindow() {
@@ -132,7 +150,7 @@ class TerminalPaneNSView: UIView {
                 DispatchQueue.main.async { [weak self] in
                     self?.focusTerminal()
                 }
-            } else if let task = attachTask, task.isCancelled || isAttachDone, canReattach {
+            } else if let task = attachTask, task.isCancelled || isAttachDone, canReattach(cancelled: task.isCancelled) {
                 // Session died — restart
                 startDaemonAttach()
             }
@@ -156,6 +174,7 @@ class TerminalPaneNSView: UIView {
 
         isAttachDone = false
         didStreamEnd = false
+        isAgentGone = false
         let session = DaemonAttachSession(
             agentId: agent.id,
             terminalView: tv.terminalView,
@@ -165,7 +184,8 @@ class TerminalPaneNSView: UIView {
             localCols: tv.localGridSize.cols, localRows: tv.localGridSize.rows,
             onFirstOutput: { [weak self] in self?.handleFirstOutput() },
             onOutput: { [weak self] in self?.noteOutput() },
-            client: client
+            client: client,
+            presence: { [weak self] in self?.agentPresence() ?? .unknown }
         )
         tv.attachSession = session
 
@@ -176,17 +196,15 @@ class TerminalPaneNSView: UIView {
             await MainActor.run {
                 self?.isAttachDone = true
                 self?.didStreamEnd = streamEnded
-                if agentGone {
-                    self?.isAgentGone = true
-                    self?.attachButton?.isHidden = true
-                    self?.heartbeatTimer?.invalidate()
-                    self?.heartbeatTimer = nil
-                }
+                // The heartbeat keeps running: a gone agent that is resumed comes back.
+                self?.isAgentGone = agentGone
+                self?.attachButton?.isHidden = agentGone
             }
         }
     }
 
     private func handleFirstOutput() {
+        hasOutput = true
         removeSpinner()
         #if DEBUG
         terminal?.runScriptedInputIfRequested()
@@ -195,15 +213,16 @@ class TerminalPaneNSView: UIView {
 
     /// Restart the attach session if it has died and the view has a valid frame.
     func reconnectIfNeeded() {
-        guard !isAgentGone else { return }
-        guard isAttachDone, canReattach, let tv = terminal, tv.bounds.width > 1 else { return }
+        guard canReattach(cancelled: false), let tv = terminal, tv.bounds.width > 1 else { return }
         startDaemonAttach()
     }
 
-    /// After the agent exits, the terminal already holds all of its output.
-    /// Reattach only if it is running again (e.g. resumed).
-    private var canReattach: Bool {
-        !didStreamEnd || isAgentAlive()
+    /// After the agent exits, or once the daemon and the app agree it is gone, the terminal
+    /// already holds all of its output. Reattach only if it is running again (e.g. resumed).
+    private func canReattach(cancelled: Bool) -> Bool {
+        AttachNotFoundPolicy.shouldReattach(
+            isAttachDone: isAttachDone || cancelled, isAgentGone: isAgentGone, didStreamEnd: didStreamEnd,
+            presence: agentPresence())
     }
 
     override var canBecomeFirstResponder: Bool { true }
@@ -228,20 +247,14 @@ class TerminalPaneNSView: UIView {
         }
     }
 
+    /// No minimum time on screen: the spinner only appears after a noticeable wait, so taking
+    /// it down the moment output arrives does not flash.
     private func removeSpinner() {
-        guard let spinner else { return }
-        let elapsed = Date().timeIntervalSince(spinnerShownAt)
-        if elapsed >= 0.5 {
-            spinner.stopAnimating()
-            spinner.removeFromSuperview()
-            self.spinner = nil
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (0.5 - elapsed)) { [weak self] in
-                self?.spinner?.stopAnimating()
-                self?.spinner?.removeFromSuperview()
-                self?.spinner = nil
-            }
-        }
+        spinnerTimer?.cancel()
+        spinnerTimer = nil
+        spinner?.stopAnimating()
+        spinner?.removeFromSuperview()
+        spinner = nil
     }
 
     // MARK: - Attachments

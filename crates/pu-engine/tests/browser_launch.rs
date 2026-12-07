@@ -38,6 +38,7 @@ async fn open(manager: &BrowserManager) -> Response {
             "/p",
             BrowserOp::Open {
                 url: Some("about:blank".into()),
+                opener: None,
             },
             Caller::Agent,
         ),

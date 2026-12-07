@@ -12,10 +12,17 @@ struct purepoint_macosApp: App {
     @State private var keyBindingState = KeyBindingState()
     @State private var hotkeyMonitor = HotkeyMonitor()
     #if DEBUG
-    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(startingUpdater: ChatChromeFixture.current == nil)
+    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(
+        startingUpdater: ChatChromeFixture.current == nil && PerfFixture.current == nil)
     #else
     @StateObject private var updaterViewModel = CheckForUpdatesViewModel()
     #endif
+
+    init() {
+        // The earliest app code: launch signposts open here; their logged times count from
+        // process start.
+        AppPerf.beginLaunch()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -27,7 +34,10 @@ struct purepoint_macosApp: App {
                 .environment(keyBindingState)
                 .environmentObject(updaterViewModel)
                 #if DEBUG
-                .defaultAppStorage(ChatChromeFixture.current?.defaults ?? .standard)
+                .defaultAppStorage(ChatChromeFixture.current?.defaults ?? PerfFixture.current?.defaults ?? .standard)
+                .overlay(alignment: .bottomTrailing) {
+                    if PerfFixture.current != nil { PerfFixtureProbeView() }
+                }
                 #endif
                 .preferredColorScheme(settingsState.appearance.colorScheme)
                 .frame(
@@ -44,12 +54,21 @@ struct purepoint_macosApp: App {
                         fixture.install(appState: appState, registry: registry)
                         return
                     }
+                    if let fixture = PerfFixture.current {
+                        fixture.install(appState: appState, registry: registry, viewCache: viewCache)
+                        return
+                    }
                     #endif
-                    viewCache.agentStatus = { [weak appState] agentId in
-                        appState?.agent(byId: agentId)?.status
+                    viewCache.agentLookup = { [weak appState] agentId in
+                        appState?.agent(byId: agentId)
                     }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)
+                    }
+                    viewCache.agentIsUnreachable = { [weak appState] agentId in
+                        guard let appState, let project = appState.projectState(forAgentId: agentId) else { return true }
+                        return project.isUnavailable
+                            || MachineConnectivity.shared.shouldWait(forMachine: appState.client(forAgentId: agentId)?.machineId)
                     }
                     registry.onCloseAgent = { [viewCache] projectId, agentId in
                         viewCache.remove(agentId: agentId)
@@ -62,6 +81,15 @@ struct purepoint_macosApp: App {
                         let content = SurfaceContent.browser(tabId: nil, url: url.absoluteString)
                         return registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId, content: content) != nil
                     }
+                    registry.agentName = { projectId, agentId in
+                        appState.projectState(forId: projectId)?.agent(byId: agentId)?.displayName
+                    }
+                    registry.workspaceName = { workspace, projectId in
+                        guard let project = appState.projectState(forId: projectId) else {
+                            return workspace.primaryAgentId ?? workspace.id
+                        }
+                        return SidebarRenderState.workspace(workspace, in: project).title
+                    }
                     registry.onCloseBrowserTab = { projectId, tabId in
                         guard let project = appState.projectState(forId: projectId) else { return }
                         let (client, root) = (project.client, project.projectRoot)
@@ -71,12 +99,15 @@ struct purepoint_macosApp: App {
                     hotkeyMonitor.start()
                     openProjectFromArguments()
                     appState.loadMachines()
+                    appState.pointGuardService.launchRestored = { [weak appState] in
+                        await appState?.untilLastSessionShown()
+                    }
                     appState.pointGuardService.start(chat: appState.pointGuardChat)
                     applicationDelegate.pointGuardService = appState.pointGuardService
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     #if DEBUG
-                    if ChatChromeFixture.current != nil {
+                    if ChatChromeFixture.current != nil || PerfFixture.current != nil {
                         registry.saveAll()
                         return
                     }
@@ -189,7 +220,8 @@ struct ChatChromeFixture {
     }
 }
 
-private nonisolated struct OfflineFixtureTransport: DaemonTransport {
+/// A daemon connection nothing answers. Shared with `PerfFixture`.
+nonisolated struct OfflineFixtureTransport: DaemonTransport {
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         throw DaemonClientError.notRunning
     }

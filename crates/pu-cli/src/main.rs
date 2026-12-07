@@ -307,6 +307,65 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show a chat agent's reasoning efforts, or choose one
+    Effort {
+        agent_id: String,
+        /// The effort to use, such as low, medium or high
+        level: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List a chat agent's own settings, or change one
+    Setting {
+        agent_id: String,
+        /// The setting to change
+        #[arg(requires = "value")]
+        setting_id: Option<String>,
+        /// A choice's ID, or true/false for a toggle
+        value: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the agent's own sessions in this chat agent's worktree
+    Sessions {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a chat agent's session into a new chat agent
+    Fork {
+        agent_id: String,
+        /// Copy only up to this message
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rewind a chat agent to before one of its messages
+    Rewind {
+        agent_id: String,
+        /// The message to rewind to
+        item_id: String,
+        /// How to rewind, from the session's rewind options
+        #[arg(long)]
+        option: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo a chat agent's last rewind
+    Redo {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run any conversation action, given as JSON, e.g. '{"type":"stats"}'
+    Action {
+        agent_id: String,
+        /// The action, e.g. '{"type":"review","target":{"type":"uncommitted"}}'
+        action: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Read raw PTY bytes for diagnostics (deprecated for monitoring; use read)
     Logs {
         /// Agent ID
@@ -374,14 +433,27 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Control the pane grid layout
-    Grid {
-        /// Workspace to act on (an id from `pu grid show`; default: the one on screen).
-        /// Leaf and tab ids are only unique within a workspace.
-        #[arg(long, global = true)]
-        workspace: Option<String>,
+    /// See your workspace in the PurePoint app: its panes, their tabs and who opened them
+    Workspace {
+        /// Also list the project's other workspaces
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        target: commands::workspace::Target,
+    },
+    /// Split, close or focus panes in your workspace
+    Pane {
+        #[command(flatten)]
+        target: commands::workspace::Target,
         #[command(subcommand)]
-        action: GridAction,
+        action: commands::workspace::PaneAction,
+    },
+    /// Open, select, move or close tabs in your workspace
+    Tab {
+        #[command(flatten)]
+        target: commands::workspace::Target,
+        #[command(subcommand)]
+        action: commands::workspace::TabAction,
     },
     /// Manage scheduled tasks
     Schedule {
@@ -634,115 +706,6 @@ enum SwarmAction {
         /// Output as JSON
         #[arg(long)]
         json: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum GridAction {
-    /// Show current grid layout
-    Show {
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Split a pane
-    Split {
-        /// Axis: v (vertical/left-right) or h (horizontal/top-bottom)
-        #[arg(long, default_value = "v")]
-        axis: String,
-        /// Leaf ID to split (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-    },
-    /// Close a pane
-    Close {
-        /// Leaf ID to close (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-    },
-    /// Move focus to another pane
-    Focus {
-        /// Direction: up, down, left, right
-        #[arg(long)]
-        direction: Option<String>,
-        /// Focus specific leaf ID
-        #[arg(long)]
-        leaf: Option<u32>,
-    },
-    /// Show an agent in a pane's active tab
-    Assign {
-        /// Agent ID
-        agent_id: String,
-        /// Leaf ID (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-    },
-    /// Manage the tabs inside a pane
-    Tab {
-        #[command(subcommand)]
-        action: TabAction,
-    },
-}
-
-#[derive(Subcommand)]
-enum TabAction {
-    /// Open a tab after the pane's active tab (empty unless --agent is given)
-    New {
-        /// Leaf ID (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-        /// Agent ID to show in the new tab
-        #[arg(long)]
-        agent: Option<String>,
-    },
-    /// Select a tab by 1-based position, or the next/previous tab
-    #[command(group(
-        clap::ArgGroup::new("target")
-            .required(true)
-            .args(["index", "next", "prev"])
-    ))]
-    Select {
-        /// 1-based tab position in the pane
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
-        index: Option<u32>,
-        /// Select the next tab
-        #[arg(long)]
-        next: bool,
-        /// Select the previous tab
-        #[arg(long)]
-        prev: bool,
-        /// Leaf ID (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-    },
-    /// Close a tab (default: the pane's active tab)
-    Close {
-        /// Leaf ID (default: focused pane)
-        #[arg(long)]
-        leaf: Option<u32>,
-        /// Tab ID to close
-        #[arg(long)]
-        tab: Option<u32>,
-    },
-    /// Move a tab to another pane
-    Move {
-        /// Tab ID to move
-        tab_id: u32,
-        /// Destination leaf ID
-        #[arg(long)]
-        to: u32,
-        /// 1-based destination position (default: append)
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-        index: Option<u32>,
-    },
-    /// Move a tab into a new pane split off its current pane
-    Break {
-        /// Tab ID (default: the focused pane's active tab)
-        #[arg(long)]
-        tab: Option<u32>,
-        /// Axis: v (vertical/left-right) or h (horizontal/top-bottom)
-        #[arg(long, default_value = "v", value_parser = ["v", "h"])]
-        axis: String,
     },
 }
 
@@ -1262,6 +1225,60 @@ async fn async_main() {
             request,
             json,
         } => commands::conversation::answer(&socket, &agent_id, request, answers, json).await,
+        Commands::Effort {
+            agent_id,
+            level,
+            json,
+        } => commands::chat_controls::effort(&socket, &agent_id, level, json).await,
+        Commands::Setting {
+            agent_id,
+            setting_id,
+            value,
+            json,
+        } => {
+            commands::chat_controls::setting(&socket, &agent_id, setting_id.zip(value), json).await
+        }
+        Commands::Sessions { agent_id, json } => {
+            use pu_core::conversation::ConversationAction;
+            commands::chat_controls::action(
+                &socket,
+                &agent_id,
+                ConversationAction::ListSessions,
+                json,
+            )
+            .await
+        }
+        Commands::Fork { agent_id, at, json } => {
+            use pu_core::conversation::ConversationAction;
+            let fork = ConversationAction::Fork { at_item_id: at };
+            commands::chat_controls::action(&socket, &agent_id, fork, json).await
+        }
+        Commands::Rewind {
+            agent_id,
+            item_id,
+            option,
+            json,
+        } => {
+            use pu_core::conversation::ConversationAction;
+            let rewind = ConversationAction::Rewind {
+                item_id,
+                option_id: option,
+            };
+            commands::chat_controls::action(&socket, &agent_id, rewind, json).await
+        }
+        Commands::Redo { agent_id, json } => {
+            use pu_core::conversation::ConversationAction;
+            commands::chat_controls::action(&socket, &agent_id, ConversationAction::Redo, json)
+                .await
+        }
+        Commands::Action {
+            agent_id,
+            action,
+            json,
+        } => match commands::chat_controls::parse_action(&action) {
+            Ok(action) => commands::chat_controls::action(&socket, &agent_id, action, json).await,
+            Err(error) => Err(error),
+        },
         Commands::Logs {
             agent_id,
             tail,
@@ -1388,8 +1405,21 @@ async fn async_main() {
             )
             .await
         }
-        Commands::Grid { workspace, action } => {
-            commands::grid::run(&socket, workspace, action).await
+        Commands::Workspace { all, target } => {
+            commands::workspace::run(
+                &socket,
+                target,
+                pu_core::protocol::WorkspaceCommand::Snapshot { all },
+            )
+            .await
+        }
+        Commands::Pane { target, action } => {
+            commands::workspace::run(&socket, target, commands::workspace::pane_command(action))
+                .await
+        }
+        Commands::Tab { target, action } => {
+            commands::workspace::run(&socket, target, commands::workspace::tab_command(action))
+                .await
         }
         Commands::Trigger { action } => match action {
             TriggerAction::List { json } => commands::trigger::run_list(&socket, json).await,
@@ -1506,7 +1536,9 @@ async fn async_main() {
     // process::exit skips destructors, so close the forward first.
     drop(endpoint);
     if let Err(e) = result {
-        eprintln!("error: {e}");
+        if !matches!(e, error::CliError::Reported) {
+            eprintln!("error: {e}");
+        }
         std::process::exit(1);
     }
     if exit_code != 0 {
@@ -1546,6 +1578,31 @@ async fn connect_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_chat_control_commands_should_parse_their_arguments() {
+        for args in [
+            vec!["pu", "effort", "ag-1"],
+            vec!["pu", "effort", "ag-1", "high", "--json"],
+            vec!["pu", "setting", "ag-1"],
+            vec!["pu", "setting", "ag-1", "fast_mode", "true"],
+            vec!["pu", "sessions", "ag-1", "--json"],
+            vec!["pu", "fork", "ag-1"],
+            vec!["pu", "fork", "ag-1", "--at", "user-3"],
+            vec!["pu", "rewind", "ag-1", "user-3", "--option", "files"],
+            vec!["pu", "redo", "ag-1"],
+            vec!["pu", "action", "ag-1", r#"{"type":"stats"}"#, "--json"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
+        for args in [
+            vec!["pu", "setting", "ag-1", "fast_mode"],
+            vec!["pu", "rewind", "ag-1", "user-3"],
+            vec!["pu", "action", "ag-1"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn given_read_command_should_accept_native_session_and_incremental_cursor() {
@@ -1718,102 +1775,68 @@ mod tests {
         assert_eq!(local_only_command(&cli.command), None);
     }
 
-    fn parse_tab(args: &[&str]) -> Result<TabAction, clap::Error> {
-        let argv = ["pu", "grid", "tab"].iter().chain(args).copied();
-        match Cli::try_parse_from(argv)?.command {
-            Commands::Grid {
-                action: GridAction::Tab { action },
-                ..
-            } => Ok(action),
-            _ => panic!("expected grid tab"),
-        }
-    }
-
     #[test]
-    fn given_select_with_position_should_parse_index() {
-        let action = parse_tab(&["select", "2", "--leaf", "1"]).unwrap();
-        assert!(matches!(
-            action,
-            TabAction::Select {
-                index: Some(2),
-                next: false,
-                prev: false,
-                leaf: Some(1)
-            }
-        ));
-    }
-
-    #[test]
-    fn given_select_without_target_should_be_rejected() {
-        assert!(parse_tab(&["select"]).is_err());
-    }
-
-    #[test]
-    fn given_select_with_two_targets_should_be_rejected() {
-        assert!(parse_tab(&["select", "2", "--next"]).is_err());
-        assert!(parse_tab(&["select", "--next", "--prev"]).is_err());
-    }
-
-    #[test]
-    fn given_select_position_zero_should_be_rejected() {
-        assert!(parse_tab(&["select", "0"]).is_err());
-    }
-
-    #[test]
-    fn given_move_should_require_destination_leaf() {
-        assert!(parse_tab(&["move", "4"]).is_err());
-        let action = parse_tab(&["move", "4", "--to", "1", "--index", "2"]).unwrap();
-        assert!(matches!(
-            action,
-            TabAction::Move {
-                tab_id: 4,
-                to: 1,
-                index: Some(2)
-            }
-        ));
-    }
-
-    #[test]
-    fn given_break_without_axis_should_default_to_vertical() {
-        let action = parse_tab(&["break"]).unwrap();
-        match action {
-            TabAction::Break { tab, axis } => {
-                assert_eq!(tab, None);
-                assert_eq!(axis, "v");
-            }
-            _ => panic!("expected Break"),
-        }
-        assert!(parse_tab(&["break", "--axis", "x"]).is_err());
-    }
-
-    #[test]
-    fn given_assign_without_leaf_should_leave_leaf_unset() {
-        let cli = Cli::try_parse_from(["pu", "grid", "assign", "ag-a"]).unwrap();
+    fn given_tab_move_should_require_a_destination() {
+        assert!(Cli::try_parse_from(["pu", "tab", "move", "t4"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "pu",
+                "tab",
+                "move",
+                "t4",
+                "--to",
+                "p1",
+                "--new-pane",
+                "right"
+            ])
+            .is_err()
+        );
+        let cli =
+            Cli::try_parse_from(["pu", "tab", "move", "t4", "--to", "p1", "--index", "2"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Grid {
-                action: GridAction::Assign { leaf: None, .. },
-                workspace: None,
+            Commands::Tab {
+                action: commands::workspace::TabAction::Move {
+                    tab: 4,
+                    to: Some(1),
+                    index: Some(2),
+                    new_pane: None
+                },
+                ..
             }
         ));
     }
 
     #[test]
-    fn given_workspace_flag_after_subcommand_should_apply_to_grid() {
+    fn given_bare_ids_should_be_rejected_for_refs() {
+        assert!(Cli::try_parse_from(["pu", "tab", "close", "4"]).is_err());
+        assert!(Cli::try_parse_from(["pu", "pane", "close", "2"]).is_err());
+    }
+
+    #[test]
+    fn given_pane_focus_without_target_should_be_rejected() {
+        assert!(Cli::try_parse_from(["pu", "pane", "focus"]).is_err());
+        assert!(Cli::try_parse_from(["pu", "pane", "focus", "--direction", "left"]).is_ok());
+    }
+
+    #[test]
+    fn given_workspace_flag_after_subcommand_should_apply_to_tab() {
         let cli = Cli::try_parse_from([
             "pu",
-            "grid",
             "tab",
             "close",
-            "--tab",
-            "3",
+            "t3",
             "--workspace",
             "ws-ag-b",
+            "--json",
         ])
         .unwrap();
         match cli.command {
-            Commands::Grid { workspace, .. } => assert_eq!(workspace.as_deref(), Some("ws-ag-b")),
-            _ => panic!("expected grid"),
+            Commands::Tab { target, .. } => {
+                assert_eq!(target.workspace.as_deref(), Some("ws-ag-b"));
+                assert!(target.json);
+            }
+            _ => panic!("expected tab"),
         }
     }
 }

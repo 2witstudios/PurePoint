@@ -442,7 +442,7 @@ describe('DaemonTransportTests', () => {
   // `defaultTransportIsUnixSocketAtClientPath`, `unixSendBlockingWithoutListenerIsNotRunning` and
   // `macOSEndpointsResolveToUnixSocketsAtTodaysPaths` are macOS-only. The named-pipe equivalents
   // (`given_no_daemon_should_return_not_running`, …) live in `src-tauri/src/daemon/client.rs`; the
-  // long-lived stream cases (grid reconnect, status `daemon_lost`, subscribe error, attach end and
+  // long-lived stream cases (workspace reconnect, status `daemon_lost`, subscribe error, attach end and
   // stop) in `src-tauri/src/subscriptions/tests.rs` and `src-tauri/src/attach/session_tests.rs`.
 
   it('injectedProviderResolvesMachineEndpointsWithoutChangingCallSites', async () => {

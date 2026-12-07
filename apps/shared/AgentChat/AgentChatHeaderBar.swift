@@ -13,9 +13,15 @@ struct AgentChatHeaderBar: View {
     var canAct = true
     var onCompact: (() -> Void)? = nil
     var phoneLayout = false
+    /// The CLI-parity controls (⋯ menu, shells, MCP, context breakdown); nil hides them.
+    var actions: AgentChatActions? = nil
+    var agentName: String = ""
+    var project: String? = nil
 
     @State private var showsUsage = false
     @State private var showsPlan = false
+    /// The Limit chip opened Usage: move focus to Limits.
+    @State private var focusLimits = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var isCompact: Bool { phoneLayout || sizeClass == .compact }
@@ -45,12 +51,25 @@ struct AgentChatHeaderBar: View {
             .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: AgentChatTheme.space8) {
-                AgentChatStatusPill(turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0)
+                AgentChatStatusPill(
+                    turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0,
+                    activity: snapshot?.session.activity,
+                    reviewing: snapshot.map { AgentChatReviewResult.isReviewing(items: $0.items, turn: $0.turn) } ?? false)
                 if !isCompact, let plan { planButton(plan) }
+                if !phoneLayout, let snapshot {
+                    AgentChatShellsChip(
+                        snapshot: snapshot, canAct: canAct, perform: actions?.perform, isSheet: isCompact)
+                    limitChip(snapshot)
+                }
                 usageButton
                 if !isCompact, let snapshot, let cost = AgentChatUsageSummary.cost(snapshot) {
                     Text(cost).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                         .monospacedDigit().padding(.horizontal, 4)
+                }
+                if !phoneLayout, let snapshot, let actions {
+                    AgentChatMoreMenu(
+                        snapshot: snapshot, title: title, agentName: agentName, project: project, canAct: canAct,
+                        actions: actions, isSheet: isCompact)
                 }
             }
         }
@@ -65,12 +84,32 @@ struct AgentChatHeaderBar: View {
             })
     }
 
+    /// "Limit 86%" in amber once any usage window warns; opens Usage on its Limits.
+    @ViewBuilder
+    private func limitChip(_ snapshot: ConversationSnapshot) -> some View {
+        let limits = AgentChatLimits(windows: snapshot.session.rateLimits, nowMs: ConversationSnapshot.nowMs())
+        if limits.hasChip {
+            Button {
+                focusLimits = true
+                showsUsage = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock").font(.system(size: 11, weight: .medium))
+                    Text(limits.chipText).monospacedDigit()
+                }
+                .foregroundStyle(AgentChatTheme.warningText)
+            }
+            .buttonStyle(AgentChatChipButtonStyle(tint: AgentChatTheme.warningBackground))
+            .accessibilityLabel(limits.chipAccessibilityLabel)
+        }
+    }
+
     @ViewBuilder
     private var usageButton: some View {
         if let snapshot {
             let usage = AgentChatUsageSummary(snapshot: snapshot)
             let compact = canAct && usage.canCompact ? onCompact : nil
-            if isCompact || usage.context != nil || compact != nil {
+            if isCompact || usage.context != nil || compact != nil || !usage.limits.windows.isEmpty {
                 Button { showsUsage = true } label: {
                     if isCompact {
                         Image(systemName: "chart.pie")
@@ -89,63 +128,106 @@ struct AgentChatHeaderBar: View {
                 .accessibilityLabel(usage.context?.accessibilityLabel ?? "Usage")
                 .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsUsage) {
                     AgentChatUsagePopover(
-                        usage: usage, onCompact: compact.map { compact in { showsUsage = false; compact() } })
+                        usage: usage, onCompact: compact.map { compact in { showsUsage = false; compact() } },
+                        perform: actions?.perform, canAct: canAct, focusLimits: focusLimits)
                     .presentationDetents([.medium, .large])
+                    .onDisappear { focusLimits = false }
                 })
             }
         }
     }
 }
 
-private struct AgentChatHeaderPresentation<Panel: View>: ViewModifier {
+struct AgentChatHeaderPresentation<Panel: View>: ViewModifier {
     let isSheet: Bool
     @Binding var isPresented: Bool
     @ViewBuilder var panel: () -> Panel
 
     func body(content: Content) -> some View {
         if isSheet {
-            content.sheet(isPresented: $isPresented, content: panel)
+            content.sheet(isPresented: $isPresented) {
+                panel().modifier(AgentChatSheetChrome(dismiss: { isPresented = false }))
+            }
         } else {
             content.popover(isPresented: $isPresented, content: panel)
         }
     }
 }
 
-/// "Ready", "Working · 0:48" (ticking from the daemon's turn start), "Waiting for you", "Failed".
+/// A popover shown as a sheet (iPhone, compact iPad): a grabber, medium and large heights, and
+/// Done, which Esc presses with a hardware keyboard.
+struct AgentChatSheetChrome: ViewModifier {
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("Done", action: dismiss)
+                    .font(AgentChatTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(AgentChatTheme.accentText)
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            content
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// "Ready", "Working · 0:48" (ticking from the daemon's turn start), "Waiting for you", "Failed",
+/// and the transient activity states: "Retrying 2/5 · 0:08" and "Overloaded · retry in 8s" in
+/// amber, "Compacting · 0:21" in the accent.
 struct AgentChatStatusPill: View {
     let turn: ConversationTurn?
     let pendingRequests: Int
+    var activity: ConversationActivity? = nil
+    /// A Codex review turn: "Reviewing" instead of "Working".
+    var reviewing = false
 
     var body: some View {
-        let running = turn?.status == "running" && pendingRequests == 0
-        TimelineView(.periodic(from: .now, by: running ? 1 : 3600)) { context in
+        let ticking = AgentChatStatus.derive(
+            turn: turn, pendingRequests: pendingRequests, activity: activity, nowMs: ConversationSnapshot.nowMs()
+        ).ticks
+        TimelineView(.periodic(from: .now, by: ticking ? 1 : 3600)) { context in
             let status = AgentChatStatus.derive(
-                turn: turn, pendingRequests: pendingRequests,
-                nowMs: Int64(context.date.timeIntervalSince1970 * 1000))
+                turn: turn, pendingRequests: pendingRequests, activity: activity,
+                nowMs: Int64(context.date.timeIntervalSince1970 * 1000), reviewing: reviewing)
             HStack(spacing: 6) {
-                Circle().fill(color(status)).frame(width: 7, height: 7)
+                if status.isActivity {
+                    ProgressView().controlSize(.mini).tint(color(status)).frame(width: 9, height: 9)
+                } else {
+                    Circle().fill(color(status)).frame(width: 7, height: 7)
+                }
                 Text(status.label).monospacedDigit()
             }
             .font(AgentChatTheme.captionFont)
             .foregroundStyle(textColor(status))
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(color(status).opacity(0.12), in: Capsule())
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(status.accessibilityLabel)
         }
     }
 
     private func color(_ status: AgentChatStatus) -> Color {
-        switch status {
+        switch status.tone {
         case .ready: return AgentChatTheme.addText
-        case .working, .waiting: return AgentChatTheme.accent
+        case .accent: return AgentChatTheme.accent
+        case .amber: return AgentChatTheme.warning
         case .failed: return AgentChatTheme.error
         }
     }
 
     private func textColor(_ status: AgentChatStatus) -> Color {
-        switch status {
+        switch status.tone {
         case .ready: return AgentChatTheme.textSecondary
-        case .working, .waiting: return AgentChatControlsStyle.lightAccent
+        case .accent: return AgentChatControlsStyle.lightAccent
+        case .amber: return AgentChatTheme.warningText
         case .failed: return AgentChatTheme.error
         }
     }
@@ -170,12 +252,34 @@ struct AgentChatContextRing: View {
     }
 }
 
-/// The usage popover (sheet on iPhone): context, tokens, cost, model, MCP, account, Compact now.
+/// The usage popover (sheet on iPhone): context, its breakdown, tokens, cost, limits, model,
+/// MCP (with Reconnect and Sign in), account, Compact now.
 struct AgentChatUsagePopover: View {
     let usage: AgentChatUsageSummary
     var onCompact: (() -> Void)? = nil
+    /// Runs the popover's actions (context breakdown, MCP); nil hides them.
+    var perform: ((ConversationAction) async -> ConversationActionResult?)? = nil
+    var canAct = true
+    /// Opened from the Limit chip: Limits takes focus.
+    var focusLimits = false
+    /// The iPhone has no shells chip: its Usage sheet lists them, with Stop.
+    var shells: ConversationSnapshot? = nil
+
+    @State private var breakdown: AgentChatContextBreakdown?
+    @AccessibilityFocusState private var limitsFocused: Bool
 
     var body: some View {
+        content
+        .frame(minWidth: 260, idealWidth: 300, maxWidth: 340, alignment: .leading)
+        .background(AgentChatTheme.raised)
+        .task {
+            guard let perform else { return }
+            breakdown = await AgentChatCommands.contextBreakdown(usage, perform: perform)
+        }
+        .onAppear { if focusLimits { limitsFocused = true } }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let context = usage.context {
                 HStack(spacing: 12) {
@@ -189,9 +293,25 @@ struct AgentChatUsagePopover: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if let breakdown {
+                AgentChatContextBreakdownView(breakdown: breakdown)
+            }
             if !usage.tokenRows.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(usage.tokenRows, id: \.label) { row in self.row(row.label, value: Text(row.value).monospacedDigit()) }
+                }
+            }
+            if !usage.limits.windows.isEmpty {
+                Rectangle().fill(AgentChatTheme.border).frame(height: 1)
+                AgentChatLimitsSection(limits: usage.limits)
+                    .accessibilityFocused($limitsFocused)
+            }
+            if let shells, AgentChatShells(snapshot: shells, nowMs: ConversationSnapshot.nowMs()).chipText != nil {
+                let canStop = AgentChatShells(snapshot: shells, nowMs: 0).canStop
+                Rectangle().fill(AgentChatTheme.border).frame(height: 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    AgentChatPopoverSection("Background shells")
+                    AgentChatShellsList(snapshot: shells, perform: canAct && canStop ? perform : nil)
                 }
             }
             let details = usage.model != nil || usage.mcp != nil || usage.account != nil
@@ -199,7 +319,9 @@ struct AgentChatUsagePopover: View {
                 Rectangle().fill(AgentChatTheme.border).frame(height: 1)
                 VStack(spacing: 8) {
                     if let model = usage.model { row("Model", value: Text(model)) }
-                    if let mcp = usage.mcp {
+                    if !usage.mcpServers.isEmpty {
+                        AgentChatMcpRows(rows: usage.mcpServers, perform: canAct ? perform : nil)
+                    } else if let mcp = usage.mcp {
                         row("MCP", value: HStack(spacing: 6) {
                             Circle().fill(mcp.allConnected ? AgentChatTheme.addText : AgentChatTheme.warning).frame(width: 7, height: 7)
                             Text(mcp.text)
@@ -216,8 +338,6 @@ struct AgentChatUsagePopover: View {
         }
         .font(AgentChatTheme.smallFont)
         .padding(16)
-        .frame(minWidth: 260, idealWidth: 280, maxWidth: 320, alignment: .leading)
-        .background(AgentChatTheme.raised)
     }
 
     private func row(_ label: String, value: some View) -> some View {
@@ -300,12 +420,15 @@ struct AgentChatPlanPanel: View {
 
 /// The header's chip buttons (ring, plan): a pill on the raised surface.
 struct AgentChatChipButtonStyle: ButtonStyle {
+    /// The resting fill; the Limit chip's is amber.
+    var tint: Color = AgentChatTheme.raised
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(AgentChatTheme.captionFont)
             .foregroundStyle(AgentChatTheme.textSecondary)
             .padding(.horizontal, 10).frame(height: 30)
-            .background(configuration.isPressed ? AgentChatTheme.chip : AgentChatTheme.raised, in: Capsule())
+            .background(configuration.isPressed ? AgentChatTheme.chip : tint, in: Capsule())
             .contentShape(Capsule())
     }
 }

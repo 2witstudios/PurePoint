@@ -13,6 +13,18 @@ See `vision.md` for the full product vision.
 - **Config dir**: `.pu/` (replaces the old ppg / pure-point-guard / `.ppg/`)
 - **Branch naming**: `pu/{name}`
 
+## Plans, Tasks and Updates
+
+Plans and task lists live in PageSpace, not in the repository:
+
+- Drive: **Pure Point** (`nmyzsuuo4kc1u4y2e9vsndft`)
+- Plans folder: `hf5p79muhzhi64igr90b66vo` (one page per slice or epic, `Plans/<slice>`)
+- Roadmap: `rik0on2ks7ix0bloz9uzu1eh`
+- Updates channel: **Epic Updates** (`p54xmr01f1x0mjkpaw314kmw`)
+
+Use `/task` to plan and sync, and the `pagespace` CLI to read and write. Design mocks
+go on PageSpace canvas pages or in `~/.pu/designs/<project>/<slug>/`, never in the repository.
+
 ## Pull Requests From Nested Worktrees
 
 Before running a PR or handoff workflow in a managed worktree, resolve the

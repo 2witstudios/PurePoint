@@ -6,7 +6,10 @@ nonisolated enum DaemonLifecycle {
 
     /// Ensure the daemon is running. If not, start it and wait for readiness.
     static func ensureDaemon() async throws {
+        // The first call is the launch's: `launch.daemonHealthy` ends when it reports health OK.
+        let healthy = AppPerf.beginOnce(.launchDaemonHealthy)
         try await launcher.ensureDaemon()
+        AppPerf.end(healthy)
     }
 
     /// After `enginePath` changed on disk: restart the daemon unless it already runs
@@ -136,14 +139,18 @@ private actor DaemonLauncher {
             runningEngine: running)
         print("[Daemon] health=\(health), decision=\(decision)")
 
-        switch decision {
-        case .attach:
-            return false
-        case .launch:
-            await killExistingDaemon()
-        case .restart:
-            guard case .healthy(let pid, _) = health else { return false }
-            await killExistingDaemon(knownPid: pid_t(pid))
+        if decision == .attach { return false }
+        var reported: pid_t?
+        if case .healthy(let pid, _) = health { reported = pid_t(pid) }
+        let action = DaemonCompatibility.stopAction(
+            for: decision, reportedPid: reported, pidFilePid: pidFilePid(), isLiveDaemon: Self.isLiveDaemon)
+        switch action {
+        case .none:
+            break
+        case .clearStalePidFile:
+            try? FileManager.default.removeItem(atPath: pidPath)
+        case .stop(let pid):
+            await stopDaemon(pid)
         }
         try await launchDaemon(binaryPath: DaemonLifecycle.findBinary())
         return true
@@ -151,23 +158,21 @@ private actor DaemonLauncher {
 
     // MARK: - Private
 
-    /// Stop `knownPid` (the pid a daemon reported for itself), or else the daemon
-    /// named by the PID file. The socket is left alone: only the daemon holding
-    /// `daemon.sock.lock` may unlink or rebind it, so deleting it here could strand a
-    /// live daemon that is merely slow to answer.
-    private func killExistingDaemon(knownPid: pid_t? = nil) async {
-        let filePid = (try? String(contentsOfFile: pidPath, encoding: .utf8))
+    /// The pid the PID file names, if any.
+    private func pidFilePid() -> pid_t? {
+        (try? String(contentsOfFile: pidPath, encoding: .utf8))
             .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        guard let pid = knownPid ?? filePid,
-            pid > 0,
-            kill(pid, 0) == 0,
-            Self.isDaemonProcess(pid)
-        else {
-            // A PID file naming no daemon is stale.
-            if knownPid == nil { try? FileManager.default.removeItem(atPath: pidPath) }
-            return
-        }
+    }
 
+    /// True if `pid` is a running pu-engine.
+    private static func isLiveDaemon(_ pid: pid_t) -> Bool {
+        pid > 0 && kill(pid, 0) == 0 && isDaemonProcess(pid)
+    }
+
+    /// Stop the daemon `pid` (`DaemonCompatibility.stopAction` chose it). The socket is left
+    /// alone: only the daemon holding `daemon.sock.lock` may unlink or rebind it, so deleting
+    /// it here could strand a live daemon that is merely slow to answer.
+    private func stopDaemon(_ pid: pid_t) async {
         // SIGTERM (IPC shutdown removed — fire-and-forget raced with the signal)
         kill(pid, SIGTERM)
 
@@ -219,24 +224,19 @@ private actor DaemonLauncher {
             try? stderrHandle.close()
         }
 
-        // Poll health with backoff: 100ms, 200ms, 400ms, 800ms, 1600ms (total ~3s).
-        // If another pu-engine already holds the daemon lock, ours exits at once
-        // and this attaches to the running one.
-        // Only claim ownership if the daemon answering is the one we spawned;
-        // otherwise a racing app instance's daemon would be shut down on quit.
-        for attempt in 0..<5 {
-            let delay = UInt64(100_000_000 * (1 << attempt))
-            try await Task.sleep(nanoseconds: delay)
-            switch await probe(timeout: 2.0) {
-            case .healthy(let pid, _):
-                launchedPid = pid == Int(process.processIdentifier) ? pid : nil
+        // Poll every 25ms until it answers or the startup budget is spent. If another
+        // pu-engine already holds the daemon lock (running, or still starting), ours exits at
+        // once and this attaches to that one, without owning it.
+        let launched = Int(process.processIdentifier)
+        let clock = ContinuousClock()
+        let start = clock.now
+        while let delay = DaemonStartupPolicy.nextPoll(afterElapsed: clock.now - start) {
+            try await Task.sleep(for: delay)
+            switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
+            case .alive(let ownedPid):
+                launchedPid = ownedPid
                 return
-            case .busy:
-                // Alive but at its connection limit, so it cannot be ours: ours
-                // would be brand new. Attach without claiming ownership.
-                launchedPid = nil
-                return
-            case .unreachable:
+            case .keepPolling:
                 continue
             }
         }
@@ -244,27 +244,42 @@ private actor DaemonLauncher {
         throw DaemonLifecycleError.startupTimeout
     }
 
-    /// Probe the daemon, retrying a failed check so one slow answer from a busy
-    /// daemon is not mistaken for a dead one (which would kill its agents).
-    /// A daemon refusing connections as BUSY is alive.
+    /// Probe the daemon, retrying a check nobody answered so one slow answer from a busy
+    /// daemon is not mistaken for a dead one (which would kill its agents). A daemon refusing
+    /// connections as BUSY is alive. When nothing listens and no daemon process is alive,
+    /// this returns at once so the launch is not delayed (`DaemonStartupPolicy`).
     private func checkHealth(attempts: Int) async -> DaemonHealth {
+        var health = DaemonHealth.unreachable
         for attempt in 0..<attempts {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
-            let health = await probe(timeout: 2.0)
-            if case .unreachable = health { continue }
-            return health
+            if attempt > 0 { try? await Task.sleep(for: DaemonStartupPolicy.retryDelay) }
+            health = await probe(timeout: 2.0)
+            let again = DaemonStartupPolicy.shouldProbeAgain(
+                after: health, attempt: attempt, of: attempts,
+                daemonProcessAlive: health == .absent && pidFileNamesLiveDaemon())
+            if !again { return health }
         }
-        return .unreachable
+        return health
+    }
+
+    /// True if the PID file names a running pu-engine.
+    private func pidFileNamesLiveDaemon() -> Bool {
+        pidFilePid().map(Self.isLiveDaemon) ?? false
     }
 
     private func probe(timeout: TimeInterval) async -> DaemonHealth {
         await withTaskGroup(of: DaemonHealth.self) { group in
             group.addTask {
-                switch try? await DaemonEndpoint.local.makeClient().send(.health) {
-                case .healthReport(let pid, _, let protocolVersion, _)?:
-                    return .healthy(pid: pid, protocolVersion: protocolVersion)
-                case .error(let code, _)? where code == "BUSY": return .busy
-                default: return .unreachable
+                do {
+                    switch try await DaemonEndpoint.local.makeClient().send(.health) {
+                    case .healthReport(let pid, _, let protocolVersion, _):
+                        return .healthy(pid: pid, protocolVersion: protocolVersion)
+                    case .error(let code, _) where code == "BUSY": return .busy
+                    default: return .unreachable
+                    }
+                } catch DaemonClientError.notRunning {
+                    return .absent
+                } catch {
+                    return .unreachable
                 }
             }
             group.addTask {

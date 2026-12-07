@@ -10,10 +10,19 @@ extension SidebarOutlineView {
         registry: WorkspaceRegistry, viewCache: TerminalViewCache, settingsState: SettingsState
     ) {
         vc.onSelectionChanged = { newSelection in
+            // Selection and what it activates change together: one ContentView body pass.
             selection.wrappedValue = newSelection
+            appState.applySidebarSelection(newSelection)
         }
 
         #if os(macOS)
+        vc.filesRoot = { [registry] workspaceId in
+            appState.fileRoot(forWorkspace: workspaceId, registry: registry)
+        }
+        // Resting the pointer on a workspace row prewarms its terminals (PERF-NAV-2).
+        vc.onPrewarmAgents = { agentIds in
+            viewCache.prewarm(agentIds: agentIds)
+        }
         vc.onShowMachinePalette = { machine in
             MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
         }

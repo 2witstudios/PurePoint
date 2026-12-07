@@ -7,8 +7,9 @@ import Foundation
 // MARK: - Render state
 
 /// Everything the rows show, compared before a rebuild so an unchanged refresh costs nothing.
+/// Only what a row draws belongs here: anything else (the active workspace, the selection)
+/// would turn a workspace switch into a sidebar rebuild.
 struct SidebarRenderState: Equatable {
-    let activeWorkspaceId: String?
     let projects: [ProjectRenderState]
     let localName: String?
     let localHome: ProjectRenderState?
@@ -40,6 +41,9 @@ struct SidebarRenderState: Equatable {
         /// change to its rows — but it is a change to whether the tree may be pruned, so it
         /// has to reach the render state or the prune would be skipped.
         let hasLoadedWorktrees: Bool
+        /// Drawn from the last session's files, awaiting the daemon (PERF-LAUNCH-1).
+        var isProvisional = false
+        var daemonWaitFailure: String?
     }
 
     struct WorktreeRenderState: Equatable {
@@ -52,7 +56,9 @@ struct SidebarRenderState: Equatable {
 
     struct WorkspaceRenderState: Equatable {
         enum ProcessState: Equatable {
-            case files, unresolved, running, broken
+            /// `starting`: a spawn's placeholder, waiting for its agent; `stillStarting` once it
+            /// has waited `OptimisticAgents.slowAfter`.
+            case files, unresolved, starting, stillStarting, running, broken
         }
 
         let id: String
@@ -61,6 +67,8 @@ struct SidebarRenderState: Equatable {
         let tabCount: Int
         let process: ProcessState
         let signal: AgentSignalPresentation?
+        /// Its agents' status is the last session's, not yet the daemon's: drawn dimmed.
+        var isProvisional = false
     }
 }
 
@@ -68,7 +76,7 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        activeWorkspaceId: String?, localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
+        localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -82,13 +90,20 @@ extension SidebarRenderState {
                 hasLoadedProjects: machine.hasLoadedProjects)
         }
         return SidebarRenderState(
-            activeWorkspaceId: activeWorkspaceId, projects: projects.map(render),
+            projects: projects.map(render),
             localName: localName, localHome: localHome.map(render), machines: machineStates)
     }
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
     /// with the pane count when it holds more than one.
     static func workspace(_ workspace: Workspace, in project: ProjectState, now: Date = Date()) -> WorkspaceRenderState {
+        // A spawn's placeholder row (PERF-AG-1). Same ID as the row its agent fills, so the
+        // agent arriving redraws this row in place.
+        if let spawn = project.placeholder(for: workspace) {
+            return WorkspaceRenderState(
+                id: workspace.id, title: spawn.title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
+                process: spawn.isSlow ? .stillStarting : .starting, signal: nil)
+        }
         let agentIds = workspace.agentIds
         let agents = agentIds.map { project.agent(byId: $0) }
         let primary = agents.first ?? nil
@@ -114,7 +129,7 @@ extension SidebarRenderState {
         let signal = attention ?? (process == .broken ? .unknown : signals.first ?? nil)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
-            process: process, signal: signal)
+            process: process, signal: signal, isProvisional: project.isProvisional)
     }
 
     private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace], now: Date) -> ProjectRenderState {
@@ -145,7 +160,9 @@ extension SidebarRenderState {
             projectRoot: project.projectId,
             rootWorkspaces: rootWorkspaces,
             worktrees: worktrees,
-            hasLoadedWorktrees: project.hasLoadedWorktrees
+            hasLoadedWorktrees: project.hasLoadedWorktrees,
+            isProvisional: project.isProvisional,
+            daemonWaitFailure: project.daemonWaitFailure
         )
     }
 }
@@ -213,7 +230,9 @@ enum SidebarTree {
         let homeRows = siblings.count - projects.count
         let destination = childIndex - homeRows
         guard destination >= 0, destination <= projects.count,
-            let from = projects.firstIndex(where: { $0.projectId == projectId })
+            let from = projects.firstIndex(where: { $0.projectId == projectId }),
+            // As Move Up/Down: a project awaiting the daemon is not reordered (PERF-LAUNCH-1).
+            !projects[from].isProvisional
         else { return nil }
         // `childIndex` counts the dragged row, which leaves its old place first.
         let to = destination > from ? destination - 1 : destination
@@ -348,6 +367,71 @@ enum SidebarTree {
     }
 }
 
+// MARK: - Tree changes
+
+/// Everything one row draws, captured when its tree is built. The nodes hold live
+/// `ProjectState` and `MachineState` objects, so two builds can only be told apart by what
+/// each drew at the time.
+struct SidebarRowSnapshot: Equatable {
+    let rowKey: String
+    /// Rows above this one; with `rowKey`, the preorder list of snapshots is the tree's shape.
+    let depth: Int
+    let expanded: SidebarRowPresentation
+    let collapsed: SidebarRowPresentation
+    /// The titles of the rows above, which compact rows include in their tooltip.
+    let path: [String]
+    let hasDisclosure: Bool
+    let canAdd: Bool
+    let machineState: MachineConnectionState?
+    let machineActions: [String]
+}
+
+/// How a rebuilt tree differs from the one on screen.
+enum SidebarTreeChange: Equatable {
+    case unchanged
+    /// Same rows in the same places; these rows (in tree order) draw something new.
+    case rows([String])
+    /// Rows were added, removed or moved.
+    case structure
+}
+
+@MainActor
+extension SidebarTree {
+    /// The tree in preorder, one snapshot per row.
+    static func rowSnapshots(_ nodes: [SidebarNode]) -> [SidebarRowSnapshot] {
+        var rows: [SidebarRowSnapshot] = []
+        func visit(_ nodes: [SidebarNode], depth: Int, path: [String]) {
+            for node in nodes {
+                let expanded = node.presentation(isExpanded: true)
+                var machineState: MachineConnectionState?
+                var machineActions: [String] = []
+                if case .machine(let machine) = node.kind {
+                    machineState = machine.state
+                    machineActions = SidebarMenus.machineAccessibilityActions(machine).map { $0.name }
+                }
+                rows.append(SidebarRowSnapshot(
+                    rowKey: node.rowKey, depth: depth, expanded: expanded,
+                    collapsed: node.isExpandable ? node.presentation(isExpanded: false) : expanded,
+                    path: path, hasDisclosure: node.hasDisclosure, canAdd: node.canAdd,
+                    machineState: machineState, machineActions: machineActions))
+                visit(node.children, depth: depth + 1, path: path + [expanded.title])
+            }
+        }
+        visit(nodes, depth: 0, path: [])
+        return rows
+    }
+
+    /// What has to be redrawn to go from `old` to `new`: nothing, a few rows in place, or —
+    /// when rows were added, removed or moved — the whole outline.
+    static func change(from old: [SidebarRowSnapshot], to new: [SidebarRowSnapshot]) -> SidebarTreeChange {
+        guard old.count == new.count,
+            zip(old, new).allSatisfy({ $0.rowKey == $1.rowKey && $0.depth == $1.depth })
+        else { return .structure }
+        let changed = zip(old, new).filter { $0 != $1 }.map { $0.1.rowKey }
+        return changed.isEmpty ? .unchanged : .rows(changed)
+    }
+}
+
 // MARK: - Row presentation
 
 enum SidebarTone {
@@ -395,7 +479,7 @@ enum SidebarGlyph: Equatable {
     }
 }
 
-struct SidebarRowPresentation {
+struct SidebarRowPresentation: Equatable {
     struct Note: Equatable {
         let text: String
         let tone: SidebarTone
@@ -403,7 +487,7 @@ struct SidebarRowPresentation {
         static let needsYou = Note(text: "Needs you", tone: .accent)
     }
 
-    struct Count {
+    struct Count: Equatable {
         let symbol: String
         let label: String
         let value: Int
@@ -420,6 +504,8 @@ struct SidebarRowPresentation {
     var warning: String?
     var tooltip: String?
     var accessibilityLabel: String
+    /// The glyph shows a status that may be stale (a project awaiting the daemon).
+    var glyphIsDimmed = false
 
     mutating func includePath(_ path: [String]) {
         var path = path
@@ -448,7 +534,7 @@ extension SidebarRenderState.WorkspaceRenderState {
         case "Idle": return .idle
         case "Suspended": return .suspended
         case "Stopped": return .stopped
-        default: return process == .unresolved ? .unresolved : .running
+        default: return [.unresolved, .starting, .stillStarting].contains(process) ? .unresolved : .running
         }
     }
 
@@ -473,7 +559,12 @@ extension SidebarRenderState.WorkspaceRenderState {
         switch glyph {
         case .document: word = "Files"
         case .running: word = "Running"
-        case .unresolved: word = "Status unavailable"
+        case .unresolved:
+            switch process {
+            case .starting: word = "Starting"
+            case .stillStarting: word = "Still starting"
+            default: word = "Status unavailable"
+            }
         case .error where attentionNote == nil: word = "Broken"
         default: word = signal?.label ?? "Running"
         }
@@ -500,6 +591,17 @@ extension SidebarNode {
                 row.notes.append(.init(text: "Unavailable", tone: .quiet))
                 row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
                 row.accessibilityLabel += ", unavailable"
+            } else if project.isProvisional {
+                if let failure = project.daemonWaitFailure {
+                    row.warning = "Not connected"
+                    row.tooltip = failure + " Shown as the last session left it."
+                    row.accessibilityLabel += ", not connected"
+                } else {
+                    row.notes.append(.init(text: "Waiting for daemon…", tone: .quiet))
+                    row.tooltip = "Shown as the last session left it until the daemon confirms it. "
+                        + "Actions that need the daemon are unavailable until then."
+                    row.accessibilityLabel += ", waiting for daemon"
+                }
             } else if let message = project.worktreeMigrationMessage {
                 let warning = "Worktree migration required"
                 row.warning = warning
@@ -523,9 +625,15 @@ extension SidebarNode {
             guard let state = workspaceState else {
                 return SidebarRowPresentation(title: workspace.id, glyph: .document, accessibilityLabel: workspace.id)
             }
-            return SidebarRowPresentation(
+            var row = SidebarRowPresentation(
                 title: state.title, glyph: state.glyph, notes: state.attentionNote.map { [$0] } ?? [],
                 counts: state.counts, tooltip: state.description, accessibilityLabel: state.description)
+            if state.isProvisional {
+                row.glyphIsDimmed = true
+                row.tooltip = state.description + " (last session's status; waiting for the daemon)"
+                row.accessibilityLabel += ", waiting for daemon"
+            }
+            return row
         case .machine(let machine):
             var details = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
             if let reason = machine.state.offlineDescription { details += " — " + reason }

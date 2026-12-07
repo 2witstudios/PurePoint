@@ -4,7 +4,7 @@
 // Differences from Swift: SwiftUI needs every root wrapped in the same `DraggableSplit` type so a
 // 2 -> 1 pane close does not rebuild the hierarchy; React reconciles by element type and key, so
 // each subtree is keyed by its first leaf instead and a lone leaf renders bare.
-import { type ReactNode, useEffect } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useStore } from 'zustand';
 import { isAgentStatusAlive } from '../../model/agentStatus.ts';
 import { firstLeafId, type PaneSplitNode } from '../../model/paneSplit.ts';
@@ -24,6 +24,24 @@ export function PaneGridView({ workspaceId, registry }: PaneGridViewProps) {
   const app = useAppState();
   const workspace = useStore(registry.store, () => registry.workspace(workspaceId));
 
+  // Agents' splits are refused when they would leave a pane too small to read, so the registry
+  // keeps the size of the area workspaces are shown in.
+  const observer = useRef<ResizeObserver | null>(null);
+  const measure = useCallback(
+    (element: HTMLDivElement | null) => {
+      observer.current?.disconnect();
+      observer.current = null;
+      if (element === null || typeof ResizeObserver === 'undefined') return;
+      observer.current = new ResizeObserver(([entry]) => {
+        if (entry !== undefined) {
+          registry.setViewportSize(entry.contentRect.width, entry.contentRect.height);
+        }
+      });
+      observer.current.observe(element);
+    },
+    [registry],
+  );
+
   // The terminals read agents' live status and owning machine from the app state.
   useEffect(() => {
     configureTerminals({
@@ -34,7 +52,7 @@ export function PaneGridView({ workspaceId, registry }: PaneGridViewProps) {
     });
   }, [app]);
 
-  if (workspace === null) return <div className="pane-grid" />;
+  if (workspace === null) return <div className="pane-grid" ref={measure} />;
 
   const nodeView = (node: PaneSplitNode): ReactNode => {
     if (node.type === 'leaf') {
@@ -64,7 +82,12 @@ export function PaneGridView({ workspaceId, registry }: PaneGridViewProps) {
   };
 
   return (
-    <div className="pane-grid" data-testid="pane-grid" data-workspace-id={workspaceId}>
+    <div
+      className="pane-grid"
+      data-testid="pane-grid"
+      data-workspace-id={workspaceId}
+      ref={measure}
+    >
       {nodeView(workspace.root)}
     </div>
   );

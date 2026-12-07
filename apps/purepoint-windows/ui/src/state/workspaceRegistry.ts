@@ -17,7 +17,7 @@
 // the injected `WorkspacePersistence`, the save debounce, killing agents).
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { GridCommand } from '../protocol';
+import type { WorkspaceAnswer } from '../protocol';
 import type { PaneAxis } from '../model/paneSplit';
 import { allLeafIds } from '../model/paneSplit';
 import {
@@ -34,7 +34,6 @@ import {
   dropTabOnEdge,
   fileContent,
   focusedAgentId,
-  focusedSurface,
   isGhost,
   isPointGuard,
   leafIdOfSurface,
@@ -71,9 +70,22 @@ import {
   type Workspace,
   type WorkspaceContainer,
 } from '../model/workspace';
-import { structurallyEqual, type AgentModel, type WorktreeModel } from '../model/workspaceModel';
+import {
+  agentDisplayName,
+  structurallyEqual,
+  type AgentModel,
+  type WorktreeModel,
+} from '../model/workspaceModel';
 import type { WorkspacePersistence } from '../model/workspacePersistenceTypes';
 import { FileTabStore, type FileTabKey } from './fileTabStore';
+import {
+  runWorkspaceCommand,
+  workspaceName,
+  workspaceSnapshot,
+  workspaceSummary,
+  type WorkspaceCommandEnv,
+  type WorkspaceRequest,
+} from './workspaceCommands';
 
 // MARK: - Observable state
 
@@ -83,8 +95,8 @@ export interface WorkspaceRegistryState {
   /** Canonical workspaces per project key, in sidebar order. */
   readonly workspacesByProject: WorkspacesByProject;
   /**
-   * The workspace whose grid is on screen. Persisted with its project's layout so `pu grid show`
-   * can say which workspace commands without `--workspace` will reach.
+   * The workspace whose panes are on screen. Persisted with its project's layout; workspace
+   * commands from an agent with no tab of its own (and no `--workspace`) reach this one.
    */
   readonly activeWorkspaceId: string | null;
   /** Set after a UI-initiated split or new tab so that empty tab opens the command palette. */
@@ -189,24 +201,6 @@ export function bindingAgent(
     stored.push(normalizeWorkspace(workspace));
   }
   return stored;
-}
-
-/** Swift `GridCommand` `axis`: `h` is a top/bottom split, anything else left/right. */
-function gridAxis(value: string | undefined): PaneAxis {
-  return (value ?? 'v') === 'h' ? 'horizontal' : 'vertical';
-}
-
-function gridDirection(value: string): FocusDirection {
-  switch (value) {
-    case 'up':
-      return 'up';
-    case 'down':
-      return 'down';
-    case 'left':
-      return 'left';
-    default:
-      return 'right';
-  }
 }
 
 /**
@@ -336,6 +330,12 @@ export class WorkspaceRegistry {
    * are not dropped as dead in the meantime.
    */
   private readonly unconfirmedAgents = new Map<string, LiveAgent[]>();
+  /** Agents' names per project, from the latest manifest: workspace names and tab titles. */
+  private readonly agentNames = new Map<string, Map<string, string>>();
+  /** The size of the area workspaces are shown in, in points; null until measured. */
+  private viewport: { width: number; height: number } | null = null;
+  /** The clock tabs are stamped with (tests fix it). */
+  now: () => number = Date.now;
 
   constructor(options: WorkspaceRegistryOptions) {
     this.persistence = options.persistence;
@@ -639,6 +639,15 @@ export class WorkspaceRegistry {
   ): void {
     const live = liveAgents(rootAgents, worktrees).map((agent) =>
       placementRekeyed(agent, projectRoot),
+    );
+    this.agentNames.set(
+      projectRoot,
+      new Map(
+        [...rootAgents, ...worktrees.flatMap((worktree) => worktree.agents)].map((agent) => [
+          agent.id,
+          agentDisplayName(agent),
+        ]),
+      ),
     );
     // A failed restore must still retain the current manifest for a later Retry.
     this.liveByProject.set(projectRoot, live);
@@ -1012,111 +1021,83 @@ export class WorkspaceRegistry {
     this.scheduleSave(projectRoot);
   }
 
-  // MARK: Remote commands
+  // MARK: Workspace commands
+
+  /** The area workspaces are shown in was measured (the split guard reads it). */
+  setViewportSize(width: number, height: number): void {
+    this.viewport = width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  private commandEnv(projectRoot: string): WorkspaceCommandEnv {
+    const names = this.agentNames.get(projectRoot);
+    const known = new Set((this.liveByProject.get(projectRoot) ?? []).map((agent) => agent.id));
+    const agentName = (agentId: string): string | null =>
+      names?.get(agentId) ?? (known.has(agentId) ? agentId : null);
+    const active = this.activeWorkspace;
+    const activeRoot = active === null ? null : this.projectRoot(active.id);
+    const activeNames = activeRoot === null ? undefined : this.agentNames.get(activeRoot);
+    return {
+      workspaces: this.workspaces(projectRoot),
+      isLive: (agentId) => known.has(agentId),
+      activeWorkspaceId: this.activeWorkspaceId,
+      activeWorkspaceName:
+        active === null ? null : workspaceName(active, (id) => activeNames?.get(id) ?? null),
+      agentName,
+      viewport: this.viewport,
+      now: this.now(),
+    };
+  }
 
   /**
-   * Grid commands from `pu grid ...` address panes and tabs. They apply to the workspace they
-   * name, else to whichever workspace is on screen for that project. Tab positions arrive 1-based
-   * (as `pu grid show` prints them); tab IDs are surface IDs.
+   * Apply a workspace command an agent sent (`pu workspace`, `pu pane`, `pu tab`,
+   * `pu browser show`) to `projectRoot`'s workspaces and answer it: what changed, and the
+   * workspace as it now is. Never stops an agent: closing a tab that shows one is refused.
    */
-  handleRemoteCommand(command: GridCommand, sourceProjectRoot: string): void {
-    if (command.action === 'get_layout') return; // the daemon answers this from the file directly
-    const workspaceId = command.workspace_id ?? this.activeWorkspaceId;
-    if (workspaceId === null || this.projectRoot(workspaceId) !== sourceProjectRoot) return;
-    const current = this.workspace(workspaceId);
-    if (current === null) return;
-
-    const pane = (leafId: number | null | undefined): number | null => {
-      const target = leafId ?? current.focusedLeafId;
-      return current.panes[target] === undefined ? null : target;
-    };
-    const activeTabId = (leafId: number): number | null => {
-      const found = current.panes[leafId];
-      return found === undefined ? null : (paneActiveTab(found)?.id ?? null);
-    };
-
-    switch (command.action) {
-      case 'split': {
-        const target = pane(command.leaf_id);
-        if (target !== null) this.split(workspaceId, target, gridAxis(command.axis));
-        return;
-      }
-      case 'close': {
-        const target = pane(command.leaf_id);
-        if (target !== null) this.closePane(workspaceId, target);
-        return;
-      }
-      case 'focus':
-        if (command.leaf_id !== undefined && command.leaf_id !== null) {
-          this.setFocus(workspaceId, command.leaf_id);
-        } else if (command.direction !== undefined && command.direction !== null) {
-          this.moveFocus(workspaceId, gridDirection(command.direction));
-        }
-        return;
-      case 'set_agent': {
-        const target = pane(command.leaf_id);
-        const surfaceId = target === null ? null : activeTabId(target);
-        if (surfaceId !== null) this.setAgent(command.agent_id, workspaceId, surfaceId);
-        return;
-      }
-      case 'new_tab': {
-        const target = pane(command.leaf_id);
-        const surfaceId = target === null ? null : this.newTab(workspaceId, target);
-        if (surfaceId === null) return;
-        if (command.agent_id !== undefined && command.agent_id !== null) {
-          this.setAgent(command.agent_id, workspaceId, surfaceId);
-        }
-        return;
-      }
-      case 'select_tab': {
-        const target = pane(command.leaf_id);
-        if (target === null) return;
-        if (command.index !== undefined && command.index !== null) {
-          this.selectTabAt(workspaceId, target, command.index - 1);
-        } else if (command.direction !== undefined && command.direction !== null) {
-          this.cycleTab(workspaceId, target, command.direction === 'prev' ? -1 : 1);
-        }
-        return;
-      }
-      case 'close_tab':
-        if (command.tab_id !== undefined && command.tab_id !== null) {
-          this.closeTab(workspaceId, command.tab_id);
-        } else {
-          const target = pane(command.leaf_id);
-          const surfaceId = target === null ? null : activeTabId(target);
-          if (surfaceId !== null) this.closeTab(workspaceId, surfaceId);
-        }
-        return;
-      case 'move_tab':
-        this.moveTab(
-          workspaceId,
-          command.tab_id,
-          command.to_leaf,
-          command.index === undefined || command.index === null ? null : command.index - 1,
-        );
-        return;
-      case 'break_tab': {
-        const surfaceId = command.tab_id ?? focusedSurface(current)?.id ?? null;
-        if (surfaceId !== null) this.breakTab(workspaceId, surfaceId, gridAxis(command.axis));
-        return;
-      }
-      case 'open_browser': {
-        // Already on screen: just bring it forward.
-        const shown = workspaceSurfaces(current).find(
-          ({ surface }) =>
-            surface.content.kind === 'browser' && surface.content.tabId === command.browser_tab,
-        );
-        if (shown !== undefined) {
-          this.selectTab(workspaceId, shown.surface.id);
-          return;
-        }
-        const target = pane(command.leaf_id);
-        if (target !== null) {
-          this.newTab(workspaceId, target, browserContent(command.browser_tab, null));
-        }
-        return;
+  applyWorkspaceCommand(projectRoot: string, request: WorkspaceRequest): WorkspaceAnswer {
+    const result = runWorkspaceCommand(this.commandEnv(projectRoot), request);
+    const { workspaceId, next } = result;
+    if (workspaceId !== null && next !== null) {
+      if (result.removed.length > 0) {
+        this.removeTabs(workspaceId, result.removed, () => ({ workspace: next, killed: [] }));
+      } else {
+        this.commitCommand(projectRoot, workspaceId, next, result.bind);
       }
     }
+    const env = this.commandEnv(projectRoot);
+    const after = workspaceId === null ? null : this.workspace(workspaceId);
+    const all = request.command.action === 'snapshot' && request.command.all;
+    return {
+      outcome: result.outcome,
+      message: result.message,
+      snapshot: after === null ? null : workspaceSnapshot(after, env),
+      others: all
+        ? env.workspaces
+            .filter((workspace) => workspace.id !== workspaceId)
+            .map((workspace) => workspaceSummary(workspace, env))
+        : [],
+    };
+  }
+
+  private commitCommand(
+    projectRoot: string,
+    workspaceId: string,
+    next: Workspace,
+    bind: { readonly agentId: string; readonly surfaceId: number } | null,
+  ): void {
+    const list = this.workspaces(projectRoot).map((workspace) =>
+      workspace.id === workspaceId ? normalizeWorkspace(next) : workspace,
+    );
+    if (bind === null) {
+      this.setWorkspaces(projectRoot, list);
+      this.scheduleSave(projectRoot);
+      return;
+    }
+    // The agent leaves any other tab still showing it, as when a person binds it. Commands only
+    // open tabs for live agents, so the live list stays as it is.
+    const stored = bindingAgent(list, bind.agentId, workspaceId, bind.surfaceId);
+    this.setWorkspaces(projectRoot, stored);
+    this.publish(projectRoot, stored, this.liveByProject.get(projectRoot) ?? []);
+    this.scheduleSave(projectRoot);
   }
 
   // MARK: Persistence

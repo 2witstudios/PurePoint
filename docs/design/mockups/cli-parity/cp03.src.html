@@ -1,0 +1,300 @@
+<style>
+/*@BASE_CSS*/
+.tframe{background:var(--bg);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:14px;position:relative}
+.w560,.w520,.w600{width:100%}
+.cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;padding:20px;align-items:start}.col{display:flex;flex-direction:column;gap:20px;min-width:0}
+.lightbox .lbin{max-width:100%}
+.notice.err{flex-wrap:nowrap;align-items:flex-start}.notice.err>.ic{margin-top:3px}.notice.err .btn{align-self:center}
+.umsg{position:relative;display:flex;justify-content:flex-end;align-items:center;gap:6px}
+.umsg .ubub{max-width:78%}
+.rwbtn{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:var(--t3);display:inline-flex;align-items:center;justify-content:center;opacity:0;transition:opacity .12s}
+.umsg:hover .rwbtn,.umsg:focus-within .rwbtn,.rwbtn[aria-expanded="true"]{opacity:1}
+.rwbtn:hover{background:var(--chip);color:var(--t1)}
+.umsg .pop{right:0;top:calc(100% + 4px);width:330px}
+.mi .lead{width:16px;flex:none;color:var(--t3);padding-top:1px}
+.mi{align-items:flex-start}
+.subline{font-size:12px;color:var(--muted);padding-left:0;margin-top:-4px;font-variant-numeric:tabular-nums}
+.spin2{width:10px;height:10px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;animation:spin 1s linear infinite;flex:none}
+.badge{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:999px;border:0;font-size:11.5px;font-weight:500}
+.badge.err{background:var(--errbg);color:var(--err);box-shadow:inset 0 0 0 1px var(--errborder)}
+.badge.warn{background:var(--warnbg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warnborder)}
+.diag{display:flex;flex-direction:column;gap:4px;margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--errbg);border:1px solid var(--errborder)}
+.diag .d{display:flex;gap:10px;font-size:12.5px;color:var(--errtext)}
+.diag .d .loc{font-family:var(--monofont);color:var(--err);width:44px;flex:none}
+.diag .d .src{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+.lrow{display:flex;align-items:center;gap:8px}
+.hookmeta{font-size:12px;color:var(--muted)}
+.hookmeta.bad{color:var(--warn)}
+.out{font-family:var(--monofont);font-size:12.5px;line-height:1.6;color:var(--t2);white-space:pre-wrap}
+.out .e{color:var(--err)}
+.deny{color:var(--t3)}
+.deny .x{color:var(--err)}
+.sum{font-size:13.5px;line-height:1.6;color:var(--t2);display:flex;flex-direction:column;gap:8px;padding:2px 0 8px 16px;border-left:2px solid var(--border);margin-left:4px}
+.sum b{color:var(--t1);font-weight:600}
+.wres{display:flex;flex-direction:column;gap:2px;padding:2px 0 8px 16px}
+.wres a{display:flex;flex-direction:column;padding:6px 8px;border-radius:8px;text-decoration:none}
+.wres a:hover,.wres a:focus-visible{background:var(--chip)}
+.wres a .t{font-size:13px;color:var(--t1)}
+.wres a .u{font-size:12px;color:var(--muted)}
+.imgbtn{padding:0;border:0;background:none;border-radius:12px;overflow:hidden;width:240px;align-self:flex-start;display:block;box-shadow:0 0 0 1px var(--border)}
+.imgbtn svg{display:block;width:100%;height:auto}
+.lightbox{position:absolute;inset:0;z-index:45;background:var(--scrim);border-radius:12px;display:flex;align-items:center;justify-content:center;padding:24px}
+.lightbox .lbin{background:var(--raised);border:1px solid var(--borderstrong);border-radius:14px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:10px;width:440px}
+.lightbox .lbin svg{width:100%;height:auto;border-radius:10px;display:block}
+.lightbox .lbh{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--t3)}
+.fileline{display:flex;gap:8px;align-items:center}
+.minicomp{border-radius:20px;background:var(--raised);border:1px solid var(--borderstrong);padding:12px 16px;font-size:15px;color:var(--t1);display:flex;align-items:center;gap:8px}
+.minicomp .ph{color:var(--muted)}
+.minicomp textarea{flex:1;border:0;background:transparent;outline:none;resize:none;font-size:15px;color:var(--t1);padding:0}
+.simbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--note);padding:2px 2px 0}
+.simbar label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.simbar input{accent-color:var(--accent)}
+.field{display:flex;flex-direction:column;gap:5px}
+.field>.fl{font-size:13px;color:var(--t2)}
+.field>.fl i{color:var(--err);font-style:normal}
+.inp{height:36px;border-radius:10px;border:1px solid var(--borderstrong);background:var(--cardbody);color:var(--t1);padding:0 10px;font-size:13.5px}
+.radios{display:flex;gap:6px;flex-wrap:wrap}
+.radios label{display:inline-flex;gap:6px;align-items:center;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--borderstrong);font-size:13px;color:var(--t2);cursor:pointer}
+.radios input,.chk input{accent-color:var(--accent);margin:0}
+.radios label:has(input:checked){border-color:var(--accentring);background:var(--accentsoft);color:var(--accenttext)}
+.chk{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--t2)}
+.srvchip{font-size:11.5px;font-weight:500;padding:2px 7px;border-radius:6px;background:var(--chip);color:var(--t2);font-family:var(--monofont)}
+.cardmsg{font-size:14px;line-height:1.55;color:var(--body);margin:0}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btnrow .grow{flex:1}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:12px;border:1px solid var(--borderstrong);cursor:pointer}
+.opt:has(input:checked){border-color:var(--accentring);background:var(--accentsoft)}
+.opt input{margin:3px 0 0;accent-color:var(--accent)}
+.opt .ol{display:flex;flex-direction:column;gap:2px}
+.opt .ol span:first-child{font-size:14px}
+.opt .ol span:last-child{font-size:12.5px;color:var(--t3)}
+.urlbox{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--cardbody);border:1px solid var(--border);font-size:13px}
+.urlbox .dom{color:var(--t3);font-family:var(--monofont);font-size:12.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.answered{font-size:13px;color:var(--t3);display:flex;gap:6px;align-items:center}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP03 — Transcript items, rewind and questions</h1>
+    <span class="sub">Rewind <span class="tag agreed">Round 1 · agreed</span> · every other item <span class="tag r2">Round 2 · proposal</span></span>
+    <span class="spacer"></span>
+    <div class="seg" id="harness" role="group" aria-label="Harness">
+      <button data-harness="claude">Claude Code</button><button data-harness="codex">Codex</button><button data-harness="opencode">OpenCode</button>
+    </div>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+
+  <div class="cols">
+    <div class="col">
+      <div class="art"><div class="cap"><b>A · Rewind</b> hover or Tab a message for ↺ <span class="tag agreed">agreed</span></div>
+        <div class="frame tframe w600" id="rewindBox"></div>
+        <div class="simbar"><label><input type="checkbox" id="simRun"> turn running</label><button class="btn sm" id="rwReset">Reset</button><span id="rwHint"></span></div>
+      </div>
+      <div class="art"><div class="cap"><b>F · Provider errors</b> red notice rows <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w520" id="errBox"></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="art"><div class="cap"><b>B · Subagent</b> live, then finished <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w520" id="subBox"></div>
+        <div class="simbar"><button class="btn sm" id="subFinish">Finish subagent</button><button class="btn sm" id="subRestart">Restart</button></div>
+      </div>
+      <div class="art"><div class="cap"><b>C · Hooks and denials</b>  <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w520" id="hookBox"></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="art"><div class="cap"><b>E1 · Thought and web search</b>  <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w600" id="itemsBox"></div>
+      </div>
+      <div class="art"><div class="cap"><b>D · Edit diagnostics</b> badge opens under the diff <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w520" id="diagBox"></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="art"><div class="cap"><b>E2 · Changes in this turn and images</b> Codex <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w600" id="itemsBox2"></div>
+      </div>
+      <div class="art">
+        <div class="cap"><b>G · Questions</b> <span data-only="claude codex">MCP form and sign-in link</span><span data-only="opencode">OpenCode question</span> <span class="tag r2">proposal</span></div>
+        <div class="frame tframe w560" id="qBox"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">Screen reader announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/*@BASE_JS*/
+const running=()=>$('#simRun').checked;
+let disc=0;const did=()=>'d'+(++disc);
+const line=(label,body,open)=>{const id=did();return `<div><button class="tline" data-disc="${id}" aria-expanded="${!!open}"><span>${label}</span> ${IC.right}</button><div class="tbody" id="${id}"${open?'':' hidden'}>${body}</div></div>`};
+
+/* ── A · Rewind ── */
+const CONV=[
+  {u:'The daemon restarts twice when the app updates. Can you find out why?',a:'The second restart comes from the <code>pu</code> CLI: it relaunches the engine while the app is already attaching. I made the CLI defer to a running app.',edit:['daemon_launch.rs','+6','−2'],files:['crates/pu-cli/src/daemon_launch.rs']},
+  {u:'Also log which process won the race.',a:'Added one log line when the supervisor attaches, naming the winner and its PID.',edit:['DaemonSupervisor.swift','+3',''],files:['apps/purepoint-macos/Services/DaemonSupervisor.swift']},
+  {u:'Run the engine tests.',a:'All 412 engine tests pass.',run:'cargo test -p pu-engine'}
+];
+const RW={kept:3,undone:0,restored:null,prefill:''};
+const REWIND={
+  claude:[
+    {k:'files',t:'Restore files',d:'Puts files Claude edited back to before this message. The chat is kept. Changes made by shell commands aren’t tracked.'},
+    {k:'conv',t:'Rewind conversation',d:'Claude forgets this message and everything after it. Files aren’t changed.'}],
+  codex:[{k:'conv',t:'Rewind chat',d:'Codex forgets this message and everything after it. Files aren’t changed.'}],
+  opencode:[{k:'undo',t:'Undo to here',d:'Removes this message and everything after it, and undoes their file changes. You can redo.'}]
+};
+function renderRewind(){const h=H,box=$('#rewindBox');let html='';
+  CONV.forEach((c,i)=>{
+    if(i>=RW.kept)return;
+    const opts=REWIND[h].map(o=>{const dis=h==='opencode'&&running();return `<button class="mi" role="menuitem" data-rw="${o.k}" data-i="${i}"${dis?' aria-disabled="true"':''}><span class="lead">${IC.rewind}</span><span class="grow">${o.t}<span class="desc">${dis?'Available when OpenCode finishes the turn.':o.d}</span></span></button>`}).join('');
+    html+=`<div class="umsg"><button class="rwbtn" data-pop="rw${i}" aria-haspopup="menu" aria-expanded="false" aria-label="Rewind options for this message">${IC.rewind}</button><div class="ubub">${esc(c.u)}</div>
+      <div class="pop menu" id="rw${i}" role="menu" aria-label="Rewind to before this message" hidden><div class="grp">Rewind to before this message</div>${opts}</div></div>`;
+    if(RW.restored===i)html+=line(`Restored ${RW.restoredFiles.length} file${RW.restoredFiles.length>1?'s':''} to before this message`,RW.restoredFiles.map(f=>`<div class="trow"><span class="v">Restored</span><span class="tg">${f}</span></div>`).join(''));
+    html+=`<p class="atext">${c.a}</p>`;
+    if(c.edit)html+=`<button class="tline">Edited ${c.edit[0]} <span class="add">${c.edit[1]}</span>${c.edit[2]?` <span class="del">${c.edit[2]}</span>`:''} ${IC.right}</button>`;
+    if(c.run)html+=`<button class="tline">Ran ${c.run} ${IC.right}</button>`;
+  });
+  if(RW.undone)html+=`<div class="lrow" style="font-size:13px;color:var(--t3)">${IC.rewind}<span>Undid ${RW.undone} messages</span><span>·</span><button class="lnk" id="redoBtn"${running()?' disabled aria-disabled="true"':''}>Redo</button></div>`;
+  html+=`<div class="minicomp"><label class="sr" for="rwta">Message ${AGENT[h]}</label><textarea id="rwta" rows="1" placeholder="Message ${AGENT[h]}">${esc(RW.prefill)}</textarea></div>`;
+  box.innerHTML=html;fillIcons(box);wireDisclosures(box);
+  $$('[data-rw]',box).forEach(b=>b.onclick=()=>{if(b.getAttribute('aria-disabled')==='true')return;doRewind(b.dataset.rw,+b.dataset.i)});
+  const r=$('#redoBtn');if(r)r.onclick=()=>{RW.kept=3;RW.undone=0;renderRewind();announce('Redone. Messages and file changes restored')};
+  $('#rwHint').innerHTML=h==='opencode'?'Redo stays until the next message is sent; undo is disabled while a turn runs.':h==='codex'?'The rewound prompt goes back into the composer, as in Codex’s Esc Esc.':'The two halves are independent; run both for code and conversation.';
+}
+function doRewind(k,i){const h=H;closePops();
+  if(k==='files'){RW.restored=i;RW.restoredFiles=CONV.slice(i).flatMap(c=>c.files||[]);renderRewind();announce(`Restored ${RW.restoredFiles.length} file${RW.restoredFiles.length>1?'s':''} to before this message`);return}
+  const removed=(RW.kept-i)*2;
+  if(k==='undo'){RW.undone=removed;RW.kept=i;RW.prefill='';renderRewind();announce(`Undid ${removed} messages`);return}
+  RW.prefill=CONV[i].u;RW.kept=i;if(RW.restored!==null&&RW.restored>=i)RW.restored=null;renderRewind();announce('Conversation rewound. Message is back in the composer');$('#rwta').focus();
+}
+$('#rwReset').onclick=()=>{Object.assign(RW,{kept:3,undone:0,restored:null,prefill:''});renderRewind()};
+$('#simRun').onchange=()=>{renderRewind();announce(running()?AGENT[H]+' is working':AGENT[H]+' finished')};
+
+/* ── B · Subagent ── */
+const SUBNAME={claude:'Explore agent',codex:'Explorer agent',opencode:'explore subagent'};
+const TOOLS=['Read DaemonSupervisor.swift','Grep pid_file_mtime','Read daemon_launch.rs','Glob crates/pu-cli/**/*.rs','Read engine/lifecycle.rs','Bash git log -5 --oneline'];
+const SUB={done:false,tok:18.4,uses:9,ti:0,sec:42};
+function renderSub(){const h=H,n=SUBNAME[h],box=$('#subBox');
+  const steps=['Read apps/purepoint-macos/Services/DaemonSupervisor.swift','Searched pid_file_mtime','Read crates/pu-cli/src/daemon_launch.rs'].map(t=>`<div class="trow"><span class="v">${t.split(' ')[0]}</span><span class="tg">${t.split(' ').slice(1).join(' ')}</span></div>`).join('');
+  const live=`<div class="lrow"><span class="spin2" aria-hidden="true"></span><button class="tline" data-disc="subl" aria-expanded="false" aria-label="${n}, map the daemon restart path, running">${n}, map the daemon restart path <span data-tick="${SUB.sec}" id="subT">${fmt(SUB.sec)}</span> ${IC.right}</button></div>
+    <div class="subline" id="subMeta">${SUB.tok.toFixed(1)}k tokens · ${SUB.uses} tool uses · ${TOOLS[SUB.ti]}</div>
+    <div class="tbody" id="subl" hidden>${steps}</div>`;
+  const fin=`<button class="tline" data-disc="subf" aria-expanded="true">${n}, map the daemon restart path, 2m 14s ${IC.right}</button>
+    <div class="subline">31.2k tokens · 14 tool uses</div>
+    <div class="tbody" id="subf">${steps}<p class="atext" style="font-size:13.5px;line-height:1.6">The CLI relaunches the engine whenever its binary is newer than the PID file. The app attaches first, so the CLI restart kills the daemon the app just adopted.</p></div>`;
+  box.innerHTML=`<div class="ubub" style="align-self:flex-end">Map how the daemon gets restarted after an update.</div>
+    <p class="atext">I’ll send an agent to trace the restart path while I read the update flow.</p>
+    ${SUB.done?fin:live}
+    <div class="note">Quiet line, no card. Tokens, tool uses and last tool update live (Claude <code class="icode">task_progress</code>, OpenCode child sessions); finished freezes the time.</div>`;
+  wireDisclosures(box);
+}
+setInterval(()=>{if(SUB.done)return;SUB.tok+=Math.random()*0.9;if(Math.random()<.35){SUB.uses++;SUB.ti=(SUB.ti+1)%TOOLS.length}const m=$('#subMeta');if(m)m.textContent=`${SUB.tok.toFixed(1)}k tokens · ${SUB.uses} tool uses · ${TOOLS[SUB.ti]}`;const t=$('#subT');if(t)SUB.sec=+t.dataset.tick},1000);
+$('#subFinish').onclick=()=>{SUB.done=true;renderSub();announce(SUBNAME[H]+' finished, 2 minutes 14 seconds')};
+$('#subRestart').onclick=()=>{Object.assign(SUB,{done:false,tok:18.4,uses:9,ti:0,sec:42});renderSub()};
+
+/* ── C · Hooks and denials ── */
+function renderHooks(){const h=H,box=$('#hookBox');
+  if(h!=='claude'){box.innerHTML=`<div class="note">${AGENT[h]} reports no hook output or permission denials over its chat protocol, so neither row appears. ${h==='codex'?'(Codex’s <code class="icode">/hooks</code> only lists hooks.)':''}</div>`+hookBody(true);return}
+  box.innerHTML=hookBody(false);wireDisclosures(box);
+}
+function hookBody(dim){return `<div style="display:flex;flex-direction:column;gap:14px${dim?';opacity:.35;pointer-events:none':''}" ${dim?'aria-hidden="true"':''}>
+  <p class="atext">I’ll check formatting before committing.</p>
+  ${line('Hook PreToolUse:Bash <span class="hookmeta">exit 0</span>','<div class="out">lint-guard: cargo fmt --check passed (pu-cli, pu-engine)</div>')}
+  <button class="tline">Ran cargo fmt --check ${IC.right}</button>
+  ${line('Hook PostToolUse:Edit <span class="hookmeta bad">exit 2 · blocked</span>','<div class="out"><span class="e">stderr</span>  crates/pu-cli/src/daemon_launch.rs is not formatted\n        run cargo fmt -p pu-cli and edit again</div>',true)}
+  <div class="lrow" style="font-size:13px"><span class="spin2" aria-hidden="true"></span><span class="t3">Hook Stop <span data-tick="2">0:02</span></span></div>
+  ${line('<span class="deny"><span class="x">Denied</span> Bash · touch target/.daemon.lock</span>','<div class="out">Blocked by a rule in your settings: Bash(touch:*)</div>')}
+  ${line('<span class="deny"><span class="x">Denied</span> Edit · Cargo.lock</span>','<div class="out">You denied this edit.</div>')}
+  <div class="note">Hooks open to stdout/stderr; non-zero exit is amber. Denials show tool and target, reason inside.</div></div>`}
+
+/* ── D · Diagnostics ── */
+function renderDiag(){const h=H,box=$('#diagBox');
+  const diff=`<div class="diff"><div class="c"><span class="n">46</span><span class="s"> </span><span>    let engine = engine_path()?;</span></div><div class="r"><span class="n">47</span><span class="s">−</span><span>    if engine_mtime &gt; pid_mtime {</span></div><div class="a"><span class="n">47</span><span class="s">+</span><span>    if app_is_attached(&amp;pid) {</span></div><div class="a"><span class="n">48</span><span class="s">+</span><span>        return Ok(Launch::Defer(pid_mtime));</span></div><div class="a"><span class="n">49</span><span class="s">+</span><span>    }</span></div><div class="c"><span class="n">50</span><span class="s"> </span><span>    relaunch(&amp;engine)</span></div></div>`;
+  const diags=`<div class="diag" id="diagList" role="list" aria-label="2 errors in daemon_launch.rs"><div class="d" role="listitem"><span class="loc">48:34</span><span>cannot find value <code class="icode">pid_mtime</code> in this scope</span><span class="src">rustc E0425</span></div><div class="d" role="listitem"><span class="loc">47:24</span><span>mismatched types: expected <code class="icode">&amp;Pid</code>, found <code class="icode">&amp;PathBuf</code></span><span class="src">rustc E0308</span></div></div>`;
+  box.innerHTML=`<div class="lrow"><button class="tline" id="editLine" aria-expanded="false" aria-controls="editBody">Edited daemon_launch.rs <span class="add">+3</span> <span class="del">−1</span> ${IC.right}</button><button class="badge err" id="diagBadge" aria-expanded="false" aria-controls="editBody" aria-label="2 errors after this edit. Show">2 errors</button></div>
+    <div class="tbody" id="editBody" hidden>${diff}<div id="diagWrap" hidden>${diags}</div></div>
+    <div class="lrow"><button class="tline">Edited DaemonSupervisor.swift <span class="add">+3</span> ${IC.right}</button><span class="badge warn" role="img" aria-label="1 warning after this edit">1 warning</span></div>
+    <p class="atext">The edit doesn’t compile yet; fixing the two errors.</p>
+    <div class="note">Badge only when diagnostics are reported; it opens the diff with them under it. <b>OpenCode 2.1.3 sends none</b>, so this appears for harnesses and versions that report them.</div>`;
+  const body=$('#editBody'),el=$('#editLine'),bd=$('#diagBadge'),dw=$('#diagWrap');
+  el.onclick=()=>{const o=body.hidden;body.hidden=!o;el.setAttribute('aria-expanded',o);if(!o){dw.hidden=true;bd.setAttribute('aria-expanded',false)}};
+  bd.onclick=()=>{const o=dw.hidden;dw.hidden=!o;bd.setAttribute('aria-expanded',o);if(o){body.hidden=false;el.setAttribute('aria-expanded',true)}announce(o?'2 errors shown':'Errors hidden')};
+}
+
+/* ── E · Thought, web, changes, image ── */
+const ART=`<svg viewBox="0 0 400 260" role="img" aria-label="Generated image: PurePoint daemon lifecycle diagram"><defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d1d24"/><stop offset="1" stop-color="#2a1a10"/></linearGradient></defs><rect width="400" height="260" fill="url(#g1)"/><g font-family="Inter,system-ui,sans-serif" font-size="13" fill="#EDEDEF"><rect x="24" y="40" width="104" height="44" rx="10" fill="#26262C" stroke="#FF8A3D"/><text x="76" y="67" text-anchor="middle">App update</text><rect x="148" y="40" width="104" height="44" rx="10" fill="#26262C"/><text x="200" y="67" text-anchor="middle">pu CLI</text><rect x="272" y="40" width="104" height="44" rx="10" fill="#26262C"/><text x="324" y="67" text-anchor="middle">pu-engine</text><rect x="148" y="170" width="104" height="44" rx="10" fill="#26262C" stroke="#56D364"/><text x="200" y="197" text-anchor="middle">Supervisor</text></g><g stroke="#9A9AA3" stroke-width="2" fill="none"><path d="M128 62h20M252 62h20"/><path d="M324 84v64H252M200 170v-20"/></g><g fill="#F47067"><circle cx="262" cy="62" r="5"/></g><text x="200" y="240" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-size="11" fill="#9A9AA3">attach before relaunch</text></svg>`;
+function renderItems(){const h=H,box=$('#itemsBox');
+  const thoughtCodex=line('Thought 14s',`<div class="sum"><div><b>Tracing the second restart</b></div><div>The CLI compares the engine binary’s mtime with the PID file, so an update always looks newer. Checking whether the app’s supervisor holds a lock the CLI could read.</div><div><b>Choosing the fix</b></div><div>Deferring in the CLI is smaller than changing the supervisor, and keeps the app as the only owner during updates.</div></div>`,true);
+  const thoughtClaude=line('Thought 9s',`<div class="sum"><div>The PID file is written before the app attaches, so the CLI’s mtime check can’t tell an update from a stale daemon. I should look for an attach marker instead.</div></div>`);
+  const web=line(`Searched the web · <span class="t2">macOS SIGKILL code signature invalid after replacing binary</span>`,`<div class="wres" role="list">
+    <a role="listitem" href="https://developer.apple.com/documentation/security/updating-mac-software" target="_blank"><span class="t">Updating Mac software</span><span class="u">developer.apple.com</span></a>
+    <a role="listitem" href="https://developer.apple.com/forums/" target="_blank"><span class="t">Process killed with “Code Signature Invalid” after in-place update</span><span class="u">developer.apple.com/forums</span></a>
+    <a role="listitem" href="https://github.com/rust-lang/cargo/issues" target="_blank"><span class="t">cargo install replaces a running binary and the process gets SIGKILL on macOS</span><span class="u">github.com</span></a>
+    <a role="listitem" href="https://eclecticlight.co/" target="_blank"><span class="t">How macOS checks the signature of a running executable</span><span class="u">eclecticlight.co</span></a></div>`,true);
+  const files=[['crates/pu-cli/src/daemon_launch.rs','+28','−7',`<div class="a"><span class="n">47</span><span class="s">+</span><span>    if app_is_attached(&amp;pid) {</span></div><div class="a"><span class="n">48</span><span class="s">+</span><span>        return Ok(Launch::Defer);</span></div><div class="r"><span class="n">47</span><span class="s">−</span><span>    if engine_mtime &gt; pid_mtime {</span></div>`],
+    ['crates/pu-engine/src/attach_marker.rs','+12','',`<div class="a"><span class="n">1</span><span class="s">+</span><span>pub fn write_attach_marker(root: &amp;Path) -&gt; io::Result&lt;()&gt; {</span></div><div class="a"><span class="n">2</span><span class="s">+</span><span>    fs::write(root.join("attached"), std::process::id().to_string())</span></div>`],
+    ['crates/pu-cli/tests/daemon_launch.rs','+2','−2',`<div class="r"><span class="n">31</span><span class="s">−</span><span>    assert_eq!(launch, Launch::Relaunch);</span></div><div class="a"><span class="n">31</span><span class="s">+</span><span>    assert_eq!(launch, Launch::Defer);</span></div>`]];
+  const changes=line(`Changes in this turn · 3 files <span class="add">+42</span> <span class="del">−9</span>`,files.map(f=>line(`<span class="mono" style="font-size:12.5px">${f[0]}</span> <span class="add">${f[1]}</span>${f[2]?` <span class="del">${f[2]}</span>`:''}`,`<div class="diff">${f[3]}</div>`)).join(''));
+  const img=`<div style="display:flex;flex-direction:column;gap:6px"><span class="t3" style="font-size:13px">Generated image</span><button class="imgbtn" id="imgOpen" aria-label="Generated image: daemon lifecycle diagram. Enlarge">${ART}</button></div>`;
+  let html='<div class="ubub" style="align-self:flex-end">Why does the update restart the daemon twice? Draw me the flow too.</div>';
+  let h2='';
+  if(h==='codex'){html+=thoughtCodex+web+`<div class="note">Thought opens to Codex’s reasoning summary; web search lists title and domain.</div>`;h2+=`<p class="atext">I made the CLI defer to an attached app.</p>`+changes+img+`<div class="note">Whole-turn diff, one line per file. The image enlarges; <span class="kbdk">Esc</span> closes.</div>`}
+  else if(h==='claude'){html+=thoughtClaude+web;h2+=`<div class="note">Codex-only items (turn changes, generated images): switch to Codex.</div>`}
+  else{html+=line('Thought 6s','<div class="sum"><div>Checking the PID handling in the CLI first.</div></div>')+`<div class="note">OpenCode produces thought lines only.</div>`;h2+=`<div class="note">Codex-only items (turn changes, generated images): switch to Codex.</div>`}
+  h2+=`<div class="lightbox" id="lb" hidden role="dialog" aria-modal="true" aria-label="Generated image"><div class="lbin"><div class="lbh"><span style="flex:1">Daemon lifecycle: app update, CLI, engine, supervisor</span><button class="iconbtn" id="lbClose" aria-label="Close image">${IC.x}</button></div>${ART}<div class="note">Revised prompt: “A clean flow diagram of a desktop app update: app, CLI, engine and supervisor boxes, the CLI’s extra relaunch marked in red, dark background, orange accent.”</div></div></div>`;
+  box.innerHTML=html;wireDisclosures(box);const box2=$('#itemsBox2');box2.innerHTML=h2;wireDisclosures(box2);
+  const o=$('#imgOpen');if(o){o.onclick=()=>{$('#lb').hidden=false;$('#lbClose').focus();announce('Image enlarged')};$('#lbClose').onclick=closeLb;$('#lb').onclick=e=>{if(e.target.id==='lb')closeLb()};}
+}
+function closeLb(){const lb=$('#lb');if(lb&&!lb.hidden){lb.hidden=true;$('#imgOpen')?.focus()}}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeLb()});
+
+/* ── F · Errors ── */
+const ERR={
+  claude:[['API Error: 529 Overloaded','after 2 retries'],['API Error: 400 prompt is too long: 212k tokens > 200k maximum','']],
+  codex:[['stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)','after 5 retries']],
+  opencode:[['anthropic · 429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit',''],['openrouter · 502 Bad Gateway','']]
+};
+function renderErr(){const h=H,box=$('#errBox');
+  box.innerHTML=`<div class="ubub" style="align-self:flex-end">Run the engine tests again.</div>`+ERR[h].map(e=>`<div class="notice err" role="alert">${IC.alert}<span class="grow">${esc(e[0])}${e[1]?`<span style="display:block;font-size:12.5px;opacity:.8">${e[1]}</span>`:''}</span><button class="btn sm" style="color:inherit;border-color:var(--errborder)">Retry</button></div>`).join('')+
+  `<div class="note">Provider’s message verbatim. While still retrying, only the header pill shows it (CP02).</div>`;
+}
+
+/* ── G · Questions ── */
+const Q={form:'open',url:'open',oc:'open'};
+function renderQ(){const h=H,box=$('#qBox');let html='';
+  if(h!=='opencode'){
+    html+= Q.form==='open'?`<form class="card" id="elicForm" aria-labelledby="elicT">
+      <div class="cardh"><img class="logo" src="@LOGO@" alt=""><span id="elicT">Linear needs details</span><span class="srvchip">linear</span></div>
+      <p class="cardmsg">Which team and priority should “Daemon restarts twice after update” use?</p>
+      <div class="field"><label class="fl" for="fTitle">Title <i aria-hidden="true">*</i></label><input class="inp" id="fTitle" required value="Daemon restarts twice after update"></div>
+      <div class="field"><label class="fl" for="fTeam">Team <i aria-hidden="true">*</i></label><select class="inp" id="fTeam" required><option value="">Choose…</option><option>Desktop</option><option selected>Engine</option><option>Mobile</option><option>Windows</option></select></div>
+      <fieldset class="field" style="border:0;padding:0;margin:0"><legend class="fl" style="padding:0;margin-bottom:5px">Priority</legend><div class="radios">${['Urgent','High','Medium','Low'].map(p=>`<label><input type="radio" name="prio" value="${p}"${p==='High'?' checked':''}>${p}</label>`).join('')}</div></fieldset>
+      <label class="chk"><input type="checkbox" id="fCycle" checked>Add to current cycle</label>
+      <div class="btnrow"><button class="btn primary" type="submit">Send</button><button class="btn" type="button" id="elicDecline">Decline</button><span class="grow"></span><button class="btn ghost" type="button" id="elicCancel">Cancel</button></div>
+    </form>`:`<div class="answered">${IC.check}<span>${Q.form}</span></div>`;
+    html+= Q.url==='open'?`<div class="card" role="group" aria-labelledby="urlT">
+      <div class="cardh"><img class="logo" src="@LOGO@" alt=""><span id="urlT">GitHub needs you to sign in</span><span class="srvchip">github</span></div>
+      <p class="cardmsg">Authorize the GitHub MCP server to read pull requests in this repository.</p>
+      <div class="urlbox">${IC.link}<span class="dom">github.com/login/oauth/authorize</span></div>
+      <div class="btnrow"><button class="btn primary" id="urlOpen">Open sign-in page ${IC.ext}</button><span class="grow"></span><button class="btn ghost" id="urlCancel">Cancel</button></div></div>`
+     : Q.url==='wait'?`<div class="card" role="group" aria-labelledby="urlT"><div class="cardh"><img class="logo" src="@LOGO@" alt=""><span id="urlT">GitHub needs you to sign in</span><span class="srvchip">github</span></div><div class="lrow t3" style="font-size:13.5px" role="status"><span class="spin2" aria-hidden="true"></span>Waiting for sign-in in your browser…</div><div class="btnrow"><button class="btn" id="urlAgain">Open again ${IC.ext}</button><span class="grow"></span><button class="btn ghost" id="urlCancel">Cancel</button></div></div>`
+     :`<div class="answered">${IC.check}<span>${Q.url}</span></div>`;
+    html+=`<div class="note">Form from the server’s schema; Send = accept. URL mode opens the browser and waits for completion. Answered cards fold to one line.</div>`;
+  } else {
+    html+= Q.oc==='open'?`<fieldset class="card" style="margin:0" id="ocQ"><legend class="sr">Which test command should I run for the engine?</legend>
+      <div class="cardh"><img class="logo" src="@LOGO@" alt=""><span>Which test command should I run for the engine?</span></div>
+      ${[['cargo test -p pu-engine','The engine crate only, about 40 s'],['cargo test --workspace','Every crate, about 4 min'],['cargo nextest run -p pu-engine','Faster, needs cargo-nextest installed']].map((o,i)=>`<label class="opt"><input type="radio" name="ocq" value="${o[0]}"${i===0?' checked':''}><span class="ol"><span class="mono" style="font-size:13.5px">${o[0]}</span><span>${o[1]}</span></span></label>`).join('')}
+      <label class="sr" for="ocOther">Something else</label><input class="inp" id="ocOther" placeholder="Something else…">
+      <div class="btnrow"><button class="btn primary" id="ocAnswer">Answer</button></div></fieldset>`:`<div class="answered">${IC.check}<span>${esc(Q.oc)}</span></div>`;
+    html+=`<div class="note">OpenCode’s <code class="icode">question</code> tool in the approved question card; the answer folds it to one line.</div>`;
+  }
+  box.innerHTML=html;
+  const f=$('#elicForm');if(f){f.onsubmit=e=>{e.preventDefault();if(!f.reportValidity())return;const p=f.querySelector('[name=prio]:checked')?.value;Q.form=`Sent to linear · ${$('#fTeam').value}, ${p}`;renderQ();announce('Sent to linear')};$('#elicDecline').onclick=()=>{Q.form='Declined linear’s request';renderQ();announce('Declined')};$('#elicCancel').onclick=()=>{Q.form='Cancelled linear’s request';renderQ();announce('Cancelled')}}
+  const uo=$('#urlOpen')||$('#urlAgain');if(uo)uo.onclick=()=>{Q.url='wait';renderQ();announce('Waiting for sign-in');setTimeout(()=>{if(Q.url==='wait'){Q.url='Signed in to github';renderQ();announce('Signed in to github')}},3500)};
+  const uc=$('#urlCancel');if(uc)uc.onclick=()=>{Q.url='Sign-in cancelled · github';renderQ();announce('Sign-in cancelled')};
+  const oa=$('#ocAnswer');if(oa)oa.onclick=()=>{const o=$('#ocOther').value.trim()||$('[name=ocq]:checked').value;Q.oc='Answered · '+o;renderQ();announce('Answered')};
+}
+
+onHarness(()=>{Object.assign(RW,{kept:3,undone:0,restored:null,prefill:''});Object.assign(Q,{form:'open',url:'open',oc:'open'});renderRewind();renderSub();renderHooks();renderDiag();renderItems();renderErr();renderQ()});
+fillIcons();wireTheme();wireDisclosures();wireHarness('claude');
+</script>

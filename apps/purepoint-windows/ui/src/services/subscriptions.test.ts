@@ -1,7 +1,7 @@
 // Command and event wiring of the subscription wrappers; the streams are tested in Rust.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { GridCommand } from '../protocol';
+import type { WorkspaceAnswer } from '../protocol';
 
 const invoke = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 
-import type { GridEvent, StatusEvent, SubscriptionStateEvent } from './subscriptions';
+import type { StatusEvent, SubscriptionStateEvent, WorkspaceEvent } from './subscriptions';
 
 const subscriptions = await import('./subscriptions');
 
@@ -49,22 +49,28 @@ describe('subscription service', () => {
     expect(invoke).toHaveBeenLastCalledWith('subscriptions_start_projects', undefined);
     await subscriptions.stopProjectsSubscription();
     expect(invoke).toHaveBeenLastCalledWith('subscriptions_stop_projects', undefined);
-    const command: GridCommand = { action: 'split', leaf_id: 1, axis: 'h' };
-    await expect(subscriptions.sendGridCommand('C:\\p', command)).resolves.toBe(true);
-    expect(invoke).toHaveBeenLastCalledWith('subscriptions_grid_command', {
+    const answer: WorkspaceAnswer = {
+      outcome: 'applied',
+      message: 'Focused p1.',
+      snapshot: null,
+      others: [],
+    };
+    await expect(subscriptions.answerWorkspace('C:\\p', 'w3', answer)).resolves.toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith('subscriptions_answer_workspace', {
       projectRoot: 'C:\\p',
-      command,
+      requestId: 'w3',
+      answer,
       machineId: null,
     });
   });
 
   it('delivers typed event payloads to listeners', async () => {
     const status = vi.fn();
-    const grid = vi.fn();
+    const workspace = vi.fn();
     const projects = vi.fn();
     const state = vi.fn();
     const unlisten = await subscriptions.onStatusEvent(status);
-    await subscriptions.onGridEvent(grid);
+    await subscriptions.onWorkspaceEvent(workspace);
     await subscriptions.onProjectsChanged(projects);
     await subscriptions.onSubscriptionState(state);
 
@@ -73,9 +79,12 @@ describe('subscription service', () => {
       worktrees: [],
       agents: [],
     };
-    const gridEvent: GridEvent = {
+    const workspaceEvent: WorkspaceEvent = {
       projectRoot: 'C:\\p',
-      command: { action: 'get_layout' },
+      requestId: 'w1',
+      caller: 'ag-a',
+      workspace: null,
+      command: { action: 'snapshot', all: false },
     };
     const lost: SubscriptionStateEvent = {
       kind: 'status',
@@ -83,11 +92,11 @@ describe('subscription service', () => {
       state: 'daemon_lost',
     };
     listeners.get('status-event')?.({ payload: statusEvent });
-    listeners.get('grid-event')?.({ payload: gridEvent });
+    listeners.get('workspace-event')?.({ payload: workspaceEvent });
     listeners.get('projects-changed')?.({ payload: { projects: ['C:\\a'] } });
     listeners.get('subscription-state')?.({ payload: lost });
     expect(status).toHaveBeenCalledWith(statusEvent);
-    expect(grid).toHaveBeenCalledWith(gridEvent);
+    expect(workspace).toHaveBeenCalledWith(workspaceEvent);
     expect(projects).toHaveBeenCalledWith({ projects: ['C:\\a'] });
     expect(state).toHaveBeenCalledWith(lost);
     unlisten();

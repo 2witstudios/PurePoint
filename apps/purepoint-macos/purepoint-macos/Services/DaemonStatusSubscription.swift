@@ -1,7 +1,7 @@
 import Foundation
 
 /// Subscribes to status events from the daemon and delivers parsed models.
-/// Modeled after DaemonGridSubscription — actor isolation serializes writes.
+/// Modeled after DaemonWorkspaceSubscription — actor isolation serializes writes.
 actor DaemonStatusSubscription {
     let projectRoot: String
     private var connection: (any DaemonByteStream)?

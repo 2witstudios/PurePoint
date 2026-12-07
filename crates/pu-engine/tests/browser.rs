@@ -74,6 +74,14 @@ async fn serve() -> String {
                         break;
                     }
                 }
+                if request.contains("/moved") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
                 let body = if request.contains("/second") {
                     "<!doctype html><title>Second</title><p>Second page</p>"
                 } else {
@@ -204,11 +212,12 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             &root,
             BrowserOp::Open {
                 url: Some(site.clone()),
+                opener: None,
             },
         ))
         .await
     {
-        Response::BrowserTab { tab } => tab,
+        Response::BrowserTab { tab, .. } => tab,
         other => panic!("open: {other:?}"),
     };
     assert_eq!(tab.url, format!("http://{site}/"));
@@ -387,7 +396,7 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
         .await;
     let control = viewer.browser_reply(&root).await;
     assert!(
-        matches!(&control, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+        matches!(&control, Response::BrowserTab { tab, .. } if tab.driver == BrowserDriver::Human),
         "{control:?}"
     );
     let refused = agent
@@ -536,7 +545,10 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")))
         .with_idle_stop(Duration::from_secs(5));
-    let open = || BrowserOp::Open { url: None };
+    let open = || BrowserOp::Open {
+        url: None,
+        opener: None,
+    };
     let first = manager.handle("/p", open(), Caller::Agent).await;
     assert!(matches!(first, Response::BrowserTab { .. }), "{first:?}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -568,6 +580,7 @@ async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
     // Nothing listens on port 1, so the load fails.
     let open = BrowserOp::Open {
         url: Some("http://127.0.0.1:1/".into()),
+        opener: None,
     };
     for _ in 0..2 {
         match manager.handle("/p", open.clone(), Caller::Agent).await {
@@ -594,6 +607,7 @@ async fn given_altgr_text_from_a_viewer_should_type_it_in_chromium() {
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let open = BrowserOp::Open {
         url: Some("data:text/html,<input id=f autofocus>".into()),
+        opener: None,
     };
     assert!(matches!(
         manager.handle("/p", open, Caller::Agent).await,
@@ -657,10 +671,11 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let open = || BrowserOp::Open {
         url: Some("about:blank".into()),
+        opener: None,
     };
     for round in 0..3 {
         let tab = match manager.handle("/p", open(), Caller::Agent).await {
-            Response::BrowserTab { tab } => tab,
+            Response::BrowserTab { tab, .. } => tab,
             other => panic!("round {round}: open failed: {other:?}"),
         };
         // Closing the last tab retires the browser and waits for it to exit,
@@ -680,6 +695,68 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
             Response::BrowserTabs { tabs } if tabs.is_empty()
         ));
     }
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_opening_a_page_it_has_open_should_reuse_that_page() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let page = "data:text/html,<title>Card</title>";
+    let open = |opener: Option<&str>| BrowserOp::Open {
+        url: Some(page.into()),
+        opener: opener.map(Into::into),
+    };
+    let opened = |resp: Response| match resp {
+        Response::BrowserTab { tab, reused } => (tab, reused),
+        other => panic!("open failed: {other:?}"),
+    };
+
+    let (first, reused) = opened(
+        manager
+            .handle("/p", open(Some("ag-a")), Caller::Agent)
+            .await,
+    );
+    assert!(!reused);
+    assert_eq!(first.opener.as_deref(), Some("ag-a"));
+    let (again, reused) = opened(
+        manager
+            .handle("/p", open(Some("ag-a")), Caller::Agent)
+            .await,
+    );
+    assert!(reused, "the same agent and page reuse the tab");
+    assert_eq!(again.tab_id, first.tab_id);
+    let (other_agent, reused) = opened(
+        manager
+            .handle("/p", open(Some("ag-b")), Caller::Agent)
+            .await,
+    );
+    assert!(!reused, "another agent gets its own tab");
+    assert_ne!(other_agent.tab_id, first.tab_id);
+    let (person, reused) = opened(manager.handle("/p", open(None), Caller::Agent).await);
+    assert!(!reused, "an open without an opener always makes a tab");
+    assert_ne!(person.tab_id, first.tab_id);
+    assert!(matches!(
+        manager.handle("/p", BrowserOp::List, Caller::Agent).await,
+        Response::BrowserTabs { tabs } if tabs.len() == 3
+    ));
+
+    // A page that redirects is still the page the agent asked for.
+    let moved = format!("{}/moved", serve().await);
+    let open_moved = || BrowserOp::Open {
+        url: Some(moved.clone()),
+        opener: Some("ag-a".into()),
+    };
+    let (redirected, _) = opened(manager.handle("/p", open_moved(), Caller::Agent).await);
+    assert!(redirected.url.ends_with("/second"), "{}", redirected.url);
+    let (again, reused) = opened(manager.handle("/p", open_moved(), Caller::Agent).await);
+    assert!(reused, "the redirected page is reused");
+    assert_eq!(again.tab_id, redirected.tab_id);
     manager.shutdown().await;
 }
 
@@ -707,11 +784,12 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
             &root,
             BrowserOp::Open {
                 url: Some("about:blank".into()),
+                opener: None,
             },
         ))
         .await
     {
-        Response::BrowserTab { tab } => tab,
+        Response::BrowserTab { tab, .. } => tab,
         other => panic!("open: {other:?}"),
     };
     // The daemon's own handle on the tab: whether a viewer is still attached.
@@ -765,7 +843,7 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
                     }
                 };
                 assert!(
-                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    matches!(reply, Response::BrowserTab { tab, .. } if tab.driver == BrowserDriver::Human),
                     "round {round}: Control was not processed"
                 );
                 let mut rest = Vec::new();
@@ -784,7 +862,7 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
                 // closing both halves below delivers EOF to the daemon.
                 let reply = viewer.browser_reply(&root).await;
                 assert!(
-                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    matches!(reply, Response::BrowserTab { tab, .. } if tab.driver == BrowserDriver::Human),
                     "round {round}: Control was not processed"
                 );
             }
@@ -824,7 +902,8 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
             .handle(
                 "/p",
                 BrowserOp::Open {
-                    url: Some(page.into())
+                    url: Some(page.into()),
+                    opener: None,
                 },
                 Caller::Agent
             )
@@ -914,7 +993,8 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
             .handle(
                 "/p",
                 BrowserOp::Open {
-                    url: Some(page.into())
+                    url: Some(page.into()),
+                    opener: None,
                 },
                 Caller::Agent
             )
@@ -957,7 +1037,8 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
             .handle(
                 "/p",
                 BrowserOp::Open {
-                    url: Some("about:blank".into())
+                    url: Some("about:blank".into()),
+                    opener: None,
                 },
                 Caller::Agent
             )
@@ -1006,11 +1087,12 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             &root,
             BrowserOp::Open {
                 url: Some("about:blank".into()),
+                opener: None,
             },
         ))
         .await
     {
-        Response::BrowserTab { tab } => tab,
+        Response::BrowserTab { tab, .. } => tab,
         other => panic!("open: {other:?}"),
     };
     let shown = open().await;
@@ -1042,7 +1124,13 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
     );
     // So is opening a tab from the pane's stream.
     viewer
-        .write(&browser(&root, BrowserOp::Open { url: None }))
+        .write(&browser(
+            &root,
+            BrowserOp::Open {
+                url: None,
+                opener: None,
+            },
+        ))
         .await;
     let refused = viewer.browser_reply(&root).await;
     assert!(
@@ -1093,7 +1181,8 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
             .handle(
                 "/p",
                 BrowserOp::Open {
-                    url: Some("about:blank".into())
+                    url: Some("about:blank".into()),
+                    opener: None,
                 },
                 Caller::Agent
             )
@@ -1139,12 +1228,13 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
                 "/p",
                 BrowserOp::Open {
                     url: Some("about:blank".into()),
+                    opener: None,
                 },
                 Caller::Agent,
             )
             .await
         {
-            Response::BrowserTab { tab } => tab,
+            Response::BrowserTab { tab, .. } => tab,
             other => panic!("open: {other:?}"),
         };
         let profile = base
@@ -1215,6 +1305,7 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
                     "/p",
                     BrowserOp::Open {
                         url: Some("about:blank".into()),
+                        opener: None,
                     },
                     Caller::Agent,
                 )
@@ -1243,6 +1334,7 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
             "/p",
             BrowserOp::Open {
                 url: Some("about:blank".into()),
+                opener: None,
             },
             Caller::Agent,
         )

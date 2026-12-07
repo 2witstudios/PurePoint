@@ -451,7 +451,7 @@ describe('ProjectState', () => {
     await until(() => project.hasLoadedWorktrees);
     expect(project.rootAgents[0]?.signal).not.toBeNull();
     expect(requests.filter((r) => r.type === 'status')).toHaveLength(1);
-    project.handleSubscriptionState({ kind: 'grid', projectRoot: root, state: 'daemon_lost' });
+    project.handleSubscriptionState({ kind: 'workspace', projectRoot: root, state: 'daemon_lost' });
     project.handleSubscriptionState({ kind: 'status', projectRoot: root, state: 'subscribed' });
     expect(requests.filter((r) => r.type === 'status')).toHaveLength(1);
     project.handleSubscriptionState({ kind: 'status', projectRoot: root, state: 'daemon_lost' });

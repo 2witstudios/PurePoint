@@ -33,10 +33,14 @@ nonisolated enum SurfaceContent: Equatable, Sendable {
 }
 
 /// One tab. The ID is stable for the tab's lifetime — moving it between panes keeps it —
-/// so it is what reservations, drag and drop, and `pu grid tab` address.
+/// so it is what reservations, drag and drop, and `pu tab` (as `t<id>`) address.
 nonisolated struct Surface: Identifiable, Equatable, Sendable {
     let id: Int
     var content: SurfaceContent
+    /// The agent that opened this tab with a workspace command; `nil` when the person did.
+    var openedBy: String? = nil
+    /// When a workspace command opened it, in milliseconds since the Unix epoch.
+    var openedAtMs: Int64? = nil
 }
 
 /// The content of one leaf of the split tree: an ordered stack of tabs, one of them active.
@@ -365,6 +369,15 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
         return newLeafId
     }
 
+    /// Record who opened a tab with a workspace command, and when (ms since the epoch).
+    mutating func markOpened(_ surfaceId: Int, by openedBy: String?, at openedAtMs: Int64) {
+        guard let leafId = leafId(ofSurface: surfaceId),
+            let index = panes[leafId]?.index(of: surfaceId)
+        else { return }
+        panes[leafId]?.tabs[index].openedBy = openedBy
+        panes[leafId]?.tabs[index].openedAtMs = openedAtMs
+    }
+
     /// Change what a tab shows — a reservation being fulfilled, or the palette's choice.
     mutating func setContent(_ content: SurfaceContent, forSurface surfaceId: Int) {
         guard let leafId = leafId(ofSurface: surfaceId),
@@ -416,7 +429,10 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
             var pane = panes[leafId] ?? Pane(tabs: [], activeTabId: -1)
             for index in pane.tabs.indices where !seen.insert(pane.tabs[index].id).inserted {
                 let wasActive = pane.activeTabId == pane.tabs[index].id
-                pane.tabs[index] = Surface(id: nextSurfaceId, content: pane.tabs[index].content)
+                let duplicate = pane.tabs[index]
+                pane.tabs[index] = Surface(
+                    id: nextSurfaceId, content: duplicate.content, openedBy: duplicate.openedBy,
+                    openedAtMs: duplicate.openedAtMs)
                 seen.insert(nextSurfaceId)
                 if wasActive { pane.activeTabId = nextSurfaceId }
                 nextSurfaceId += 1
@@ -439,7 +455,8 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
     }
 }
 
-nonisolated enum FocusDirection: Sendable {
+/// Also the wire form of `focus_pane`'s `direction` (`left`, `right`, `up`, `down`).
+nonisolated enum FocusDirection: String, Codable, Sendable {
     case up, down, left, right
 
     var axisAndDirection: (PaneSplitNode.Axis, Bool) {

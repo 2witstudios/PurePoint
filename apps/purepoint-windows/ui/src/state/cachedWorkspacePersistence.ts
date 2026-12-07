@@ -13,8 +13,8 @@
 //   a newer build is skipped, anything else is written. The write itself is queued per file: one
 //   in flight, the latest text pending (earlier pending texts are superseded), each conditional on
 //   the modification time last seen on disk. The registry already debounces saves by a second.
-// - **Conflict outcome.** A queued write that meets another writer's document (`pu grid`, or a Mac
-//   working on this project over SSH) is not retried. The mirror takes the document on disk and
+// - **Conflict outcome.** A queued write that meets another writer's document (a Mac working on
+//   this project over SSH) is not retried. The mirror takes the document on disk and
 //   `onConflict` fires; the owner calls `registry.adoptLocalLayoutIfChanged`, which sees the new
 //   stamp, merges, and saves the merge, as Swift's conflict path does.
 //

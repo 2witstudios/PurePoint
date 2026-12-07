@@ -3,8 +3,8 @@ import SwiftUI
 struct WorktreeDetailView: View {
     let worktree: WorktreeModel
     var project: ProjectState?
+    @Environment(AppState.self) private var appState
     @State private var showChannel = false
-    @State private var diffState = DiffState()
     @State private var fileTreeState = FileTreeState()
     @State private var editorState = EditorState()
     @State private var showFileTree = false
@@ -12,6 +12,10 @@ struct WorktreeDetailView: View {
     @State private var saveError: String?
 
     private var host: any ProjectHost { project?.host ?? LocalProjectHost.shared }
+    /// App-owned, one per worktree: building this view (a parent re-evaluating) makes no git
+    /// services or review state, and a revisit shows the last review on its first frame.
+    private var diffState: DiffState { appState.worktreeReviews.state(for: worktree, host: host) }
+    private var reviewKey: String { [host.identity, worktree.id, worktree.path].joined(separator: "\u{0}") }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,20 +50,23 @@ struct WorktreeDetailView: View {
         .overlay(alignment: .top) {
             externalChangeBanner
         }
-        .task(id: worktree.id) {
+        .task(id: reviewKey) {
             editorState.stopWatching()
             editorState = EditorState()
             editorState.host = host
-            diffState.use(host: host)
-            diffState.loadForWorktree(worktree)
             if showFileTree { fileTreeState.load(worktreePath: worktree.path, host: host) }
+            // The cached review keeps its last result and refreshes in place while shown;
+            // switching away (or leaving) cancels this task and pauses it.
+            let review = diffState
+            review.loadForWorktree(worktree, reviewInterval: AppPerf.begin(.navWorktreeReview))
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            review.stopWatching()
         }
         .onChange(of: showFileTree) { _, visible in
             if visible { fileTreeState.load(worktreePath: worktree.path, host: host) }
             else { fileTreeState.stopWatching() }
         }
         .onDisappear {
-            diffState.stopWatching()
             fileTreeState.stopWatching()
             editorState.stopWatching()
         }

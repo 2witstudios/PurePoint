@@ -15,7 +15,8 @@ struct AgentChatActions {
     var interrupt: () -> Void
     var respond: (ConversationRequest, ConversationDecision) -> Void
     var setModel: ((String) -> Void)?
-    var setMode: ((String) -> Void)?
+    /// True when the agent took the mode.
+    var setMode: ((String) async -> Bool)?
     var sendNow: ((String) -> Void)?
     var unqueue: ((String) -> Void)?
     var compact: (() -> Void)?
@@ -23,6 +24,15 @@ struct AgentChatActions {
     var upload: ((String, String, Data) async throws -> ConversationAttachment)?
     var listFiles: (() async -> [ConversationFileEntry])?
     var listSavedPrompts: (() async -> [ConversationSavedPrompt])?
+    var setEffort: ((String) -> Void)?
+    /// A setting's ID and its new value (a choice ID, or `"true"`/`"false"`).
+    var setSetting: ((String, String) -> Void)?
+    /// Runs a `conversation_action`; nil when it failed (the host's error says why).
+    var perform: ((ConversationAction) async -> ConversationActionResult?)?
+    /// Opens a chat agent the daemon just started (Open, Fork) as a new tab beside this one.
+    var openAgent: ((String) -> Void)?
+    /// What Review… lists: the recorded base, branches, this branch's commits, uncommitted counts.
+    var reviewSource: (() async -> AgentChatReviewSource?)?
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
@@ -30,11 +40,15 @@ struct AgentChatActions {
         steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)? = nil,
         interrupt: @escaping () -> Void,
         respond: @escaping (ConversationRequest, ConversationDecision) -> Void,
-        setModel: ((String) -> Void)? = nil, setMode: ((String) -> Void)? = nil, sendNow: ((String) -> Void)? = nil,
+        setModel: ((String) -> Void)? = nil, setMode: ((String) async -> Bool)? = nil, sendNow: ((String) -> Void)? = nil,
         unqueue: ((String) -> Void)? = nil, compact: (() -> Void)? = nil, retry: (() -> Void)? = nil,
         upload: ((String, String, Data) async throws -> ConversationAttachment)? = nil,
         listFiles: (() async -> [ConversationFileEntry])? = nil,
-        listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil
+        listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil,
+        setEffort: ((String) -> Void)? = nil, setSetting: ((String, String) -> Void)? = nil,
+        perform: ((ConversationAction) async -> ConversationActionResult?)? = nil,
+        openAgent: ((String) -> Void)? = nil,
+        reviewSource: (() async -> AgentChatReviewSource?)? = nil
     ) {
         self.send = send
         self.queueNextTurn = queueNextTurn
@@ -50,10 +64,17 @@ struct AgentChatActions {
         self.upload = upload
         self.listFiles = listFiles
         self.listSavedPrompts = listSavedPrompts
+        self.setEffort = setEffort
+        self.setSetting = setSetting
+        self.perform = perform
+        self.openAgent = openAgent
+        self.reviewSource = reviewSource
     }
 
     /// Every action, from the conversation.
-    init(controls: some AgentConversationControls, allowRetry: Bool = true) {
+    init(
+        controls: some AgentConversationControls, allowRetry: Bool = true, openAgent: ((String) -> Void)? = nil
+    ) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
             queueNextTurn: { [weak controls] in
@@ -65,7 +86,7 @@ struct AgentChatActions {
             interrupt: { [weak controls] in controls?.interrupt() },
             respond: { [weak controls] in controls?.respond(to: $0, decision: $1) },
             setModel: { [weak controls] in controls?.setModel($0) },
-            setMode: { [weak controls] in controls?.setMode($0) },
+            setMode: { [weak controls] in await controls?.setMode($0) ?? false },
             sendNow: { [weak controls] in controls?.sendNow(queuedId: $0) },
             unqueue: { [weak controls] in controls?.unqueue(queuedId: $0) },
             compact: { [weak controls] in controls?.compact() },
@@ -75,7 +96,44 @@ struct AgentChatActions {
                 return try await controls.upload(name: name, mime: mime, data: data)
             },
             listFiles: { [weak controls] in await controls?.listFiles() ?? [] },
-            listSavedPrompts: { [weak controls] in await controls?.listSavedPrompts() ?? [] })
+            listSavedPrompts: { [weak controls] in await controls?.listSavedPrompts() ?? [] },
+            setEffort: { [weak controls] in controls?.setEffort($0) },
+            setSetting: { [weak controls] in controls?.setSetting($0, value: $1) },
+            perform: { [weak controls] in await controls?.perform($0) },
+            openAgent: openAgent,
+            reviewSource: { [weak controls] in await controls?.reviewSource() })
+    }
+}
+
+/// What the transcript needs to rewind a user message and redo an undo.
+@MainActor
+struct AgentChatRewindActions {
+    var snapshot: ConversationSnapshot?
+    var perform: (ConversationAction) async -> ConversationActionResult?
+    /// Puts a rewound message back in an empty composer.
+    var restoreDraft: (String) -> Void
+    /// Opens a forked chat as a new tab (Fork from here); nil hides Fork from here.
+    var openAgent: ((String) -> Void)?
+
+    init(
+        snapshot: ConversationSnapshot?, perform: @escaping (ConversationAction) async -> ConversationActionResult?,
+        restoreDraft: @escaping (String) -> Void, openAgent: ((String) -> Void)? = nil
+    ) {
+        self.snapshot = snapshot
+        self.perform = perform
+        self.restoreDraft = restoreDraft
+        self.openAgent = openAgent
+    }
+
+    init(controls: some AgentConversationControls, openAgent: ((String) -> Void)? = nil) {
+        self.init(
+            snapshot: controls.snapshot,
+            perform: { [weak controls] in await controls?.perform($0) },
+            restoreDraft: { [weak controls] text in
+                guard let controls, controls.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                controls.draft = text
+            },
+            openAgent: openAgent)
     }
 }
 
@@ -94,6 +152,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var allowRetry = true
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
+    /// Opens a chat the daemon started for Sessions… Open or Fork; nil hides those actions.
+    var openAgent: ((String) -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -104,17 +164,32 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
             canAct: controls.canAct,
-            actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
+            actions: AgentChatActions(controls: controls, allowRetry: allowRetry, openAgent: openAgent),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
+        .task(id: controls.snapshot?.agentId) {
+            // A forked chat: the message Fork from here handed it.
+            if let text = AgentChatDraftHandoff.receive(agentId: controls.snapshot?.agentId, draft: controls.draft) {
+                controls.draft = text
+            }
+        }
     }
+}
+
+/// The host's draft, carried through views that must not depend on it. Not a `DynamicProperty`,
+/// so SwiftUI does not refresh it when the view holding it updates.
+struct AgentChatDraftHandle {
+    let binding: Binding<String>
 }
 
 /// The chat screen from values and actions, for hosts that hold the conversation another way.
 struct AgentChatScreenContent<Transcript: View>: View {
     let snapshot: ConversationSnapshot?
-    @Binding var draft: String
+    /// Held, not read: a `Binding` field is a dynamic property SwiftUI refreshes on every update
+    /// of this view, so each keystroke would re-evaluate the whole screen and transcript. Only the
+    /// composer box reads the draft.
+    let draft: AgentChatDraftHandle
     /// Why the conversation cannot be shown or the last action failed.
     var error: String? = nil
     var steeringFeedback: String? = nil
@@ -133,6 +208,36 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var onSignIn: (() -> Void)? = nil
     var dropHost: String?
     @ViewBuilder var transcript: () -> Transcript
+
+    init(
+        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
+        actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
+        codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
+        showsHeader: Bool = true, fallbackTitle: String? = nil, welcomeBanner: AgentChatBanner? = nil,
+        onSignIn: (() -> Void)? = nil, dropHost: String? = nil,
+        @ViewBuilder transcript: @escaping () -> Transcript
+    ) {
+        self.snapshot = snapshot
+        self.draft = AgentChatDraftHandle(binding: draft)
+        self.error = error
+        self.steeringFeedback = steeringFeedback
+        self.answering = answering
+        self.canAct = canAct
+        self.actions = actions
+        self.agentName = agentName
+        self.project = project
+        self.branch = branch
+        self.codeHighlighter = codeHighlighter
+        self.isFocused = isFocused
+        self.phoneLayout = phoneLayout
+        self.showsHeader = showsHeader
+        self.fallbackTitle = fallbackTitle
+        self.welcomeBanner = welcomeBanner
+        self.onSignIn = onSignIn
+        self.dropHost = dropHost
+        self.transcript = transcript
+    }
 
     @State private var size: CGSize = .zero
     // The welcome and transcript layouts each create a composer view.
@@ -155,6 +260,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 
     var body: some View {
+        ChatPerf.measure("AgentChatScreenContent.body") { screen }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
         let plan = self.plan
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
@@ -168,7 +278,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     plan: beside ? nil : plan,
                     canAct: canAct,
                     onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                    phoneLayout: phoneLayout)
+                    phoneLayout: phoneLayout,
+                    actions: actions,
+                    agentName: agentName,
+                    project: project)
             }
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
@@ -176,6 +289,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     transcript()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.agentChatFocusComposer, AgentChatFocusComposer { [controller] in controller.focus() })
                 if beside, let plan {
                     AgentChatPlanPanel(plan: plan)
                         .padding(.top, AgentChatTheme.space32)
@@ -212,13 +326,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     banner: welcomeBanner, agentName: agentName,
                     onRetry: canAct ? actions.retry : nil, onSignIn: canAct ? onSignIn : nil, canNotify: canAct)
             }
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
+            ForEach(AgentChatComposerErrors.lines(error: error, dropErrors: dropErrors), id: \.self) { line in
+                Label(line, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
-            }
-            if !dropErrors.isEmpty {
-                Label(dropErrors.joined(separator: "\n"), systemImage: "exclamationmark.triangle")
-                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
             }
             if canAct, let steeringFeedback {
                 Text(steeringFeedback)
@@ -241,7 +351,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             if canAct {
                 AgentChatComposerBox(
-                    snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,
+                    snapshot: snapshot, draft: draft.binding, agentName: agentName, actions: actions,
                     composerDraft: composerDraft, controller: controller, add: addImages,
                     onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
                     isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
@@ -265,7 +375,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         guard acceptsFileDrop, let upload = actions.upload else { return }
         composerDraft.isImportingDrop = true
         dropErrors = []
-        let original = draft
+        let original = draft.binding.wrappedValue
         let acceptsImages = snapshot?.capabilities.attachments == true
         dropTask = Task {
             defer {
@@ -295,10 +405,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             guard !Task.isCancelled, !paths.isEmpty else { return }
             let insertion = ChatComposerFileDrop.insertion(paths)
-            if inComposer && draft == original && controller.insert(insertion) {
+            if inComposer && draft.binding.wrappedValue == original && controller.insert(insertion) {
                 controller.focus()
             } else {
-                draft += insertion
+                draft.binding.wrappedValue += insertion
             }
         }
     }
@@ -355,5 +465,22 @@ private struct AgentChatPaneDrop: DropDelegate {
         guard !files.isEmpty else { return false }
         receive(files)
         return true
+    }
+}
+
+/// Puts the keyboard in the composer, for a transcript control such as Keep planning.
+struct AgentChatFocusComposer {
+    let action: () -> Void
+    func callAsFunction() { action() }
+}
+
+private struct AgentChatFocusComposerKey: EnvironmentKey {
+    static let defaultValue: AgentChatFocusComposer? = nil
+}
+
+extension EnvironmentValues {
+    var agentChatFocusComposer: AgentChatFocusComposer? {
+        get { self[AgentChatFocusComposerKey.self] }
+        set { self[AgentChatFocusComposerKey.self] = newValue }
     }
 }

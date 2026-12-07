@@ -107,11 +107,15 @@ export function contentsEqual(a: SurfaceContent, b: SurfaceContent): boolean {
 
 /**
  * One tab. The ID is stable for the tab's lifetime (moving it between panes keeps it), so it is
- * what reservations, drag and drop, and `pu grid tab` address.
+ * what reservations, drag and drop, and `pu tab` (as `t<id>`) address.
  */
 export interface Surface {
   readonly id: number;
   readonly content: SurfaceContent;
+  /** The agent that opened the tab; absent when the person did (or it predates openers). */
+  readonly openedBy?: string;
+  /** When the tab was opened, in milliseconds since the Unix epoch. */
+  readonly openedAtMs?: number;
 }
 
 /**
@@ -768,7 +772,8 @@ function draftSetContent(d: Draft, content: SurfaceContent, surfaceId: number): 
   const pane = leafId === null ? undefined : d.panes.get(leafId);
   const index = pane?.tabs.findIndex((tab) => tab.id === surfaceId) ?? -1;
   if (pane === undefined || index === -1) return false;
-  pane.tabs[index] = { id: surfaceId, content };
+  const current = pane.tabs[index];
+  pane.tabs[index] = { ...current, id: surfaceId, content };
   return true;
 }
 
@@ -812,7 +817,7 @@ function draftNormalize(d: Draft): void {
         return;
       }
       const wasActive = pane.activeTabId === tab.id;
-      pane.tabs[index] = { id: d.nextSurfaceId, content: tab.content };
+      pane.tabs[index] = { ...tab, id: d.nextSurfaceId };
       seen.add(d.nextSurfaceId);
       if (wasActive) pane.activeTabId = d.nextSurfaceId;
       d.nextSurfaceId += 1;

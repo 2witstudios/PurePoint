@@ -1,0 +1,254 @@
+<style>
+/*@BASE_CSS*/
+:root{--purple:#7a3fd1}.dark{--purple:#B58CFF}
+.hframe{width:1230px;height:480px;background:var(--bg);border-radius:12px;display:flex;flex-direction:column}
+.hframe .chathead{border-radius:12px 12px 0 0}
+.hframe .pop{top:40px;right:0}
+.hframe .transcript{opacity:.9}
+.pillrow{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start;background:var(--bg);border-radius:12px;padding:16px 18px;width:1640px}
+#grid02{display:grid;grid-template-columns:1230px 390px;grid-template-areas:"a a" "b c" "de c";align-items:start}
+#artA{grid-area:a}#artB{grid-area:b}#artC{grid-area:c}#artDE{grid-area:de;display:flex;gap:20px;align-items:flex-start}
+.drow{display:flex;gap:14px;align-items:flex-start}
+.pillcell{display:flex;flex-direction:column;gap:8px;align-items:flex-start;width:168px}
+.pillcell .note{font-size:11px}
+.statepick{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:var(--note);padding:2px}
+.statepick .seg button{font-size:11.5px;padding:3px 8px}
+.usage{width:340px;max-height:none}
+.ustat{display:flex;align-items:center;gap:12px}
+.ustat b{display:block;font-size:15px;font-weight:600}
+.ustat span{font-size:12.5px;color:var(--t3)}
+.usec{display:flex;flex-direction:column;gap:8px;padding:12px 2px 2px}
+.stack{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--chip);gap:1px}
+.stack i{display:block;height:100%}
+.cats{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12.5px;color:var(--t2)}
+.cats span:nth-child(2n){text-align:right;color:var(--t1);font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px;vertical-align:0}
+.lim{display:flex;flex-direction:column;gap:5px}
+.lim .top{display:flex;justify-content:space-between;font-size:13px;color:var(--t2)}
+.lim .top span:last-child{color:var(--t1);font-variant-numeric:tabular-nums}
+.lim .rs{font-size:12px;color:var(--t3)}
+.mcp{display:flex;align-items:center;gap:8px;font-size:13px;min-height:28px}
+.mcp .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.mcp .nm{flex:1 1 auto;color:var(--t1);min-width:0}
+.mcp .st{font-size:12px;color:var(--t3)}
+.srow{display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:10px}
+.srow:hover,.srow:focus-within{background:var(--hl)}
+.srow .grow{flex:1 1 auto;min-width:0}
+.srow .t{font-size:13px;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.srow .a{font-size:12px;color:var(--t3)}
+.cur{font-size:11px;color:var(--accenttext);background:var(--accentsoft);padding:1px 6px;border-radius:6px;margin-left:6px;font-weight:500}
+.shrow{display:flex;align-items:center;gap:10px;padding:8px;border-radius:10px}
+.shrow .grow{flex:1;min-width:0}
+.shrow code{font-family:var(--monofont);font-size:12.5px;color:var(--mono);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shrow .a{font-size:12px;color:var(--t3)}
+.statgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:4px 2px}
+.statgrid div{display:flex;flex-direction:column}
+.statgrid b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.statgrid span{font-size:11.5px;color:var(--t3)}
+.spark{display:flex;align-items:flex-end;gap:2px;height:38px}
+.spark i{flex:1;background:var(--t3);border-radius:2px 2px 0 0;opacity:.75;min-height:2px}
+.spark i.z{background:var(--chip);opacity:1}
+.prow{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:10px;font-size:13px}
+.prow:hover{background:var(--hl)}
+.prow .ac{font-size:11.5px;color:var(--t3);width:62px;flex:none}
+.prow code{flex:1;min-width:0;font-family:var(--monofont);font-size:12.5px;color:var(--mono)}
+.staticcol{display:flex;flex-direction:column;gap:20px}
+.sbox{background:var(--bg);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.sbox .pop{position:relative;display:block}
+.renamebox{display:flex;flex-direction:column;gap:10px;width:300px;padding:6px}
+.renamebox input{height:34px;border-radius:10px;border:1px solid var(--borderstrong);background:var(--surface);padding:0 10px;font-size:13.5px}
+</style>
+<div class="board">
+  <div class="boardbar">
+    <h1>CP02 — Header, status, limits, usage and ⋯ menu</h1>
+    <span class="sub">Status, limits, usage, shells, ⋯ menu, Sessions <span class="tag agreed">Round 1 · agreed</span> · Stats, Saved permissions layout <span class="tag r2">proposal</span></span>
+    <span class="spacer"></span>
+    <div class="seg" id="harness" role="group" aria-label="Harness">
+      <button data-harness="claude">Claude Code</button><button data-harness="codex">Codex</button><button data-harness="opencode">OpenCode</button>
+    </div>
+    <button class="toolbtn" id="themeBtn"></button>
+  </div>
+
+  <div class="artboards" id="grid02">
+    <div class="art" id="artA">
+      <div class="cap"><b>A · Status pill</b> every state, live · amber = waiting on the provider, accent = PurePoint/agent work, red = failed</div>
+      <div class="frame pillrow" id="pillRow"></div>
+    </div>
+
+    <div class="art" id="artB">
+      <div class="cap"><b>B · Header</b> chips open the real popovers · ⋯ opens the harness menu · Esc returns focus</div>
+      <div class="frame hframe" id="hframe">
+        <div class="chathead" id="head"></div>
+        <div class="transcript">
+          <div class="ubub">Make the CLI defer to a running app instead of relaunching the daemon.</div>
+          <p class="atext">I’ll gate the relaunch on the app’s lock file and keep the protocol check. Running the daemon tests in the background while I edit.</p>
+          <button class="tline" data-disc="b-run">Running cargo watch -x "test -p pu-core" <span data-ic="right"></span></button>
+          <div class="tbody" id="b-run" hidden><div class="trow"><span class="tg">test conversation::tests::resume_keeps_effort ... ok</span></div></div>
+        </div>
+      </div>
+      <div class="statepick">Pill in the header:
+        <div class="seg" id="statePick" role="group" aria-label="Header status"></div>
+      </div>
+    </div>
+
+    <div class="art" id="artC">
+      <div class="cap"><b>C · Usage popover</b> open copy for review</div>
+      <div class="sbox frame"><div class="pop pad usage" id="usageStatic" role="dialog" aria-label="Usage"></div></div>
+    </div>
+    <div id="artDE">
+
+    <div class="art">
+      <div class="cap"><b>D · ⋯ menu and Sessions…</b> open copies</div>
+      <div class="drow" id="dRow">
+        <div class="sbox frame"><div class="pop menu" id="moreStatic" role="menu" aria-label="More" style="width:200px"></div></div>
+        <div class="sbox frame"><div class="pop" id="sessStatic" role="dialog" aria-label="Sessions" style="width:370px"></div>
+          <div class="note" style="max-width:370px"><b>Open</b> / <b>Fork</b> open a new chat tab in the same worktree. Newest first.</div></div>
+      </div>
+    </div>
+
+    <div class="art">
+      <div class="cap"><b>E · <span data-only="claude">Shells</span><span data-only="codex">Rename…</span><span data-only="opencode">Stats and Saved permissions</span></b> open copies</div>
+      <div class="drow" id="eCol"></div>
+    </div>
+    </div>
+  </div>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div class="a11ycap" role="note"><span class="lbl">Screen reader announces</span><span class="txt" id="a11ytxt">—</span></div>
+<script>
+/*@BASE_JS*/
+const CP04='/dashboard/nmyzsuuo4kc1u4y2e9vsndft/uia7bv07gvhavwur2he58i6l';
+const D={
+  claude:{agent:'Claude',title:'Fix stale daemon after update',sub:'Claude · purepoint · pu/daemon-update-race',ctx:[76,200],pct:38,cost:'$0.42',model:'Opus 5.5',account:'Max plan',
+    tokens:[['Input','48.2k'],['Cached','21.6k'],['Output','6.1k'],['Cost this chat','$0.42']],
+    limits:[['5-hour',86,'Resets 4:00 PM',1],['Weekly',41,'Resets Thu 9:00 AM']],limitChip:86,
+    mcp:[['pagespace','connected'],['github','needs-auth'],['sentry','failed']],shells:true,
+    sessions:[['Fix stale daemon after update','now',1],['Add the effort chip to the composer','2 h ago'],['Windows quiet scrollbars','Yesterday'],['Map the browser pane code','3 days ago']]},
+  codex:{agent:'Codex',title:'Port effort chip to Windows',sub:'Codex · purepoint · pu/win-effort-chip',ctx:[104,272],pct:38,cost:null,model:'GPT-6.2-Sol',account:'ChatGPT Pro',
+    tokens:[['Input','91.4k'],['Cached','58.0k'],['Output','7.9k'],['Reasoning','4.2k']],
+    limits:[['5-hour',91,'Resets 4:12 PM',1],['Weekly',63,'Resets Dec 10, 10:46 PM']],limitChip:91,
+    mcp:[['pagespace','connected'],['linear','needs-auth']],shells:false,
+    sessions:[['Port effort chip to Windows','now',1],['Review the codex driver port','40 min ago'],['Fix sandbox kept on resume','Yesterday'],['Slash command inventory','Dec 4']]},
+  opencode:{agent:'OpenCode',title:'Wire OpenCode undo and redo',sub:'OpenCode · purepoint · pu/opencode-undo',ctx:[61,200],pct:31,cost:'$0.19',model:'Claude Sonnet 5.5',account:null,
+    tokens:[['Input','39.8k'],['Cached','18.3k'],['Output','4.4k'],['Reasoning','1.6k'],['Cost this chat','$0.19']],
+    session:[['Input','212.6k'],['Output','22.0k'],['Reasoning','8.1k'],['Cache read','540.2k'],['Cache write','61.7k'],['Cost','$1.37']],
+    limits:null,limitChip:null,mcp:[['pagespace','connected'],['linear-test','needs_auth']],shells:false,
+    sessions:[['Wire OpenCode undo and redo','now',1],['Create c.txt and b.txt','1 h ago'],['Saved permissions sidecar','Yesterday']]}
+};
+const CTX=[['System prompt',3.1,'var(--t3)'],['System tools',14.2,'var(--info)'],['MCP tools',6.8,'var(--purple)'],['Memory files',2.4,'var(--green)'],['Skills',1.9,'var(--warn)'],['Messages',47.6,'var(--accent)']];
+const MCPST={}; // name -> state override
+let shells=[['cargo watch -x "test -p pu-core"','12 min'],['npm run dev --prefix apps/purepoint-windows/ui','4 min']];
+let perms=[['shell','cargo test *'],['shell','echo *'],['edit','docs/**'],['webfetch','https://docs.rs/*']];
+let stateKey='working', title={};
+const PILLS={
+  ready:()=>`<span class="pill ready" role="status" aria-label="Status: Ready"><span class="d"></span>Ready</span>`,
+  working:()=>`<span class="pill working" role="status" aria-label="Status: Working"><span class="d"></span>Working · <span data-tick="48">0:48</span></span>`,
+  retrying:()=>`<span class="pill amber" role="status" aria-label="Status: Retrying, attempt 2 of 5"><span class="spin"></span>Retrying 2/5 · <span data-tick="8">0:08</span></span>`,
+  overloaded:()=>`<span class="pill amber" role="status" aria-label="Status: Overloaded, retrying"><span class="spin"></span>Overloaded · retry in <span data-down="8" data-reset="8">8s</span></span>`,
+  compacting:()=>`<span class="pill accent" role="status" aria-label="Status: Compacting"><span class="spin"></span>Compacting · <span data-tick="21">0:21</span></span>`,
+  waiting:()=>`<span class="pill wait" role="status" aria-label="Status: Waiting for you"><span class="d"></span>Waiting for you</span>`,
+  failed:()=>`<span class="pill failed" role="status" aria-label="Status: Failed"><span class="d"></span>Failed</span>`
+};
+const PILLNOTES={
+  ready:'Idle; next message starts a turn.',
+  working:'A turn is running; elapsed ticks.',
+  retrying:{claude:'Claude <code class="icode">api_retry</code> attempt/max; time paused.',codex:'Codex “Reconnecting… 2/5” (stream dropped, <code class="icode">willRetry</code>).',opencode:'OpenCode <code class="icode">opencode/retry</code> attempt.'},
+  overloaded:{claude:'529 Overloaded: counts down to the next attempt.',codex:'Codex retries 500/503 silently, so this state never shows for Codex.',opencode:'Provider overloaded; counts down to the retry.'},
+  compacting:'Earlier messages are being summarised; ends at the divider.',
+  waiting:'An approval or question card needs an answer.',
+  failed:'The turn ended with an error; the red notice row in the transcript says why.'
+};
+const LABEL={ready:'Ready',working:'Working',retrying:'Retrying',overloaded:'Overloaded',compacting:'Compacting',waiting:'Waiting for you',failed:'Failed'};
+
+function mcpState(n,s){return MCPST[H+n]||s}
+function mcpRows(h){const d=D[h];return d.mcp.map(([n,s0])=>{const s=mcpState(n,s0);
+  const col=s==='connected'?'var(--green)':s==='failed'?'var(--red)':s==='busy'?'var(--warn)':'var(--warn)';
+  const txt=s==='connected'?'Connected':s==='failed'?'Failed':s==='busy'?'Connecting…':'Needs sign-in';
+  const act=s==='failed'?`<button class="btn sm" data-mcp="${n}" data-act="reconnect" aria-label="Reconnect ${n}">Reconnect</button>`:(s==='needs-auth'||s==='needs_auth')?`<button class="btn sm" data-mcp="${n}" data-act="signin" aria-label="Sign in to ${n}">Sign in</button>`:'';
+  return `<div class="mcp"><span class="dot" style="background:${col}"></span><span class="nm">${n}</span><span class="st">${txt}</span>${act}</div>`}).join('')}
+function usageBody(h,warnFocus){const d=D[h];const used=d.ctx[0],win=d.ctx[1];
+  let s=`<div class="ustat">${ring(d.pct,40,4,'var(--accent)')}<div><b>${used}k of ${win}k</b><span>context used</span></div></div>`;
+  if(h==='claude'){const tot=200;s+=`<div class="usec"><div class="popsec">Context</div><div class="stack" role="img" aria-label="Context: ${CTX.map(c=>c[0]+' '+c[1]+'k').join(', ')}, autocompact buffer 33k, free 91k">${CTX.map(c=>`<i style="width:${c[1]/tot*100}%;background:${c[2]}"></i>`).join('')}<i style="width:${33/tot*100}%;background:repeating-linear-gradient(45deg,var(--borderbtn) 0 3px,transparent 3px 6px)"></i></div>
+    <div class="cats">${CTX.map(c=>`<span><i class="sw" style="background:${c[2]}"></i>${c[0]}</span><span>${c[1]}k</span>`).join('')}<span><i class="sw" style="background:var(--borderbtn)"></i>Autocompact buffer</span><span>33.0k</span><span><i class="sw" style="background:var(--chip);box-shadow:inset 0 0 0 1px var(--borderbtn)"></i>Free space</span><span>91.0k</span></div></div>`}
+  s+=`<div class="usec">${h==='opencode'?'<div class="popsec">This chat</div>':''}${d.tokens.map(([k,v])=>`<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('')}</div>`;
+  if(d.session)s+=`<div class="usec"><div class="popsec">Session totals</div>${d.session.map(([k,v])=>`<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('')}</div>`;
+  if(d.limits)s+=`<div class="sep"></div><div class="usec" style="padding-top:4px"><div class="popsec" id="${warnFocus||'x'}-lim" tabindex="-1">Limits</div>${d.limits.map(([n,p,r,w])=>`<div class="lim"><div class="top"><span>${n}</span><span style="${w?'color:var(--warn)':''}">${p}%</span></div><div class="bar${w?' warn':''}" role="meter" aria-label="${n} limit" aria-valuenow="${p}" aria-valuemin="0" aria-valuemax="100"><i style="width:${p}%"></i></div><div class="rs">${r}</div></div>`).join('')}</div>`;
+  s+=`<div class="sep"></div><div class="usec" style="padding-top:4px"><div class="kv"><span>Model</span><span>${d.model}</span></div>`;
+  s+=`<div class="popsec" style="margin-top:6px">MCP</div><div data-mcpbox>${mcpRows(h)}</div>`;
+  if(d.account)s+=`<div class="kv" style="margin-top:4px"><span>Account</span><span>${d.account}</span></div>`;
+  s+=`</div><button class="btn" data-compact style="width:100%;margin-top:12px">Compact now</button>`;
+  return s}
+function moreMenu(h){const it=[['sessions','Sessions…'],['fork','Fork this chat'],['rename','Rename…']];
+  if(h==='codex')it.push(['review','Review…']);
+  if(h==='opencode')it.push(['stats','Stats'],['perms','Saved permissions']);
+  return it.map(([k,t],i)=>(i===3?'<div class="sep"></div>':'')+`<button class="mi" role="menuitem" data-more="${k}">${t}</button>`).join('')}
+function sessionsBody(h){return `<div class="poptitle">Sessions</div>`+D[h].sessions.map(([t,a,cur])=>`<div class="srow"><span class="grow"><span class="t">${cur?(title[h]||t):t}${cur?'<span class="cur">Current</span>':''}</span><span class="a">${a}</span></span>${cur?'':`<button class="btn sm" data-sopen="${esc(t)}" aria-label="Open ${esc(t)}">Open</button>`}<button class="btn sm" data-sfork="${esc(cur?(title[h]||t):t)}" aria-label="Fork ${esc(cur?(title[h]||t):t)}">Fork</button></div>`).join('')}
+function shellsBody(){if(!shells.length)return `<div class="poptitle">Background shells</div><div class="note" style="padding:4px 8px 8px">None running.</div>`;
+  return `<div class="poptitle">Background shells</div>`+shells.map(([c,a],i)=>`<div class="shrow"><span class="t3">${IC.term}</span><span class="grow"><code title="${esc(c)}">${esc(c)}</code><span class="a">Running · ${a}</span></span><button class="btn sm" data-stop="${i}" aria-label="Stop ${esc(c)}">Stop</button></div>`).join('')}
+function statsBody(){const act=[2,0,5,9,14,3,0,0,11,18,22,7,0,4,16,25,19,8,0,0,6,13,21,30,17,9,0,12,24,28];const mx=Math.max(...act);
+  return `<div class="poptitle">Stats · purepoint · last 30 days</div><div class="statgrid">
+  <div><b>42</b><span>Sessions</span></div><div><b>17</b><span>Subagents</span></div><div><b>311</b><span>Prompts</span></div><div><b>2,904</b><span>Steps</span></div></div>
+  <div class="usec"><div class="popsec">Tokens</div><div class="kv"><span>Input</span><span>18.4M</span></div><div class="kv"><span>Output</span><span>1.2M</span></div><div class="kv"><span>Reasoning</span><span>402k</span></div><div class="kv"><span>Cache read · write</span><span>61.0M · 3.1M</span></div><div class="kv"><span>Cost</span><span>$48.12</span></div></div>
+  <div class="usec"><div class="popsec">Tools</div><div class="kv"><span>Calls</span><span>5,812</span></div><div class="kv"><span>Succeeded · failed · unfinished</span><span>5,701 · 96 · 15</span></div></div>
+  <div class="usec"><div class="popsec" style="display:flex">Activity<span style="margin-left:auto;font-weight:400">19 active days · 6-day streak</span></div><div class="spark" role="img" aria-label="Steps per day, last 30 days, peak 30">${act.map(v=>`<i class="${v?'':'z'}" style="height:${v?Math.max(8,v/mx*100):6}%"></i>`).join('')}</div></div>`}
+function permsBody(){return `<div class="poptitle">Saved permissions · purepoint</div>`+(perms.length?perms.map(([a,r],i)=>`<div class="prow"><span class="ac">${a}</span><code>${esc(r)}</code><button class="btn sm" data-revoke="${i}" aria-label="Revoke ${a} ${esc(r)}">Revoke</button></div>`).join(''):'<div class="note" style="padding:4px 8px 8px">None saved.</div>')}
+function renameBody(h,sfx=h){return `<div class="renamebox"><div class="poptitle" style="padding:0">Rename</div><label class="sr" for="rn-${sfx}">Chat name</label><input id="rn-${sfx}" value="${esc(title[h]||D[h].title)}"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost sm" data-rncancel>Cancel</button><button class="btn primary sm" data-rnok>Rename</button></div></div>`}
+
+function headHTML(h){const d=D[h];
+  return `<div class="ttl"><b id="hTitle">${esc(title[h]||d.title)}</b><span>${d.sub}</span></div>
+  <div class="hactions">
+    <span id="pillSlot">${PILLS[stateKey]()}</span>
+    ${d.shells?`<button class="hbtn" id="shellChip" data-pop="popShells" aria-haspopup="dialog" aria-expanded="false"></button>`:''}
+    ${d.limitChip?`<button class="hbtn warn" id="limChip" data-pop="popUsage" aria-haspopup="dialog" aria-expanded="false" aria-label="Usage limit ${d.limitChip} percent used. Show limits">${IC.clock}Limit ${d.limitChip}%</button>`:''}
+    <button class="hbtn" id="usageBtn" data-pop="popUsage" aria-haspopup="dialog" aria-expanded="false" aria-label="Context used: ${d.pct} percent of ${d.ctx[1]}k tokens">${ring(d.pct,16,5)}${d.pct}%</button>
+    ${d.cost?`<span class="cost">${d.cost}</span>`:''}
+    <button class="iconbtn" id="moreBtn" data-pop="popMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options">${IC.dots}</button>
+    <div class="pop pad usage" id="popUsage" role="dialog" aria-label="Usage" hidden>${usageBody(h,'live')}</div>
+    <div class="pop" id="popShells" role="dialog" aria-label="Background shells" hidden style="width:400px"></div>
+    <div class="pop menu" id="popMore" role="menu" aria-label="More" hidden style="width:220px">${moreMenu(h)}</div>
+    <div class="pop" id="popSessions" role="dialog" aria-label="Sessions" hidden style="width:400px">${sessionsBody(h)}</div>
+    <div class="pop" id="popRename" role="dialog" aria-label="Rename" hidden></div>
+    <div class="pop pad" id="popStats" role="dialog" aria-label="Stats" hidden style="width:380px">${statsBody()}</div>
+    <div class="pop" id="popPerms" role="dialog" aria-label="Saved permissions" hidden style="width:380px">${permsBody()}</div>
+  </div>`}
+function updShellChip(){const c=$('#shellChip');if(!c)return;if(!shells.length){c.hidden=true;return}c.hidden=false;const n=shells.length;c.innerHTML=`${IC.term}${n} shell${n>1?'s':''}`;c.setAttribute('aria-label',`${n} background shell${n>1?'s':''} running`)}
+function setPill(k){stateKey=k;const s=$('#pillSlot');if(s)s.innerHTML=PILLS[k]();$$('#statePick button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.st===k))}
+function openSub(id,focusSel){setTimeout(()=>{const pop=$('#'+id);if(id==='popRename')pop.innerHTML=renameBody(H);if(id==='popShells')pop.innerHTML=shellsBody();openPopFor($('#moreBtn'),pop,false);(focusSel?$(focusSel,pop):(pop.querySelector('input,button')))?.focus();wireAll()},0)}
+function forkTo(t){announce('Forked “'+t+'” into a new tab')}
+function wireAll(){const h=H;
+  $$('[data-more]').forEach(b=>b.onclick=()=>{const k=b.dataset.more;const live=!!b.closest('#popMore');if(!live){announce(b.textContent+' — try it from the header');return}
+    if(k==='sessions')openSub('popSessions');else if(k==='rename')openSub('popRename','input');else if(k==='stats')openSub('popStats');else if(k==='perms')openSub('popPerms');
+    else if(k==='fork'){closePops(true);forkTo(title[h]||D[h].title)}else if(k==='review'){closePops(true);announce('Review… opens the review picker (CP04)');window.open(CP04,'_blank')}});
+  $$('[data-sopen]').forEach(b=>b.onclick=()=>announce('Opened “'+b.dataset.sopen+'” in a new tab'));
+  $$('[data-sfork]').forEach(b=>b.onclick=()=>forkTo(b.dataset.sfork));
+  $$('[data-stop]').forEach(b=>b.onclick=()=>{const [[c]]=shells.splice(+b.dataset.stop,1);announce('Stopped '+c);$$('#popShells,#shellsStatic').forEach(p=>p.innerHTML=shellsBody());updShellChip();wireAll();($('#popShells [data-stop]')||$('#shellsStatic [data-stop]'))?.focus()});
+  $$('[data-revoke]').forEach(b=>b.onclick=()=>{const [p]=perms.splice(+b.dataset.revoke,1);announce('Revoked '+p[0]+' '+p[1]+'. OpenCode will ask again');$$('#popPerms,#permsStatic').forEach(x=>x.innerHTML=permsBody());wireAll()});
+  $$('[data-mcp]').forEach(b=>b.onclick=()=>{const n=b.dataset.mcp,act=b.dataset.act;MCPST[h+n]='busy';refreshMcp();announce(act==='signin'?'Opening sign-in for '+n+' in your browser':'Reconnecting '+n);setTimeout(()=>{MCPST[h+n]='connected';refreshMcp();announce(n+' connected')},1600)});
+  $$('[data-compact]').forEach(b=>b.onclick=()=>{closePops(true);setPill('compacting');const t=$('#pillSlot [data-tick]');if(t){t.dataset.tick=0;t.textContent='0:00'}announce('Compacting');setTimeout(()=>{if(stateKey==='compacting'){setPill('ready');announce('Compacted. Earlier messages summarized')}},5000)});
+  $$('[data-rnok]').forEach(b=>b.onclick=()=>{const v=$('#popRename input').value.trim();if(v){title[h]=v;$('#hTitle').textContent=v;$('#popSessions').innerHTML=sessionsBody(h);$('#sessStatic').innerHTML=sessionsBody(h)}closePops(true);announce('Renamed to “'+v+'”')});
+  $$('[data-rncancel]').forEach(b=>b.onclick=()=>closePops(true));
+  $$('#popRename input').forEach(i=>i.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#popRename [data-rnok]').click()}});
+}
+function refreshMcp(){$$('[data-mcpbox]').forEach(x=>x.innerHTML=mcpRows(H));wireAll()}
+function renderPills(){const h=H;$('#pillRow').innerHTML=Object.keys(PILLS).map(k=>{const n=PILLNOTES[k];return `<div class="pillcell">${PILLS[k]()}<div class="note">${typeof n==='string'?n:n[h]}</div></div>`}).join('')+
+  `<div class="pillcell" style="width:230px"><span class="hbtn warn">${IC.clock}Limit 86%</span><div class="note">Beside Usage once a window warns (Claude <code class="icode">allowed_warning</code>; Codex ≥ 90%). Opens Usage at Limits. None for OpenCode.</div></div>`}
+function renderE(){const h=H,col=$('#eCol');
+  if(h==='claude'){col.innerHTML=`<div class="sbox frame"><div class="pop" id="shellsStatic" role="dialog" aria-label="Background shells" style="width:380px">${shellsBody()}</div><button class="btn sm" id="resetShells" style="align-self:flex-start">Reset demo</button><div class="note" style="max-width:380px">The header chip reads “2 shells” while Claude has background Bash tasks (<code class="icode">background_tasks_changed</code>). <b>Stop</b> sends <code class="icode">stop_task</code>; the row leaves only when Claude’s task list changes, and the chip hides at zero. Codex and OpenCode report no background shells to PurePoint, so no chip.</div></div>`;
+    $('#resetShells').onclick=()=>{shells=[['cargo watch -x "test -p pu-core"','12 min'],['npm run dev --prefix apps/purepoint-windows/ui','4 min']];renderE();updShellChip();wireAll()}}
+  else if(h==='codex')col.innerHTML=`<div class="sbox frame"><div class="pop" style="width:320px" role="dialog" aria-label="Rename">${renameBody('codex','codex-s').replace(/data-rn(ok|cancel)/g,'data-x')}</div><div class="note" style="max-width:320px"><b>Rename…</b> is the same small popover for all three harnesses (Claude <code class="icode">rename_session</code>, Codex <code class="icode">thread/name/set</code>, OpenCode session rename). Enter saves, Esc cancels. The new name shows in the header, the tab and Sessions. <b>Review…</b> (Codex only) opens the picker on <a href="${CP04}">CP04</a>.</div></div>`;
+  else col.innerHTML=`<div class="sbox frame"><div class="pop pad" style="width:340px" role="dialog" aria-label="Stats">${statsBody()}</div><div class="note" style="max-width:340px">OpenCode’s project stats (<code class="icode">experimental.session.stats</code>), read when opened, never on the turn path.</div></div>
+    <div class="sbox frame"><div class="pop" id="permsStatic" style="width:340px" role="dialog" aria-label="Saved permissions">${permsBody()}</div><div class="note" style="max-width:340px">Rules OpenCode saved from “Always allow”. <b>Revoke</b> deletes the rule; the next matching call asks again. Re-read after each turn (OpenCode sends no event for these).</div></div>`;
+}
+function render(){const h=H;$('#dRow').style.flexDirection=h==='opencode'?'column':'row';$('#head').innerHTML=headHTML(h);updShellChip();
+  $('#popShells').innerHTML=shellsBody();
+  $('#usageStatic').innerHTML=usageBody(h,'static');
+  $('#moreStatic').innerHTML=moreMenu(h);$('#sessStatic').innerHTML=sessionsBody(h);
+  renderPills();renderE();wireAll();
+  // Limit chip focuses the Limits section
+  const lc=$('#limChip');if(lc)lc.addEventListener('click',()=>setTimeout(()=>{if(!$('#popUsage').hidden)$('#live-lim')?.focus()},0));
+}
+$('#statePick').innerHTML=Object.keys(PILLS).map(k=>`<button data-st="${k}" aria-pressed="${k===stateKey}">${LABEL[k]}</button>`).join('');
+$$('#statePick button').forEach(b=>b.onclick=()=>{setPill(b.dataset.st);announce('Status: '+LABEL[b.dataset.st])});
+onHarness(render);
+fillIcons();wireTheme();wireDisclosures();wireHarness('claude');
+</script>

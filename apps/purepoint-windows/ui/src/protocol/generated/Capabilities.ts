@@ -33,6 +33,10 @@ export type Capabilities = {
    */
   set_mode?: boolean;
   /**
+   * The reasoning effort can be changed during the session.
+   */
+  set_effort?: boolean;
+  /**
    * Images can be sent with a message.
    */
   attachments?: boolean;
@@ -52,4 +56,59 @@ export type Capabilities = {
    * The agent reports what the session cost.
    */
   cost?: boolean;
+  /**
+   * `list_sessions` and `open_session`: [`Driver::list_sessions`] works.
+   */
+  list_sessions?: boolean;
+  /**
+   * `fork`. Some agents copy only a whole session: such a driver refuses
+   * a fork with `at_item_id` (`DriverError::Unsupported`), and a host
+   * should still offer a whole-session fork when that is refused. The
+   * ACP driver copies whole sessions only.
+   */
+  fork?: boolean;
+  /**
+   * `rewind`, with the choices in `SessionInfo::rewind_options`.
+   */
+  rewind?: boolean;
+  /**
+   * `redo`: undo the last rewind.
+   */
+  redo?: boolean;
+  /**
+   * `SessionInfo::background_tasks` is reported and `stop_task` works.
+   */
+  background_tasks?: boolean;
+  /**
+   * `context_breakdown`.
+   */
+  context_breakdown?: boolean;
+  /**
+   * `mcp_reconnect` and `mcp_authenticate`.
+   */
+  mcp_actions?: boolean;
+  /**
+   * `review` with every `ReviewTarget`.
+   */
+  review_targets?: boolean;
+  /**
+   * `implement_plan` on a `plan_proposal` item.
+   */
+  implement_plan?: boolean;
+  /**
+   * `share` and `unshare`.
+   */
+  share?: boolean;
+  /**
+   * `rename`: the session title can be changed.
+   */
+  rename?: boolean;
+  /**
+   * `stats`.
+   */
+  stats?: boolean;
+  /**
+   * `saved_permissions` and `revoke_permission`.
+   */
+  saved_permissions?: boolean;
 };

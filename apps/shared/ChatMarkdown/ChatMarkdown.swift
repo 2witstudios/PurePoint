@@ -1,4 +1,48 @@
 import Foundation
+import os
+
+/// Chat render instrumentation: `os_signpost` intervals and events on the Points of Interest
+/// lane, read in Instruments (macOS chat perf investigation, Fix 6). On in DEBUG builds; in
+/// Release (Instruments' Profile action) set the `PU_CHAT_SIGNPOSTS` environment variable or
+/// `defaults write <bundle id> PUChatSignposts -bool YES`. Off, each call is one branch.
+nonisolated enum ChatPerf {
+    static let isEnabled: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["PU_CHAT_SIGNPOSTS"] != nil
+            || UserDefaults.standard.bool(forKey: "PUChatSignposts")
+        #endif
+    }()
+
+    static let signposter: OSSignposter =
+        isEnabled ? OSSignposter(subsystem: "dev.purepoint.chat", category: .pointsOfInterest) : .disabled
+
+    /// Runs `work` inside a `name` interval.
+    @inline(__always)
+    static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
+        guard isEnabled else { return try work() }
+        let state = signposter.beginInterval(name, id: signposter.makeSignpostID())
+        defer { signposter.endInterval(name, state) }
+        return try work()
+    }
+
+    /// Runs `work` inside a `name` interval labelled with a size (items, rows).
+    @inline(__always)
+    static func measure<T>(_ name: StaticString, count: Int, _ work: () throws -> T) rethrows -> T {
+        guard isEnabled else { return try work() }
+        let state = signposter.beginInterval(name, id: signposter.makeSignpostID(), "\(count)")
+        defer { signposter.endInterval(name, state) }
+        return try work()
+    }
+
+    /// Marks one occurrence of `name` (a body evaluation, a keystroke).
+    @inline(__always)
+    static func event(_ name: StaticString) {
+        guard isEnabled else { return }
+        signposter.emitEvent(name)
+    }
+}
 
 /// Presentation blocks shared by phone and desktop. Parsing is independent of SwiftUI
 /// and tolerates unfinished fences while a reply streams. Raw HTML remains text.

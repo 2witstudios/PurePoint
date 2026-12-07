@@ -77,8 +77,21 @@ mod tests {
                 .any(|effect| matches!(effect, Effect::Write(frame)
             if frame["method"] == "thread/start" && frame["params"]["sandbox"] == "read-only"))
         );
-        driver
+        let opened = driver
             .handle(&json!({"id":3, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
+        // Codex's config holds Plan's effort, checked against the model
+        // list; a Plan turn waits for both.
+        let read = |method: &str| {
+            opened
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Write(frame) if frame["method"] == method => Some(frame["id"].clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the driver sends {method}"))
+        };
+        driver.handle(&json!({"id": read("config/read"), "result": {"config": {}}}));
+        driver.handle(&json!({"id": read("model/list"), "result": {"data": []}}));
 
         let effects = driver.send(ids(), "plan the change").unwrap();
         assert!(
@@ -87,8 +100,11 @@ mod tests {
                 .any(|effect| matches!(effect, Effect::Write(frame)
             if frame["method"] == "turn/start"
                 && frame["params"]["sandboxPolicy"] == json!({"type":"readOnly"})
-                && frame["params"]["collaborationMode"]
-                    == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
+                && frame["params"]["collaborationMode"]["mode"] == "plan"
+                && frame["params"]["collaborationMode"]["settings"]["model"] == "configured-model"
+                // Plan turns run at Codex's plan-mode effort, sent both ways.
+                && frame["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+                    == frame["params"]["effort"]))
         );
     }
 

@@ -1,70 +1,155 @@
 use pu_core::error::PuError;
 use pu_core::manifest;
-use pu_core::protocol::{AgentStatusReport, GridCommand, Response};
+use pu_core::protocol::{AgentStatusReport, Response, WorkspaceAnswer, WorkspaceCommand};
 use pu_core::types::{AgentEntry, AgentLocation, AgentStatus, WorktreeEntry};
 use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::Engine;
 
+/// How long a workspace command waits for an app's answer.
+const WORKSPACE_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Commands queued for one app before further ones are refused as busy.
+const WORKSPACE_QUEUE: usize = 64;
+
+fn no_app() -> Response {
+    Response::Error {
+        code: "NO_APP".into(),
+        message: "No PurePoint app has this project open, so there is no workspace to change. \
+                  Ask the person to open the project in PurePoint."
+            .into(),
+    }
+}
+
+/// A workspace command on its way to an app.
+#[derive(Debug, Clone)]
+pub struct WorkspaceRequest {
+    pub request_id: String,
+    pub caller: Option<String>,
+    pub workspace: Option<String>,
+    pub command: WorkspaceCommand,
+}
+
 impl Engine {
-    // --- Grid ---
+    // --- Workspace ---
 
-    pub(super) async fn handle_subscribe_grid(&self, project_root: &str) -> Response {
-        self.ensure_grid_channel(project_root).await;
-        Response::GridSubscribed
+    pub(super) async fn handle_subscribe_workspace(&self, _project_root: &str) -> Response {
+        // The IPC server registers the stream's receiver before writing this ack.
+        Response::WorkspaceSubscribed
     }
 
-    pub async fn handle_grid_command(&self, project_root: &str, command: GridCommand) -> Response {
-        // For GetLayout, read the workspace layout file directly. `grid-layout.json` is
-        // the pre-workspace format; the macOS app migrates it away on first load, so it is
-        // only still here for a project that app has not opened since the change.
-        if matches!(command, GridCommand::GetLayout) {
-            let root = project_root.to_string();
-            return match tokio::task::spawn_blocking(move || {
-                let pu_dir = pu_core::paths::pu_dir(std::path::Path::new(&root));
-                std::fs::read_to_string(pu_dir.join("workspaces.json"))
-                    .or_else(|_| std::fs::read_to_string(pu_dir.join("grid-layout.json")))
-            })
-            .await
-            {
-                Ok(Ok(contents)) => match serde_json::from_str(&contents) {
-                    Ok(layout) => Response::GridLayout { layout },
-                    Err(e) => Response::Error {
-                        code: "PARSE_ERROR".into(),
-                        message: format!("invalid grid layout JSON: {e}"),
-                    },
-                },
-                _ => Response::GridLayout {
-                    layout: serde_json::Value::Null,
-                },
-            };
-        }
-
-        // Broadcast mutation commands to subscribers
-        let channels = self.grid_channels.lock().await;
-        if let Some(tx) = channels.get(project_root) {
-            let _ = tx.send(command.clone());
-        }
-        Response::Ok
-    }
-
-    async fn ensure_grid_channel(&self, project_root: &str) {
-        let mut channels = self.grid_channels.lock().await;
-        channels
-            .entry(project_root.to_string())
-            .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
-    }
-
-    /// Get a grid broadcast receiver for a project (used by IPC server for streaming).
-    pub async fn subscribe_grid(
+    /// Hand `command` to one app showing `project_root` and wait for its answer. With several
+    /// apps subscribed (a Mac and an iPad, say), the one subscribed longest gets it, so the
+    /// layout changes once and the ids in the answer are the ones on disk.
+    pub(super) async fn handle_workspace(
         &self,
         project_root: &str,
-    ) -> tokio::sync::broadcast::Receiver<GridCommand> {
-        let mut channels = self.grid_channels.lock().await;
-        let tx = channels
+        caller: Option<String>,
+        workspace: Option<String>,
+        command: WorkspaceCommand,
+    ) -> Response {
+        let seq = self.workspace_seq.fetch_add(1, Ordering::Relaxed);
+        let request_id = format!("w{seq}");
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        self.workspace_waiters
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), answer_tx);
+        let request = WorkspaceRequest {
+            request_id: request_id.clone(),
+            caller,
+            workspace,
+            command,
+        };
+        let answer = match self.deliver_workspace(project_root, request).await {
+            Ok(()) => tokio::time::timeout(WORKSPACE_ANSWER_TIMEOUT, answer_rx)
+                .await
+                .ok()
+                .and_then(Result::ok),
+            Err(error) => {
+                self.workspace_waiters.lock().unwrap().remove(&request_id);
+                return error;
+            }
+        };
+        self.workspace_waiters.lock().unwrap().remove(&request_id);
+        match answer {
+            Some(answer) => Response::WorkspaceResult { answer },
+            None => Response::Error {
+                code: "NO_ANSWER".into(),
+                message: format!(
+                    "The PurePoint app did not answer within {}s; the workspace may or may not \
+                     have changed. Run `pu workspace` to see it.",
+                    WORKSPACE_ANSWER_TIMEOUT.as_secs()
+                ),
+            },
+        }
+    }
+
+    /// Queue `request` on the longest-subscribed live app, forgetting apps that have gone.
+    async fn deliver_workspace(
+        &self,
+        project_root: &str,
+        mut request: WorkspaceRequest,
+    ) -> Result<(), Response> {
+        use tokio::sync::mpsc::error::TrySendError;
+        let mut channels = self.workspace_channels.lock().await;
+        let Some(apps) = channels.get_mut(project_root) else {
+            return Err(no_app());
+        };
+        while let Some(app) = apps.first() {
+            match app.try_send(request) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(_)) => {
+                    return Err(Response::Error {
+                        code: "APP_BUSY".into(),
+                        message: "The PurePoint app has too many workspace commands waiting; \
+                                  try again in a moment."
+                            .into(),
+                    });
+                }
+                Err(TrySendError::Closed(back)) => {
+                    apps.remove(0);
+                    request = back;
+                }
+            }
+        }
+        channels.remove(project_root);
+        Err(no_app())
+    }
+
+    /// Hand a command an app left unread (its stream ended) to the next app, or fail it now.
+    pub(crate) async fn redeliver_workspace(&self, project_root: &str, request: WorkspaceRequest) {
+        let request_id = request.request_id.clone();
+        if let Err(Response::Error { code, message }) =
+            self.deliver_workspace(project_root, request).await
+        {
+            tracing::debug!(%request_id, %code, %message, "workspace command left unanswered");
+            self.workspace_waiters.lock().unwrap().remove(&request_id);
+        }
+    }
+
+    /// An app's answer to request `request_id`; answers to finished requests are dropped.
+    pub(crate) fn answer_workspace(&self, request_id: &str, answer: WorkspaceAnswer) {
+        if let Some(tx) = self.workspace_waiters.lock().unwrap().remove(request_id) {
+            let _ = tx.send(answer);
+        }
+    }
+
+    /// Register an app's workspace stream for a project (used by the IPC server).
+    pub async fn subscribe_workspace(
+        &self,
+        project_root: &str,
+    ) -> tokio::sync::mpsc::Receiver<WorkspaceRequest> {
+        let (tx, rx) = tokio::sync::mpsc::channel(WORKSPACE_QUEUE);
+        self.workspace_channels
+            .lock()
+            .await
             .entry(project_root.to_string())
-            .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
-        tx.subscribe()
+            .or_default()
+            .push(tx);
+        rx
     }
 
     // --- Project Registry Push ---
@@ -88,8 +173,9 @@ impl Engine {
             .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
     }
 
-    /// Get a status broadcast receiver for a project (used by IPC server for streaming).
-    pub async fn subscribe_status(
+    /// A receiver signalled on every state change of a project (the status
+    /// feed builds what subscribers are sent from these).
+    pub(super) async fn status_change_receiver(
         &self,
         project_root: &str,
     ) -> tokio::sync::broadcast::Receiver<()> {
@@ -108,11 +194,15 @@ impl Engine {
         }
     }
 
-    /// Record an agent's natural exit, then push a status update.
+    /// Push a status update for an agent's natural exit, record it, then push
+    /// again.
     ///
-    /// The manifest is written before subscribers are notified: once the session
-    /// handle is reaped, status falls back to the manifest, and an entry left at
-    /// `Running` would make clients treat the agent as alive and reattach.
+    /// The first push goes out as soon as the exit is seen: the session handle
+    /// already reports the exit, so clients learn of it without waiting on the
+    /// manifest's fsync, which a busy disk can stretch past 100ms. The second
+    /// follows the manifest write: once the session handle is reaped, status
+    /// falls back to the manifest, and an entry left at `Running` would make
+    /// clients treat the agent as alive and reattach.
     ///
     /// Exits of processes killed by daemon shutdown are not recorded (see
     /// `kill_all_sessions`).
@@ -128,6 +218,7 @@ impl Engine {
         mut exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
     ) {
         let status_channels = self.status_channels.clone();
+        let status_feeds = self.status_feeds.clone();
         let shutdown_killed = self.shutdown_killed.clone();
         let project_root = project_root.to_string();
         let agent_id = agent_id.to_string();
@@ -148,6 +239,14 @@ impl Engine {
                 return;
             }
             let exit_code = *exit_rx.borrow();
+            let notify = async || {
+                if let Some(tx) = status_channels.lock().await.get(&project_root) {
+                    let _ = tx.send(());
+                }
+            };
+            notify().await;
+            // Clients must not see a dead agent as running for a coalescing window.
+            super::status_feed::hurry(&status_feeds, &project_root);
 
             let pr = project_root.clone();
             tokio::task::spawn_blocking(move || {
@@ -156,9 +255,7 @@ impl Engine {
             .await
             .ok();
 
-            if let Some(tx) = status_channels.lock().await.get(&project_root) {
-                let _ = tx.send(());
-            }
+            notify().await;
         });
     }
 
@@ -195,6 +292,7 @@ impl Engine {
         &self,
         project_root: &str,
     ) -> Result<(Vec<WorktreeEntry>, Vec<AgentStatusReport>), PuError> {
+        let _perf = crate::perf::span("status_compute");
         let m = self.read_manifest_async(project_root).await?;
         let sessions = self.sessions.lock().await;
         let mut agents: Vec<AgentStatusReport> = m
@@ -418,6 +516,34 @@ mod natural_exit_tests {
         // The watcher only gets to run after teardown began.
         engine.watch_natural_exit(&tmp.path().to_string_lossy(), "ag-1", pid, exit_rx);
 
+        wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
+    }
+
+    #[tokio::test]
+    async fn given_natural_exit_should_tell_status_subscribers_before_the_manifest_write_lands() {
+        let tmp = project_with(agent("ag-1", Some(42), false));
+        let engine = Engine::new();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let mut changes = engine.status_change_receiver(&root).await;
+        // A slow disk: the exit's manifest write cannot finish yet.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(pu_core::paths::manifest_lock_path(tmp.path()))
+            .unwrap();
+        fs4::FileExt::lock(&lock).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        engine.watch_natural_exit(&root, "ag-1", 42, rx);
+
+        tx.send(Some(0)).unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
+            .await
+            .expect("subscribers told of the exit without waiting for the write")
+            .unwrap();
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Running);
+        fs4::FileExt::unlock(&lock).unwrap();
         wait_for_status(&tmp, "ag-1", AgentStatus::Broken).await;
     }
 

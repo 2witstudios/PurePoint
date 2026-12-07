@@ -73,23 +73,36 @@ final class AgentConversation {
         task = Task { [weak self] in
             await subscription.start(
                 onSnapshot: { snapshot in
-                    var snapshot = snapshot
-                    snapshot.retainHistory(from: self?.snapshot)
-                    self?.snapshot = snapshot
-                    self?.error = nil
+                    self?.receive(snapshot)
                 },
-                onEvent: { event, revision in
-                    guard let self, var current = self.snapshot else { return }
-                    current.apply(event)
-                    current.revision = revision
-                    self.snapshot = current
-                    if case .request(let request) = event, request.status != "pending" {
-                        self.answering.remove(request.id)
-                    }
+                onEvents: { events, revision in
+                    self?.receive(events, revision: revision)
                 },
                 onUnavailable: { message in
                     self?.error = message
                 })
+        }
+    }
+
+    /// Replace the conversation with a fresh daemon snapshot, keeping any
+    /// older history already loaded.
+    func receive(_ snapshot: ConversationSnapshot) {
+        var snapshot = snapshot
+        snapshot.retainHistory(from: self.snapshot)
+        self.snapshot = snapshot
+        error = nil
+    }
+
+    /// Fold a flushed batch of changes into the snapshot and publish it once,
+    /// so views re-evaluate per batch rather than per token. `revision` is
+    /// the daemon's revision after the batch's last event.
+    func receive(_ events: [ConversationEvent], revision: Int) {
+        guard !events.isEmpty, var current = snapshot else { return }
+        current.apply(events: events)
+        current.revision = revision
+        snapshot = current
+        for case .request(let request) in events where request.status != "pending" {
+            answering.remove(request.id)
         }
     }
 
@@ -213,8 +226,37 @@ final class AgentConversation {
     }
 
     /// Shown once the agent confirms it (`capabilities.setMode`).
-    func setMode(_ mode: String) {
-        perform(.conversationSetMode(agentId: agentId, mode: mode))
+    func setMode(_ mode: String) async -> Bool {
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return false
+        }
+        return await transmit(.conversationSetMode(agentId: agentId, mode: mode), via: client) != nil
+    }
+
+    /// Shown once the agent confirms it (`capabilities.setEffort`).
+    func setEffort(_ effort: String) {
+        perform(.conversationSetEffort(agentId: agentId, effort: effort))
+    }
+
+    /// One of the session's settings; shown once the agent confirms it.
+    func setSetting(_ settingId: String, value: String) {
+        perform(.conversationSetSetting(agentId: agentId, settingId: settingId, value: value))
+    }
+
+    /// Run a conversation action and return its answer; nil, with `error` set, when it failed.
+    func perform(_ action: ConversationAction) async -> ConversationActionResult? {
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return nil
+        }
+        guard let response = await transmit(.conversationAction(agentId: agentId, action: action), via: client)
+        else { return nil }
+        guard case .conversationActionResult(let id, let result) = response, id == agentId else {
+            error = "PurePoint sent an unexpected answer to \(action.name)."
+            return nil
+        }
+        return result
     }
 
     /// Hand a queued message to the agent now (`capabilities.steer`).

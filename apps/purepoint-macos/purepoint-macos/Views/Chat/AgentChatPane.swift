@@ -11,9 +11,14 @@ struct AgentChatPane: View {
     var onFocus: () -> Void = {}
     /// Opens a file (absolute path) in the app's editor; nil hides "Open" on diff cards.
     var onOpenFile: ((String) -> Void)? = nil
+    /// Opens a chat agent the daemon started for this one (Sessions… Open, Fork) as a new tab
+    /// beside it; nil hides those actions.
+    var onOpenAgent: ((String) -> Void)? = nil
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: (scope: HealthScope, signedIn: Bool?)?
+    /// `deliveriesByMessage`, rebuilt only when the snapshot's deliveries change.
+    @State private var deliveryIndex = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
 
     private var conversation: AgentConversation {
         AgentConversationStore.shared.conversation(for: agent.id)
@@ -23,6 +28,11 @@ struct AgentChatPane: View {
     private var clientSocket: String? { appState.client(forAgentId: agent.id)?.socketPath }
 
     var body: some View {
+        ChatPerf.measure("AgentChatPane.body") { pane }
+    }
+
+    @ViewBuilder
+    private var pane: some View {
         let conversation = self.conversation
         let place = self.place
         let banner = self.banner(conversation)
@@ -30,7 +40,8 @@ struct AgentChatPane: View {
             controls: conversation,
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
-            dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn
+            dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn,
+            openAgent: onOpenAgent
         ) {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,
@@ -87,7 +98,7 @@ struct AgentChatPane: View {
         let worktree = project.worktrees.first { $0.agents.contains { $0.id == agent.id } }
         let workspace = AgentChatWorkspace(
             root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
-            client: project.client)
+            client: project.client, baseBranch: worktree?.baseBranch)
         return (project.projectName, worktree?.branch, workspace)
     }
 
@@ -103,19 +114,20 @@ struct AgentChatPane: View {
 
     @ViewBuilder
     private func transcriptContent(_ conversation: AgentConversation, workspace: AgentChatWorkspace?) -> some View {
+        let _ = ChatPerf.event("AgentChatPane.transcriptContent")
         let root = workspace?.root
         AgentChatTranscriptItems(
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
-                deliveriesByMessage: Dictionary(
-                    (conversation.snapshot?.deliveries.values.map { ($0.messageId, $0) } ?? []),
-                    uniquingKeysWith: { first, _ in first }),
+                deliveriesByMessage: deliveryIndex.value(
+                    for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
                 fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
                 },
-                agentNames: agentNames))
+                agentNames: agentNames,
+                rewind: AgentChatRewindActions(controls: conversation, openAgent: onOpenAgent)))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
@@ -129,7 +141,8 @@ struct AgentChatPane: View {
     private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs())
+            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs(),
+            items: conversation.items)
     }
 
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.

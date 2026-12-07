@@ -97,6 +97,10 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
+    /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
+    @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
+    /// Each worktree's review, so a revisit shows the last result at once (PERF-NAV-4).
+    @ObservationIgnored let worktreeReviews = WorktreeReviewCache()
     #if os(macOS)
     @ObservationIgnored lazy var pointGuardService = PointGuardServiceModel()
     #endif
@@ -140,6 +144,10 @@ final class AppState {
     /// The local daemon's projects as last reported, to tell a removal from a project
     /// whose `init` has not reached the daemon yet; nil until the first report.
     @ObservationIgnored private var lastLocalProjects: Set<String>?
+    /// The local daemon confirmed once for this launch: started with the project
+    /// subscription, and relied on by every project the launch opens instead of each
+    /// confirming the daemon again (PERF-LAUNCH-1).
+    @ObservationIgnored private var localDaemonReady: Task<Void, Error>?
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
     /// The local daemon's project order as last reported.
@@ -149,6 +157,10 @@ final class AppState {
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
+
+    /// Whether the launch has drawn last session's projects, or had none to draw.
+    @ObservationIgnored private var lastSessionShown = false
+    @ObservationIgnored private var lastSessionWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// The sidebar list from before the daemon owned it; read once, then deleted.
     private static let openProjectsKey = "PurePointOpenProjects"
@@ -170,8 +182,20 @@ final class AppState {
 
     var isLoaded: Bool { !projects.isEmpty }
 
-    // Freshness advances even when no new status packet arrives.
+    /// Advances when a signal becomes current or stale with no new status packet — the only
+    /// time the sidebar has to redraw for the clock. Every other second it stays put, so the
+    /// 1 s signal tick does not rebuild the sidebar.
     var signalClock = Date()
+    /// When `updateAgentSignals` last looked at the clock.
+    @ObservationIgnored private var lastSignalTick = Date()
+    /// Each agent's notification identity, kept so a tick does not hash every agent again.
+    @ObservationIgnored private var signalIdentities: [SignalIdentityKey: String] = [:]
+
+    private struct SignalIdentityKey: Hashable {
+        let projectID: String
+        let worktreeID: String?
+        let agentID: String
+    }
     @ObservationIgnored private lazy var signalNotifications = AgentSignalNotifications.shared
 
     var signalRoutingTargets: [AgentSignalRouting.Target] {
@@ -202,20 +226,30 @@ final class AppState {
     }
 
     func updateAgentSignals() {
-        signalClock = Date()
+        let now = Date()
+        let projects = managedProjects
+        let signals = projects.flatMap { $0.allAgents.compactMap(\.signal) }
+        if AgentSignalClock.crossesDeadline(signals, after: lastSignalTick, upTo: now) {
+            signalClock = now
+        }
+        lastSignalTick = now
         var foreground: String?
         let targets = signalRoutingTargets
-        let agents = managedProjects.flatMap { project in
+        var identities: [SignalIdentityKey: String] = [:]
+        let agents = projects.flatMap { project in
             project.allAgents.map { agent -> AgentSignalAlertPolicy.Agent in
                 let worktreeID = project.worktreeId(forAgentId: agent.id)
-                let identity = self.signalIdentity(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
-                let presentation = agent.signalPresentation(available: !project.isUnavailable, now: signalClock)
+                let key = SignalIdentityKey(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
+                let identity = signalIdentities[key]
+                    ?? self.signalIdentity(projectID: project.projectId, worktreeID: worktreeID, agentID: agent.id)
+                identities[key] = identity
+                let presentation = agent.signalPresentation(available: !project.isUnavailable, now: now)
                 let destination = agent.signal.flatMap { signal -> AgentSignalDestination? in
                     guard let event = presentation.eventID else { return nil }
                     let destination = AgentSignalDestination(projectID: project.projectId, worktreeID: worktreeID,
                         agentID: agent.id, launchID: signal.identity.launch_id, generation: signal.identity.generation,
                         nativeSessionID: signal.identity.native_session_id, eventID: event)
-                    return destination.matches(signal, now: signalClock)
+                    return destination.matches(signal, now: now)
                         && AgentSignalRouting.target(for: destination, among: targets) != nil ? destination : nil
                 }
                 if let destination, let target = AgentSignalRouting.target(for: destination, among: targets),
@@ -233,6 +267,7 @@ final class AppState {
                     } ?? false, destination: destination)
             }
         }
+        signalIdentities = identities
         signalNotifications.open = { [weak self] notification in
             guard let self, let destination = notification.destination,
                 let project = self.managedProjects.first(where: { $0.projectId == destination.projectID }),
@@ -270,21 +305,30 @@ final class AppState {
 
     /// Open a project on this Mac. iOS has no local machine: every iPad project is
     /// machine-backed and arrives through its `MachineState`, so a local root never opens.
+    /// `lastSession`: the project as the last session left it on disk, shown until the daemon
+    /// reports it (PERF-LAUNCH-1).
     func openProject(
         _ root: String, resumingSuspendedAgents: Bool = true, registration: DaemonRequest? = nil,
-        fromRegistry: Bool = false
+        fromRegistry: Bool = false, lastSession: LaunchSnapshot.Project? = nil
     ) {
         #if os(macOS)
         guard !projects.contains(where: { $0.projectRoot == root }) else { return }
 
-        let project = pointGuardProjects.removeValue(forKey: root)
-            ?? ProjectState(projectRoot: root, service: service, registry: registry)
+        let reused = pointGuardProjects.removeValue(forKey: root)
+        let project = reused ?? ProjectState(projectRoot: root, service: service, registry: registry)
         project.appState = self
         if !fromRegistry {
             project.registrationRequest = registration ?? .reopenProject(projectRoot: root)
             project.isRegistering = true
+        } else {
+            // The launch confirms the daemon once for every project in its registry.
+            project.confirmedDaemon = localDaemonReady
         }
         if !resumingSuspendedAgents { project.keepsSuspendedAgentsOnNextOpen = true }
+        // A Point Guard folder already open is current; only a new project is drawn from disk.
+        if reused == nil, let lastSession {
+            project.showProvisional(lastSession.snapshot, layout: lastSession.layout)
+        }
         projects.append(project)
         startProject(project)
         initializeActiveProjectIfNeeded(root: root)
@@ -425,7 +469,14 @@ final class AppState {
             ensurePointGuardProject(root: root)
         }
         #if os(macOS)
-        if projectRoot == nil, followsLocalDaemon { followLocalProjects() }
+        if projectRoot == nil, followsLocalDaemon {
+            followLocalProjects()
+            showLastSessionFromDisk()
+        } else {
+            markLastSessionShown()
+        }
+        #else
+        markLastSessionShown()
         #endif
         // Workspace layouts load lazily in WorkspaceRegistry.reconcile, on the first
         // manifest read for each project.
@@ -436,14 +487,73 @@ final class AppState {
         guard localProjectsSubscription == nil else { return }
         let subscription = DaemonProjectsSubscription(client: DaemonEndpoint.local.makeClient())
         localProjectsSubscription = subscription
+        // The daemon holds the project list, so it runs even before any project opens.
+        let ready = Task { try await DaemonLifecycle.ensureDaemon() }
+        localDaemonReady = ready
         Task { [weak self] in
-            // The daemon holds the project list, so it runs even before any project opens.
-            try? await DaemonLifecycle.ensureDaemon()
-            _ = try? await self?.discoverLocalMachineHome()
+            _ = try? await ready.value
+            // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
+            Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
             await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
         }
     }
+
+    /// Read last session's projects from disk off the main thread and draw them, so the
+    /// sidebar and last workspace appear before the daemon answers (PERF-LAUNCH-1).
+    private func showLastSessionFromDisk() {
+        let registryPath = LaunchSnapshot.localRegistryPath
+        Task { [weak self] in
+            let launch = await Task.detached(priority: .userInitiated) {
+                LaunchSnapshot.read(registryPath: registryPath, isTooBroad: { _ in false })
+            }.value
+            self?.showLastSession(launch)
+        }
+    }
+
+    /// Open last session's projects as it left them, in the daemon's order. Each stays
+    /// provisional until the daemon reports it; the daemon's project list then confirms
+    /// these same rows (or closes one it no longer has) without reopening or reordering
+    /// them. Does nothing once the daemon has reported its projects: those are current.
+    func showLastSession(_ launch: [LaunchSnapshot.Project]) {
+        defer { markLastSessionShown() }
+        guard lastLocalProjects == nil else { return }
+        let open = Set(projects.map { canonicalRoot(of: $0.projectRoot) })
+        for project in launch where !open.contains(project.root) && !isTooBroadProjectRoot(project.root) {
+            let owner = pointGuardProjects.keys.first { canonicalRoot(of: $0) == project.root }
+            openProject(
+                owner ?? project.root, resumingSuspendedAgents: resumesOnFirstLocalList, fromRegistry: true,
+                lastSession: project)
+        }
+        if localOrderSaver.pending == 0 { sortLocalProjects(by: launch.map(\.root)) }
+    }
     #endif
+
+    /// Returns once the launch has drawn last session's sidebar and workspace (PERF-LAUNCH-1),
+    /// so work that can wait, like verifying the bundle for Point Guard, starts after it.
+    /// Returns early when the waiting task is cancelled.
+    func untilLastSessionShown() async {
+        guard !lastSessionShown else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if lastSessionShown || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    lastSessionWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.lastSessionWaiters.removeValue(forKey: id)?.resume() }
+        }
+    }
+
+    private func markLastSessionShown() {
+        guard !lastSessionShown else { return }
+        lastSessionShown = true
+        let waiters = lastSessionWaiters.values
+        lastSessionWaiters = [:]
+        for waiter in waiters { waiter.resume() }
+    }
 
     #if os(macOS)
     func discoverLocalMachineHome() async throws -> ProjectState {
@@ -655,28 +765,53 @@ final class AppState {
     /// Update `activeProjectRoot` and `activeSidebarSelection` based on what the user selected
     /// in the sidebar. Terminal, agent, worktree, and project selections resolve to their owning
     /// project; nav and nil selections preserve the last-known project.
+    /// Writes only what changes: an unchanged write still invalidates every observer, and a
+    /// sidebar click applies its selection twice (see `applySidebarSelection`).
     func updateActiveProject(for selection: SidebarSelection?) {
-        pendingWorktreeRestore = nil
-        activeSidebarSelection = selection
+        if pendingWorktreeRestore != nil { pendingWorktreeRestore = nil }
+        if activeSidebarSelection != selection { activeSidebarSelection = selection }
 
+        let root: String?
         switch selection {
         case .workspace(let id):
-            if registry?.workspace(id: id)?.isPointGuard != true,
-                let root = registry?.projectRoot(forWorkspace: id) {
-                activeProjectRoot = root
-            }
+            root = registry?.workspace(id: id)?.isPointGuard != true ? registry?.projectRoot(forWorkspace: id) : nil
         case .worktree(let id, let projectId):
-            if let root = projectId ?? projectState(forWorktreeId: id)?.projectId {
-                activeProjectRoot = root
-            }
+            root = projectId ?? projectState(forWorktreeId: id)?.projectId
         case .project(let root), .channel(let root):
-            activeProjectRoot = root
+            if activeProjectRoot != root { activeProjectRoot = root }
+            return
         case .environment(let machineId):
-            activeProjectRoot = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
+            let home = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
                 ?? (machineId == nil ? localMachineHome?.projectId : nil)
+            if activeProjectRoot != home { activeProjectRoot = home }
+            return
         case nil, .nav:
-            break  // keep last known project
+            root = nil  // keep last known project
         }
+        if let root, activeProjectRoot != root { activeProjectRoot = root }
+    }
+
+    /// What a sidebar selection does to the rest of the app: the active project, and the
+    /// workspace whose grid is shown. The sidebar calls this in the same transaction as it sets
+    /// the selection, so a click costs one ContentView body pass, not two (PERF-NAV-1, N7);
+    /// ContentView's `onChange(of: selection)` calls it again for programmatic selections, and
+    /// for a click that is already applied it writes nothing.
+    func applySidebarSelection(_ selection: SidebarSelection?) {
+        updateActiveProject(for: selection)
+        guard let registry else { return }
+        // Selecting a workspace shows its grid and focuses a pane. A single-pane workspace is
+        // a grid of one, so one click lands the user in the terminal.
+        if selection == .nav(.dashboard) {
+            // Ensured every time, so a Point Guard folder changed while its workspace is active
+            // is followed; it writes only what differs.
+            activatePointGuardWorkspace()
+            return
+        }
+        guard case .workspace(let workspaceId) = selection else {
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
+            return
+        }
+        registry.activate(workspaceId: workspaceId)
     }
 
     /// Set `activeProjectRoot` to the given root if no project is active yet.
@@ -693,7 +828,8 @@ final class AppState {
     }
 
     private func ensurePointGuardProject(root: String) {
-        pointGuardFolders.insert(root)
+        // Unchanged, the set is not written: a write would invalidate its observers.
+        if !pointGuardFolders.contains(root) { pointGuardFolders.insert(root) }
         persistOpenProjects()
         #if os(macOS)
         guard projectState(forRoot: root) == nil else { return }
@@ -710,17 +846,13 @@ final class AppState {
     @discardableResult
     func activatePointGuardWorkspace() -> String? {
         guard let registry else { return nil }
-        guard let root = pointGuardRoot else {
-            registry.activeWorkspaceId = nil
-            return nil
-        }
-        guard !isTooBroadProjectRoot(root) else {
-            registry.activeWorkspaceId = nil
+        guard let root = pointGuardRoot, !isTooBroadProjectRoot(root) else {
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
             return nil
         }
         ensurePointGuardProject(root: root)
         guard let id = try? registry.ensurePointGuardWorkspace(projectRoot: root) else {
-            registry.activeWorkspaceId = nil
+            if registry.activeWorkspaceId != nil { registry.activeWorkspaceId = nil }
             return nil
         }
         registry.activate(workspaceId: id)
@@ -747,6 +879,26 @@ final class AppState {
     }
 
     // MARK: - Cross-Project Queries
+
+    /// The agent with this id, observed on its own: a view that shows it is re-evaluated when
+    /// it changes, not when another agent does (PERF-NAV-1, M14). An agent no project holds
+    /// yet falls back to the scan, which observes every project until the agent arrives.
+    func observedAgent(byId id: String) -> AgentModel? {
+        for project in managedProjects {
+            if let slot = project.agentIndex.slot(for: id) { return slot.agent }
+        }
+        return agent(byId: id)
+    }
+
+    /// This agent's project if it is still drawn from the last session's files, awaiting the
+    /// daemon (PERF-LAUNCH-1). Observes only that project's flag, as `observedAgent(byId:)`
+    /// observes only the agent.
+    func projectAwaitingDaemon(agentId id: String) -> ProjectState? {
+        guard let project = managedProjects.first(where: { $0.agentIndex.slot(for: id) != nil }),
+            project.isProvisional
+        else { return nil }
+        return project
+    }
 
     func agent(byId id: String) -> AgentModel? {
         for project in managedProjects {
@@ -779,18 +931,6 @@ final class AppState {
         for project in managedProjects {
             if let agent = project.allAgents.first(where: { $0.sessionId == sessionId }) {
                 return agent.id
-            }
-        }
-        return nil
-    }
-
-    func worktreeId(forPath path: String) -> String? {
-        let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        for project in managedProjects {
-            if let worktree = project.worktrees.first(where: {
-                URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath
-            }) {
-                return worktree.id
             }
         }
         return nil

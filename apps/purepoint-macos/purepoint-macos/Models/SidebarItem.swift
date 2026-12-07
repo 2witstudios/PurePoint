@@ -47,11 +47,15 @@ class SidebarNode {
         case localMachine(name: String, home: ProjectState?)
     }
 
-    let kind: Kind
+    /// Content, not identity: `adopt(_:)` refreshes it in place so the outline keeps the row.
+    private(set) var kind: Kind
     let children: [SidebarNode]
-    let workspaceState: SidebarRenderState.WorkspaceRenderState?
-    let subtreeNeedsAttention: Bool
-    let projectId: String?
+    private(set) var workspaceState: SidebarRenderState.WorkspaceRenderState?
+    private(set) var subtreeNeedsAttention: Bool
+    private(set) var projectId: String?
+    /// The project this row belongs to, read when its menu opens: rows drawn before the
+    /// daemon confirmed the project offer no daemon actions (PERF-LAUNCH-1).
+    private(set) weak var owner: ProjectState?
 
     /// Row identity scoped to its machine and project. Worktree keys use the project scope
     /// at every depth so expanding a row survives a change to its parent.
@@ -59,14 +63,30 @@ class SidebarNode {
 
     init(
         kind: Kind, rowKey: String, children: [SidebarNode] = [],
-        workspaceState: SidebarRenderState.WorkspaceRenderState? = nil, projectId: String? = nil
+        workspaceState: SidebarRenderState.WorkspaceRenderState? = nil, projectId: String? = nil,
+        owner: ProjectState? = nil
     ) {
+        self.owner = owner
         self.kind = kind
         self.rowKey = rowKey
         self.children = children
         self.workspaceState = workspaceState
         self.projectId = projectId
         subtreeNeedsAttention = workspaceState?.attentionNote != nil || children.contains { $0.subtreeNeedsAttention }
+    }
+
+    /// Takes a newer build's content for this row and every row under it, keeping these
+    /// instances — which the outline knows the rows by, with their expansion and selection.
+    /// Both trees must have the same shape (see `SidebarTree.change(from:to:)`).
+    func adopt(_ newer: SidebarNode) {
+        kind = newer.kind
+        workspaceState = newer.workspaceState
+        subtreeNeedsAttention = newer.subtreeNeedsAttention
+        projectId = newer.projectId
+        owner = newer.owner
+        for (child, newerChild) in zip(children, newer.children) {
+            child.adopt(newerChild)
+        }
     }
 
     /// What a selection addresses: the project key, worktree id or workspace id the rest of
@@ -119,7 +139,7 @@ extension SidebarNode {
             SidebarNode(
                 kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: key),
                 workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now),
-                projectId: project.projectId)
+                projectId: project.projectId, owner: project)
         }
 
         func worktreeNode(_ worktree: WorktreeModel) -> SidebarNode {
@@ -129,7 +149,7 @@ extension SidebarNode {
             let childWorktrees = (worktreesByParent[worktree.id] ?? []).map(worktreeNode)
             return SidebarNode(
                 kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces + childWorktrees,
-                projectId: project.projectId)
+                projectId: project.projectId, owner: project)
         }
 
         let rootWorkspaces = (workspacesByContainer[.projectRoot] ?? [])
@@ -138,7 +158,7 @@ extension SidebarNode {
         let topLevelWorktrees = (worktreesByParent[nil] ?? []).map(worktreeNode)
         return SidebarNode(
             kind: .project(project), rowKey: projectKey, children: rootWorkspaces + topLevelWorktrees,
-            projectId: project.projectId)
+            projectId: project.projectId, owner: project)
     }
 
     /// A machine row's key. Projects on it are keyed under this, so the same root on two
