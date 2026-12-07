@@ -178,14 +178,14 @@ nonisolated enum AgentChatFormat {
         let seconds = max(0, (nowMs - ms) / 1000)
         if seconds < 60 { return "now" }
         if seconds < 3600 { return "\(seconds / 60) min ago" }
-        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        let now = Date(timeIntervalSince1970: Double(nowMs) / 1000)
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
-        if days == 0 { return "\(seconds / 3600) h ago" }
+        // Elapsed hours and days, as Windows counts them (not calendar days).
+        let hours = seconds / 3600
+        if hours < 24 { return "\(hours) h ago" }
+        let days = hours / 24
         if days == 1 { return "Yesterday" }
         if days < 7 { return "\(days) days ago" }
+        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
         return date.formatted(
             Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day())
     }
