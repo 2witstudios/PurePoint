@@ -1068,7 +1068,11 @@ fn claude_history(
         let body = match record.kind {
             RecordKind::User => {
                 let text = record.text;
-                if text.starts_with("<local-command-caveat>") {
+                // The daemon's sender context rides along as its own text
+                // block for the model; it was never part of what was said.
+                if text.starts_with("<local-command-caveat>")
+                    || text.starts_with(pu_core::conversation::input::SENDER_CONTEXT_PREFIX)
+                {
                     continue;
                 }
                 turn_id = Some(item_id.clone());
@@ -1147,7 +1151,15 @@ mod tests {
         let lines = [
             record("u1", None, "user", "Say hi".into()),
             record("a1", Some("u1"), "assistant", text("hi")),
-            record("u2", Some("a1"), "user", "Say bye".into()),
+            // As the daemon sends it: the message, then its sender context,
+            // which is for the model, not the transcript.
+            record(
+                "u2",
+                Some("a1"),
+                "user",
+                serde_json::json!([{"type": "text", "text": "Say bye"}, {"type": "text",
+                    "text": "PurePoint sender context (informational): {\"source\":\"cli\"}"}]),
+            ),
             record("a2", Some("u2"), "assistant", text("bye")),
         ];
         std::fs::write(dir.join(format!("{source}.jsonl")), lines.join("\n") + "\n").unwrap();
