@@ -1,6 +1,6 @@
 # The two review targets m5_review did not record: uncommittedChanges and custom,
 # each run inline to turn/completed. MOCK PROVIDER: the model is scripted.
-import sys, json, os, subprocess; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os, subprocess; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 m=Mock()
 repo=mkrepo('/tmp/cxwork/review2')

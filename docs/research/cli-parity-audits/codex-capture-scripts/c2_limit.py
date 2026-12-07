@@ -1,4 +1,4 @@
-import sys, json; sys.path.insert(0,'/tmp/cxtools')
+import sys, json; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *
 repo=mkrepo('/tmp/cxwork/limit')
 s=Session(repo,'/tmp/cxcap/raw/limit.ndjson')

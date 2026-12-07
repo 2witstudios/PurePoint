@@ -4,28 +4,26 @@
 
 Runs `codex` (the TUI, `--no-alt-screen`, 120x40) in a throwaway trusted git
 repo with an isolated CODEX_HOME on the scripted provider (mock.py). No
-model turn is sent: the mock only answers start-up. The update check is off
-(`check_for_update_on_startup = false`): the TUI's update prompt takes
-keystrokes and runs `npm install -g @openai/codex`, which an earlier version
-of this script triggered and then killed half-way. It opens a new chat
-from the agent command center (`n`), types `x`, presses Shift+Tab (ESC [ Z)
-three times and types `y`, then writes the text the TUI drew after each key,
-with terminal control sequences removed.
+model turn is sent: the mock only answers start-up. It runs Codex's platform
+binary, not the npm wrapper, and `mock.home()` stops everything started from
+its CODEX_HOME at exit: the TUI starts a detached `codex app-server daemon
+pid-update-loop` that otherwise outlives it and self-updates the global npm
+codex (2026-12-07).
 """
 import fcntl, os, pty, re, select, shutil, struct, subprocess, sys, tempfile, termios, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from mock import Mock, home  # noqa: E402
+from mock import Mock, codex_binary, home  # noqa: E402
 
 out_path = sys.argv[1]
 m = Mock()
-h = home(m, extra="check_for_update_on_startup = false")
+h = home(m)  # no update check; the exit hook stops what the TUI starts
 version = subprocess.run(["codex", "--version"], capture_output=True, text=True).stdout.strip()
 repo = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="cxtui-")), "repo")
 os.makedirs(repo)
 subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
 open(os.path.join(h, "config.toml"), "a").write(f'\n[projects."{repo}"]\ntrust_level = "trusted"\n')
-codex = shutil.which("codex") or sys.exit("codex is not on PATH")
+codex = codex_binary()  # not the npm wrapper: see mock.codex_binary
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(repo)

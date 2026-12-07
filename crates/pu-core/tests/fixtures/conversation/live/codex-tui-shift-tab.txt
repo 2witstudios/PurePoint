@@ -2,10 +2,10 @@
 # Each block: the key pressed, then the text the TUI drew in response (control sequences removed).
 
 ## key: n (new chat)
->_ OpenAI Codex (v0.173.0) /work › Ask Codex to do anything [0 q n >_ OpenAI Codex (v0.173.0) /work › n GPT-6.2-Sol default · /work [0 q MMMMM
+n MMMMM
 >_ OpenAI Codex (v0.173.0)
 /work
-Tip: Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost. › n GPT-6.2-Sol default · /work [0 q
+Tip: Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost. › n GPT-6.2-Sol default · /work tab to queue message [0 q
 
 ## key: x
 x

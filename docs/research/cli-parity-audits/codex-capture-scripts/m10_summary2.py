@@ -1,4 +1,4 @@
-import sys, json, os; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 m=Mock(); repo=mkrepo('/tmp/cxwork/summary2')
 h=home(m); env=os.environ.copy(); env['CODEX_HOME']=h

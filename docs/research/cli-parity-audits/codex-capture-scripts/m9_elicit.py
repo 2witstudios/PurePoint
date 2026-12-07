@@ -1,8 +1,8 @@
-import sys, json, os; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 m=Mock()
 repo=mkrepo('/tmp/cxwork/elicit')
-h=home(m, approval="on-request", extra='[mcp_servers.elicit]\ncommand = "python3"\nargs = ["/tmp/cxtools/mcp_elicit.py"]\n')
+h=home(m, approval="on-request", extra='[mcp_servers.elicit]\ncommand = "python3"\nargs = ["'+os.path.join(os.path.dirname(os.path.abspath(__file__)),"mcp_elicit.py")+'"]\n')
 env=os.environ.copy(); env['CODEX_HOME']=h
 answers=[{"action":"accept","content":{"target":"staging","notes":"after lunch","confirm":True}},{"action":"decline","content":None},{"action":"cancel","content":None}]
 approvals=[{"action":"accept","content":None}]
