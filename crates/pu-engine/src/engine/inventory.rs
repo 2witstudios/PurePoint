@@ -473,6 +473,26 @@ impl Engine {
         .await
     }
 
+    /// Drop `root` from the requested order. In memory only: it never
+    /// touches what is registered, saved or pushed.
+    async fn forget_requested_place(&self, root: String) -> std::io::Result<()> {
+        self.update_project_registry(move |next| {
+            let key = project_key(&root);
+            let Some(requested) = next.requested_order.as_mut() else {
+                return Ok(((), RegistryChange::None));
+            };
+            let before = requested.roots.len();
+            requested.roots.retain(|r| project_key(r) != key);
+            let change = if requested.roots.len() == before {
+                RegistryChange::None
+            } else {
+                RegistryChange::InMemory
+            };
+            Ok(((), change))
+        })
+        .await
+    }
+
     pub(super) async fn handle_remove_project(
         &self,
         project_root: &str,
@@ -490,10 +510,9 @@ impl Engine {
             .find(|r| same_path(r, &root))
         else {
             // Removing a project that is still opening drops its requested
-            // place; nothing is registered, so nothing is saved or pushed.
-            let _ = self
-                .unregister_projects(vec![root.clone()], Unregister::Always)
-                .await;
+            // place. Its `Init` may register it meanwhile, so this must not
+            // touch the registered list, as `unregister_projects` would.
+            let _ = self.forget_requested_place(root.clone()).await;
             return Response::ProjectRemoved {
                 removed: false,
                 project_root: root,
@@ -1449,6 +1468,30 @@ mod tests {
             requested.map(|requested| requested.roots),
             Some(vec![opening_root, first])
         );
+    }
+
+    /// A removal that found the root unregistered may race its `Init`. Dropping
+    /// its requested place must leave a registration that landed meanwhile alone.
+    #[tokio::test]
+    async fn given_a_project_registered_meanwhile_forgetting_its_place_keeps_it_registered() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("registry.json");
+        let engine = Engine::with_project_registry(path.clone()).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+        // `Init` lands between the removal's registry check and its update.
+        let opened = init(&engine, &opening).await;
+        let saved = std::fs::read(&path).unwrap();
+        let mut pushes = engine.subscribe_projects();
+
+        engine.forget_requested_place(opened.clone()).await.unwrap();
+
+        assert_eq!(engine.registered_projects(), vec![opened.clone(), first]);
+        let registry = engine.project_registry.lock().unwrap().clone();
+        assert!(!registry.removed.iter().any(|r| same_path(r, &opened)));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert!(pushes.try_recv().is_err());
     }
 
     /// Keeping a requested place changes nothing clients see. A push, or a
