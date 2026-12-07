@@ -2,8 +2,13 @@
 // right, one full-width section per agent turn holding the "Thought" line, activity groups,
 // markdown text with highlighted code, diff cards, subagent cards and the live running line, and
 // the compaction divider and notices across the column. The grouping is model/agentChatTranscript.
-import { type ReactNode, memo, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, memo, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
+import {
+  subagentAccessibleLabel,
+  subagentProgressLine,
+  webResultDomain,
+} from '../../model/agentChatItems.ts';
 import {
   type ActivityLabel,
   activityKind,
@@ -27,7 +32,16 @@ import { deliveryLabel, senderLabel } from '../../model/conversation.ts';
 import type { Attachment, Delivery, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
 import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
-import { CopyButton } from './agentChatParts.tsx';
+import {
+  DeniedLine,
+  GeneratedImageCard,
+  HookLine,
+  type PlanCardActions,
+  PlanProposalCard,
+  TurnDiffLine,
+  useLazyImage,
+} from './AgentChatItems.tsx';
+import { ChatIcon, CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
@@ -56,12 +70,39 @@ export interface TranscriptContext {
   ) => Promise<string | null>;
   /** Controls beside a user message, such as rewind (shown on hover or focus). */
   readonly userActions?: ((item: Extract<Item, { type: 'user_message' }>) => ReactNode) | undefined;
+  /** Implement plan / Keep planning on a Codex plan; absent shows plans without buttons. */
+  readonly plan?: PlanCardActions | undefined;
+  /** Quiet lines shown after an item, such as an answered question ("Sent to linear · …"). */
+  readonly notesAfter?: ReadonlyMap<string, readonly string[]> | undefined;
+}
+
+/** "✓ Declined linear’s request": what an answered question leaves in the transcript. */
+function Notes({ itemIds, context }: { itemIds: readonly string[]; context: TranscriptContext }) {
+  const notes = itemIds.flatMap((id) => context.notesAfter?.get(id) ?? []);
+  return notes.map((note, index) => (
+    <div key={index} className="agent-chat-answered" data-testid="agent-chat-answered">
+      <ChatIcon name="check" size={13} />
+      <span>{note}</span>
+    </div>
+  ));
+}
+
+function blockItemIds(block: TranscriptBlock): string[] {
+  return block.kind === 'activity' ? block.items.map((item) => item.id) : [block.item.id];
 }
 
 // MARK: - Rows
 
 function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
   let text = '';
+  if (item.type === 'reasoning' && item.summary === true) {
+    // Codex's reasoning summary is prose with headings, not raw thinking (CX-A).
+    return (
+      <div className="agent-chat-reasoning-summary">
+        <ChatMarkdown text={item.text} />
+      </div>
+    );
+  }
   if (item.type === 'reasoning') text = item.text;
   if (item.type === 'command') text = item.output;
   if (item.type === 'tool') text = [item.input, item.output].filter(Boolean).join('\n\n');
@@ -88,10 +129,11 @@ function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
         </div>
       )}
       {item.type === 'web_search' && item.results.length > 0 && (
-        <ul className="agent-chat-activity-links">
+        <ul className="agent-chat-activity-links" aria-label="Results">
           {item.results.map((link) => (
             <li key={link.url}>
               <ChatMarkdown text={`[${link.title === '' ? link.url : link.title}](${link.url})`} />
+              <span className="agent-chat-link-domain">{webResultDomain(link.url)}</span>
             </li>
           ))}
         </ul>
@@ -196,8 +238,15 @@ function ActivityGroup({
     if (first.type === 'file_change' && first.changes.length === 1) {
       return <FileTools item={first} context={context} disclosures={disclosures} />;
     }
-    if (first.type === 'reasoning' || activityKind(first) === 'command') {
+    if (
+      first.type === 'reasoning' ||
+      activityKind(first) === 'command' ||
+      first.type === 'web_search'
+    ) {
       return <ToolStep item={first} context={context} disclosures={disclosures} />;
+    }
+    if (first.type === 'hook') {
+      return <HookLine item={first} now={context.now} disclosures={disclosures} />;
     }
   }
   // A live or standalone step the reader already opened stays visible when it joins a group.
@@ -221,6 +270,8 @@ function ActivityGroup({
       {items.map((item) =>
         item.type === 'file_change' ? (
           <FileTools key={item.id} item={item} context={context} disclosures={disclosures} />
+        ) : item.type === 'hook' ? (
+          <HookLine key={item.id} item={item} now={context.now} disclosures={disclosures} />
         ) : (
           <ToolStep key={item.id} item={item} context={context} disclosures={disclosures} nested />
         ),
@@ -247,19 +298,23 @@ function SubagentTool({
     item.status === 'running' &&
     item.ended_at_ms === undefined &&
     (context.turn?.id !== item.turn_id || context.turn?.ended_at_ms === undefined);
-  const label: ActivityLabel[] = [
-    {
-      text: [subagentTitle(item, context.agentNames), duration].filter(Boolean).join(', '),
-    },
-  ];
+  const title = subagentTitle(item, context.agentNames);
+  const label: ActivityLabel[] = [{ text: [title, duration].filter(Boolean).join(', ') }];
   if (isFailedItem(item)) label.push({ text: ', ' }, { text: '1 failed', tone: 'error' });
+  const progress = subagentProgressLine(item, running);
+  const end = item.ended_at_ms ?? item.started_at_ms;
+  const durationMs =
+    item.duration_ms ??
+    (item.started_at_ms !== undefined && end !== undefined ? end - item.started_at_ms : null);
   return (
     <AgentChatInlineTool
       id={`item:${item.id}`}
       disclosures={disclosures}
       label={label}
+      accessibleLabel={subagentAccessibleLabel(title, running, running ? null : durationMs)}
       running={running}
       testId="agent-chat-subagent"
+      subline={progress === null ? undefined : progress}
     >
       {children.map((child) => {
         if (child.type === 'subagent') {
@@ -276,6 +331,11 @@ function SubagentTool({
         if (child.type === 'file_change') {
           return (
             <FileTools key={child.id} item={child} context={context} disclosures={disclosures} />
+          );
+        }
+        if (child.type === 'hook') {
+          return (
+            <HookLine key={child.id} item={child} now={context.now} disclosures={disclosures} />
           );
         }
         return isInlineActivity(child) ? (
@@ -333,6 +393,20 @@ function Block({
           disclosures={disclosures}
         />
       );
+    case 'hook':
+      return <HookLine item={block.item} now={context.now} disclosures={disclosures} />;
+    case 'denied':
+      return <DeniedLine item={block.item} disclosures={disclosures} />;
+    case 'turn_diff':
+      return (
+        <TurnDiffLine item={block.item} disclosures={disclosures} openFile={context.openFile} />
+      );
+    case 'image':
+      return <GeneratedImageCard item={block.item} loadImage={context.loadImage} />;
+    case 'plan_proposal':
+      return (
+        <PlanProposalCard item={block.item} actions={context.plan} disclosures={disclosures} />
+      );
   }
 }
 
@@ -364,56 +438,12 @@ function UserImage({
   loadImage: TranscriptContext['loadImage'];
 }) {
   const frame = useRef<HTMLSpanElement>(null);
-  const [preview, setPreview] = useState<{
-    loader: TranscriptContext['loadImage'];
-    source: string | null;
-  }>();
   const { path, mime } = attachment;
-
-  useEffect(() => {
-    const element = frame.current;
-    if (element === null) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const load = () => {
-      void loadImage(itemId, attachmentIndex, mime, signal).then(
-        (source) => {
-          if (!signal.aborted) setPreview({ loader: loadImage, source });
-        },
-        () => {
-          if (!signal.aborted) setPreview({ loader: loadImage, source: null });
-        },
-      );
-    };
-    const observer =
-      typeof IntersectionObserver === 'undefined'
-        ? null
-        : new IntersectionObserver((entries) => {
-            if (signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
-            observer?.disconnect();
-            load();
-          });
-    if (observer === null) load();
-    else observer.observe(element);
-    return () => {
-      controller.abort();
-      observer?.disconnect();
-    };
-  }, [loadImage, itemId, attachmentIndex, mime]);
-
-  const source = preview?.loader === loadImage ? preview.source : undefined;
+  const [source, failed] = useLazyImage(frame, loadImage, itemId, attachmentIndex, mime);
   const name = path.split(/[\\/]/).at(-1) || 'Image';
   return (
     <span className="agent-chat-user-image" ref={frame} hidden={source === null}>
-      {source && (
-        <img
-          src={source}
-          alt={name}
-          onError={() => {
-            setPreview({ loader: loadImage, source: null });
-          }}
-        />
-      )}
+      {source && <img src={source} alt={name} onError={failed} />}
     </span>
   );
 }
@@ -515,12 +545,10 @@ function AgentSection({
       aria-label={context.agentName}
     >
       {blocks.map((block) => (
-        <Block
-          key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}
-          block={block}
-          context={context}
-          disclosures={disclosures}
-        />
+        <Fragment key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}>
+          <Block block={block} context={context} disclosures={disclosures} />
+          <Notes itemIds={blockItemIds(block)} context={context} />
+        </Fragment>
       ))}
       {text.trim() !== '' && (
         <div className="agent-chat-section-actions">
@@ -542,11 +570,10 @@ export function AgentChatTranscript({
   return (
     <>
       {sections.map((section) => (
-        <Section
-          key={section.kind === 'agent' ? `agent:${section.id}` : section.item.id}
-          section={section}
-          context={context}
-        />
+        <Fragment key={section.kind === 'agent' ? `agent:${section.id}` : section.item.id}>
+          <Section section={section} context={context} />
+          {section.kind !== 'agent' && <Notes itemIds={[section.item.id]} context={context} />}
+        </Fragment>
       ))}
     </>
   );

@@ -533,7 +533,9 @@ describe('AgentChatView: transcript', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     const nested = within(card).getByTestId('agent-chat-subagent');
-    const nestedToggle = within(nested).getByRole('button', { name: 'Inspect scroll handling' });
+    const nestedToggle = within(nested).getByRole('button', {
+      name: 'Inspect scroll handling, running',
+    });
     expect(nestedToggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(nested).queryByText('Scrolling follows new output.')).not.toBeInTheDocument();
     fireEvent.click(nestedToggle);
@@ -2200,7 +2202,9 @@ it('given the pane roster should resolve assistant prose and structured labels w
   }));
   renderChat(client, { agentNames: new Map([['ag-f8luidyr', 'River Price']]) });
   expect(await screen.findByText('Checking River Price and ag-outside1.')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'River Price, checking status' })).toBeInTheDocument();
+  expect(
+    screen.getByRole('button', { name: 'River Price, checking status, finished' }),
+  ).toBeInTheDocument();
   const command = screen.getByRole('button', { name: /pu read ag-f8luidyr/ });
   fireEvent.click(command);
   expect(screen.getByText('ag-f8luidyr')).toBeInTheDocument();

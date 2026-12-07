@@ -56,7 +56,16 @@ import {
 } from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
-import type { AgentHealth, Item, RewindOption, Snapshot, TemplateInfo } from '../../protocol';
+import { answeredLine } from '../../model/agentChatItems.ts';
+import type {
+  AgentHealth,
+  Decision,
+  Item,
+  RewindOption,
+  RuntimeRequest,
+  Snapshot,
+  TemplateInfo,
+} from '../../protocol';
 import { openExternal } from '../../services/opener.ts';
 import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
@@ -374,6 +383,23 @@ export function AgentChatView({
         }
       : undefined;
   const { runAction } = conversation;
+  const openUrl = host.openUrl ?? openExternal;
+  // Answered questions fold into a quiet line after the item that was newest then (decision 11).
+  const [answered, setAnswered] = useState<readonly { anchor: string; text: string }[]>([]);
+  const answer = async (request: RuntimeRequest, decision: Decision) => {
+    const anchor = items.findLast((item) => item.parent_item_id === undefined)?.id;
+    const sent = await conversation.respond(request.id, decision);
+    const line = answeredLine(request, decision);
+    if (!sent || line === null || anchor === undefined) return;
+    setAnswered((previous) => [...previous, { anchor, text: line }]);
+    announce(line);
+  };
+  const notesAfter = useMemo(() => {
+    const notes = new Map<string, string[]>();
+    for (const note of answered)
+      notes.set(note.anchor, [...(notes.get(note.anchor) ?? []), note.text]);
+    return notes;
+  }, [answered]);
   const limits = limitRows(session?.rate_limits ?? [], now);
   const limit = limitChip(session);
   const mcpActions = capabilities?.mcp_actions === true;
@@ -387,9 +413,9 @@ export function AgentChatView({
       }
       announce(`Opening sign-in for ${row.name} in your browser`);
       const result = await runAction({ type: 'mcp_authenticate', server: row.name });
-      if (result?.type === 'auth_url') (host.openUrl ?? openExternal)(result.url);
+      if (result?.type === 'auth_url') openUrl(result.url);
     },
-    [runAction, host.openUrl, announce],
+    [runAction, openUrl, announce],
   );
   const canBreakdown = capabilities?.context_breakdown === true;
   const loadBreakdown = useMemo(
@@ -622,6 +648,7 @@ export function AgentChatView({
     openFile: host.openFile,
     loadImage,
     userActions,
+    notesAfter,
   };
   const steerLabel = running && !directSend ? steeringActionLabel(snapshot) : undefined;
   const runningTurnId = snapshot?.turn?.id;
@@ -783,8 +810,9 @@ export function AgentChatView({
                     root={root}
                     isAnswering={conversation.answering.has(request.id)}
                     onDecide={(decision) => {
-                      conversation.respond(request.id, decision);
+                      void answer(request, decision);
                     }}
+                    openUrl={openUrl}
                   />
                 ))}
                 {bannerViews}

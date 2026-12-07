@@ -50,7 +50,8 @@ export interface AgentConversation {
     queueNext?: boolean,
   ) => Promise<boolean>;
   interrupt: () => void;
-  respond: (requestId: string, decision: Decision) => void;
+  /** Resolves false when the answer did not reach the agent. */
+  respond: (requestId: string, decision: Decision) => Promise<boolean>;
   /** Change the model (`capabilities.set_model`); the snapshot shows it once the agent confirms. */
   setModel: (model: string) => Promise<boolean>;
   /** Change the mode (`capabilities.set_mode`). */
@@ -538,18 +539,19 @@ export function useAgentConversation(
   const respond = useCallback(
     (requestId: string, decision: Decision) => {
       setAnswering((previous) => new Set(previous).add(requestId));
-      void perform({
+      return perform({
         type: 'conversation_respond',
         agent_id: agentId,
         request_id: requestId,
         decision,
       }).then((sent) => {
-        if (sent) return;
+        if (sent) return true;
         setAnswering((previous) => {
           const next = new Set(previous);
           next.delete(requestId);
           return next;
         });
+        return false;
       });
     },
     [agentId, perform],
