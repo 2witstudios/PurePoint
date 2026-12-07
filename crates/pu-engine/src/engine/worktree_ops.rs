@@ -378,7 +378,7 @@ impl Engine {
             if wt_path.exists() {
                 // Fallback: force-remove the directory directly (waiting out
                 // sharing locks; the error names a file still held open), then
-                // prune git's stale admin metadata so the slot can be reused.
+                // unregister it so git does not keep its branch checked out.
                 let target = wt_path.clone();
                 let removed =
                     tokio::task::spawn_blocking(move || pu_core::fs_retry::remove_dir_all(&target))
@@ -393,7 +393,12 @@ impl Engine {
                         "git worktree remove failed ({e}); fallback removal also failed: {fs_err}"
                     ));
                 } else {
-                    git::prune_worktrees(root_path).await.ok();
+                    // Forget this worktree alone: a repo-wide prune would also
+                    // drop the user's worktrees that are missing for now.
+                    let _git = self.lock_worktree_git(root_path).await;
+                    git::unregister_missing_worktree(root_path, &wt_path)
+                        .await
+                        .ok();
                 }
             }
             // else: directory is actually gone — transient git warning, not a real problem.

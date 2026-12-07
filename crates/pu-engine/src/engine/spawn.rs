@@ -92,9 +92,11 @@ impl Engine {
             // not make is left alone.
             if created_worktree {
                 let root_path = Path::new(&project_root);
-                {
+                if let Some(id) = worktree_id.as_deref() {
+                    // Git still registers it; forget this worktree alone.
                     let _git = self.lock_worktree_git(root_path).await;
-                    let _ = git::prune_worktrees(root_path).await;
+                    let gone = paths::worktree_path(root_path, id);
+                    let _ = git::unregister_missing_worktree(root_path, &gone).await;
                 }
                 self.rollback_worktree(
                     root_path,
