@@ -590,6 +590,18 @@ impl Engine {
         kind: InventoryKind,
         filter: Option<AgentQueryState>,
     ) -> InventoryReport {
+        self.scan_inventory(project_root, kind, filter, true).await
+    }
+
+    /// The inventory, with each screen-aware agent's input `phase` only when
+    /// `with_phase`: reading it scans the agent's whole terminal screen.
+    async fn scan_inventory(
+        &self,
+        project_root: Option<String>,
+        kind: InventoryKind,
+        filter: Option<AgentQueryState>,
+        with_phase: bool,
+    ) -> InventoryReport {
         let project_root = match project_root {
             Some(root) => {
                 let path = PathBuf::from(&root);
@@ -650,6 +662,9 @@ impl Engine {
         };
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
+        // Screens whose phase is read once the session lock is released, by
+        // index into `report.agents`.
+        let mut phase_screens = Vec::new();
         for (root, result) in manifests {
             let mut project = ProjectInventoryEntry {
                 name: Path::new(&root)
@@ -714,13 +729,14 @@ impl Engine {
                     AgentQueryState::Unknown => project.counts.unknown += 1,
                 }
                 if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
+                    if let Some(h) = handle.filter(|h| with_phase && h.screen_aware) {
+                        phase_screens.push((report.agents.len(), h.output_buffer.clone()));
+                    }
                     report.agents.push(AgentInventoryEntry {
                         mode: agent.mode,
                         signal: self.signal_snapshot(&agent.id, worktree_id.as_deref()),
                         screen_aware: handle.is_some_and(|h| h.screen_aware),
-                        phase: handle
-                            .filter(|h| h.screen_aware)
-                            .map(|h| h.output_buffer.input_phase().to_string()),
+                        phase: None,
                         project_root: Some(root.clone()),
                         cwd: cwd.to_string(),
                         worktree_id,
@@ -810,13 +826,14 @@ impl Engine {
                 counts.broken += 1;
             }
             if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
+                if with_phase && handle.screen_aware {
+                    phase_screens.push((report.agents.len(), handle.output_buffer.clone()));
+                }
                 report.agents.push(AgentInventoryEntry {
                     mode: Default::default(),
                     signal: self.signal_snapshot(id, handle.worktree_id.as_deref()),
                     screen_aware: handle.screen_aware,
-                    phase: handle
-                        .screen_aware
-                        .then(|| handle.output_buffer.input_phase().to_string()),
+                    phase: None,
                     project_root: handle.project_root.clone(),
                     cwd: handle.cwd.clone(),
                     worktree_id: handle.worktree_id.clone(),
@@ -832,6 +849,9 @@ impl Engine {
             }
         }
         drop(sessions);
+        for (index, screen) in phase_screens {
+            report.agents[index].phase = Some(screen.input_phase().to_string());
+        }
         report.summary = standalone;
         report.summary.projects = report.projects.len();
         for p in &report.projects {
@@ -958,27 +978,29 @@ impl Engine {
         id: &str,
         project_root: Option<String>,
     ) -> Result<(Option<String>, Option<String>), Response> {
-        if let Some(scope) = &project_root {
-            let live = self
-                .sessions
-                .lock()
+        // A live session is authoritative for ownership: route by it before
+        // reading any manifest. The inventory scan is for agents not running.
+        let live = self
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .filter(|handle| handle.exit_rx.borrow().is_none())
+            .map(|handle| (handle.project_root.clone(), handle.worktree_id.clone()));
+        if let Some((owner, worktree)) = live {
+            let Some(scope) = project_root.map(PathBuf::from) else {
+                return Ok((owner, worktree));
+            };
+            let scope = tokio::task::spawn_blocking(move || scope.canonical().unwrap_or(scope))
                 .await
-                .get(id)
-                .filter(|handle| handle.exit_rx.borrow().is_none())
-                .map(|handle| (handle.project_root.clone(), handle.worktree_id.clone()));
-            if let Some((owner, worktree)) = live {
-                let scope = PathBuf::from(scope);
-                let scope = tokio::task::spawn_blocking(move || scope.canonical().unwrap_or(scope))
-                    .await
-                    .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?;
-                if owner.as_ref().is_some_and(|root| same_path(root, &scope)) {
-                    return Ok((owner, worktree));
-                }
-                return Err(Self::inventory_error(
-                    "AGENT_OWNERSHIP_CONFLICT",
-                    format!("agent '{id}' has a live session owned by another scope"),
-                ));
+                .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?;
+            if owner.as_ref().is_some_and(|root| same_path(root, &scope)) {
+                return Ok((owner, worktree));
             }
+            return Err(Self::inventory_error(
+                "AGENT_OWNERSHIP_CONFLICT",
+                format!("agent '{id}' has a live session owned by another scope"),
+            ));
         }
         let project_root = if project_root.is_none() && id.starts_with("ag-home-") {
             self.restore_machine_home().await;
@@ -987,7 +1009,7 @@ impl Engine {
             project_root
         };
         let report = self
-            .inventory(project_root, InventoryKind::Agents, None)
+            .scan_inventory(project_root, InventoryKind::Agents, None, false)
             .await;
         let matches: Vec<_> = report.agents.iter().filter(|a| a.id == id).collect();
         if matches.len() > 1 {
@@ -995,17 +1017,6 @@ impl Engine {
                 "AMBIGUOUS_AGENT",
                 format!("agent '{id}' exists in multiple projects; specify a project"),
             ));
-        }
-        // The daemon's live ownership index can still route a known process
-        // when another project's durable inventory is unreadable.
-        if let Some(a) = matches.first() {
-            let sessions = self.sessions.lock().await;
-            if sessions
-                .get(id)
-                .is_some_and(|h| h.project_root == a.project_root && h.exit_rx.borrow().is_none())
-            {
-                return Ok((a.project_root.clone(), a.worktree_id.clone()));
-            }
         }
         if !report.complete {
             return Err(Self::inventory_error("INVENTORY_INCOMPLETE", "cannot resolve ownership while a project is unavailable; specify a readable project".into()));
@@ -1584,8 +1595,100 @@ mod tests {
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
+    /// Replace `root`'s manifest with a FIFO: any read of it blocks until a
+    /// writer appears, so a scan of that project shows up as a stall.
+    #[cfg(unix)]
+    fn block_manifest_reads(root: &Path) -> PathBuf {
+        let manifest = pu_core::paths::manifest_path(root);
+        std::fs::remove_file(&manifest).unwrap();
+        let path = std::ffi::CString::new(manifest.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        manifest
+    }
+
+    /// Unblock any reader stuck on a [`block_manifest_reads`] FIFO.
+    #[cfg(unix)]
+    async fn release_manifest_readers(fifo: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        for _ in 0..20 {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// PERF-AG-5: a targeted command for a live agent resolves its project from
+    /// the running sessions; it reads no other project's manifest.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_a_live_agent_and_20_projects_should_resolve_from_sessions_without_any_scan() {
+        let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
+        let owner = tmp
+            .path()
+            .join("project")
+            .canonical()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        for n in 0..18 {
+            init(&engine, &tmp.path().join(format!("other-{n}"))).await;
+        }
+        let blocked = init(&engine, &tmp.path().join("blocked")).await;
+        assert_eq!(engine.registered_projects().len(), 20);
+        let fifo = block_manifest_reads(Path::new(&blocked));
+
+        let started = std::time::Instant::now();
+        let resolved =
+            tokio::time::timeout(Duration::from_secs(5), engine.resolve_agent(&id, None)).await;
+        let resolve_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let status = tokio::time::timeout(
+            Duration::from_secs(5),
+            engine.handle_request(Request::Status {
+                project_root: String::new(),
+                agent_id: Some(id.clone()),
+            }),
+        )
+        .await;
+        let status_time = started.elapsed();
+        release_manifest_readers(&fifo).await;
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+
+        assert!(
+            matches!(&resolved, Ok(Ok((Some(root), None))) if *root == owner),
+            "{resolved:?}"
+        );
+        // A scan would wait out the 2s manifest read timeout of `blocked`.
+        assert!(resolve_time < Duration::from_secs(1), "{resolve_time:?}");
+        assert!(
+            matches!(&status, Ok(Response::AgentStatus(report)) if report.id == id),
+            "{status:?}"
+        );
+        assert!(status_time < Duration::from_secs(1), "{status_time:?}");
+    }
+
     #[tokio::test]
-    async fn given_duplicate_agent_ids_should_require_scope_and_count_only_the_owned_process() {
+    async fn given_a_screen_aware_agent_should_report_its_input_phase_in_the_inventory() {
+        let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
+        engine
+            .sessions
+            .lock()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .screen_aware = true;
+        let report = inventory(&engine, InventoryKind::Agents).await;
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+        let agent = report.agents.iter().find(|a| a.id == id).unwrap();
+        assert!(agent.screen_aware);
+        assert!(agent.phase.is_some(), "{agent:?}");
+    }
+
+    #[tokio::test]
+    async fn given_duplicate_agent_ids_should_route_the_live_process_to_its_owner_and_count_it_once()
+     {
         let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
         let first = tmp.path().join("project");
         let second = init(&engine, &tmp.path().join("duplicate")).await;
@@ -1593,8 +1696,10 @@ mod tests {
         let mut m = Manifest::new(second.clone());
         m.agents.insert(id.clone(), source);
         manifest::write_manifest(Path::new(&second), &m).unwrap();
+        // The live session decides which project owns the running process.
+        let owner = first.canonical().unwrap().to_string_lossy().into_owned();
         assert!(
-            matches!(engine.resolve_agent(&id, None).await, Err(Response::Error { code, .. }) if code == "AMBIGUOUS_AGENT")
+            matches!(engine.resolve_agent(&id, None).await, Ok((Some(root), None)) if root == owner)
         );
         assert_eq!(
             inventory(&engine, InventoryKind::Agents)
@@ -1619,6 +1724,10 @@ mod tests {
         );
         assert!(engine.sessions.lock().await.contains_key(&id));
         engine.kill_all_sessions(Duration::from_millis(10)).await;
+        // With no live process the durable inventory is ambiguous.
+        assert!(
+            matches!(engine.resolve_agent(&id, None).await, Err(Response::Error { code, .. }) if code == "AMBIGUOUS_AGENT")
+        );
     }
 
     #[tokio::test]
