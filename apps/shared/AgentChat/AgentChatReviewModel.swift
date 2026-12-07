@@ -253,8 +253,11 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
         }
     }
 
-    /// The message PurePoint shows for a review it started (the driver's request, `/review`).
-    static func isReviewRequest(_ text: String) -> Bool {
+    /// A review request: the user message carries its target; daemons before the target was sent
+    /// are recognised by the driver's request text or `/review`.
+    static func isReviewRequest(_ item: ConversationItem) -> Bool {
+        guard case .userMessage(let text) = item.body else { return false }
+        if item.review != nil { return true }
         let prefixes = ["Review the ", "Review commit ", "Review: ", "/review"]
         return prefixes.contains { text.hasPrefix($0) }
     }
@@ -263,7 +266,7 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
     static func isReviewing(items: [ConversationItem], turn: ConversationTurn?) -> Bool {
         guard turn?.status == "running" else { return false }
         for item in items.reversed() {
-            if case .userMessage(let text) = item.body { return isReviewRequest(text) }
+            if case .userMessage = item.body { return isReviewRequest(item) }
         }
         return false
     }
