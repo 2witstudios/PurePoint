@@ -11,7 +11,7 @@
 //! every sidecar action the route re-reads the session (title, usage, MCP
 //! status) into `SessionInfo`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -28,7 +28,8 @@ use pu_core::opencode_server::{
 use crate::chat::{ChatError, ChatSession};
 use crate::engine::{ActionContext, ActionFuture, ActionRoute};
 use crate::opencode_sidecar::{
-    CALL_TIMEOUT, STATS_TIMEOUT, Sidecar, SidecarError, SidecarLaunch, Sidecars,
+    CALL_TIMEOUT, STATS_TIMEOUT, Sidecar, SidecarError, SidecarHealth, SidecarLaunch, Sidecars,
+    canonical_dir,
 };
 
 /// How often a pending MCP sign-in is polled.
@@ -40,7 +41,7 @@ const OAUTH_GIVE_UP: Duration = Duration::from_secs(15 * 60);
 #[derive(Default)]
 pub struct OpencodeRoute {
     sidecars: Arc<Sidecars>,
-    attached: Arc<StdMutex<HashSet<String>>>,
+    state: Arc<RouteState>,
     /// Start the sidecar with this rather than the chat's own program.
     launch: Option<SidecarLaunch>,
 }
@@ -78,12 +79,43 @@ fn launch_of(fixed: Option<&SidecarLaunch>, session: &ChatSession) -> SidecarLau
     }
 }
 
+/// What the route keeps per agent.
+#[derive(Default)]
+struct RouteState {
+    /// Attached chats.
+    agents: StdMutex<HashMap<String, Followed>>,
+}
+
+/// One attached chat, for `agent_health`.
+#[derive(Debug, Clone, Default)]
+struct Followed {
+    project_root: String,
+    directory: String,
+    last_refresh_ms: Option<i64>,
+    last_error: Option<String>,
+}
+
+impl RouteState {
+    fn note_refresh(&self, agent_id: &str, error: Option<String>) {
+        if let Some(followed) = self.agents.lock().unwrap().get_mut(agent_id) {
+            match error {
+                None => {
+                    followed.last_refresh_ms = Some(chrono::Utc::now().timestamp_millis());
+                    followed.last_error = None;
+                }
+                Some(error) => followed.last_error = Some(error),
+            }
+        }
+    }
+}
+
 /// Everything one action needs.
 struct Bound {
     session: Arc<ChatSession>,
     sidecar: Arc<Sidecar>,
     native: String,
     agent_id: String,
+    state: Arc<RouteState>,
 }
 
 /// Items an undo took out of the transcript, in transcript order, each with
@@ -177,6 +209,7 @@ pub(crate) fn redo_take(stash: &mut Stash, step: &RedoStep) -> Vec<Item> {
 async fn bind(
     sidecars: &Sidecars,
     fixed: Option<&SidecarLaunch>,
+    state: Arc<RouteState>,
     context: &ActionContext,
 ) -> Result<Bound, ChatError> {
     let native = match &context.native_session_id {
@@ -194,6 +227,7 @@ async fn bind(
         sidecar,
         native,
         agent_id: context.agent_id.clone(),
+        state,
     })
 }
 
@@ -238,22 +272,33 @@ async fn refresh(bound: &Bound) {
         rewind_options: Some(vec![api::undo_option()]),
         ..Default::default()
     };
-    if let Ok(body) = bound
+    let mut error = None;
+    match bound
         .sidecar
         .call(&Request::session(&bound.native), CALL_TIMEOUT)
         .await
-        && let Some(state) = SessionState::parse(&body)
     {
-        update.title = state.title.clone();
-        update.usage = Some(merge_usage(snapshot.session.usage.clone(), &state));
+        Ok(body) => {
+            if let Some(state) = SessionState::parse(&body) {
+                update.title = state.title.clone();
+                update.usage = Some(merge_usage(snapshot.session.usage.clone(), &state));
+            }
+        }
+        Err(e) => error = Some(format!("reading the session: {e}")),
     }
-    if let Ok(body) = bound
+    match bound
         .sidecar
         .call(&Request::mcp_list(bound.sidecar.directory()), CALL_TIMEOUT)
         .await
     {
-        update.mcp_servers = Some(api::to_mcp_servers(&McpServer::parse_list(&body)));
+        Ok(body) => {
+            update.mcp_servers = Some(api::to_mcp_servers(&McpServer::parse_list(&body)));
+        }
+        Err(e) => {
+            error.get_or_insert(format!("reading MCP servers: {e}"));
+        }
     }
+    bound.state.note_refresh(&bound.agent_id, error);
     events.push(Event::SessionInfo {
         session: Box::new(update),
     });
@@ -488,6 +533,7 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
         sidecar: bound.sidecar.clone(),
         native: bound.native.clone(),
         agent_id: bound.agent_id.clone(),
+        state: bound.state.clone(),
     };
     let (server, attempt_id) = (server.to_owned(), attempt.attempt_id.clone());
     tokio::spawn(async move {
@@ -642,9 +688,36 @@ impl ActionRoute for OpencodeRoute {
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture {
         let sidecars = Arc::clone(&self.sidecars);
         let fixed = self.launch.clone();
+        let state = Arc::clone(&self.state);
         Box::pin(async move {
-            let bound = bind(&sidecars, fixed.as_ref(), &context).await?;
+            let bound = bind(&sidecars, fixed.as_ref(), state, &context).await?;
             serve(bound, action).await
+        })
+    }
+
+    fn health<'a>(
+        &'a self,
+        project_root: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<pu_core::protocol::CompanionHealth>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let followed: Vec<(String, Followed)> = self
+                .state
+                .agents
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, f)| f.project_root == project_root)
+                .map(|(id, f)| (id.clone(), f.clone()))
+                .collect();
+            let sidecars = self.sidecars.health().await;
+            let mut rows: Vec<_> = followed
+                .into_iter()
+                .map(|(agent_id, followed)| companion_row(agent_id, followed, &sidecars))
+                .collect();
+            rows.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+            rows
         })
     }
 
@@ -655,16 +728,22 @@ impl ActionRoute for OpencodeRoute {
     /// Hold the worktree's sidecar while the chat lives, and refresh the
     /// session info after every turn end and every server event.
     fn attach(&self, context: ActionContext) {
-        if !self
-            .attached
-            .lock()
-            .unwrap()
-            .insert(context.agent_id.clone())
         {
-            return;
+            let mut agents = self.state.agents.lock().unwrap();
+            if agents.contains_key(&context.agent_id) {
+                return;
+            }
+            agents.insert(
+                context.agent_id.clone(),
+                Followed {
+                    project_root: context.project_root.clone(),
+                    directory: context.cwd.clone(),
+                    ..Default::default()
+                },
+            );
         }
         let sidecars = Arc::clone(&self.sidecars);
-        let attached = Arc::clone(&self.attached);
+        let state = Arc::clone(&self.state);
         let launch = launch_of(self.launch.as_ref(), &context.session);
         let ActionContext {
             agent_id,
@@ -676,10 +755,50 @@ impl ActionRoute for OpencodeRoute {
         // Weak: the follower must not keep a closed chat alive.
         let session = Arc::downgrade(&session);
         tokio::spawn(async move {
-            follow(&sidecars, &agent_id, &cwd, launch, session).await;
+            follow(&sidecars, &agent_id, &cwd, launch, &state, session).await;
             sidecars.release(Path::new(&cwd)).await;
-            attached.lock().unwrap().remove(&agent_id);
+            state.agents.lock().unwrap().remove(&agent_id);
         });
+    }
+}
+
+/// One `agent_health` row: the chat's sidecar as the manager sees it, with
+/// the route's last re-read.
+fn companion_row(
+    agent_id: String,
+    followed: Followed,
+    sidecars: &[SidecarHealth],
+) -> pu_core::protocol::CompanionHealth {
+    let directory = canonical_dir(Path::new(&followed.directory))
+        .to_string_lossy()
+        .into_owned();
+    let sidecar = sidecars.iter().find(|s| s.directory == directory);
+    let address = sidecar
+        .and_then(|s| s.url.as_deref())
+        .and_then(|url| reqwest::Url::parse(url).ok());
+    pu_core::protocol::CompanionHealth {
+        agent_id,
+        agent: "opencode".into(),
+        kind: "opencode serve".into(),
+        directory,
+        running: sidecar.is_some_and(|s| s.running),
+        pid: sidecar.and_then(|s| s.pid),
+        port: address.as_ref().and_then(reqwest::Url::port),
+        loopback: address
+            .as_ref()
+            .and_then(reqwest::Url::host_str)
+            .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+            .is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            }),
+        last_refresh_ms: followed.last_refresh_ms,
+        // The route's own error is newer than a start failure it recovered from.
+        last_error: followed
+            .last_error
+            .or_else(|| sidecar.and_then(|s| s.last_error.clone())),
     }
 }
 
@@ -689,6 +808,7 @@ async fn follow(
     agent_id: &str,
     cwd: &str,
     launch: SidecarLaunch,
+    state: &Arc<RouteState>,
     session: std::sync::Weak<ChatSession>,
 ) {
     let Some(strong) = session.upgrade() else {
@@ -754,6 +874,7 @@ async fn follow(
             sidecar: running,
             native,
             agent_id: agent_id.to_owned(),
+            state: Arc::clone(state),
         })
         .await;
     }

@@ -213,6 +213,102 @@ describe('useAgentConversation controls', () => {
     expect(submissions.map((request) => request.expected_session_id)).toEqual(['', '']);
   });
 
+  it('given effort and a setting, should send them for this agent', async () => {
+    const { client, actions } = daemon();
+    const hook = await mounted(client);
+
+    await act(async () => {
+      await hook.result.current.setEffort('high');
+      await hook.result.current.setSetting('sandbox', 'read-only');
+    });
+
+    expect(actions()).toEqual([
+      { type: 'conversation_set_effort', agent_id: 'ag-1', effort: 'high' },
+      {
+        type: 'conversation_set_setting',
+        agent_id: 'ag-1',
+        setting_id: 'sandbox',
+        value: 'read-only',
+      },
+    ]);
+  });
+
+  it('given a session action, should resolve the agent’s answer and refresh', async () => {
+    const { client, actions, sent } = daemon((request) =>
+      request.type === 'conversation_action' && request.action.type === 'fork'
+        ? {
+            type: 'conversation_action_result',
+            agent_id: 'ag-1',
+            result: { type: 'spawned', agent_id: 'ag-2' },
+          }
+        : undefined,
+    );
+    const hook = await mounted(client);
+    const before = sent.length;
+
+    let forked: unknown = null;
+    let stopped: unknown = null;
+    await act(async () => {
+      forked = await hook.result.current.runAction({ type: 'fork' });
+      stopped = await hook.result.current.runAction({ type: 'stop_task', task_id: 'b1' });
+    });
+
+    expect(forked).toEqual({ type: 'spawned', agent_id: 'ag-2' });
+    expect(stopped).toEqual({ type: 'ok' });
+    expect(actions()).toEqual([
+      { type: 'conversation_action', agent_id: 'ag-1', action: { type: 'fork' } },
+      {
+        type: 'conversation_action',
+        agent_id: 'ag-1',
+        action: { type: 'stop_task', task_id: 'b1' },
+      },
+    ]);
+    await waitFor(() => {
+      expect(sent.slice(before).some((request) => request.type === 'conversation_poll')).toBe(true);
+    });
+  });
+
+  it('given a refused action, should resolve null and show why unless quiet', async () => {
+    const { client } = daemon((request) =>
+      request.type === 'conversation_action'
+        ? { type: 'error', code: 'NOT_SUPPORTED', message: 'no breakdown' }
+        : undefined,
+    );
+    const hook = await mounted(client);
+
+    let result: unknown = 'unset';
+    await act(async () => {
+      result = await hook.result.current.runAction({ type: 'context_breakdown' }, true);
+    });
+    expect(result).toBeNull();
+    expect(hook.result.current.error).toBeNull();
+
+    await act(async () => {
+      result = await hook.result.current.runAction({ type: 'redo' });
+    });
+    expect(result).toBeNull();
+    expect(hook.result.current.error).toBe('no breakdown');
+  });
+
+  it('given an answer for another agent, should not take it as the result', async () => {
+    const { client } = daemon((request) =>
+      request.type === 'conversation_action'
+        ? {
+            type: 'conversation_action_result',
+            agent_id: 'ag-9',
+            result: { type: 'spawned', agent_id: 'ag-2' },
+          }
+        : undefined,
+    );
+    const hook = await mounted(client);
+    let result: unknown = 'unset';
+    await act(async () => {
+      result = await hook.result.current.runAction({ type: 'fork' });
+    });
+    expect(result).toBeNull();
+    expect(hook.result.current.error).toBe('PurePoint sent an unexpected answer.');
+  });
+
   it('given a control the agent does not support, should resolve false and show why', async () => {
     const { client } = daemon((request) =>
       request.type === 'conversation_steer_tracked'

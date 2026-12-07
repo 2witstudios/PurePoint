@@ -562,3 +562,48 @@ fn given_schedule_detail_response_should_not_panic() {
     };
     print_response(&resp, false).unwrap();
 }
+
+fn companion(
+    running: bool,
+    port: Option<u16>,
+    loopback: bool,
+) -> pu_core::protocol::CompanionHealth {
+    pu_core::protocol::CompanionHealth {
+        agent_id: "ag-1".into(),
+        agent: "opencode".into(),
+        kind: "opencode serve".into(),
+        directory: "/w".into(),
+        running,
+        pid: Some(7),
+        port,
+        loopback,
+        last_refresh_ms: None,
+        last_error: None,
+    }
+}
+
+#[test]
+fn given_sidecar_rows_should_print_state_address_re_read_and_error() {
+    // given
+    let healthy = companion(true, Some(4100), true);
+    let exposed = companion(true, Some(4100), false);
+    let failed = pu_core::protocol::CompanionHealth {
+        last_error: Some("opencode not found".into()),
+        ..companion(false, None, false)
+    };
+
+    // when
+    let lines = companion_lines(&[healthy, exposed, failed]);
+
+    // then
+    assert_eq!(
+        lines[0],
+        "  opencode opencode serve for ag-1: running, loopback:4100, never re-read"
+    );
+    assert!(lines[1].contains("port 4100 NOT loopback"), "{}", lines[1]);
+    assert!(
+        lines[2].ends_with("not running, no address, never re-read  error: opencode not found"),
+        "{}",
+        lines[2]
+    );
+}
