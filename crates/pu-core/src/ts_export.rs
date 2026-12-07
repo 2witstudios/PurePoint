@@ -139,6 +139,7 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"browser_frame","tab_id":"T1","seq":3,"data":"/9j/","width":1280.0,"height":800.0}"#.into(),
         r#"{"type":"browser_tab_closed","tab_id":"T1"}"#.into(),
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"spawned","agent_id":"ag-2"}}"#.into(),
+        r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser","updated_at_ms":1796618781159,"created_at_ms":1796618000000},{"id":"s2","cwd":"/work","label":"Older"}]}}"#.into(),
         r#"{"type":"conversation_update","agent_id":"ag-1","revision":7,"event":{"type":"items_removed","item_ids":["user-2","agent-2"]}}"#.into(),
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"context_breakdown","categories":[{"name":"Messages","tokens":1200}],"total":1200,"window":200000}}"#.into(),
         r#"{"type":"conversation_update","agent_id":"ag-1","revision":4,"event":{"type":"activity","activity":{"kind":"retrying","message":"Overloaded","attempt":1,"since_ms":5}}}"#.into(),

@@ -394,6 +394,8 @@ mod tests {
                             id: "ses_route".into(),
                             cwd: context.cwd,
                             label: "From the route".into(),
+                            updated_at_ms: None,
+                            created_at_ms: None,
                         }],
                     }
                     .into()),
