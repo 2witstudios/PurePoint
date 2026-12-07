@@ -564,7 +564,7 @@ async fn given_tui_slower_to_echo_than_its_spinner_should_type_without_a_paste_p
     let r = deliver(&f, &text).await;
     let elapsed = started.elapsed();
     settle().await;
-    // then: typed on the first attempt (8 writes of 400ms); a pasted attempt
+    // then: typed on the first attempt (6 writes of 400ms); a pasted attempt
     // stalls, clears and retypes in smaller writes, taking seconds longer
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(f.submits(), vec![text]);

@@ -189,9 +189,10 @@ async fn clear_box(
 
 /// Most bytes per write on the first typing attempt. Claude Code turns input
 /// that arrives in one read into a `[Pasted text]` placeholder somewhere
-/// between 256 and 300 bytes (measured on 2.1.337). Each write waits for its
-/// echo, so at most one write is ever pending.
-const TYPE_CHUNK: usize = 128;
+/// between 256 and 300 bytes (measured on 2.1.337: 256 typed, 300 pasted).
+/// Each write waits until the box has echoed everything before it, so the
+/// agent has read it all and one write is at most one read.
+const TYPE_CHUNK: usize = 200;
 /// Bytes per write on a retry, in case the agent mangled larger reads.
 const RETRY_CHUNK: usize = 16;
 
@@ -248,9 +249,9 @@ fn next_chunk(rest: &str, max: usize) -> (&str, &str) {
 
 /// One typing attempt: writes `text` in chunks of at most `chunk` bytes,
 /// each only once the box has proved everything before it, so input never
-/// queues up into a read the agent would take for a paste. True when the box
-/// proves the whole text; false when the proof stalls or the frame
-/// contradicts it.
+/// queues up into a read the agent would take for a paste. Returns the
+/// proof: complete when the box proves the whole text, short when it stalls
+/// or the frame contradicts it.
 async fn type_attempt(
     host: &NativePtyHost,
     fd: &Pty,
@@ -258,9 +259,9 @@ async fn type_attempt(
     output: &OutputBuffer,
     text: &str,
     chunk: usize,
-    proof: &mut Proof,
     opts: &DeliveryOptions,
-) -> Result<bool, DeliveryError> {
+) -> Result<Proof, DeliveryError> {
+    let mut proof = Proof::new(&squash(text));
     let _perf = crate::perf::span("pty_type");
     let mut rx = output.subscribe();
     let hard = Instant::now() + opts.type_timeout;
@@ -282,7 +283,7 @@ async fn type_attempt(
             last_change = Instant::now();
         }
         if rest.is_empty() && proof.complete() {
-            return Ok(true);
+            return Ok(proof);
         }
         if proof.consistent && proof.confirmed >= written && !rest.is_empty() {
             continue;
@@ -290,7 +291,7 @@ async fn type_attempt(
         let deadline = (last_change + opts.type_stall).min(hard);
         let now = Instant::now();
         if now >= deadline {
-            return Ok(false); // stalled, or the box contradicts the text
+            return Ok(proof); // stalled, or the box contradicts the text
         }
         let _ = tokio::time::timeout(POLL.min(deadline - now), rx.changed()).await;
     }
@@ -314,8 +315,8 @@ async fn type_text(
         } else {
             RETRY_CHUNK
         };
-        let mut proof = Proof::new(&want);
-        if type_attempt(host, fd, tracker, output, text, chunk, &mut proof, opts).await? {
+        let proof = type_attempt(host, fd, tracker, output, text, chunk, opts).await?;
+        if proof.complete() {
             return Ok(());
         }
         seen = proof.confirmed;
