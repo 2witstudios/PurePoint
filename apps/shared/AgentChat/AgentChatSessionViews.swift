@@ -204,12 +204,17 @@ struct AgentChatSessionsPanel: View {
     let dismiss: () -> Void
 
     @State private var rows: [AgentChatSessionRow]?
+    @State private var failed = false
     @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             AgentChatPanelTitle("Sessions")
-            if let rows {
+            if failed {
+                AgentChatPanelNote("Unavailable")
+            } else if let rows, rows.isEmpty {
+                AgentChatPanelNote("None")
+            } else if let rows {
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(rows) { row in self.row(row) }
@@ -227,9 +232,9 @@ struct AgentChatSessionsPanel: View {
         .task {
             let result = await perform(.listSessions)
             if case .sessions(let sessions)? = result {
-                rows = AgentChatSessionRow.rows(sessions, currentId: currentId, nowMs: ConversationSnapshot.nowMs())
+                rows = AgentChatSessionRow.rows(sessions, currentId: currentId)
             } else {
-                rows = []
+                failed = true
             }
         }
     }
@@ -247,9 +252,6 @@ struct AgentChatSessionsPanel: View {
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(AgentChatTheme.accent.opacity(0.14), in: Capsule())
                     }
-                }
-                if let age = row.age {
-                    Text(age).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -365,7 +367,7 @@ struct AgentChatStatsPanel: View {
                 section("Models", summary.models)
                 section("Tools", summary.tools)
             } else if loaded {
-                EmptyView()
+                AgentChatPanelNote("Unavailable")
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
@@ -408,15 +410,16 @@ struct AgentChatSavedPermissionsPanel: View {
     let perform: (ConversationAction) async -> ConversationActionResult?
 
     @State private var rules: [ConversationSavedPermission]?
+    @State private var failed = false
     @State private var revoking: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             AgentChatPanelTitle(["Saved permissions", project].compactMap { $0 }.joined(separator: " · "))
-            if let rules {
-                if rules.isEmpty {
-                    Text("None saved.").font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textTertiary)
-                }
+            if failed {
+                AgentChatPanelNote("Unavailable")
+            } else if let rules {
+                if rules.isEmpty { AgentChatPanelNote("None saved.") }
                 ForEach(rules) { rule in row(rule) }
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
@@ -429,7 +432,7 @@ struct AgentChatSavedPermissionsPanel: View {
             if case .savedPermissions(let list)? = await perform(.savedPermissions) {
                 rules = list
             } else {
-                rules = []
+                failed = true
             }
         }
     }
@@ -705,5 +708,16 @@ struct AgentChatMcpRows: View {
             }
             if result == nil { busy.remove(row.name) }
         }
+    }
+}
+
+/// A panel's quiet one-line state: "None", "None saved.", "Unavailable".
+struct AgentChatPanelNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textTertiary)
     }
 }
