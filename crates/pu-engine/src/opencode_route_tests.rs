@@ -136,6 +136,19 @@ async fn world_with(agent: &str) -> World {
 
 /// A world whose route is made from the stub's sidecar launch by `route`.
 async fn world_routed(agent: &str, route: impl FnOnce(SidecarLaunch) -> OpencodeRoute) -> World {
+    world_on(agent, server(), route).await
+}
+
+/// A world whose stub answers with `server`'s responder.
+async fn world_on(
+    agent: &str,
+    server: (
+        Arc<AtomicBool>,
+        Delays,
+        crate::opencode_sidecar::tests::Responder,
+    ),
+    route: impl FnOnce(SidecarLaunch) -> OpencodeRoute,
+) -> World {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -156,7 +169,7 @@ async fn world_routed(agent: &str, route: impl FnOnce(SidecarLaunch) -> Opencode
         ),
     )
     .unwrap();
-    let (staged, delays, responder) = server();
+    let (staged, delays, responder) = server;
     let stub = stub(responder).await;
     let state = tmp.path().join("sidecar");
     std::fs::create_dir_all(&state).unwrap();
@@ -1251,3 +1264,6 @@ async fn given_a_chat_reopened_within_the_release_grace_should_be_followed_and_h
     assert_eq!(slot.users, 1, "{slots:?}");
     drop(second);
 }
+
+#[path = "opencode_route_live_tests.rs"]
+mod live;
