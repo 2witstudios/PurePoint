@@ -51,7 +51,7 @@ struct AgentChatTranscriptItems: View {
 
     var body: some View {
         Group {
-            ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
+            ForEach(AgentChatTranscriptBuilder.entries(items, projectRoot: context.projectRoot)) { entry in
                 switch entry {
                 case .user(let item):
                     AgentChatUserBubble(
@@ -709,6 +709,15 @@ struct AgentChatRewindItems: View {
     }
 }
 
+/// An accessibility label only when there is one; nil keeps the view's own.
+private struct AgentChatOptionalLabel: ViewModifier {
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let label { content.accessibilityLabel(label) } else { content }
+    }
+}
+
 private struct AgentChatMessageActions: ViewModifier {
     let text: String
     var isUserMessage = false
@@ -729,11 +738,20 @@ private struct AgentChatMessageActions: ViewModifier {
         }
         .onHover { hovering = $0 }
         .contextMenu {
+            #if os(iOS)
+            Section(AgentChatMessageActionsCopy.title) {
+                Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            }
+            #else
             Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            #endif
             if let rewind {
                 Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
             }
         }
+        #if os(iOS)
+        .modifier(AgentChatOptionalLabel(label: isUserMessage ? AgentChatMessageActionsCopy.userBubbleLabel(text) : nil))
+        #endif
         .accessibilityAction(named: Text("Copy message")) {
             AgentChatPasteboard.copy(text)
         }
@@ -785,6 +803,14 @@ private struct AgentChatMessageActions: ViewModifier {
 struct AgentChatBlockView: View {
     let block: AgentChatBlock
     let context: AgentChatTranscriptContext
+
+    /// The text of a message or notice.
+    static func text(of item: ConversationItem) -> String {
+        switch item.body {
+        case .assistantMessage(let text), .notice(_, let text): return text
+        default: return ""
+        }
+    }
 
     var body: some View {
         switch block {
@@ -844,6 +870,15 @@ struct AgentChatBlockView: View {
             }
         case .planProposal(let item):
             AgentChatPlanProposalCard(item: item, actions: context.rewind, turn: context.turn)
+        case .reviewStart(let item):
+            if case .notice(_, let text) = item.body {
+                AgentChatReviewStartLine(
+                    target: text, running: context.turn?.status == "running" && item.turnId == context.turn?.id)
+            }
+        case .reviewResult(let item, let review):
+            AgentChatReviewCard(
+                item: item, review: review, rawText: Self.text(of: item), turn: context.turn,
+                onOpenFile: context.onOpenFile)
         }
     }
 }

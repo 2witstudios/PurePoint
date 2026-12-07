@@ -91,7 +91,7 @@ struct AgentChatPane: View {
         let worktree = project.worktrees.first { $0.agents.contains { $0.id == agent.id } }
         let workspace = AgentChatWorkspace(
             root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
-            client: project.client)
+            client: project.client, baseBranch: worktree?.baseBranch)
         return (project.projectName, worktree?.branch, workspace)
     }
 

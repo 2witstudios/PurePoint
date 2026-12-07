@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Item, Snapshot } from '../protocol';
 import {
   baseBranchChoices,
   filterCommits,
@@ -10,6 +11,7 @@ import {
   parseReview,
   reviewHeading,
   reviewingText,
+  runningReview,
   uncommittedText,
 } from './agentChatReview.ts';
 import { ageText } from './agentChatFormat.ts';
@@ -79,6 +81,46 @@ describe('reviewing', () => {
     expect(reviewingText({ type: 'custom', instructions: 'look at errors' })).toBe(
       'Reviewing with your instructions',
     );
+  });
+});
+
+describe('runningReview', () => {
+  const target = { type: 'base_branch', branch: 'main' } as const;
+  const message = (turn: string, review?: typeof target): Item => ({
+    id: `u-${turn}`,
+    turn_id: turn,
+    status: 'completed',
+    type: 'user_message',
+    text: '/review',
+    ...(review === undefined ? {} : { review }),
+  });
+  const snapshot = (status: 'running' | 'completed', items: Item[]): Snapshot => ({
+    schema_version: 1,
+    agent_id: 'ag-1',
+    revision: 1,
+    thread: { driver: 'codex' },
+    capabilities: {
+      streaming: true,
+      interrupt: true,
+      approvals: true,
+      questions: true,
+      resume: true,
+    },
+    turn: { id: 't2', status, acknowledged: true, started_at_ms: 1 },
+    items,
+    requests: [],
+  });
+
+  it('given a running turn whose message is a review should give its target', () => {
+    expect(runningReview(snapshot('running', [message('t1'), message('t2', target)]))).toEqual(
+      target,
+    );
+  });
+
+  it('given an ordinary running turn, a finished review or an earlier review should give none', () => {
+    expect(runningReview(snapshot('running', [message('t1', target), message('t2')]))).toBeNull();
+    expect(runningReview(snapshot('completed', [message('t2', target)]))).toBeNull();
+    expect(runningReview(null)).toBeNull();
   });
 });
 

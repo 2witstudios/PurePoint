@@ -53,7 +53,8 @@ struct AgentChatHeaderBar: View {
             HStack(spacing: AgentChatTheme.space8) {
                 AgentChatStatusPill(
                     turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0,
-                    activity: snapshot?.session.activity)
+                    activity: snapshot?.session.activity,
+                    reviewing: snapshot.map { AgentChatReviewResult.isReviewing(items: $0.items, turn: $0.turn) } ?? false)
                 if !isCompact, let plan { planButton(plan) }
                 if !phoneLayout, let snapshot {
                     AgentChatShellsChip(
@@ -144,10 +145,37 @@ struct AgentChatHeaderPresentation<Panel: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         if isSheet {
-            content.sheet(isPresented: $isPresented, content: panel)
+            content.sheet(isPresented: $isPresented) {
+                panel().modifier(AgentChatSheetChrome(dismiss: { isPresented = false }))
+            }
         } else {
             content.popover(isPresented: $isPresented, content: panel)
         }
+    }
+}
+
+/// A popover shown as a sheet (iPhone, compact iPad): a grabber, medium and large heights, and
+/// Done, which Esc presses with a hardware keyboard.
+struct AgentChatSheetChrome: ViewModifier {
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("Done", action: dismiss)
+                    .font(AgentChatTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(AgentChatTheme.accentText)
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            content
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -158,6 +186,8 @@ struct AgentChatStatusPill: View {
     let turn: ConversationTurn?
     let pendingRequests: Int
     var activity: ConversationActivity? = nil
+    /// A Codex review turn: "Reviewing" instead of "Working".
+    var reviewing = false
 
     var body: some View {
         let ticking = AgentChatStatus.derive(
@@ -166,7 +196,7 @@ struct AgentChatStatusPill: View {
         TimelineView(.periodic(from: .now, by: ticking ? 1 : 3600)) { context in
             let status = AgentChatStatus.derive(
                 turn: turn, pendingRequests: pendingRequests, activity: activity,
-                nowMs: Int64(context.date.timeIntervalSince1970 * 1000))
+                nowMs: Int64(context.date.timeIntervalSince1970 * 1000), reviewing: reviewing)
             HStack(spacing: 6) {
                 if status.isActivity {
                     ProgressView().controlSize(.mini).tint(color(status)).frame(width: 9, height: 9)

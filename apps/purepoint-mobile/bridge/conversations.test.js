@@ -891,6 +891,20 @@ test("continues to read chat from a protocol 17 daemon", async (t) => {
   assert.ok(f.studio.requests.some((request) => request.type === "conversation_get"));
 });
 
+test("refuses chat controls on a daemon from before them but still relays the rest", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.studio.state.version = conversationProtocolVersion - 1;
+  for (const op of ["conversation_set_effort", "conversation_set_setting", "conversation_action"]) {
+    await assert.rejects(
+      c.request({ ...sample(op), machine: "studio" }),
+      (error) => /protocol incompatible/i.test(error.message) && error.message.includes(`expected ${conversationProtocolVersion}`),
+    );
+  }
+  await c.request({ ...sample("conversation_get"), machine: "studio" });
+  assert.deepEqual(f.studio.requests.map((r) => r.type), ["health", "health", "health", "health", "conversation_get"]);
+});
+
 test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
