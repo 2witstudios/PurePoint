@@ -1,5 +1,7 @@
 # LIVE verification: Codex through the real daemon and CLI
 
+Claude's run through the daemon is in `claude-live-verify.md`.
+
 `codex-capture-scripts/live_verify.py` checks each Codex parity feature end to end. It runs the real
 `codex app-server` (0.173.0) under the real `pu-engine` daemon and `pu` CLI, with the byo-agent-kit
 Codex driver in between. Only the model is scripted.

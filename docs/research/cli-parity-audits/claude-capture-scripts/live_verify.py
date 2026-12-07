@@ -179,10 +179,17 @@ def main():
             def spawn_effort():
                 state["chat"] = run.spawn("effort", repo, "Reply with just the word ok")
                 snap = state["chat"].snapshot()
-                return [i.get("text") for i in items_of(snap, "assistant_message")] == ["ok"], {
+                cycle = snap["session"].get("mode_cycle")
+                # KEY-A: Claude's own TUI (claude-tui-shift-tab) steps
+                # default → acceptEdits → plan → auto when the model offers auto.
+                return ([i.get("text") for i in items_of(snap, "assistant_message")] == ["ok"]
+                        and cycle == ["default", "acceptEdits", "plan", "auto"]), {
                     "efforts": [e["id"] for e in snap["session"].get("efforts", [])],
-                    "current_effort": snap["session"].get("current_effort")}
-            run.step("spawn a Claude chat on haiku (pu spawn --chat, pu wait)", spawn_effort)
+                    "current_effort": snap["session"].get("current_effort"),
+                    "current_mode": snap["session"].get("current_mode"),
+                    "mode_cycle": cycle}
+            run.step("spawn a Claude chat on haiku (pu spawn --chat, pu wait); its Shift+Tab "
+                     "cycle (KEY-A)", spawn_effort)
 
             def effort():
                 chat = state["chat"]
@@ -289,7 +296,7 @@ def main():
                 return (r.get("type") == "conversation_action_result"
                         and result.get("type") == "context_breakdown"
                         and len(result.get("categories", [])) > 0
-                        and result.get("total", 0) > 0), {"result": result}
+                        and result.get("total", 0) > 0), {"breakdown": result}
             run.step("CL-B: context breakdown (conversation_action context_breakdown)", context)
 
             def shells():
