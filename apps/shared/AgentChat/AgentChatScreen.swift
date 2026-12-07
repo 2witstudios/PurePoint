@@ -111,10 +111,19 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     }
 }
 
+/// The host's draft, carried through views that must not depend on it. Not a `DynamicProperty`,
+/// so SwiftUI does not refresh it when the view holding it updates.
+struct AgentChatDraftHandle {
+    let binding: Binding<String>
+}
+
 /// The chat screen from values and actions, for hosts that hold the conversation another way.
 struct AgentChatScreenContent<Transcript: View>: View {
     let snapshot: ConversationSnapshot?
-    @Binding var draft: String
+    /// Held, not read: a `Binding` field is a dynamic property SwiftUI refreshes on every update
+    /// of this view, so each keystroke would re-evaluate the whole screen and transcript. Only the
+    /// composer box reads the draft.
+    let draft: AgentChatDraftHandle
     /// Why the conversation cannot be shown or the last action failed.
     var error: String? = nil
     var steeringFeedback: String? = nil
@@ -133,6 +142,36 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var onSignIn: (() -> Void)? = nil
     var dropHost: String?
     @ViewBuilder var transcript: () -> Transcript
+
+    init(
+        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
+        actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
+        codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
+        showsHeader: Bool = true, fallbackTitle: String? = nil, welcomeBanner: AgentChatBanner? = nil,
+        onSignIn: (() -> Void)? = nil, dropHost: String? = nil,
+        @ViewBuilder transcript: @escaping () -> Transcript
+    ) {
+        self.snapshot = snapshot
+        self.draft = AgentChatDraftHandle(binding: draft)
+        self.error = error
+        self.steeringFeedback = steeringFeedback
+        self.answering = answering
+        self.canAct = canAct
+        self.actions = actions
+        self.agentName = agentName
+        self.project = project
+        self.branch = branch
+        self.codeHighlighter = codeHighlighter
+        self.isFocused = isFocused
+        self.phoneLayout = phoneLayout
+        self.showsHeader = showsHeader
+        self.fallbackTitle = fallbackTitle
+        self.welcomeBanner = welcomeBanner
+        self.onSignIn = onSignIn
+        self.dropHost = dropHost
+        self.transcript = transcript
+    }
 
     @State private var size: CGSize = .zero
     // The welcome and transcript layouts each create a composer view.
@@ -246,7 +285,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             if canAct {
                 AgentChatComposerBox(
-                    snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,
+                    snapshot: snapshot, draft: draft.binding, agentName: agentName, actions: actions,
                     composerDraft: composerDraft, controller: controller, add: addImages,
                     onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
                     isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
@@ -270,7 +309,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         guard acceptsFileDrop, let upload = actions.upload else { return }
         composerDraft.isImportingDrop = true
         dropErrors = []
-        let original = draft
+        let original = draft.binding.wrappedValue
         let acceptsImages = snapshot?.capabilities.attachments == true
         dropTask = Task {
             defer {
@@ -300,10 +339,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             guard !Task.isCancelled, !paths.isEmpty else { return }
             let insertion = ChatComposerFileDrop.insertion(paths)
-            if inComposer && draft == original && controller.insert(insertion) {
+            if inComposer && draft.binding.wrappedValue == original && controller.insert(insertion) {
                 controller.focus()
             } else {
-                draft += insertion
+                draft.binding.wrappedValue += insertion
             }
         }
     }
