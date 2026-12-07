@@ -400,6 +400,39 @@ private final class ScriptedPresence {
     }
 }
 
+/// An `output` line carrying `text`, hex-encoded as the daemon sends it.
+private func outputLine(_ text: String) -> String {
+    let hex = text.utf8.map { String(format: "%02x", $0) }.joined()
+    return #"{"type":"output","agent_id":"ag-1","data":""# + hex + #""}"#
+}
+
+/// Each connection reads the attach request and sends its turn's lines (the last turn
+/// repeats); `holdOpen` keeps a turn's stream open until the client closes it.
+private func streamInTurn(_ turns: [(lines: [String], holdOpen: Bool)], opens: OpenCounter) -> InMemoryTransport {
+    InMemoryTransport { server in
+        let n = opens.increment()
+        let turn = turns[min(n, turns.count) - 1]
+        _ = try await DaemonLineReader(stream: server).readLine()
+        for line in turn.lines {
+            try await server.send(Data(line.utf8) + [0x0A])
+        }
+        if turn.holdOpen { _ = try? await server.receive() }
+        server.close()
+    }
+}
+
+/// Counts calls on the main actor.
+@MainActor
+private final class MainCounter {
+    private(set) var value = 0
+    func increment() { value += 1 }
+}
+
+@MainActor
+private func firstRow(_ terminal: PlatformTerminalView) -> String {
+    terminal.getTerminal().getLine(row: 0)?.translateToString(trimRight: true) ?? ""
+}
+
 private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline, !(await condition()) {
@@ -706,6 +739,76 @@ private struct SingleStreamTransport: DaemonTransport {
 private struct FailingConnectTransport: DaemonTransport {
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         throw DaemonClientError.notRunning
+    }
+}
+
+// MARK: - Feeding the terminal (PERF-NAV-6)
+
+struct DaemonAttachFeedTests {
+    private static let ready = #"{"type":"attach_ready","buffered_bytes":0}"#
+
+    @MainActor @Test func givenABurstOfOutputShouldFeedItInOrderInFewerDrawsThanChunks() async throws {
+        let opens = OpenCounter()
+        let letters = "abcdefghijklmnopqrst".map(String.init)
+        let client = DaemonClient(transport: streamInTurn(
+            [(lines: [Self.ready] + letters.map(outputLine), holdOpen: false)], opens: opens))
+        let draws = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { draws.increment() }, client: client)
+
+        await session.start()
+        await waitUntil { await MainActor.run { firstRow(terminal) } == letters.joined() }
+
+        #expect(firstRow(terminal) == letters.joined())
+        // Chunks that arrive within a frame are drawn together.
+        #expect(draws.value >= 1)
+        #expect(draws.value < letters.count)
+    }
+
+    @MainActor @Test func givenAHiddenTerminalShouldBufferOutputUntilShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn(
+            [(lines: [Self.ready, outputLine("hid"), outputLine("den")], holdOpen: false)], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client,
+            visible: false)
+
+        await session.start()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal).isEmpty)
+        // The app hears about hidden output once for the burst, not once per chunk.
+        #expect(notes.value == 1)
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "hidden" }
+        #expect(firstRow(terminal) == "hidden")
+    }
+
+    @MainActor @Test func givenMoreHiddenOutputThanFitsShouldRedrawFromAReplayWhenShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("0123456789abc")], holdOpen: true),
+            (lines: [Self.ready, outputLine("replay")], holdOpen: false),
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, visible: false, feedCapacity: 8)
+
+        let attach = Task { await session.start() }
+        await waitUntil { opens.value == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal).isEmpty)
+
+        await session.setVisible(true)
+        await attach.value
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "replay" }
+
+        #expect(opens.value == 2)
+        #expect(firstRow(terminal) == "replay")
+        #expect(await session.didStreamEnd)
     }
 }
 

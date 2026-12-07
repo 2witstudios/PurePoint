@@ -14,6 +14,10 @@ extension SidebarOutlineView {
         }
 
         #if os(macOS)
+        // Resting the pointer on a workspace row prewarms its terminals (PERF-NAV-2).
+        vc.onPrewarmAgents = { agentIds in
+            viewCache.prewarm(agentIds: agentIds)
+        }
         vc.onShowMachinePalette = { machine in
             MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
         }

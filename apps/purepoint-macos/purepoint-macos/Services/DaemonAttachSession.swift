@@ -36,6 +36,19 @@ actor DaemonAttachSession {
     /// How long a "not found" answer is retried; reset by every confirmed attach.
     private var notFound = AttachNotFoundPolicy()
 
+    // Output reaches the main thread through this buffer (PERF-NAV-6): a visible terminal is
+    // fed at most once per frame, a hidden one keeps its bytes off the main thread until shown.
+    private var feed = TerminalFeedBuffer()
+    /// Whether the terminal is on screen. Set by the pane; true until it says otherwise.
+    private var isVisible = true
+    private var flushTask: Task<Void, Never>?
+    /// A feed is on the main thread; the next waits for it so bytes stay in order.
+    private var isDrawing = false
+    private var lastFeedAt: ContinuousClock.Instant?
+    private var lastHiddenNoteAt: ContinuousClock.Instant?
+    /// The connection was closed on purpose to get a fresh replay (the buffer overflowed).
+    private var replayRequested = false
+
     init(
         agentId: String,
         terminalView: PlatformTerminalView,
@@ -44,8 +57,12 @@ actor DaemonAttachSession {
         onFirstOutput: (() -> Void)? = nil,
         onOutput: (@MainActor @Sendable () -> Void)? = nil,
         client: DaemonClient = DaemonEndpoint.local.makeClient(),
-        presence: (@MainActor @Sendable () -> AgentAttachPresence)? = nil
+        presence: (@MainActor @Sendable () -> AgentAttachPresence)? = nil,
+        visible: Bool = true,
+        feedCapacity: Int = TerminalFeedBuffer.hiddenCapacity
     ) {
+        self.isVisible = visible
+        self.feed = TerminalFeedBuffer(capacity: feedCapacity)
         self.desiredSize = (localCols, localRows)
         self.client = client
         self.presence = presence
@@ -69,6 +86,11 @@ actor DaemonAttachSession {
                 try await runAttachLoop()
                 // Normal exit (agent completed) — don't reconnect
                 break
+            } catch where replayRequested {
+                // The session closed its own connection: dropped bytes are redrawn from the
+                // daemon's replay, so reattach at once whatever the close looked like.
+                replayRequested = false
+                continue
             } catch is CancellationError {
                 break
             } catch DaemonAttachError.streamEnded {
@@ -201,8 +223,137 @@ actor DaemonAttachSession {
     /// Stop the attach session.
     func stop() {
         stopped = true
+        flushTask?.cancel()
+        flushTask = nil
         connection?.close()
         connection = nil
+    }
+
+    /// The pane went on or off screen. A hidden terminal buffers its output; showing it draws
+    /// the backlog, or a fresh replay when more arrived than the buffer holds.
+    func setVisible(_ visible: Bool) {
+        guard visible != isVisible else { return }
+        isVisible = visible
+        guard visible else {
+            flushTask?.cancel()
+            flushTask = nil
+            return
+        }
+        if feed.overflowed {
+            requestReplay()
+        } else {
+            scheduleFlush()
+        }
+    }
+
+    // MARK: - Feeding the terminal
+
+    /// Queues filtered output for the terminal. `live`: new output, not the attach's replay.
+    private func enqueue(_ bytes: [UInt8], live: Bool) {
+        feed.append(bytes, live: live)
+        if feed.overflowed {
+            if isVisible { requestReplay() }
+            return
+        }
+        if isVisible {
+            scheduleFlush()
+        } else if live {
+            noteHiddenOutput()
+        }
+    }
+
+    /// Feeds the backlog on the next frame, unless a feed is already due or on the main thread.
+    private func scheduleFlush() {
+        guard flushTask == nil, !isDrawing, !feed.isEmpty else { return }
+        let delay = TerminalFeedClock.delay(sinceLastFeed: lastFeedAt.map { ContinuousClock.now - $0 })
+        flushTask = Task {
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            await flush()
+        }
+    }
+
+    private func flush() async {
+        flushTask = nil
+        guard isVisible, !isDrawing, let next = feed.take(max: TerminalFeedBuffer.maxBytesPerFeed) else { return }
+        isDrawing = true
+        lastFeedAt = .now
+        await draw(next.bytes, live: next.live)
+        isDrawing = false
+        if isVisible { scheduleFlush() }
+    }
+
+    /// Draws everything queued now, whether or not the terminal is on screen, so an event
+    /// that must follow those bytes (a size change) lands after them.
+    private func drainFeed() async {
+        flushTask?.cancel()
+        flushTask = nil
+        while isDrawing {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        while let next = feed.take(max: TerminalFeedBuffer.maxBytesPerFeed) {
+            isDrawing = true
+            lastFeedAt = .now
+            await draw(next.bytes, live: next.live)
+            isDrawing = false
+        }
+    }
+
+    /// Hidden output tells the app (the tab bar's unseen-output dot) a few times a second at
+    /// most, not once per chunk.
+    private func noteHiddenOutput() {
+        guard let onOutput else { return }
+        let now = ContinuousClock.now
+        guard TerminalFeedClock.shouldNoteHiddenOutput(sinceLastNote: lastHiddenNoteAt.map { now - $0 }) else { return }
+        lastHiddenNoteAt = now
+        Task { @MainActor in onOutput() }
+    }
+
+    /// Closes the connection so the stream loop reattaches and the daemon replays its buffer,
+    /// which the reset at the start of every reattach draws over a cleared terminal.
+    private func requestReplay() {
+        feed.reset()
+        guard !stopped, connection != nil else { return }
+        replayRequested = true
+        connection?.close()
+    }
+
+    private func draw(_ bytes: [UInt8], live: Bool) async {
+        let tv = terminalView
+        let onOutput = live ? self.onOutput : nil
+        await MainActor.run {
+            guard let tv else { return }
+            defer { onOutput?() }
+            let term = tv.getTerminal()
+
+            // SwiftTerm's own "stay put while the user has scrolled up" logic
+            // (Terminal.scroll(), gated on an internal userScrolling flag) is never
+            // engaged by mouse-wheel scrolling, so every feed() re-pins yDisp to the
+            // live tail. Snapshot/restore it here via the public scroll API so
+            // continuous output doesn't yank the viewport (and any selection in it)
+            // out from under the user. Never write term.buffer.yDisp directly — its
+            // setter skips the refresh/dirty-row/scroller bookkeeping that
+            // scrollUp/scrollDown perform.
+            let priorYDisp = term.buffer.yDisp
+            // scrollPosition is 1 at the live tail (yBase is internal to SwiftTerm).
+            let wasScrolledAway =
+                !term.isCurrentBufferAlternate && tv.canScroll && tv.scrollPosition < 1
+
+            tv.feed(byteArray: bytes[...])
+
+            if wasScrolledAway {
+                let delta = term.buffer.yDisp - priorYDisp
+                if delta > 0 {
+                    tv.scrollUp(lines: delta)
+                } else if delta < 0 {
+                    tv.scrollDown(lines: -delta)
+                }
+            }
+            // No needsDisplay here: SwiftTerm already invalidates just the
+            // dirty rows. Marking the whole view forced a full redraw per chunk.
+        }
     }
 
     // MARK: - Private
@@ -258,16 +409,18 @@ actor DaemonAttachSession {
             do {
                 line = try await reader.readLine()
             } catch DaemonClientError.eof {
-                throw DaemonAttachError.streamEnded
+                throw replayRequested ? DaemonAttachError.replayRequested : DaemonAttachError.streamEnded
             }
             let response = DaemonClient.parse(line)
 
             switch response {
             case .resync:
                 replayRemaining = 0
-                await MainActor.run { tv?.feed(byteArray: [0x1b, 0x63]) }
+                enqueue([0x1b, 0x63], live: false)
             case .ptySize(let cols, let rows, _):
                 termRows = rows
+                // The size applies to the bytes after it, so everything before it is drawn first.
+                await drainFeed()
                 await MainActor.run {
                     guard let tv else { return }
                     tv.applyReportedPtySize(cols: cols, rows: rows)
@@ -279,51 +432,19 @@ actor DaemonAttachSession {
                     print("[DaemonAttach \(agentId.prefix(8))] first output: \(data.count) bytes")
                     await MainActor.run { cb() }
                 }
-                let filtered = Self.filterTerminalOutput([UInt8](data), maxRows: termRows)
-                let reset = isFirstChunk && resetBeforeReplay
+                var bytes = Self.filterTerminalOutput([UInt8](data), maxRows: termRows)
                 if isFirstChunk {
                     isFirstChunk = false
+                    if resetBeforeReplay {
+                        // RIS: full reset, clears the screen and scrollback before the replay.
+                        bytes.insert(contentsOf: [0x1b, 0x63], at: 0)
+                    }
                     // A retry within this session replays from the start again.
                     resetBeforeReplay = true
                 }
                 let isReplay = replayRemaining > 0
                 replayRemaining -= data.count
-                let onOutput = isReplay ? nil : self.onOutput
-                await MainActor.run {
-                    guard let tv else { return }
-                    defer { onOutput?() }
-                    let term = tv.getTerminal()
-                    if reset {
-                        // RIS: full reset, clears the screen and scrollback before the replay.
-                        tv.feed(byteArray: [0x1b, 0x63])
-                    }
-
-                    // SwiftTerm's own "stay put while the user has scrolled up" logic
-                    // (Terminal.scroll(), gated on an internal userScrolling flag) is never
-                    // engaged by mouse-wheel scrolling, so every feed() re-pins yDisp to the
-                    // live tail. Snapshot/restore it here via the public scroll API so
-                    // continuous output doesn't yank the viewport (and any selection in it)
-                    // out from under the user. Never write term.buffer.yDisp directly — its
-                    // setter skips the refresh/dirty-row/scroller bookkeeping that
-                    // scrollUp/scrollDown perform.
-                    let priorYDisp = term.buffer.yDisp
-                    // scrollPosition is 1 at the live tail (yBase is internal to SwiftTerm).
-                    let wasScrolledAway =
-                        !term.isCurrentBufferAlternate && tv.canScroll && tv.scrollPosition < 1
-
-                    tv.feed(byteArray: filtered[...])
-
-                    if wasScrolledAway {
-                        let delta = term.buffer.yDisp - priorYDisp
-                        if delta > 0 {
-                            tv.scrollUp(lines: delta)
-                        } else if delta < 0 {
-                            tv.scrollDown(lines: -delta)
-                        }
-                    }
-                    // No needsDisplay here: SwiftTerm already invalidates just the
-                    // dirty rows. Marking the whole view forced a full redraw per chunk.
-                }
+                enqueue(bytes, live: !isReplay)
             case .error(let code, let message):
                 if code == "AGENT_NOT_FOUND" {
                     throw DaemonAttachError.agentGone
@@ -522,6 +643,8 @@ enum DaemonAttachError: Error, LocalizedError {
     case unexpectedResponse
     case agentGone
     case streamEnded
+    /// The session closed its own connection to get a fresh replay.
+    case replayRequested
 
     var errorDescription: String? {
         switch self {
@@ -529,6 +652,7 @@ enum DaemonAttachError: Error, LocalizedError {
         case .unexpectedResponse: "Unexpected response during attach"
         case .agentGone: "Agent no longer exists"
         case .streamEnded: "Daemon ended the output stream"
+        case .replayRequested: "Reattaching for a fresh replay"
         }
     }
 }

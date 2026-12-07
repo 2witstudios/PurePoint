@@ -53,7 +53,11 @@ class TerminalPaneNSView: NSView {
     private(set) var isAgentGone = false
     private var heartbeatTimer: Timer?
     private var spinner: NSProgressIndicator?
-    private var spinnerShownAt = Date()
+    /// Shows the spinner if no output has arrived by then (PERF-NAV-2).
+    private var spinnerTimer: Task<Void, Never>?
+    private var hasOutput = false
+    /// What the attach session was last told about this pane being on screen.
+    private var reportedVisible: Bool?
 
     init(agent: AgentModel) {
         self.agent = agent
@@ -77,8 +81,25 @@ class TerminalPaneNSView: NSView {
         tv.openLink = BrowserLinks.handler(
             agentId: agent.id, isRemote: { [weak tv] in tv?.usesRemoteHost ?? false }, fallback: tv.openLink)
         terminal = tv
+        scheduleSpinner()
+    }
 
-        // Show a small spinner while waiting for first output
+    /// A spinner only once the wait for first output is noticeable; output that arrives
+    /// sooner draws with no spinner at all.
+    private func scheduleSpinner() {
+        guard !hasOutput, spinner == nil, spinnerTimer == nil else { return }
+        let startedAt = ContinuousClock.now
+        spinnerTimer = Task { [weak self] in
+            do { try await Task.sleep(for: TerminalSpinnerPolicy.delay) } catch { return }
+            guard let self else { return }
+            spinnerTimer = nil
+            let elapsed = ContinuousClock.now - startedAt
+            guard TerminalSpinnerPolicy.shouldShow(hasOutput: hasOutput, elapsed: elapsed) else { return }
+            showSpinner()
+        }
+    }
+
+    private func showSpinner() {
         let indicator = NSProgressIndicator()
         indicator.style = .spinning
         indicator.controlSize = .small
@@ -90,11 +111,48 @@ class TerminalPaneNSView: NSView {
             indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         spinner = indicator
-        spinnerShownAt = Date()
+    }
+
+    /// Creates the terminal and attaches it while off screen at `size`, so its first show
+    /// draws a terminal that already holds the agent's snapshot (PERF-NAV-2). Hidden, the
+    /// attach buffers output off the main thread until the pane is shown.
+    func prewarm(size: NSSize) {
+        guard terminal == nil, !attachStarted, size.width > 1, size.height > 1 else { return }
+        setFrameSize(size)
+        ensureTerminal()
+        layoutSubtreeIfNeeded()
+        guard let tv = terminal, tv.bounds.width > 1 else { return }
+        attachStarted = true
+        startDaemonAttach()
+        startHeartbeat()
+    }
+
+    // MARK: - Visibility
+
+    /// On screen: in a window and neither this view nor an ancestor hidden.
+    private var isOnScreen: Bool { window != nil && !isHiddenOrHasHiddenAncestor }
+
+    /// Tells the attach session whether to draw output now or buffer it (PERF-NAV-6).
+    private func reportVisibility() {
+        let visible = isOnScreen
+        guard visible != reportedVisible, let session = terminal?.attachSession else { return }
+        reportedVisible = visible
+        Task { await session.setVisible(visible) }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        reportVisibility()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        reportVisibility()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        reportVisibility()
         if window != nil {
             needsLayout = true
             // Force terminal to redraw after being re-parented between containers.
@@ -164,12 +222,14 @@ class TerminalPaneNSView: NSView {
             // one lands in an empty terminal.
             resetBeforeReplay: oldSession != nil,
             localCols: tv.localGridSize.cols, localRows: tv.localGridSize.rows,
-            onFirstOutput: { [weak self] in self?.removeSpinner() },
+            onFirstOutput: { [weak self] in self?.handleFirstOutput() },
             onOutput: { [weak self] in self?.noteOutput() },
             client: client,
-            presence: { [weak self] in self?.agentPresence() ?? .unknown }
+            presence: { [weak self] in self?.agentPresence() ?? .unknown },
+            visible: isOnScreen
         )
         tv.attachSession = session
+        reportedVisible = isOnScreen
 
         attachTask = Task { [weak self] in
             await session.start()
@@ -225,20 +285,19 @@ class TerminalPaneNSView: NSView {
         }
     }
 
+    private func handleFirstOutput() {
+        hasOutput = true
+        removeSpinner()
+    }
+
+    /// No minimum time on screen: the spinner only appears after a noticeable wait, so taking
+    /// it down the moment output arrives does not flash.
     private func removeSpinner() {
-        guard let spinner else { return }
-        let elapsed = Date().timeIntervalSince(spinnerShownAt)
-        if elapsed >= 0.5 {
-            spinner.stopAnimation(nil)
-            spinner.removeFromSuperview()
-            self.spinner = nil
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (0.5 - elapsed)) { [weak self] in
-                self?.spinner?.stopAnimation(nil)
-                self?.spinner?.removeFromSuperview()
-                self?.spinner = nil
-            }
-        }
+        spinnerTimer?.cancel()
+        spinnerTimer = nil
+        spinner?.stopAnimation(nil)
+        spinner?.removeFromSuperview()
+        spinner = nil
     }
 
     func tearDown() {

@@ -18,6 +18,10 @@ final class TerminalViewCache {
     @ObservationIgnored var agentLookup: ((String) -> AgentModel?)?
     /// The daemon owning an agent; remote agents attach through their machine's forward.
     @ObservationIgnored var clientForAgent: ((String) -> DaemonClient?)?
+    /// Whether an agent cannot be reached now (its machine's daemon is unreachable).
+    @ObservationIgnored var agentIsUnreachable: ((String) -> Bool)?
+    /// Terminals created off screen by a hover and not shown yet, capped (PERF-NAV-2).
+    @ObservationIgnored private var prewarmed = TerminalPrewarmSet()
     /// Agents whose terminal printed output while it was off screen (a background tab),
     /// since it was last shown. Drives the tab bar's unseen-output dot.
     private(set) var unseenOutput: Set<String> = []
@@ -39,12 +43,17 @@ final class TerminalViewCache {
     /// Get or create a terminal view for an agent.
     func terminalView(for agent: AgentModel) -> TerminalPaneNSView {
         lastAccess[agent.id] = Date()
+        // Asked for by a pane: a prewarmed terminal is an ordinary cached one from now on.
+        prewarmed.remove(agent.id)
 
         if let existing = views[agent.id] {
             existing.reconnectIfNeeded()
             return existing
         }
+        return makeView(for: agent)
+    }
 
+    private func makeView(for agent: AgentModel) -> TerminalPaneNSView {
         let view = TerminalPaneNSView(agent: agent)
         let agentId = agent.id
         if let client = clientForAgent?(agentId) { view.client = client }
@@ -53,6 +62,35 @@ final class TerminalViewCache {
         views[agent.id] = view
         return view
     }
+
+    #if os(macOS)
+    /// Creates and attaches the terminals of these agents off screen, so showing them draws a
+    /// terminal that already holds its snapshot (PERF-NAV-2). Agents that cannot draw now, or
+    /// already have a terminal, are skipped; the least recently prewarmed terminals beyond the
+    /// cap are torn down.
+    func prewarm(agentIds: [String]) {
+        let size = prewarmSize
+        for agentId in agentIds {
+            let agent = agentLookup?(agentId)
+            guard let agent,
+                TerminalPrewarm.isEligible(
+                    agent, hasView: views[agentId] != nil, isUnavailable: agentIsUnreachable?(agentId) ?? true)
+            else { continue }
+            makeView(for: agent).prewarm(size: size)
+            lastAccess[agentId] = Date()
+            for evicted in prewarmed.insert(agentId) where views[evicted]?.window == nil {
+                remove(agentId: evicted)
+            }
+        }
+    }
+
+    /// The size a terminal on screen has now, so a prewarmed one is created at the size it
+    /// will be shown at; a typical pane before any terminal is shown.
+    private var prewarmSize: NSSize {
+        views.values.first { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 1 }?
+            .bounds.size ?? NSSize(width: 900, height: 600)
+    }
+    #endif
 
     /// Record that an agent's terminal is on screen. Visibility itself is
     /// owned by each pane's container, so sibling grid panes stay shown.
@@ -101,6 +139,7 @@ final class TerminalViewCache {
         views.removeValue(forKey: agentId)
         lastAccess.removeValue(forKey: agentId)
         unseenOutput.remove(agentId)
+        prewarmed.remove(agentId)
     }
 
     /// Evict terminal views for completed/killed/failed agents that haven't
@@ -137,6 +176,7 @@ final class TerminalViewCache {
             views[id]?.removeFromSuperview()
             views.removeValue(forKey: id)
             lastAccess.removeValue(forKey: id)
+            prewarmed.remove(id)
         }
     }
 }
