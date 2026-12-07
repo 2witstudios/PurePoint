@@ -55,7 +55,7 @@ pub const BUDGETS: &[Budget] = &[
     },
     Budget {
         goal: "AG-4",
-        interval: "5 spawns with prompts → all delivered, ÷ one spawn",
+        interval: "5-agent swarm with prompts → all delivered, ÷ one spawn",
         limit: 1.5,
         unit: Unit::Ratio,
         enforced: true,

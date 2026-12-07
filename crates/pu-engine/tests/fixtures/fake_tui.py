@@ -43,6 +43,7 @@ environment itself, so the knobs above cannot reach it). Unknown arguments,
 such as the agent flags the engine appends, are ignored:
   --ready-delay-ms N  same as READY_DELAY_MS
   --no-echo           same as NO_ECHO=1
+  --knob NAME=VALUE   sets any knob above; may repeat
   --perf-dir DIR      per-agent files named by $PU_AGENT_ID: DIR/<id>.ready is
                       written once the box is first drawn, DIR/<id>.submits
                       receives the SUBMIT_LOG lines. Also switches to perf
@@ -62,6 +63,11 @@ def arg(name):
             return argv[i + 1]
     return None
 
+
+for i, a in enumerate(sys.argv[1:-1], start=1):
+    if a == "--knob":
+        name, _, value = sys.argv[i + 1].partition("=")
+        os.environ[name] = value
 
 perf_dir = arg("--perf-dir")
 agent_id = os.environ.get("PU_AGENT_ID", str(os.getpid()))
