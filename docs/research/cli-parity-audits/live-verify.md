@@ -120,8 +120,10 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
    (`plan_mode_reasoning_effort`, medium by default). **Decided and done** (kit `cli/codex` ee218d5,
    `given_plan_mode_should_run_at_codexs_plan_effort_and_restore_the_chats_on_leaving`): Plan turns
    send Plan's effort, the effort chip shows it while in Plan, and leaving Plan brings back the chat's
-   chosen effort (`high` in this run). The driver does not read a configured
-   `plan_mode_reasoning_effort`; it uses medium, or an effort chosen while in Plan.
+   chosen effort (`high` in this run). The user's own `plan_mode_reasoning_effort` counts too (kit
+   b6fa382): the driver asks `config/read {cwd}` once the thread is open, and Plan's effort is one
+   chosen in Plan, else the configured one, else medium (`m14_config_plan_effort.py`, kit fixture
+   `codex-config`). Codex 0.173 rejects a config-file `profile = …`, so the top-level key is the one.
 5. **`/clear` is the host's.** Codex's TUI clears and starts a new chat. PurePoint runs `/clear` as
    `/new` before the driver sees it (`chat_sessions.rs`), so the kit's refusal for `/clear` ("Use /new")
    never reaches a PurePoint chat. The script checks the other 18.
