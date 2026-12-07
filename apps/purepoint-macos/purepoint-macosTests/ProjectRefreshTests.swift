@@ -167,7 +167,8 @@ struct ProjectRefreshTests {
 
 #if os(macOS)
 // A manifest write used to ask for a status load every time, even though the status stream had
-// already pushed the same state. While the stream is live the write loads nothing; with the
+// already pushed the same state. While the stream is live a write loads nothing when a status
+// event comes with it, and loads once when none does (another process wrote the file); with the
 // stream down, it falls back to the load.
 @Suite(.serialized)
 @MainActor
@@ -194,12 +195,49 @@ struct ManifestWriteRefreshTests {
         project.applyStatusEvent(rootAgents: [], worktrees: [])
         #expect(project.isStatusStreamLive)
 
+        // The daemon's own write: its status event came just before the file watcher fired.
         project.manifestDidChange()
         project.manifestDidChange()
+        try? await Task.sleep(for: ProjectState.externalWriteGrace + .milliseconds(150))
         await settle()
 
         #expect(service.loads == 0)
         #expect(!project.isRefreshing)
+    }
+
+    @Test func givenALiveStatusStreamAStatusEventSoonAfterTheWriteSendsNoStatusRequest() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+        try? await Task.sleep(for: ProjectState.externalWriteGrace + .milliseconds(100))
+
+        project.manifestDidChange()
+        try? await Task.sleep(for: .milliseconds(50))
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+        try? await Task.sleep(for: ProjectState.externalWriteGrace + .milliseconds(150))
+        await settle()
+
+        #expect(service.loads == 0)
+    }
+
+    @Test func givenALiveStatusStreamAWriteNoStatusEventFollowsLoadsStatusOnce() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+        try? await Task.sleep(for: ProjectState.externalWriteGrace + .milliseconds(100))
+
+        // Another process writes the manifest, twice, and the daemon says nothing.
+        project.manifestDidChange()
+        project.manifestDidChange()
+
+        await waitUntil { service.waiting == 1 }
+        #expect(service.loads == 1)
+        service.releaseAll()
+        await waitUntil { !project.isRefreshing }
+        await settle()
+        #expect(service.loads == 1)
     }
 
     @Test func givenTheStatusStreamStoppedAManifestWriteLoadsStatusAgain() async {

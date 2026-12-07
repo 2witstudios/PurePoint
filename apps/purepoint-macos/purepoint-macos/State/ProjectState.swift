@@ -69,6 +69,13 @@ final class ProjectState: Identifiable {
     /// Whether the status stream has delivered an event and is still open. While it is, every
     /// state change already arrives on it, so a manifest write needs no status load of its own.
     @ObservationIgnored private(set) var isStatusStreamLive = false
+    /// When the status stream last delivered an event.
+    @ObservationIgnored private var lastStatusEventAt: ContinuousClock.Instant?
+    /// The pending check for a manifest write the status stream may never report.
+    @ObservationIgnored private var externalWriteCheck: Task<Void, Never>?
+    /// How long a manifest write may go without a status event before it is taken to be another
+    /// process's (the daemon pushes every write it makes) and the project loads status itself.
+    static let externalWriteGrace: Duration = .milliseconds(250)
     /// The one status load in flight, nil when none is.
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// A refresh was asked for while `refreshTask` ran; one more load follows it.
@@ -412,14 +419,28 @@ final class ProjectState: Identifiable {
     }
 
     #if os(macOS)
-    /// The manifest file was written. A pending migration reopens the project. Otherwise, while
-    /// the status stream is live it has pushed (or is about to push) this same state, so asking
-    /// for it again would only repeat the decode and apply; with the stream down, load it here.
+    /// The manifest file was written. A pending migration reopens the project. With the status
+    /// stream down, load status here. While it is live, the daemon pushes every write it makes,
+    /// so asking again would only repeat the decode and apply; but another process (the CLI, an
+    /// older daemon) can write the file without the daemon knowing. A write with no status event
+    /// within `externalWriteGrace` either side of it is such a write, and loads status once
+    /// however many writes came in that time.
     func manifestDidChange() {
         if registrationRequest != nil {
             startWatching()
         } else if isStatusStreamLive {
             layoutWatcher?.retry()  // as `refresh` would: the layout file may be new
+            let changedAt = ContinuousClock.now
+            externalWriteCheck?.cancel()
+            externalWriteCheck = Task { [weak self] in
+                do { try await Task.sleep(for: ProjectState.externalWriteGrace) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.externalWriteCheck = nil
+                if let last = self.lastStatusEventAt, last >= changedAt - ProjectState.externalWriteGrace {
+                    return
+                }
+                self.refresh()
+            }
         } else {
             refresh()
         }
@@ -429,6 +450,7 @@ final class ProjectState: Identifiable {
     /// Apply a status event pushed by the daemon. The stream is live from its first event.
     func applyStatusEvent(rootAgents: [AgentModel], worktrees: [WorktreeModel]) {
         isStatusStreamLive = true
+        lastStatusEventAt = ContinuousClock.now
         apply(rootAgents: rootAgents, worktrees: worktrees)
     }
 
@@ -485,6 +507,8 @@ final class ProjectState: Identifiable {
         refreshTask?.cancel()
         refreshTask = nil
         refreshPending = false
+        externalWriteCheck?.cancel()
+        externalWriteCheck = nil
     }
 
     private func captureWorktreeMigration(_ error: Error) {
