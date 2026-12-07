@@ -934,6 +934,128 @@ struct DaemonAttachFeedTests {
     }
 }
 
+// MARK: - A show during the reconnect backoff (PERF-NAV-6 review, S3)
+
+/// An attach stream that answers with given lines, then either fails the way a dropped
+/// connection does or stays open for lines pushed later.
+private final class ScriptedAttachStream: DaemonByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queued: [Data]
+    private let fails: Bool
+    private var closed = false
+    private var waiter: CheckedContinuation<Data, Error>?
+
+    init(_ lines: [String], fails: Bool) {
+        queued = lines.map { Data($0.utf8) + [0x0A] }
+        self.fails = fails
+    }
+
+    func send(_ data: Data) async throws {}
+
+    func push(_ line: String) {
+        let data = Data(line.utf8) + [0x0A]
+        let waiter = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+            guard let waiter = self.waiter else {
+                queued.append(data)
+                return nil
+            }
+            self.waiter = nil
+            return waiter
+        }
+        waiter?.resume(returning: data)
+    }
+
+    func receive() async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            enum Next { case data(Data), fail, eof, wait }
+            let next: Next = lock.withLock {
+                if closed { return .eof }
+                if !queued.isEmpty { return .data(queued.removeFirst()) }
+                if fails { return .fail }
+                waiter = cont
+                return .wait
+            }
+            switch next {
+            case .data(let data): cont.resume(returning: data)
+            case .fail: cont.resume(throwing: StreamClosedLocally())
+            case .eof: cont.resume(throwing: DaemonClientError.eof)
+            case .wait: break
+            }
+        }
+    }
+
+    func close() {
+        let waiter = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+            closed = true
+            defer { self.waiter = nil }
+            return self.waiter
+        }
+        waiter?.resume(throwing: DaemonClientError.eof)
+    }
+}
+
+/// Hands out scripted streams in turn; the n-th open waits for `release(n)` when gated.
+private final class ScriptedAttachTransport: DaemonTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let streams: [ScriptedAttachStream]
+    private let gated: Set<Int>
+    private var released: Set<Int> = []
+    let opens = OpenCounter()
+
+    init(_ streams: [ScriptedAttachStream], gated: Set<Int> = []) {
+        self.streams = streams
+        self.gated = gated
+    }
+
+    func release(_ open: Int) { lock.withLock { _ = released.insert(open) } }
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        let n = opens.increment()
+        while gated.contains(n), !lock.withLock({ released.contains(n) }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return streams[min(n, streams.count) - 1]
+    }
+}
+
+struct DaemonAttachBackoffTests {
+    private static let ready = #"{"type":"attach_ready","buffered_bytes":0}"#
+
+    @MainActor @Test func givenAShowDuringTheReconnectBackoffShouldStillReplayLaterOverflows() async throws {
+        let second = ScriptedAttachStream([Self.ready, outputLine("second")], fails: false)
+        let transport = ScriptedAttachTransport([
+            // Attaches, overflows the hidden buffer, then the connection drops.
+            ScriptedAttachStream([Self.ready, outputLine("0123456789abc")], fails: true),
+            second,
+            ScriptedAttachStream([Self.ready, outputLine("third")], fails: false),
+        ], gated: [2])
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: DaemonClient(transport: transport),
+            visible: false, feedCapacity: 8)
+        let attach = Task { await session.start() }
+
+        // The pane is shown while the session is reconnecting.
+        await waitUntil { transport.opens.value == 2 }
+        await session.setVisible(true)
+        transport.release(2)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "second" }
+        #expect(firstRow(terminal) == "second")
+
+        // Hidden again, it overflows again: showing it must ask for a fresh replay.
+        await session.setVisible(false)
+        second.push(outputLine("0123456789abc"))
+        try await Task.sleep(for: .milliseconds(100))
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "third" }
+
+        #expect(firstRow(terminal) == "third")
+        #expect(transport.opens.value == 3)
+        await session.stop()
+        await attach.value
+    }
+}
+
 /// Requests a fake daemon received, asserted after the fact.
 private final class RequestLog: @unchecked Sendable {
     private let lock = NSLock()

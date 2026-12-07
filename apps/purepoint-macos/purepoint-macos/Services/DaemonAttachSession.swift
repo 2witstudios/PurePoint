@@ -125,6 +125,10 @@ actor DaemonAttachSession {
                     guard await waitWhileSuspended() else { break attaching }
                 }
             } catch {
+                // The connection is dead. Until a new one attaches, nothing may write to it or
+                // close it to ask for a replay: the next attach replays anyway.
+                connection?.close()
+                connection = nil
                 #if os(iOS)
                 // A suspended app loses its SSH streams: reconnect when it returns to the foreground,
                 // without spending retries while it is in the background.
@@ -247,7 +251,7 @@ actor DaemonAttachSession {
 
     /// The pane went on or off screen. A hidden terminal buffers its output; showing it draws
     /// the backlog, or a fresh replay when more arrived than the buffer holds.
-    func setVisible(_ visible: Bool) {
+    func setVisible(_ visible: Bool) async {
         guard visible != isVisible else { return }
         isVisible = visible
         guard visible else {
@@ -255,18 +259,21 @@ actor DaemonAttachSession {
             flushTask = nil
             return
         }
-        if resizePending, let size = desiredSize {
-            resizePending = false
-            if let conn = connection {
-                let agentId = agentId
-                Task { try? await DaemonClient.write(.resize(agentId: agentId, cols: size.0, rows: size.1), to: conn) }
-            }
-        }
         if feed.overflowed {
             requestReplay()
         } else {
             scheduleFlush()
         }
+        await sendPendingResize()
+    }
+
+    /// Sends the size the terminal took while hidden, once it is shown and attached. Awaited,
+    /// so it keeps its place among the session's other writes. A replay underway sends it on
+    /// the new connection instead.
+    private func sendPendingResize() async {
+        guard isVisible, resizePending, !replayRequested, let size = desiredSize, let conn = connection else { return }
+        resizePending = false
+        try? await DaemonClient.write(.resize(agentId: agentId, cols: size.0, rows: size.1), to: conn)
     }
 
     // MARK: - Feeding the terminal
@@ -427,6 +434,10 @@ actor DaemonAttachSession {
         print("[DaemonAttach \(agentId.prefix(8))] attached successfully")
         successfulAttaches += 1
         notFound.reset()
+        // This attach is the replay any earlier request asked for, however that request's
+        // close surfaced (it may have hit a connection that was already dead).
+        replayRequested = false
+        await sendPendingResize()
 
         let focused = await MainActor.run {
             guard let tv else { return false }
