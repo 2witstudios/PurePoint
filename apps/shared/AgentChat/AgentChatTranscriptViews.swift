@@ -30,8 +30,6 @@ struct AgentChatTranscriptContext {
     var onToolDisclosureChange: (() -> Void)? = nil
     /// Rewind and redo (`capabilities.rewind`, `redo`); nil hides the ↺ button.
     var rewind: AgentChatRewindActions? = nil
-    /// Requests still waiting: an answered question's quiet line shows once its request is gone.
-    var pendingRequestIds: Set<String> = []
 }
 
 // MARK: - Transcript
@@ -43,11 +41,6 @@ struct AgentChatTranscriptItems: View {
     /// The last undo the agent can still redo.
     @State private var undo: AgentChatUndo?
     @State private var redoing = false
-
-    private var pendingRequestIds: Set<String> {
-        let shown = context.rewind?.snapshot?.requests.filter { $0.status == "pending" }.map(\.id) ?? []
-        return context.pendingRequestIds.union(shown)
-    }
 
     var body: some View {
         Group {
@@ -65,13 +58,6 @@ struct AgentChatTranscriptItems: View {
                     AgentChatAgentSection(blocks: blocks, context: context)
                 case .compaction:
                     AgentChatCompactionDivider()
-                }
-                ForEach(AgentChatAnsweredLines.shared.lines(after: entry.id, pending: pendingRequestIds), id: \.self) { line in
-                    Text(line)
-                        .font(AgentChatTheme.smallFont)
-                        .foregroundStyle(AgentChatTheme.textTertiary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 }
             }
             if let undo, undo.isCurrent(in: context.rewind?.snapshot) {
@@ -870,6 +856,14 @@ struct AgentChatBlockView: View {
             }
         case .planProposal(let item):
             AgentChatPlanProposalCard(item: item, actions: context.rewind, turn: context.turn)
+        case .questionOutcome(let item):
+            if let line = AgentChatAnsweredLine.text(item) {
+                Text(line)
+                    .font(AgentChatTheme.smallFont)
+                    .foregroundStyle(AgentChatTheme.textTertiary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            }
         case .reviewStart(let item):
             if case .notice(_, let text) = item.body {
                 AgentChatReviewStartLine(

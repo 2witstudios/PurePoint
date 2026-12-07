@@ -221,6 +221,62 @@ pub struct AgentStatusReport {
     pub mode: crate::types::AgentMode,
 }
 
+/// What a review can target in a chat agent's folder
+/// (`conversation_review_sources`), for clients with no git of their own:
+/// each list feeds one of the `ReviewTarget` kinds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewSources {
+    /// Staged, unstaged and untracked changes against `HEAD`.
+    pub uncommitted: UncommittedChanges,
+    /// The branch the agent's worktree was made from, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub base_branch: Option<String>,
+    /// Branches to compare against: local ones (the checked-out one left
+    /// out), then remote ones such as `origin/main`, each most recently
+    /// committed first.
+    pub branches: Vec<String>,
+    /// Commits on this branch since it left `base_branch`, newest first; the
+    /// latest commits when there is no recorded base. At most
+    /// [`REVIEW_COMMITS`].
+    pub commits: Vec<ReviewCommit>,
+}
+
+/// Most commits `conversation_review_sources` lists.
+pub const REVIEW_COMMITS: usize = 50;
+/// Most branches `conversation_review_sources` lists.
+pub const REVIEW_BRANCHES: usize = 100;
+
+/// The size of the uncommitted changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UncommittedChanges {
+    /// Files changed, untracked ones included.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub files: u64,
+    /// Lines added in tracked files.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added: u64,
+    /// Lines removed in tracked files.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub removed: u64,
+}
+
+/// One commit a review can target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewCommit {
+    /// The full SHA.
+    pub sha: String,
+    /// The subject line.
+    pub title: String,
+    pub author: String,
+    /// The commit time, in Unix milliseconds.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

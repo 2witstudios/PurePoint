@@ -892,6 +892,9 @@ impl Engine {
             Request::ConversationAction { agent_id, action } => {
                 self.handle_conversation_action(&agent_id, action).await
             }
+            Request::ConversationReviewSources { agent_id } => {
+                self.handle_conversation_review_sources(&agent_id).await
+            }
             Request::ConversationSteer {
                 agent_id,
                 queued_id,

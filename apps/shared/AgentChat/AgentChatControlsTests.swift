@@ -1053,35 +1053,26 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
     }
 
-    func testAnAnsweredQuestionLeavesAQuietLine() {
-        let mcpForm = request(form)
+    func testAQuestionsOutcomeIsAQuietLine() {
+        func line(_ fields: String) -> String? {
+            let item = decode(ConversationItem.self, """
+                {"id":"question:e1","turn_id":"t1","status":"completed","type":"question",\(fields)}
+                """)
+            return AgentChatAnsweredLine.text(item)
+        }
         XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(answers: ["project": ["Docs"], "note": ["fast"]])),
+            line(#""title":"Pick a project","server":"pagespace","outcome":"answered","summary":"Docs, fast""#),
             "Sent to pagespace · Docs, fast")
-        XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "decline")),
-            "Declined pagespace’s request")
-        XCTAssertEqual(
-            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "cancel")),
-            "Cancelled pagespace’s request")
-        let page = request(signIn)
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "accept")), "Signed in to docs")
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "cancel")), "Sign-in cancelled · docs")
-        let own = request("""
-            {"id":"q","kind":"question","title":"Which?","status":"pending",
-             "questions":[{"id":"a","question":"Which?","options":[{"label":"Left"}],"multi_select":false,"allow_custom":false}]}
-            """)
-        XCTAssertEqual(AgentChatAnsweredLine.text(request: own, decision: ConversationDecision(answers: ["a": ["Left"]])), "Answered · Left")
-        let approval = request(#"{"id":"c","kind":"command","title":"Run","status":"pending"}"#)
-        XCTAssertNil(AgentChatAnsweredLine.text(request: approval, decision: ConversationDecision(optionId: "allow")))
-    }
-
-    @MainActor
-    func testAnsweredLinesWaitUntilTheRequestIsNoLongerPending() {
-        let store = AgentChatAnsweredLines()
-        store.record(requestId: "e1", anchor: "agent-a1", text: "Declined pagespace’s request")
-        XCTAssertEqual(store.lines(after: "agent-a1", pending: ["e1"]), [], "still waiting on the agent")
-        XCTAssertEqual(store.lines(after: "agent-a1", pending: []), ["Declined pagespace’s request"])
-        XCTAssertEqual(store.lines(after: "agent-other", pending: []), [])
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"answered""#), "Sent to pagespace")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"declined""#), "Declined pagespace’s request")
+        XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"cancelled""#), "Cancelled pagespace’s request")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"answered","summary":"Left""#), "Answered · Left")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined · Which?")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled · Which?")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"answered""#), "Signed in to docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"cancelled""#), "Sign-in cancelled · docs")
+        XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"declined""#), "Declined docs’s request")
+        XCTAssertNil(AgentChatAnsweredLine.text(ConversationItem(
+            id: "x", turnId: nil, status: .completed, body: .assistantMessage(text: "hi"))))
     }
 }
