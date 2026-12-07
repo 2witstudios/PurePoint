@@ -117,7 +117,7 @@ Spawn one at a time, verify completion, pass context to next. Each agent gets th
 Spawn a swarm, monitor all, merge in dependency order. Use `pu watch` to track progress across all agents simultaneously.
 
 ### Review tasks
-Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back.
+Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back. Reviewers never run tests, builds or linters: the implementer and CI already do, so they read CI results instead of burning compute re-running them.
 
 To delegate a child of an integration worktree, pass its parent worktree ID to
 `pu spawn --parent-worktree <id>`. Have the builder use `pu worktree-base --json`
