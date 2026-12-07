@@ -1087,6 +1087,48 @@ describe('AgentChatView: approvals', () => {
     });
   });
 
+  it('given a safety-check reason should show it under the heading, after the warning notice', async () => {
+    const reason =
+      'Dangerous rm operation on statically-unresolvable target: command substitution output';
+    const { client } = daemon(() => ({
+      ...snapshot,
+      items: [
+        ...snapshot.items,
+        {
+          id: 'n',
+          status: 'completed',
+          type: 'notice',
+          level: 'warning',
+          text: 'Claude asks even in bypass mode',
+        },
+      ],
+      requests: snapshot.requests.map((request) => ({
+        ...request,
+        title: `Bash — ${reason}`,
+        detail: 'rm -rf "$(x)"',
+      })),
+    }));
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    const heading = within(card).getByText('Run this command?');
+    const line = within(card).getByText(reason);
+    expect(line).toHaveClass('agent-chat-approval-reason');
+    expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(card).getByText('rm -rf "$(x)"')).toBeInTheDocument();
+    const notice = screen.getByText('Claude asks even in bypass mode');
+    expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('given a command approval without a reason should show no reason line', async () => {
+    const { client } = daemon(() => snapshot);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Run this command?')).toBeInTheDocument();
+    expect(card.querySelector('.agent-chat-approval-reason')).toBeNull();
+  });
+
   it('given an edit approval should preview the diff and offer Apply', async () => {
     const items: Item[] = [
       { id: 'u', status: 'completed', type: 'user_message', text: 'edit' },

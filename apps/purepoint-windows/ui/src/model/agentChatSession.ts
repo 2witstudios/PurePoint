@@ -369,7 +369,25 @@ export interface ApprovalButton {
 export interface ApprovalCard {
   readonly kind: ApprovalKind;
   readonly title: string;
+  /**
+   * Why the agent asks: a safety check's decision reason, shown under the heading in the warning
+   * colour. The kit's RuntimeRequest has no structured field for it, so the drivers put it in the
+   * title as "{tool} — {reason}"; null when the title carries none.
+   */
+  readonly reason: string | null;
   readonly buttons: readonly ApprovalButton[];
+}
+
+const REASON_SEPARATOR = ' — ';
+
+/** A request title split into its subject and the reason after the first " — ", if any. */
+function titleParts(title: string): { subject: string; reason: string | null } {
+  const at = title.indexOf(REASON_SEPARATOR);
+  if (at < 0) return { subject: title, reason: null };
+  const reason = title.slice(at + REASON_SEPARATOR.length).trim();
+  return reason === ''
+    ? { subject: title.slice(0, at), reason: null }
+    : { subject: title.slice(0, at), reason };
 }
 
 const isDeny = (option: RequestOption) => option.kind === 'deny' || option.kind === 'cancel';
@@ -426,6 +444,8 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
     label: buttonLabel(kind, option),
     role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
   }));
+  const parts =
+    kind === 'question' ? { subject: request.title, reason: null } : titleParts(request.title);
   let title: string;
   switch (kind) {
     case 'command':
@@ -441,12 +461,12 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
       title = request.questions?.[0]?.question ?? request.title;
       break;
     case 'tool': {
-      const base = request.title.trim().replace(/\?+$/, '');
+      const base = parts.subject.trim().replace(/\?+$/, '');
       title = `${base === '' ? 'Allow' : base}?`;
       break;
     }
   }
-  return { kind, title, buttons };
+  return { kind, title, reason: parts.reason, buttons };
 }
 
 /** The file change an edit approval is about, from the item it names. */
