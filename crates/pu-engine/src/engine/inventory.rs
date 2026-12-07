@@ -1,7 +1,7 @@
 use pu_core::canon::{CanonicalPath, normalize, same_path};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pu_core::manifest;
 use pu_core::protocol::*;
@@ -20,19 +20,51 @@ pub(super) struct ProjectRegistry {
     /// The last order a client asked for, kept while it names projects not
     /// registered yet. A client lists a project the moment it opens it, but
     /// it registers only once `Init` finishes; a move made in between places
-    /// it on registration instead of being lost. Not saved: an open takes
-    /// seconds, not a restart.
+    /// it on registration instead of being lost. Not saved and not pushed:
+    /// it only matters for the seconds an open takes (`REQUESTED_ORDER_TTL`).
     #[serde(skip)]
-    requested_order: Vec<String>,
+    requested_order: Option<RequestedOrder>,
+}
+
+/// A client's requested project order, and when it asked.
+#[derive(Clone, PartialEq)]
+struct RequestedOrder {
+    roots: Vec<String>,
+    at: Instant,
+}
+
+/// How long a requested order still places a project that registers late.
+/// An open takes seconds; one that never registers must not place the root
+/// when it is added again much later.
+const REQUESTED_ORDER_TTL: Duration = Duration::from_secs(30);
+
+/// What an update to the project registry changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegistryChange {
+    /// Nothing: drop the update.
+    None,
+    /// Only state that is neither saved nor shown to clients.
+    InMemory,
+    /// What clients see: save it and push it to every subscriber.
+    Saved,
 }
 
 impl ProjectRegistry {
-    /// Where `root` goes when it registers: before the first registered
-    /// project the requested order puts after it, else at the end.
-    fn registration_index(&self, root: &str) -> usize {
+    /// Where `root` goes when it registers at `now`: before the first
+    /// registered project a live requested order puts after it, else at the
+    /// end.
+    fn registration_index(&self, root: &str, now: Instant) -> usize {
+        let Some(requested) = self
+            .requested_order
+            .as_ref()
+            .filter(|requested| now.saturating_duration_since(requested.at) < REQUESTED_ORDER_TTL)
+        else {
+            return self.registered.len();
+        };
         let rank = |root: &str| {
             let key = project_key(root);
-            self.requested_order
+            requested
+                .roots
                 .iter()
                 .position(|requested| project_key(requested) == key)
         };
@@ -264,7 +296,9 @@ impl Engine {
     /// registry membership and order unchanged. Readers never wait on disk I/O.
     async fn update_project_registry<T: Send + 'static>(
         &self,
-        update: impl FnOnce(&mut ProjectRegistry) -> std::io::Result<(T, bool)> + Send + 'static,
+        update: impl FnOnce(&mut ProjectRegistry) -> std::io::Result<(T, RegistryChange)>
+        + Send
+        + 'static,
     ) -> std::io::Result<T> {
         let lock = self.project_registry_updates.clone().lock_owned().await;
         let registry = self.project_registry.clone();
@@ -274,13 +308,17 @@ impl Engine {
             // Keep serialization and publish even if the caller goes away.
             let _lock = lock;
             let mut next = registry.lock().unwrap().clone();
-            let (result, commit) = update(&mut next)?;
-            if commit {
-                if let Some(path) = path {
-                    write_registry(&path, &next)?;
+            let (result, change) = update(&mut next)?;
+            match change {
+                RegistryChange::None => {}
+                RegistryChange::InMemory => *registry.lock().unwrap() = next,
+                RegistryChange::Saved => {
+                    if let Some(path) = path {
+                        write_registry(&path, &next)?;
+                    }
+                    *registry.lock().unwrap() = next;
+                    let _ = changed.send(());
                 }
-                *registry.lock().unwrap() = next;
-                let _ = changed.send(());
             }
             Ok(result)
         })
@@ -299,7 +337,7 @@ impl Engine {
         self.update_project_registry(move |next| {
             let root = Path::new(&root).canonical()?;
             if is_too_broad_project_root(&root, home.as_deref()) {
-                return Ok((Ok(()), false));
+                return Ok((Ok(()), RegistryChange::None));
             }
             let root = root.to_string_lossy().into_owned();
             let key = project_key(&root);
@@ -313,27 +351,34 @@ impl Engine {
                         "PROJECT_REMOVAL_PENDING",
                         format!("Finish removing {root} before registering it again."),
                     )),
-                    false,
+                    RegistryChange::None,
                 ));
             }
             if !explicit && next.removed.iter().any(|root| project_key(root) == key) {
-                return Ok((Err(Self::removed_project_error(&root)), false));
+                return Ok((
+                    Err(Self::removed_project_error(&root)),
+                    RegistryChange::None,
+                ));
             }
             manifest::read_manifest(Path::new(&root)).map_err(std::io::Error::other)?;
             if next.registered.iter().any(|r| same_path(r, &root)) {
-                return Ok((Ok(()), false));
+                return Ok((Ok(()), RegistryChange::None));
             }
             next.removed.retain(|root| project_key(root) != key);
-            let index = next.registration_index(&root);
+            let now = Instant::now();
+            let index = next.registration_index(&root, now);
             next.registered.insert(index, root);
-            if next
-                .requested_order
-                .iter()
-                .all(|requested| next.registered.iter().any(|r| same_path(r, requested)))
-            {
-                next.requested_order.clear();
+            let settled = next.requested_order.as_ref().is_some_and(|requested| {
+                now.saturating_duration_since(requested.at) >= REQUESTED_ORDER_TTL
+                    || requested
+                        .roots
+                        .iter()
+                        .all(|root| next.registered.iter().any(|r| same_path(r, root)))
+            });
+            if settled {
+                next.requested_order = None;
             }
-            Ok((Ok(()), true))
+            Ok((Ok(()), RegistryChange::Saved))
         })
         .await
         .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?
@@ -369,15 +414,21 @@ impl Engine {
             }
             // Only a project still opening needs the request kept; any later
             // move replaces it.
-            let requested = if names_unregistered {
-                requested
+            let requested = names_unregistered.then(|| RequestedOrder {
+                roots: requested,
+                at: Instant::now(),
+            });
+            // Keeping the request changes nothing clients see: no save, no push.
+            let change = if &ordered != current {
+                RegistryChange::Saved
+            } else if requested.is_some() || next.requested_order.is_some() {
+                RegistryChange::InMemory
             } else {
-                Vec::new()
+                RegistryChange::None
             };
-            let changed = &ordered != current || requested != next.requested_order;
             next.registered = ordered.clone();
             next.requested_order = requested;
-            Ok((ordered, changed))
+            Ok((ordered, change))
         })
         .await
         .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))
@@ -400,9 +451,24 @@ impl Engine {
             next.legacy_pending
                 .retain(|root| !removed.iter().any(|r| project_key(r) == project_key(root)));
             next.removed.extend(removed.iter().cloned());
+            // A removed root, registered or still opening, keeps no requested place.
+            let mut forgot = false;
+            if let Some(requested) = next.requested_order.as_mut() {
+                let before = requested.roots.len();
+                requested
+                    .roots
+                    .retain(|root| !roots.iter().any(|r| project_key(r) == project_key(root)));
+                forgot = requested.roots.len() != before;
+            }
             // Commit the legacy conversion even if no project needed pruning.
-            let changed = !removed.is_empty() || mode == Unregister::LegacyMigration;
-            Ok((removed, changed))
+            let change = if !removed.is_empty() || mode == Unregister::LegacyMigration {
+                RegistryChange::Saved
+            } else if forgot {
+                RegistryChange::InMemory
+            } else {
+                RegistryChange::None
+            };
+            Ok((removed, change))
         })
         .await
     }
@@ -423,6 +489,11 @@ impl Engine {
             .into_iter()
             .find(|r| same_path(r, &root))
         else {
+            // Removing a project that is still opening drops its requested
+            // place; nothing is registered, so nothing is saved or pushed.
+            let _ = self
+                .unregister_projects(vec![root.clone()], Unregister::Always)
+                .await;
             return Response::ProjectRemoved {
                 removed: false,
                 project_root: root,
@@ -1293,6 +1364,124 @@ mod tests {
         let opened = init(&engine, &opening).await;
 
         assert_eq!(engine.registered_projects(), vec![first, opened, last]);
+    }
+
+    fn opening_root(tmp: &tempfile::TempDir) -> (PathBuf, String) {
+        let opening = tmp.path().join("opening");
+        std::fs::create_dir_all(&opening).unwrap();
+        let root = opening.canonical().unwrap().to_string_lossy().into_owned();
+        (opening, root)
+    }
+
+    /// An open that never registers must not place the root when it is
+    /// added again much later.
+    #[tokio::test]
+    async fn given_a_requested_place_older_than_its_ttl_a_late_registration_goes_last() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+
+        {
+            let mut registry = engine.project_registry.lock().unwrap();
+            let requested = registry.requested_order.as_mut().unwrap();
+            requested.at = std::time::Instant::now()
+                .checked_sub(REQUESTED_ORDER_TTL + Duration::from_secs(1))
+                .expect("the clock reaches back past the TTL");
+        }
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened]);
+        assert!(
+            engine
+                .project_registry
+                .lock()
+                .unwrap()
+                .requested_order
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_project_removed_while_opening_its_requested_place_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (opening, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&opening_root, &first]).await;
+
+        assert!(matches!(
+            engine
+                .handle_request(Request::RemoveProject {
+                    project_root: opening_root.clone(),
+                    suspend_agents: false,
+                })
+                .await,
+            Response::ProjectRemoved { removed: false, .. }
+        ));
+        let opened = init(&engine, &opening).await;
+
+        assert_eq!(engine.registered_projects(), vec![first, opened]);
+    }
+
+    #[tokio::test]
+    async fn given_a_registered_project_removed_its_requested_place_is_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let second = init(&engine, &tmp.path().join("second")).await;
+        let (_, opening_root) = opening_root(&tmp);
+        reorder(&engine, &[&second, &opening_root, &first]).await;
+
+        engine
+            .unregister_projects(vec![second.clone()], Unregister::Always)
+            .await
+            .unwrap();
+
+        let requested = engine
+            .project_registry
+            .lock()
+            .unwrap()
+            .requested_order
+            .clone();
+        assert_eq!(
+            requested.map(|requested| requested.roots),
+            Some(vec![opening_root, first])
+        );
+    }
+
+    /// Keeping a requested place changes nothing clients see. A push, or a
+    /// save, would make a client re-sort to the unchanged order and briefly
+    /// drop the opening project to the bottom.
+    #[tokio::test]
+    async fn given_a_reorder_that_only_keeps_a_requested_place_nothing_is_saved_or_pushed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("registry.json");
+        let engine = Engine::with_project_registry(path.clone()).unwrap();
+        let first = init(&engine, &tmp.path().join("first")).await;
+        let (_, opening_root) = opening_root(&tmp);
+        let mut pushes = engine.subscribe_projects();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            reorder(&engine, &[&opening_root, &first]).await,
+            vec![first.clone()]
+        );
+
+        assert!(matches!(
+            pushes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(!path.exists(), "the registry was written");
+        assert!(
+            engine
+                .project_registry
+                .lock()
+                .unwrap()
+                .requested_order
+                .is_some()
+        );
     }
 
     #[tokio::test]
