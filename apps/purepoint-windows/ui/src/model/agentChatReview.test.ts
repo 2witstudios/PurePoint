@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ageText,
   baseBranchChoices,
   filterCommits,
   findingAccessibleLabel,
@@ -13,6 +12,7 @@ import {
   reviewingText,
   uncommittedText,
 } from './agentChatReview.ts';
+import { ageText } from './agentChatFormat.ts';
 
 describe('review sources', () => {
   it('should total numstat lines, counting binary files without lines', () => {

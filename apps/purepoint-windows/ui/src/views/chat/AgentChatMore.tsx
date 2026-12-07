@@ -108,11 +108,12 @@ function Sessions({
                   {title}
                   {row.current && <span className="agent-chat-current-tag">Current</span>}
                 </span>
+                {row.age !== null && <span className="agent-chat-session-age">{row.age}</span>}
                 {!row.current && openAgent !== undefined && (
                   <button
                     type="button"
                     className="agent-chat-outline-button agent-chat-small-button"
-                    aria-label={`Open ${title}`}
+                    aria-label={row.age === null ? `Open ${title}` : `Open ${title}, ${row.age}`}
                     disabled={busy}
                     onClick={() => {
                       void spawn(

@@ -19,7 +19,7 @@ import type {
   Snapshot,
 } from '../protocol';
 import { agentProductName, isConversationRunning, mostConstrained } from './conversation.ts';
-import { formatTokens } from './agentChatFormat.ts';
+import { ageText, formatTokens } from './agentChatFormat.ts';
 
 // MARK: - Effort (REQ-CHATUI-061)
 
@@ -350,18 +350,33 @@ export interface SessionRow {
   readonly id: string;
   readonly title: string;
   readonly current: boolean;
+  /** "40 min ago" from when it last changed (or started); null when the agent gives no time. */
+  readonly age: string | null;
 }
 
-/** The agent's sessions as listed, with this chat's marked Current; "Untitled" without a name. */
+/**
+ * The agent's sessions, newest first by when they last changed (or started), with this chat's
+ * marked Current and "Untitled" without a name. Sessions without a time keep the agent's order,
+ * after the dated ones.
+ */
 export function sessionRows(
   sessions: readonly NativeSession[],
   currentSessionId: string | undefined,
+  now: number = Date.now(),
 ): SessionRow[] {
-  return sessions.map((session) => ({
-    id: session.id,
-    title: session.label.trim() === '' ? 'Untitled' : session.label,
-    current: session.id === currentSessionId,
-  }));
+  const time = (session: NativeSession) => session.updated_at_ms ?? session.created_at_ms ?? null;
+  const dated = sessions.filter((session) => time(session) !== null);
+  const undated = sessions.filter((session) => time(session) === null);
+  dated.sort((a, b) => (time(b) ?? 0) - (time(a) ?? 0));
+  return [...dated, ...undated].map((session) => {
+    const at = time(session);
+    return {
+      id: session.id,
+      title: session.label.trim() === '' ? 'Untitled' : session.label,
+      current: session.id === currentSessionId,
+      age: at === null ? null : ageText(at, now),
+    };
+  });
 }
 
 // MARK: - Background shells

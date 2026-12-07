@@ -3,7 +3,6 @@
 // instructions) and the result's findings as structured rows. The logic is model/agentChatReview.
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import {
-  ageText,
   baseBranchChoices,
   type Commit,
   filterCommits,
@@ -15,6 +14,7 @@ import {
   type UncommittedSummary,
   uncommittedText,
 } from '../../model/agentChatReview.ts';
+import { ageText } from '../../model/agentChatFormat.ts';
 import type { ReviewTarget } from '../../protocol';
 import { ChatIcon } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';

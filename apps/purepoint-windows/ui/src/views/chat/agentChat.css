@@ -2135,6 +2135,14 @@ button.agent-chat-tool-line:focus-visible {
   white-space: nowrap;
 }
 
+.agent-chat-session-age {
+  flex: none;
+  color: var(--ac-text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .agent-chat-current-tag {
   margin-left: 6px;
   padding: 1px 6px;

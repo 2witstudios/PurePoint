@@ -387,8 +387,30 @@ describe('moreMenu and sessions', () => {
         's1',
       ),
     ).toEqual([
-      { id: 's1', title: 'Fix daemon', current: true },
-      { id: 's2', title: 'Untitled', current: false },
+      { id: 's1', title: 'Fix daemon', current: true, age: null },
+      { id: 's2', title: 'Untitled', current: false, age: null },
+    ]);
+  });
+
+  it('given session times should list the newest first with its age, undated ones after', () => {
+    const now = Date.UTC(2026, 11, 7, 12);
+    const rows = sessionRows(
+      [
+        { id: 'old', cwd: '/w', label: 'Old', updated_at_ms: now - 3 * 86_400_000 },
+        { id: 'none', cwd: '/w', label: 'No time' },
+        { id: 'new', cwd: '/w', label: 'New', updated_at_ms: now - 40 * 60_000 },
+        { id: 'made', cwd: '/w', label: 'Created only', created_at_ms: now - 2 * 3_600_000 },
+        { id: 'none2', cwd: '/w', label: 'No time either' },
+      ],
+      'old',
+      now,
+    );
+    expect(rows.map((row) => [row.id, row.age])).toEqual([
+      ['new', '40 min ago'],
+      ['made', '2 h ago'],
+      ['old', '3 days ago'],
+      ['none', null],
+      ['none2', null],
     ]);
   });
 });
