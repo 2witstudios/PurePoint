@@ -232,6 +232,45 @@ describe('the review result', () => {
     '  "attachd".',
   ].join('\n');
 
+  const reviewMessage: Item = {
+    id: 'u9',
+    turn_id: 't9',
+    status: 'completed',
+    type: 'user_message',
+    text: "Review the code changes against the base branch 'pu/driver-gaps'",
+    review: { type: 'base_branch', branch: 'pu/driver-gaps' },
+  };
+
+  it('given a reload during a review should read Reviewing from the transcript', async () => {
+    const base = codex();
+    const fake = daemon(() => ({
+      ...base,
+      turn: { id: 't9', status: 'running', acknowledged: true, started_at_ms: Date.now() },
+      items: [...base.items, reviewMessage],
+    }));
+    renderChat(fake.client, host, 'codex');
+    expect(await screen.findByRole('status', { name: 'Status: Reviewing' })).toBeInTheDocument();
+    expect(screen.getByTestId('agent-chat-reviewing')).toHaveTextContent(
+      "Reviewing changes against 'pu/driver-gaps'",
+    );
+  });
+
+  it('given an ordinary running turn should not read Reviewing', async () => {
+    const base = codex();
+    const fake = daemon(() => ({
+      ...base,
+      turn: { id: 't9', status: 'running', acknowledged: true, started_at_ms: Date.now() },
+      items: [
+        ...base.items,
+        { id: 'u9', turn_id: 't9', status: 'completed', type: 'user_message', text: 'fix it' },
+      ],
+    }));
+    renderChat(fake.client, host, 'codex');
+    await screen.findByRole('combobox', { name: 'Message Codex' });
+    expect(screen.queryByRole('status', { name: 'Status: Reviewing' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-chat-reviewing')).not.toBeInTheDocument();
+  });
+
   it('should read Reviewing while it runs, then announce and list the findings', async () => {
     let phase: 'idle' | 'running' | 'done' = 'idle';
     const reviewTurn = (status: 'running' | 'completed'): NonNullable<Snapshot['turn']> => ({
@@ -251,9 +290,10 @@ describe('the review result', () => {
           turn: reviewTurn(phase === 'running' ? 'running' : 'completed'),
           items:
             phase === 'running'
-              ? base.items
+              ? [...base.items, reviewMessage]
               : [
                   ...base.items,
+                  reviewMessage,
                   {
                     id: 'r1',
                     turn_id: 't9',
