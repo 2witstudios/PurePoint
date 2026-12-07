@@ -85,11 +85,16 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 // file metadata (`BundleFingerprint`); otherwise its
                 // Point Guard code is verified once the last workspace is on screen, at utility
                 // priority so it does not compete with the launch (PERF-LAUNCH-4).
-                if case .needsVerification(let snapshot) = await BundleSeal.cachedState() {
+                let checked: BundleFingerprint.Snapshot?
+                switch await BundleSeal.cachedState() {
+                case .verified(let snapshot):
+                    checked = snapshot
+                case .needsVerification(let snapshot):
                     guard !Task.isCancelled else { return }
                     await self.untilLaunchRestored()
                     guard !Task.isCancelled else { return }
                     try await Task.detached(priority: .utility) { try BundleSeal.verifyPointGuard(snapshot: snapshot) }.value
+                    checked = snapshot
                 }
                 guard !Task.isCancelled else { return }
                 let runtime = try await runtimeLoad.value
@@ -119,6 +124,10 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 child.standardInput = lifetime
                 child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
                 let launchId = self.instanceId
+                // Last: what is about to run is what was checked (a stat of each entry; a
+                // change since runs the full check).
+                try await Task.detached(priority: .userInitiated) { try BundleSeal.confirmUnchanged(since: checked) }.value
+                guard !Task.isCancelled else { return }
                 child.terminationHandler = { [weak self] child in
                     let status = child.terminationStatus
                     Task { @MainActor in

@@ -20,6 +20,8 @@ import Security
 /// (`Volume.isTrusted`): the system's own APFS/HFS volume, mounted by root. On a volume the
 /// user mounted (macFUSE, an NFS automount, a disk image attached with `-owners on`) owner,
 /// mode, inode and times are whatever the volume reports, so nothing there is protected.
+/// Nor is a bundle with a symbolic link leading out of the fingerprinted trees: Node follows
+/// links when it imports, so what such a link points to would run unfingerprinted.
 /// Such a bundle changes only through root, and then:
 /// - Every file and directory Point Guard runs from is listed with its inode, size, mode,
 ///   owner, modification time and status-change time (`ctime`). Editing a file in place
@@ -146,6 +148,19 @@ nonisolated enum BundleFingerprint {
         }
     }
 
+    /// Whether every symbolic link among `entries` resolves to a file inside `trees` of the
+    /// bundle at `bundleURL`. A dangling link counts as leading out.
+    static func linksStayInside(_ entries: [Entry], bundleURL: URL) -> Bool {
+        let root = bundleURL.path
+        for entry in entries where entry.mode & UInt16(S_IFMT) == UInt16(S_IFLNK) {
+            guard let resolved = realpath(root + "/" + entry.path, nil) else { return false }
+            let target = String(cString: resolved)
+            free(resolved)
+            guard isFingerprinted(URL(fileURLWithPath: target), bundleURL: bundleURL) else { return false }
+        }
+        return true
+    }
+
     /// Whether `entries`, scanned from a bundle on `volume`, can be changed only by root:
     /// every entry is root's and not writable by `user`, the volume is trusted, and every
     /// entry reports one system device (nothing mounted inside the bundle).
@@ -214,7 +229,8 @@ nonisolated enum BundleFingerprint {
         return Snapshot(
             digest: digest(cdhash: cdhash, bundlePath: bundleURL.path, entries: entries),
             isProtected: isProtected(
-                entries, on: volume, systemVolumes: system, systemDevices: Volume.systemDevices(system), from: geteuid()))
+                entries, on: volume, systemVolumes: system, systemDevices: Volume.systemDevices(system), from: geteuid())
+                && linksStayInside(entries, bundleURL: bundleURL))
     }
 
     /// Every entry `singleEntries` and `trees` name, in a fixed order; nil if one cannot be

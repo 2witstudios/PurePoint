@@ -41,8 +41,9 @@ enum BundleSeal {
 
     /// What the launch knows about the seal before Point Guard starts (PERF-LAUNCH-4).
     enum State: Equatable {
-        /// The bundle on disk is the one this version last verified.
-        case verified
+        /// The bundle on disk is the one this version last verified, as `snapshot` found it
+        /// (nil in Debug builds, which skip the check).
+        case verified(snapshot: BundleFingerprint.Snapshot?)
         /// It has to be verified; `snapshot` is the bundle as it was found.
         case needsVerification(snapshot: BundleFingerprint.Snapshot?)
     }
@@ -55,7 +56,7 @@ enum BundleSeal {
     static func cachedState(bundleURL: URL = Bundle.main.bundleURL) async -> State {
         #if DEBUG
         NSLog("PurePoint bundle seal check skipped in Debug build")
-        return .verified
+        return .verified(snapshot: nil)
         #else
         guard let cdhash = BundleFingerprint.runningCDHash() else { return .needsVerification(snapshot: nil) }
         return cachedState(bundleURL: bundleURL, cdhash: cdhash, cache: BundleSealCache.directory)
@@ -67,7 +68,26 @@ enum BundleSeal {
         let current = BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash)
         let stored = BundleSealCache.stored(bundlePath: bundleURL.path, in: cache)
         return BundleSealCache.isVerified(stored: stored, current: current)
-            ? .verified : .needsVerification(snapshot: current)
+            ? .verified(snapshot: current) : .needsVerification(snapshot: current)
+    }
+
+    /// Right before the bridge starts: whether the bundle as found when it was checked
+    /// (`checked`) has changed since, so the check has to run again. Nothing to compare when
+    /// no snapshot was taken (Debug, or a scan that failed and was checked in full just now).
+    static func changedSinceCheck(checked: BundleFingerprint.Snapshot?, now: BundleFingerprint.Snapshot?) -> Bool {
+        guard let checked else { return false }
+        return now != checked
+    }
+
+    /// Narrows the window between the check and the bridge starting: stats the bundle again
+    /// and, if anything changed since `checked`, verifies Point Guard's code in full.
+    static func confirmUnchanged(since checked: BundleFingerprint.Snapshot?, bundleURL: URL = Bundle.main.bundleURL) throws {
+        #if !DEBUG
+        guard let checked, let cdhash = BundleFingerprint.runningCDHash() else { return }
+        let now = BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash)
+        guard changedSinceCheck(checked: checked, now: now) else { return }
+        try verifyPointGuardCode(bundleURL, requirement: runningRequirement())
+        #endif
     }
 
     /// Verify what Point Guard runs: the app's own signature against the running app's

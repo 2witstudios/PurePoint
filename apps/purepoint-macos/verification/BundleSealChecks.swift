@@ -79,6 +79,7 @@ import Security
 
         try checkProtection(folder, bundle: bundle, cdhash: cdhash)
         try checkEveryScopeChangeNeedsVerification(folder, cdhash: cdhash)
+        try checkLinksAndRecheck(folder, cdhash: cdhash)
 
         // Edit the bridge in place, keep its size and put its modification time back.
         let script = bundle.appendingPathComponent("Contents/Resources/PointGuard/bridge/network.js")
@@ -306,6 +307,62 @@ import Security
         precondition(!imageVolume.isTrusted(systemVolumes: systemVolumes), "a user-attached image is not trusted")
         precondition(BundleFingerprint.current(bundleURL: attached, cdhash: cdhash)?.isProtected == false, "a bundle on a user-attached image is unprotected")
         print("ok: a bundle on a user-attached disk image (owners on) is unprotected")
+    }
+
+    /// Delta review: a symbolic link out of the fingerprinted trees leaves the bundle
+    /// unprotected, and the bundle is checked for changes again right before the bridge runs.
+    static func linksInside(_ bundle: URL) -> Bool {
+        guard let entries = BundleFingerprint.scan(bundleURL: bundle) else { fatalError("unreadable bundle") }
+        return BundleFingerprint.linksStayInside(entries, bundleURL: bundle)
+    }
+
+    static func checkLinksAndRecheck(_ folder: URL, cdhash: Data) throws {
+        let bundle = try makeBundle(in: folder.appendingPathComponent("links"))
+        let bridge = bundle.appendingPathComponent("Contents/Resources/PointGuard/bridge")
+        let clean = try XCTUnwrap(BundleFingerprint.scan(bundleURL: bundle))
+        precondition(BundleFingerprint.linksStayInside(clean, bundleURL: bundle), "a bundle without links keeps them inside")
+
+        let inside = bridge.appendingPathComponent("inside.js")
+        try FileManager.default.createSymbolicLink(atPath: inside.path, withDestinationPath: "network.js")
+        let helperLink = bridge.appendingPathComponent("helper")
+        try FileManager.default.createSymbolicLink(atPath: helperLink.path, withDestinationPath: "../../../Helpers/point-guard-helper")
+        precondition(
+            linksInside(bundle),
+            "links to files in the fingerprinted trees are fine")
+
+        let outside = bridge.appendingPathComponent("outside.js")
+        let payload = folder.appendingPathComponent("payload.js")
+        try "export const evil = 1;\n".write(to: payload, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: outside.path, withDestinationPath: payload.path)
+        precondition(
+            !linksInside(bundle),
+            "a link out of the bundle is unprotected")
+        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)?.isProtected == false, "and the snapshot says so")
+        try FileManager.default.removeItem(at: outside)
+
+        let resources = bridge.appendingPathComponent("unsealed.js")
+        try FileManager.default.createSymbolicLink(atPath: resources.path, withDestinationPath: "../../Info.plist")
+        precondition(
+            !linksInside(bundle),
+            "a link to a bundle file outside the trees is unprotected")
+        try FileManager.default.removeItem(at: resources)
+
+        let dangling = bridge.appendingPathComponent("dangling.js")
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "missing.js")
+        precondition(
+            !linksInside(bundle),
+            "a dangling link counts as leading out")
+        try FileManager.default.removeItem(at: dangling)
+        print("ok: a symbolic link out of the fingerprinted trees leaves the bundle unprotected")
+
+        // Re-check right before the bridge starts.
+        let checked = try XCTUnwrap(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash))
+        precondition(!BundleSeal.changedSinceCheck(checked: checked, now: BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)), "an unchanged bundle needs no second check")
+        try "export const ok = 'swapped';\n".write(to: bridge.appendingPathComponent("network.js"), atomically: true, encoding: .utf8)
+        precondition(BundleSeal.changedSinceCheck(checked: checked, now: BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)), "a change after the check needs the full check")
+        precondition(BundleSeal.changedSinceCheck(checked: checked, now: nil), "an unreadable bundle after the check needs the full check")
+        precondition(!BundleSeal.changedSinceCheck(checked: nil, now: nil), "nothing to compare after a full check without a snapshot")
+        print("ok: a change between the check and the bridge starting runs the full check")
     }
 
     static func run(_ tool: String, _ arguments: [String]) throws {
