@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FileChange, Item, RuntimeRequest } from '../protocol';
 import {
-  answeredLine,
   deniedLine,
   diagnosticRows,
   diagnosticsBadge,
@@ -16,6 +15,7 @@ import {
   subagentProgressLine,
   turnDiffSummary,
   webResultDomain,
+  questionLine,
 } from './agentChatItems.ts';
 
 type Of<T extends Item['type']> = Extract<Item, { type: T }>;
@@ -299,7 +299,6 @@ describe('MCP questions', () => {
   it('given a Codex page to open (a tool request with a URL) should be a sign-in link', () => {
     const codex = question({ kind: 'tool', server: 'github', url: 'https://github.com/login' });
     expect(mcpQuestion(codex)?.kind).toBe('url');
-    expect(answeredLine(codex, { option_id: 'accept' })).toBe('Signed in to github');
   });
 
   it('given a question without a server or an approval should not be an MCP question', () => {
@@ -307,25 +306,38 @@ describe('MCP questions', () => {
     expect(mcpQuestion(question({ kind: 'tool', server: 'linear' }))).toBeNull();
   });
 
-  it('should fold each outcome into a quiet line', () => {
-    const form = question({ server: 'linear' });
-    const url = question({ server: 'github', url: 'https://github.com/login' });
-    expect(answeredLine(form, { answers: { team: ['Engine'], priority: ['High'] } })).toBe(
+  it('should fold each outcome into the quiet line the transcript keeps', () => {
+    const outcome = (extra: Partial<Of<'question'>>): Of<'question'> => ({
+      id: 'question:q1',
+      status: 'completed',
+      type: 'question',
+      title: 'Linear needs details',
+      outcome: 'answered',
+      ...extra,
+    });
+    expect(questionLine(outcome({ server: 'linear', summary: 'Engine, High' }))).toBe(
       'Sent to linear · Engine, High',
     );
-    expect(answeredLine(form, { option_id: 'decline' })).toBe('Declined linear’s request');
-    expect(answeredLine(form, { option_id: 'cancel' })).toBe('Cancelled linear’s request');
-    expect(answeredLine(url, { option_id: 'accept' })).toBe('Signed in to github');
-    expect(answeredLine(url, { option_id: 'cancel' })).toBe('Sign-in cancelled · github');
-    expect(answeredLine(url, { option_id: 'decline' })).toBe('Declined github’s request');
-    expect(answeredLine(question(), { answers: { q: ['cargo test -p pu-engine'] } })).toBe(
+    expect(questionLine(outcome({ server: 'linear' }))).toBe('Sent to linear');
+    expect(questionLine(outcome({ server: 'linear', outcome: 'declined' }))).toBe(
+      'Declined linear’s request',
+    );
+    expect(questionLine(outcome({ server: 'linear', outcome: 'cancelled' }))).toBe(
+      'Cancelled linear’s request',
+    );
+    expect(questionLine(outcome({ server: 'github', page: true }))).toBe('Signed in to github');
+    expect(questionLine(outcome({ server: 'github', page: true, outcome: 'cancelled' }))).toBe(
+      'Sign-in cancelled · github',
+    );
+    expect(questionLine(outcome({ server: 'github', page: true, outcome: 'declined' }))).toBe(
+      'Declined github’s request',
+    );
+    expect(questionLine(outcome({ summary: 'cargo test -p pu-engine' }))).toBe(
       'Answered · cargo test -p pu-engine',
     );
-  });
-
-  it('should not fold approvals or keep blank answers', () => {
-    expect(answeredLine(question({ kind: 'command' }), { option_id: 'allow' })).toBeNull();
-    expect(answeredLine(question(), { answers: { q: [' '] } })).toBe('Answered');
+    expect(questionLine(outcome({}))).toBe('Answered');
+    expect(questionLine(outcome({ outcome: 'declined' }))).toBe('Declined the question');
+    expect(questionLine(outcome({ outcome: 'cancelled' }))).toBe('Cancelled the question');
   });
 });
 
