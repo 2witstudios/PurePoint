@@ -120,7 +120,7 @@ struct AgentChatPane: View {
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
                 },
                 agentNames: agentNames,
-                rewind: AgentChatRewindActions(controls: conversation)))
+                rewind: AgentChatRewindActions(controls: conversation, openAgent: onOpenAgent)))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

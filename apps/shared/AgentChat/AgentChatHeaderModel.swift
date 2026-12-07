@@ -683,3 +683,91 @@ nonisolated struct AgentChatStatsSummary: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Panel commands
+
+/// What each panel and button sends, and what it makes of the answer. The views keep only their
+/// busy state and announcements, so every send is tested here.
+@MainActor
+enum AgentChatCommands {
+    typealias Perform = (ConversationAction) async -> ConversationActionResult?
+
+    /// What a Sign in or Reconnect did.
+    enum McpOutcome: Equatable {
+        /// The agent took it.
+        case sent
+        /// Sign in: the page the agent returned, to open in the browser.
+        case open(URL)
+        /// The agent refused (the host's error says why).
+        case failed
+    }
+
+    /// Sessions…: the agent's sessions as rows, or nil when the list could not be read.
+    static func sessions(currentId: String?, perform: Perform) async -> [AgentChatSessionRow]? {
+        guard case .sessions(let sessions)? = await perform(.listSessions) else { return nil }
+        return AgentChatSessionRow.rows(sessions, currentId: currentId)
+    }
+
+    /// Open, Fork this chat, Fork from here: the new chat's agent ID, or nil when none started.
+    static func spawn(_ action: ConversationAction, perform: Perform) async -> String? {
+        guard case .spawned(let agentId)? = await perform(action) else { return nil }
+        return agentId
+    }
+
+    /// Fork from here: forks at the message and hands it to the new chat's message box.
+    static func forkFromHere(_ fork: AgentChatForkFromHere, perform: Perform) async -> String? {
+        guard let agentId = await spawn(fork.action, perform: perform) else { return nil }
+        AgentChatDraftHandoff.hand(fork.text, to: agentId)
+        return agentId
+    }
+
+    /// Rename…: the name sent, or nil when it is blank or the agent refused.
+    static func rename(_ name: String, perform: Perform) async -> String? {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, await perform(.rename(title: title)) != nil else { return nil }
+        return title
+    }
+
+    /// Stats, read when opened; nil when the agent gave none.
+    static func stats(project: String?, perform: Perform) async -> AgentChatStatsSummary? {
+        guard case .stats(let stats)? = await perform(.stats) else { return nil }
+        return AgentChatStatsSummary(stats, project: project)
+    }
+
+    /// Saved permissions; nil when the list could not be read.
+    static func savedPermissions(perform: Perform) async -> [ConversationSavedPermission]? {
+        guard case .savedPermissions(let rules)? = await perform(.savedPermissions) else { return nil }
+        return rules
+    }
+
+    static func revoke(_ rule: ConversationSavedPermission, perform: Perform) async -> Bool {
+        await perform(.revokePermission(id: rule.id)) != nil
+    }
+
+    /// Stop on a background shell (`stop_task`).
+    static func stop(taskId: String, perform: Perform) async -> Bool {
+        await perform(.stopTask(taskId: taskId)) != nil
+    }
+
+    /// Sign in or Reconnect on an MCP row. Only an http(s) page the agent returns is opened.
+    static func mcp(_ row: AgentChatMcpRow, perform: Perform) async -> McpOutcome {
+        guard let action = row.conversationAction, let result = await perform(action) else { return .failed }
+        if case .authUrl(let link) = result, let url = URL(string: link),
+            let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        {
+            return .open(url)
+        }
+        return .sent
+    }
+
+    /// Start review: the picker's target, never while a turn runs.
+    static func review(_ picker: AgentChatReviewPicker, running: Bool, perform: Perform) async -> Bool {
+        guard picker.canStart(running: running), let target = picker.target else { return false }
+        return await perform(.review(target)) != nil
+    }
+
+    /// Implement plan on the plan card.
+    static func implementPlan(itemId: String, perform: Perform) async -> Bool {
+        await perform(.implementPlan(itemId: itemId)) != nil
+    }
+}

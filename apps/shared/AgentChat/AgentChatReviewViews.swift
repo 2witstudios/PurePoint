@@ -138,11 +138,11 @@ struct AgentChatReviewPanel: View {
     }
 
     private func start() {
-        guard let picker, picker.canStart(running: running), let target = picker.target, !busy else { return }
+        guard let picker, picker.canStart(running: running), !busy else { return }
         busy = true
         Task {
             defer { busy = false }
-            guard await perform(.review(target)) != nil else { return }
+            guard await AgentChatCommands.review(picker, running: running, perform: perform) else { return }
             dismiss()
         }
     }

@@ -1280,3 +1280,48 @@ nonisolated enum AgentChatMessageActionsCopy {
     /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available".
     static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
 }
+
+/// Fork from here (SES-B): a new chat holding the conversation before this user message, with the
+/// message waiting in its message box. Claude and Codex fork at a message; ACP forks whole
+/// sessions only, so it is not offered there. Not offered on the first message unless earlier
+/// history was left out of the snapshot.
+nonisolated struct AgentChatForkFromHere: Equatable, Sendable {
+    static let label = "Fork from here"
+    static let tooltip = "Fork a new chat from this message"
+    static let announcement = "Forked into a new tab. The message is in its message box"
+    static let drivers: Set<String> = ["claude", "codex"]
+
+    let itemId: String
+    /// The message, handed to the new chat's message box.
+    let text: String
+
+    init?(item: ConversationItem, items: [ConversationItem], snapshot: ConversationSnapshot?) {
+        guard let snapshot, snapshot.capabilities.fork, Self.drivers.contains(snapshot.thread.driver),
+            case .userMessage(let text) = item.body
+        else { return nil }
+        let first = items.first { if case .userMessage = $0.body { return $0.parentItemId == nil } else { return false } }
+        guard first?.id != item.id || snapshot.omittedItems > 0 else { return nil }
+        itemId = item.id
+        self.text = text
+    }
+
+    var action: ConversationAction { .fork(atItemId: itemId) }
+}
+
+/// A message handed to a chat that is about to open (Fork from here). The new chat puts it in its
+/// message box when that is empty.
+@MainActor
+enum AgentChatDraftHandoff {
+    private static var pending: [String: String] = [:]
+
+    static func hand(_ text: String, to agentId: String) {
+        pending[agentId] = text
+    }
+
+    /// The draft the chat should show: the handed message when its box is empty; nil leaves it.
+    /// The message is taken either way, so it arrives once.
+    static func receive(agentId: String?, draft: String) -> String? {
+        guard let agentId, let text = pending.removeValue(forKey: agentId) else { return nil }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : nil
+    }
+}

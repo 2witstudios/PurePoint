@@ -111,24 +111,28 @@ struct AgentChatRewindActions {
     var perform: (ConversationAction) async -> ConversationActionResult?
     /// Puts a rewound message back in an empty composer.
     var restoreDraft: (String) -> Void
+    /// Opens a forked chat as a new tab (Fork from here); nil hides Fork from here.
+    var openAgent: ((String) -> Void)?
 
     init(
         snapshot: ConversationSnapshot?, perform: @escaping (ConversationAction) async -> ConversationActionResult?,
-        restoreDraft: @escaping (String) -> Void
+        restoreDraft: @escaping (String) -> Void, openAgent: ((String) -> Void)? = nil
     ) {
         self.snapshot = snapshot
         self.perform = perform
         self.restoreDraft = restoreDraft
+        self.openAgent = openAgent
     }
 
-    init(controls: some AgentConversationControls) {
+    init(controls: some AgentConversationControls, openAgent: ((String) -> Void)? = nil) {
         self.init(
             snapshot: controls.snapshot,
             perform: { [weak controls] in await controls?.perform($0) },
             restoreDraft: { [weak controls] text in
                 guard let controls, controls.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 controls.draft = text
-            })
+            },
+            openAgent: openAgent)
     }
 }
 
@@ -163,6 +167,12 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
+        .task(id: controls.snapshot?.agentId) {
+            // A forked chat: the message Fork from here handed it.
+            if let text = AgentChatDraftHandoff.receive(agentId: controls.snapshot?.agentId, draft: controls.draft) {
+                controls.draft = text
+            }
+        }
     }
 }
 
