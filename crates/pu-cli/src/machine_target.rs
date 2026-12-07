@@ -1050,13 +1050,19 @@ mod tests {
         pid
     }
 
-    /// A long-running process whose executable is named `ssh` (a copy of
-    /// bash), with `-L <forward>` in its arguments when given.
+    /// A long-running process whose executable is named `ssh` (bash, run
+    /// through a symlink: `ps` names a process after the path it was
+    /// started from), with `-L <forward>` in its arguments when given.
+    ///
+    /// Not a copy of bash: macOS SIGKILLs a copied platform binary (arm64e
+    /// `/bin/bash`) when it starts, often but not always, and a fake ssh that
+    /// dies by itself would pass for one the sweep stopped, or fail a test
+    /// that it must survive.
     #[cfg(unix)]
     fn spawn_fake_ssh(dir: &Path, forward: Option<&Path>) -> std::process::Child {
         let fake = dir.join("ssh");
         if !fake.exists() {
-            std::fs::copy(which::which("bash").unwrap(), &fake).unwrap();
+            std::os::unix::fs::symlink(which::which("bash").unwrap(), &fake).unwrap();
         }
         let mut command = std::process::Command::new(&fake);
         // `bash -c <script> <$0> <$1>`: the trailing args are inert.
@@ -1066,17 +1072,20 @@ mod tests {
             spec.push(":/home/me/.pu/daemon.sock");
             command.arg("-L").arg(spec);
         }
-        // On Linux a just-copied executable can be briefly "text file busy" while
-        // another test thread's fork still holds the copy's write descriptor.
-        for _ in 0..100 {
-            match command.spawn() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                result => return result.unwrap(),
-            }
+        let child = command.spawn().unwrap();
+        // Started as `ssh`, not still the forked test binary, before the
+        // caller lets the sweep look at it.
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = || {
+            ps_field(pid, "comm")
+                .is_some_and(|comm| Path::new(&comm).file_name().is_some_and(|n| n == "ssh"))
+        };
+        while !started() {
+            assert!(Instant::now() < deadline, "the fake ssh never started");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        command.spawn().unwrap()
+        child
     }
 
     #[cfg(unix)]
