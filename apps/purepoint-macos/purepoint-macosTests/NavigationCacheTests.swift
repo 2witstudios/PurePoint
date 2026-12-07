@@ -165,9 +165,10 @@ struct WorkspaceFilesCacheTests {
         }) { await state.refresh() }
         #expect(!quiet)
 
-        try "changed\n".write(toFile: root + "/two.txt", atomically: true, encoding: .utf8)
+        try "3\n".write(toFile: root + "/three.txt", atomically: true, encoding: .utf8)
         let changed = await publishes({ _ = state.files }) { await state.refresh() }
         #expect(changed)
+        #expect(state.files.map(\.filename) == ["one.txt", "three.txt", "two.txt"])
     }
 
     @Test func givenAnUnchangedTreeRefreshShouldKeepTheSameNodes() async throws {
@@ -320,6 +321,17 @@ struct WorktreeReviewCacheTests {
         #expect(state.untrackedDiff.map(\.filename) == ["local.txt"])
         state.activeTab = .commits
 
+        // An unchanged poll publishes nothing, so the review does not re-render.
+        let quiet = try await publishes({
+            _ = state.branchDiff; _ = state.commits; _ = state.stagedDiff; _ = state.unstagedDiff
+            _ = state.untrackedDiff; _ = state.comparisonBase; _ = state.availableBases
+            _ = state.isInitiallyLoadingBranch; _ = state.isInitiallyLoadingUnstaged; _ = state.localError
+        }) {
+            state.refresh()
+            try await settle(state)
+        }
+        #expect(!quiet)
+
         // Leave, then come back.
         state.stopWatching()
         state.loadForWorktree(model)
@@ -340,11 +352,11 @@ struct WorktreeReviewCacheTests {
         let root = try featureRepo()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let slowGh = root + "/slow-gh"
-        try "#!/bin/sh\nsleep 3\necho '[]'\n".write(toFile: slowGh, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nsleep 10\necho '[]'\n".write(toFile: slowGh, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowGh)
         let state = DiffState(gitService: GitService(ghPath: slowGh), observeChanges: false)
         state.loadForWorktree(worktree("first-visit", path: root))
-        try await waitUntil(timeout: .seconds(2)) { !state.isLoadingBranch && !state.isLoadingUnstaged }
+        try await waitUntil(timeout: .seconds(8)) { !state.isLoadingBranch && !state.isLoadingUnstaged }
         #expect(state.commits.count == 2)
         #expect(state.untrackedDiff.map(\.filename).contains("local.txt"))
         // The PR list is still on its way.

@@ -99,6 +99,8 @@ final class AppState {
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
+    /// Each worktree's review, so a revisit shows the last result at once (PERF-NAV-4).
+    @ObservationIgnored let worktreeReviews = WorktreeReviewCache()
     #if os(macOS)
     @ObservationIgnored lazy var pointGuardService = PointGuardServiceModel()
     #endif
