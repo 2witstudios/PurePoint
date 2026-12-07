@@ -951,3 +951,93 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertEqual(AgentChatStatsSummary(decode(ConversationStats.self, "{}"), project: nil).title, "Stats")
     }
 }
+
+// MARK: - CLI parity, round 2: MCP questions (CP03)
+
+final class AgentChatMcpQuestionTests: XCTestCase {
+    private func request(_ json: String) -> ConversationRequest { decode(ConversationRequest.self, json) }
+
+    private let form = """
+        {"id":"e1","kind":"question","title":"Pick a project","detail":"PageSpace needs a project to read.",
+         "status":"pending","server":"pagespace","options":[],
+         "questions":[{"id":"project","header":"Project","question":"Project","options":[{"label":"Docs"},{"label":"Web"}],
+                       "multi_select":false,"allow_custom":false},
+                      {"id":"note","header":"Note","question":"Note","options":[],"multi_select":false,"allow_custom":true}]}
+        """
+
+    private let signIn = """
+        {"id":"e2","kind":"question","title":"Sign in to continue","detail":"","status":"pending","server":"docs",
+         "url":"https://docs.example.com/login","questions":[],
+         "options":[{"id":"accept","label":"Done","kind":"allow_once"},{"id":"decline","label":"Decline","kind":"deny"},
+                    {"id":"cancel","label":"Cancel","kind":"cancel"}]}
+        """
+
+    func testAnMcpFormIsACardNamedByItsMessageWithTheServersFields() throws {
+        let r = request(form)
+        let mcp = try XCTUnwrap(AgentChatMcpQuestion(r))
+        XCTAssertEqual(mcp.kind, .form)
+        XCTAssertEqual(mcp.server, "pagespace")
+        XCTAssertEqual(mcp.title, "Pick a project")
+        XCTAssertEqual(mcp.message, "PageSpace needs a project to read.")
+        let model = AgentChatApproval(request: r)
+        XCTAssertEqual(model.title, "Pick a project")
+        guard case .mcpForm(let question, let fields) = model.body else { return XCTFail("\(model.body)") }
+        XCTAssertEqual(question, mcp)
+        XCTAssertEqual(fields.map(\.id), ["project", "note"])
+        XCTAssertEqual(AgentChatMcpQuestion.fieldLabel(fields[1]), "Note")
+        XCTAssertEqual(AgentChatMcpQuestion.declineOptionId, "decline")
+        XCTAssertEqual(AgentChatMcpQuestion.cancelOptionId, "cancel")
+        XCTAssertNil(AgentChatMcpQuestion(request(form.replacingOccurrences(of: #""server":"pagespace","#, with: ""))),
+            "an agent's own question keeps the question card")
+    }
+
+    func testAPageToOpenIsASignInCardWithTheAgentsDoneDeclineAndCancel() throws {
+        let r = request(signIn)
+        let model = AgentChatApproval(request: r)
+        guard case .signIn(let mcp, let url) = model.body else { return XCTFail("\(model.body)") }
+        XCTAssertEqual(mcp.kind, .url)
+        XCTAssertEqual(url?.absoluteString, "https://docs.example.com/login")
+        XCTAssertEqual(AgentChatMcpQuestion.domain(url), "docs.example.com")
+        XCTAssertEqual(model.buttons.map(\.label), ["Done", "Decline", "Cancel"])
+        XCTAssertEqual(model.buttons.map(\.optionId), ["accept", "decline", "cancel"])
+        let codex = request("""
+            {"id":"e3","kind":"tool","title":"docs asks you to open a link","detail":"Sign in","status":"pending",
+             "server":"docs","url":"https://docs.example.com/login",
+             "options":[{"id":"accept","label":"Done","kind":"allow_once"},{"id":"decline","label":"Decline","kind":"deny"}]}
+            """)
+        XCTAssertEqual(AgentChatMcpQuestion(codex)?.kind, .url, "Codex sends a page to open as a tool request")
+        XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
+    }
+
+    func testAnAnsweredQuestionLeavesAQuietLine() {
+        let mcpForm = request(form)
+        XCTAssertEqual(
+            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(answers: ["project": ["Docs"], "note": ["fast"]])),
+            "Sent to pagespace · Docs, fast")
+        XCTAssertEqual(
+            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "decline")),
+            "Declined pagespace’s request")
+        XCTAssertEqual(
+            AgentChatAnsweredLine.text(request: mcpForm, decision: ConversationDecision(optionId: "cancel")),
+            "Cancelled pagespace’s request")
+        let page = request(signIn)
+        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "accept")), "Signed in to docs")
+        XCTAssertEqual(AgentChatAnsweredLine.text(request: page, decision: ConversationDecision(optionId: "cancel")), "Sign-in cancelled · docs")
+        let own = request("""
+            {"id":"q","kind":"question","title":"Which?","status":"pending",
+             "questions":[{"id":"a","question":"Which?","options":[{"label":"Left"}],"multi_select":false,"allow_custom":false}]}
+            """)
+        XCTAssertEqual(AgentChatAnsweredLine.text(request: own, decision: ConversationDecision(answers: ["a": ["Left"]])), "Answered · Left")
+        let approval = request(#"{"id":"c","kind":"command","title":"Run","status":"pending"}"#)
+        XCTAssertNil(AgentChatAnsweredLine.text(request: approval, decision: ConversationDecision(optionId: "allow")))
+    }
+
+    @MainActor
+    func testAnsweredLinesWaitUntilTheRequestIsNoLongerPending() {
+        let store = AgentChatAnsweredLines()
+        store.record(requestId: "e1", anchor: "agent-a1", text: "Declined pagespace’s request")
+        XCTAssertEqual(store.lines(after: "agent-a1", pending: ["e1"]), [], "still waiting on the agent")
+        XCTAssertEqual(store.lines(after: "agent-a1", pending: []), ["Declined pagespace’s request"])
+        XCTAssertEqual(store.lines(after: "agent-other", pending: []), [])
+    }
+}

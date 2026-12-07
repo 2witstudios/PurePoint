@@ -1631,6 +1631,18 @@ impl ChatSession {
         self.run(&mut inner, events.into_iter().map(Effect::event).collect());
     }
 
+    /// Apply the events `make` derives from the conversation as it is at
+    /// that moment, under the chat's lock, so they cannot undo a change made
+    /// after the caller last looked (a prompt an undo just removed).
+    pub async fn apply_host_events_from(&self, make: impl FnOnce(&Snapshot) -> Vec<Event>) {
+        let mut inner = self.inner.lock().await;
+        let events = make(inner.conversation.snapshot());
+        if events.is_empty() {
+            return;
+        }
+        self.run(&mut inner, events.into_iter().map(Effect::event).collect());
+    }
+
     /// The state a host route keeps with this conversation at `key`.
     pub async fn host_state(&self, key: &str) -> Option<serde_json::Value> {
         self.inner.lock().await.host_state.get(key).cloned()
@@ -4747,7 +4759,7 @@ done
 "#;
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pu_core::conversation::{RequestStatus, TurnStatus};
 
@@ -4854,7 +4866,7 @@ mod tests {
         }
     }
 
-    pub(super) fn fake_launch(dir: &Path, script: &str) -> Launch {
+    pub(crate) fn fake_launch(dir: &Path, script: &str) -> Launch {
         Launch {
             version: Default::default(),
             version_note: Default::default(),

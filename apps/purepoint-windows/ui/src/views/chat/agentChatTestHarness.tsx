@@ -60,6 +60,11 @@ export function daemon(
         return Promise.resolve({ type: 'conversation', snapshot: current() });
       }
       if (request.type === 'conversation_poll') {
+        // A newer snapshot arrives whole, as after a reset.
+        const latest = current();
+        if (latest.revision > request.after_revision) {
+          return Promise.resolve({ type: 'conversation', snapshot: latest });
+        }
         return Promise.resolve({
           type: 'conversation_updates',
           agent_id: 'ag-1',

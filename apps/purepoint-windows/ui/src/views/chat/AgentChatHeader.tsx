@@ -321,6 +321,11 @@ function UsageButton({ data }: { data: UsagePopoverData }) {
           onClick={() => {
             setOpen((value) => (value === 'limits' ? null : 'limits'));
           }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowDown' || open === 'limits') return;
+            event.preventDefault();
+            setOpen('limits');
+          }}
         >
           <ChatIcon name="clock" size={13} />
           <span aria-hidden="true">{limitChip.label}</span>
@@ -335,6 +340,11 @@ function UsageButton({ data }: { data: UsagePopoverData }) {
         aria-haspopup="dialog"
         onClick={() => {
           setOpen((value) => (value === 'usage' ? null : 'usage'));
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' || open === 'usage') return;
+          event.preventDefault();
+          setOpen('usage');
         }}
       >
         {usage !== null && usage.percent !== null && (

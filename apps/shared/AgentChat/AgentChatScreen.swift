@@ -229,6 +229,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     transcript()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.agentChatFocusComposer, AgentChatFocusComposer { [controller] in controller.focus() })
                 if beside, let plan {
                     AgentChatPlanPanel(plan: plan)
                         .padding(.top, AgentChatTheme.space32)
@@ -408,5 +409,22 @@ private struct AgentChatPaneDrop: DropDelegate {
         guard !files.isEmpty else { return false }
         receive(files)
         return true
+    }
+}
+
+/// Puts the keyboard in the composer, for a transcript control such as Keep planning.
+struct AgentChatFocusComposer {
+    let action: () -> Void
+    func callAsFunction() { action() }
+}
+
+private struct AgentChatFocusComposerKey: EnvironmentKey {
+    static let defaultValue: AgentChatFocusComposer? = nil
+}
+
+extension EnvironmentValues {
+    var agentChatFocusComposer: AgentChatFocusComposer? {
+        get { self[AgentChatFocusComposerKey.self] }
+        set { self[AgentChatFocusComposerKey.self] = newValue }
     }
 }

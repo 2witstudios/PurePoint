@@ -148,6 +148,8 @@ export type SlashRow =
       /** Without the leading `/`. */
       readonly name: string;
       readonly detail: string;
+      /** The agent refuses it while a turn runs: dimmed "after this turn". */
+      readonly waits?: boolean;
     }
   | {
       readonly kind: 'prompt';
@@ -186,15 +188,28 @@ export function savedPromptDetail(template: TemplateInfo): string {
   return `PurePoint · ${template.name}.md`;
 }
 
+/** Codex's commands that it refuses while a turn runs (CP01, the Codex `/` menu). */
+export const CODEX_AFTER_TURN: ReadonlySet<string> = new Set([
+  'review',
+  'compact',
+  'plan',
+  'fork',
+  'init',
+  'resume',
+  'new',
+]);
+
 /**
  * The `/` menu: Commands (kind `command`), Skills (kind `skill`) and Saved prompts, each the best
- * eight rows for the typed text, empty groups left out.
+ * eight rows for the typed text, empty groups left out. Commands in `waiting` are marked to wait
+ * for the turn.
  */
 export function slashMenu(
   commands: readonly SessionCommand[],
   templates: readonly TemplateInfo[],
   query: string,
   skillsOnly = false,
+  waiting: ReadonlySet<string> = new Set(),
 ): MenuGroup<SlashRow>[] {
   const of = (kind: 'command' | 'skill') =>
     commands
@@ -204,6 +219,7 @@ export function slashMenu(
         id: `${kind}:${command.name}`,
         name: command.name,
         detail: command.description ?? '',
+        ...(kind === 'command' && waiting.has(command.name) ? { waits: true } : {}),
       }));
   const skills = { label: 'Skills', rows: best(of('skill'), query) };
   if (skillsOnly) return skills.rows.length === 0 ? [] : [skills];

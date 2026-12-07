@@ -948,3 +948,38 @@ fn given_the_live_mcp_sign_in_should_go_from_needs_auth_to_connected_through_the
     assert!(companions[0].last_refresh_ms.is_some());
     assert_eq!(companions[0].last_error, None);
 }
+
+#[test]
+fn given_server_events_should_concern_only_their_own_session_or_the_whole_location() {
+    let renamed = |id: &str| ServerEvent::Renamed {
+        session_id: id.into(),
+        title: "t".into(),
+    };
+    // given events about this session, another session and the location
+    assert!(renamed("ses_a").concerns("ses_a"));
+    assert!(!renamed("ses_b").concerns("ses_a"));
+    assert!(
+        !ServerEvent::RevertStaged {
+            session_id: "ses_b".into(),
+            message_id: "msg_1".into()
+        }
+        .concerns("ses_a")
+    );
+    assert!(
+        ServerEvent::ExecutionEnded {
+            session_id: "ses_a".into()
+        }
+        .concerns("ses_a")
+    );
+    assert!(ServerEvent::Connected.concerns("ses_a"));
+    assert!(ServerEvent::McpStatusChanged { server: "x".into() }.concerns("ses_a"));
+    assert!(ServerEvent::IntegrationUpdated.concerns("ses_a"));
+    // execution starts and unknown types never trigger a re-read
+    assert!(
+        !ServerEvent::ExecutionStarted {
+            session_id: "ses_a".into()
+        }
+        .concerns("ses_a")
+    );
+    assert!(!ServerEvent::Other("x".into()).concerns("ses_a"));
+}
