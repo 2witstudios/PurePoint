@@ -1101,7 +1101,7 @@ struct AgentScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(AgentChatTheme.raised)
-                .presentationDetents([.medium, .large])
+                .modifier(AgentChatSheetChrome(dismiss: { usagePresented = false }))
             }
         }
         .sheet(item: $chatPanel) { panel in
@@ -1115,13 +1115,13 @@ struct AgentScreen: View {
                         dismiss: { chatPanel = nil })
                 }
                 .background(AgentChatTheme.raised)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .modifier(AgentChatSheetChrome(dismiss: { chatPanel = nil }))
             }
         }
         .sheet(isPresented: $planPresented) {
             if let plan = model.conversation?.snapshot.flatMap({ AgentChatPlanProgress(items: $0.items) }) {
-                AgentChatPlanPanel(plan: plan, isPopover: true).presentationDetents([.medium, .large])
+                AgentChatPlanPanel(plan: plan, isPopover: true)
+                    .modifier(AgentChatSheetChrome(dismiss: { planPresented = false }))
             }
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
@@ -1294,12 +1294,20 @@ struct AgentScreen: View {
                 Button { dismiss() } label: { headerGlyph("chevron.left") }
                     .buttonStyle(.plain).accessibilityLabel("Back")
                     .accessibilityIdentifier("managed-chat-back")
-                Text(context)
-                    .font(.caption).foregroundStyle(Theme.muted)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity).padding(.horizontal, 4)
-                    .accessibilityLabel(context)
-                    .accessibilityIdentifier("managed-chat-context")
+                // The context line opens Usage (CP05).
+                Button { usagePresented = true } label: {
+                    Text(context)
+                        .font(.caption).foregroundStyle(Theme.muted)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, minHeight: contextRowHeight).padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.conversation?.snapshot == nil)
+                .accessibilityLabel(AgentChatHeaderText.placeLabel(
+                    project: target.projectName, branch: target.branch, machine: target.machineName))
+                .accessibilityHint("Shows usage")
+                .accessibilityIdentifier("managed-chat-context")
                 compactOptions(target: target, context: context, tabs: tabs, snapshot: snapshot)
             }
             .frame(height: contextRowHeight)

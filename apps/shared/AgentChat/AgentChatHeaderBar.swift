@@ -145,10 +145,37 @@ struct AgentChatHeaderPresentation<Panel: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         if isSheet {
-            content.sheet(isPresented: $isPresented, content: panel)
+            content.sheet(isPresented: $isPresented) {
+                panel().modifier(AgentChatSheetChrome(dismiss: { isPresented = false }))
+            }
         } else {
             content.popover(isPresented: $isPresented, content: panel)
         }
+    }
+}
+
+/// A popover shown as a sheet (iPhone, compact iPad): a grabber, medium and large heights, and
+/// Done, which Esc presses with a hardware keyboard.
+struct AgentChatSheetChrome: ViewModifier {
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("Done", action: dismiss)
+                    .font(AgentChatTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(AgentChatTheme.accentText)
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            content
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
