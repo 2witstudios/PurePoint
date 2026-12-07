@@ -713,13 +713,16 @@ impl Engine {
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
         }
-        self.open_chat(
+        let session = self.open_chat(
             &project_root,
             agent_id,
             launch,
             stored,
             entry.trigger_name.is_some(),
-        )
+        )?;
+        self.attach_routes(&entry.agent_type, &project_root, cwd, &session)
+            .await;
+        Ok(session)
     }
 
     pub(super) async fn lock_chat(

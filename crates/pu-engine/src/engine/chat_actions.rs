@@ -53,6 +53,13 @@ pub trait ActionRoute: Send + Sync {
         Capabilities::default()
     }
     fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture;
+    /// Called once when a chat of this agent type opens (spawned or
+    /// restored), for a route that follows the session itself.
+    fn attach(&self, _context: ActionContext) {}
+    /// Stop whatever the route runs (daemon shutdown).
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
 }
 
 /// Routes by agent type.
@@ -67,6 +74,52 @@ impl Engine {
             .entry(agent_type.to_owned())
             .or_default()
             .push(route);
+    }
+
+    /// Let every route for `agent_type` follow a chat that just opened.
+    pub(super) async fn attach_routes(
+        &self,
+        agent_type: &str,
+        project_root: &str,
+        cwd: &str,
+        session: &Arc<ChatSession>,
+    ) {
+        let routes = self
+            .action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_type)
+            .cloned()
+            .unwrap_or_default();
+        if routes.is_empty() {
+            return;
+        }
+        let context = ActionContext {
+            agent_id: session.agent_id.clone(),
+            agent_type: agent_type.to_owned(),
+            project_root: project_root.to_owned(),
+            cwd: cwd.to_owned(),
+            native_session_id: session.native_session_id().await,
+            session: session.clone(),
+        };
+        for route in routes {
+            route.attach(context.clone());
+        }
+    }
+
+    /// Stop what every registered route runs.
+    pub(super) async fn shutdown_routes(&self) {
+        let routes: Vec<Arc<dyn ActionRoute>> = self
+            .action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        for route in routes {
+            route.shutdown().await;
+        }
     }
 
     /// What the registered routes add to a chat of `agent_type`.
