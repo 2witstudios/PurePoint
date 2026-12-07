@@ -72,7 +72,7 @@ class Run:
                                     if isinstance(c["reply"], dict) else c["reply"]}
                                  for c in self.api_since(since)]
         line = {"step": name, "result": "PASS" if ok else "FAIL", **evidence}
-        self.out.write(json.dumps(line) + "\n")
+        self.out.write(scrub_line(json.dumps(line)) + "\n")
         self.out.flush()
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
         if not ok:
@@ -179,10 +179,17 @@ def main():
             def spawn_effort():
                 state["chat"] = run.spawn("effort", repo, "Reply with just the word ok")
                 snap = state["chat"].snapshot()
-                return [i.get("text") for i in items_of(snap, "assistant_message")] == ["ok"], {
+                cycle = snap["session"].get("mode_cycle")
+                # KEY-A: Claude's own TUI (claude-tui-shift-tab) steps
+                # default → acceptEdits → plan → auto when the model offers auto.
+                return ([i.get("text") for i in items_of(snap, "assistant_message")] == ["ok"]
+                        and cycle == ["default", "acceptEdits", "plan", "auto"]), {
                     "efforts": [e["id"] for e in snap["session"].get("efforts", [])],
-                    "current_effort": snap["session"].get("current_effort")}
-            run.step("spawn a Claude chat on haiku (pu spawn --chat, pu wait)", spawn_effort)
+                    "current_effort": snap["session"].get("current_effort"),
+                    "current_mode": snap["session"].get("current_mode"),
+                    "mode_cycle": cycle}
+            run.step("spawn a Claude chat on haiku (pu spawn --chat, pu wait); its Shift+Tab "
+                     "cycle (KEY-A)", spawn_effort)
 
             def effort():
                 chat = state["chat"]
@@ -217,6 +224,35 @@ def main():
                 return ok, turns
             run.step("EFF-C: the same question at low then max; each request carries its "
                      "effort and only max thinks", effort)
+
+            def open_session():
+                chat = state["chat"]
+                r = run.ipc("effort", {"type": "conversation_action", "agent_id": chat.agent,
+                                       "action": {"type": "list_sessions"}})
+                listed = (r.get("result") or {}).get("sessions", [])
+                if len(listed) != 1:
+                    return False, {"sessions": [(x.get("id"), x.get("label")) for x in listed]}
+                pick = listed[0]
+                before = set(os.listdir(tee))
+                o = run.ipc("effort", {"type": "conversation_action", "agent_id": chat.agent,
+                                       "action": {"type": "open_session",
+                                                  "session_id": pick["id"]}}, 120)
+                child = (o.get("result") or {}).get("agent_id")
+                said = []
+                for _ in range(60):
+                    got = d.ipc({"type": "conversation_get", "agent_id": child}) if child else {}
+                    said = [i.get("text") for i in got.get("snapshot", {}).get("items", [])
+                            if i.get("type") == "user_message"]
+                    if said:
+                        break
+                    time.sleep(1)
+                run.sessions["open"] = sorted(set(os.listdir(tee)) - before)
+                # The opened chat shows the session's own three messages.
+                expected = ["Reply with just the word ok", QUESTION, QUESTION]
+                ok = len(said) == 3 and all(t.startswith(e) for t, e in zip(said, expected))
+                return ok, {"opened": pick, "open": o, "opened_user_messages": said}
+            run.step("SES-A: open the listed session in a new chat (open_session) and show "
+                     "its history", open_session)
 
         # ---------------------------------------------------------------- parity
         if any(want(k) for k in ("parity",)) or not only:
@@ -260,7 +296,7 @@ def main():
                 return (r.get("type") == "conversation_action_result"
                         and result.get("type") == "context_breakdown"
                         and len(result.get("categories", [])) > 0
-                        and result.get("total", 0) > 0), {"result": result}
+                        and result.get("total", 0) > 0), {"breakdown": result}
             run.step("CL-B: context breakdown (conversation_action context_breakdown)", context)
 
             def shells():

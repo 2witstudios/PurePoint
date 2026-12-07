@@ -473,7 +473,7 @@ fn given_live_mcp_questions_should_offer_a_form_and_a_page_and_answer_each_as_re
         .filter(|response| response.get("action").is_some())
         .collect();
     assert!(contents.contains(
-        &&json!({"action": "accept", "content": {"target": "staging", "notes": "staging"}})
+        &&json!({"action": "accept", "content": {"target": "staging", "notes": "live check"}})
     ));
     assert!(contents.contains(&&json!({"action": "accept"})));
 }

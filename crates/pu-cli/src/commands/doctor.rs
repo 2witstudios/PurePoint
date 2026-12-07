@@ -1292,34 +1292,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn given_ufw_status_should_report_each_limit_line_whole() {
-        // given: a Linux machine whose ufw limits ssh from one address
+        // given: a Linux machine whose ufw limits ssh from one address.
+        // The machine is faked with shell functions ahead of the unchanged
+        // script: a function wins over PATH, in `$(…)` too, so the probes
+        // never reach this host's own `sshd -T` (which can hang), service
+        // tools or `uname`. Nothing is written to disk and exec'd: macOS
+        // (XProtect) can hold a freshly written executable at exec under a
+        // parallel load, and kills copies of platform binaries. Only the
+        // system `/bin/sh` and its text tools run.
         let home = tempfile::TempDir::new().unwrap();
-        let bin = home.path().join(".pu/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let fake = |name: &str, body: &str| {
-            use std::os::unix::fs::PermissionsExt;
-            let path = bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        fake("uname", "echo Linux");
-        fake("sudo", "[ \"$1\" = -n ] && shift; exec \"$@\"");
-        // Hermetic: the script also probes sshd (through sudo), services and
-        // sleep settings. Stubs come first on its PATH, so the machine's own
-        // `sshd -T` (which can hang) and service tools never run. Probes that
-        // only need to fail link to the system `false` rather than a freshly
-        // written script, which macOS can hold at exec under a parallel load.
-        let fail = ["/usr/bin/false", "/bin/false"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .unwrap();
-        for name in ["sshd", "systemctl", "pgrep", "pmset"] {
-            std::os::unix::fs::symlink(fail, bin.join(name)).unwrap();
-        }
-        fake(
-            "ufw",
-            "printf 'Status: active\\n\\nTo                         Action      From\\n--                         ------      ----\\n22/tcp                     LIMIT       192.0.2.7\\n80/tcp                     ALLOW       Anywhere\\n'",
-        );
+        let machine = r#"
+uname() { echo Linux; }
+sudo() { [ "$1" = -n ] && shift; "$@"; }
+sshd() { return 1; }
+systemctl() { return 1; }
+pgrep() { return 1; }
+pmset() { return 1; }
+ufw() {
+  printf 'Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     LIMIT       192.0.2.7\n80/tcp                     ALLOW       Anywhere\n'
+}
+"#;
 
         // when
         use std::os::unix::process::CommandExt;
@@ -1338,10 +1330,10 @@ mod tests {
             .stdin
             .take()
             .unwrap()
-            .write_all(REMOTE_SCRIPT.as_bytes())
+            .write_all(format!("{machine}{REMOTE_SCRIPT}").as_bytes())
             .unwrap();
         // A probe that never returns fails the test instead of hanging it,
-        // and takes its whole process group (stubs included) down with it.
+        // and takes its whole process group down with it.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline {
@@ -1356,7 +1348,9 @@ mod tests {
         let output = child.wait_with_output().unwrap();
         let facts = RemoteFacts::parse(&String::from_utf8_lossy(&output.stdout));
 
-        // then
+        // then: the faked Linux machine, run to the end
+        assert_eq!(facts.get("os"), Some("Linux"));
+        assert_eq!(facts.get("done"), Some("1"));
         assert_eq!(facts.get("sshd_t"), Some("unavailable"));
         assert_eq!(
             facts.all("ufw.limit").collect::<Vec<_>>(),

@@ -1,4 +1,4 @@
-import sys, json, os; sys.path.insert(0,'/tmp/cxtools')
+import sys, json, os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from cap import *; from mock import *
 def fn_ns(call_id, ns, name, args):
     return {"type":"response.output_item.done","item":{"type":"function_call","call_id":call_id,"namespace":ns,"name":name,"arguments":json.dumps(args)}}

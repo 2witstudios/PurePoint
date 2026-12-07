@@ -1019,10 +1019,11 @@ fn unscoped_item_id(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, native)| native)
 }
 
-/// The history a Claude fork copies: its source session, through the
-/// assistant message it was cut at (`--resume-session-at`). Claude replays
-/// none of it over stream-json, so the host reads it from the source.
-pub(super) fn claude_fork_history(
+/// The history of a Claude session a chat resumes: the session it opened,
+/// or for a fork its source, through the assistant message it was cut at
+/// (`--resume-session-at`). Claude replays none of it over stream-json, so
+/// the host reads it from the transcript.
+pub(super) fn claude_resumed_history(
     session_id: &str,
     native_at: Option<&str>,
     cwd: &str,
@@ -1067,7 +1068,11 @@ fn claude_history(
         let body = match record.kind {
             RecordKind::User => {
                 let text = record.text;
-                if text.starts_with("<local-command-caveat>") {
+                // The daemon's sender context rides along as its own text
+                // block for the model; it was never part of what was said.
+                if text.starts_with("<local-command-caveat>")
+                    || text.starts_with(pu_core::conversation::input::SENDER_CONTEXT_PREFIX)
+                {
                     continue;
                 }
                 turn_id = Some(item_id.clone());
@@ -1146,7 +1151,15 @@ mod tests {
         let lines = [
             record("u1", None, "user", "Say hi".into()),
             record("a1", Some("u1"), "assistant", text("hi")),
-            record("u2", Some("a1"), "user", "Say bye".into()),
+            // As the daemon sends it: the message, then its sender context,
+            // which is for the model, not the transcript.
+            record(
+                "u2",
+                Some("a1"),
+                "user",
+                serde_json::json!([{"type": "text", "text": "Say bye"}, {"type": "text",
+                    "text": "PurePoint sender context (informational): {\"source\":\"cli\"}"}]),
+            ),
             record("a2", Some("u2"), "assistant", text("bye")),
         ];
         std::fs::write(dir.join(format!("{source}.jsonl")), lines.join("\n") + "\n").unwrap();
@@ -1170,11 +1183,11 @@ mod tests {
         };
 
         // then: a whole fork copies everything, a cut one stops at its point
-        let whole = claude_fork_history(source, None, cwd, &env).unwrap();
+        let whole = claude_resumed_history(source, None, cwd, &env).unwrap();
         assert_eq!(texts(whole), ["Say hi", "hi", "Say bye", "bye"]);
-        let cut = claude_fork_history(source, Some("a1"), cwd, &env).unwrap();
+        let cut = claude_resumed_history(source, Some("a1"), cwd, &env).unwrap();
         assert_eq!(texts(cut), ["Say hi", "hi"]);
-        assert!(claude_fork_history(source, Some("missing"), cwd, &env).is_err());
+        assert!(claude_resumed_history(source, Some("missing"), cwd, &env).is_err());
     }
     use serde_json::json;
 
