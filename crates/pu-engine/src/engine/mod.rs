@@ -19,6 +19,7 @@ mod scheduler;
 mod session_repair;
 mod spawn;
 mod status;
+mod status_feed;
 mod subscriptions;
 mod trigger_executor;
 mod worktree_ops;
@@ -117,6 +118,8 @@ pub struct Engine {
     grid_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<GridCommand>>>>,
     /// Per-project broadcast channels for status push updates.
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
+    /// Per-project status feeds: one build per change, sent to every subscriber.
+    status_feeds: status_feed::StatusFeeds,
     /// Projects added with `Init` and not removed since — scheduler scans these —
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
@@ -269,6 +272,7 @@ impl Engine {
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             grid_channels: Arc::new(Mutex::new(HashMap::new())),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
+            status_feeds: Arc::default(),
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,

@@ -88,8 +88,9 @@ impl Engine {
             .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
     }
 
-    /// Get a status broadcast receiver for a project (used by IPC server for streaming).
-    pub async fn subscribe_status(
+    /// A receiver signalled on every state change of a project (the status
+    /// feed builds what subscribers are sent from these).
+    pub(super) async fn status_change_receiver(
         &self,
         project_root: &str,
     ) -> tokio::sync::broadcast::Receiver<()> {

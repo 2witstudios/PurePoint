@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use crate::engine::{AttachmentCursor, Engine};
 use pu_core::protocol::{Request, Response};
+use tokio::io::AsyncWriteExt;
 
 use super::{
     ATTACH_OUTPUT_CHUNK_SIZE, Frame, IpcReader, IpcWriter, parse_stream_request, read_frame,
@@ -240,54 +243,31 @@ pub(super) async fn handle_grid_stream(
     true
 }
 
-/// Computes and sends a full status snapshot. Returns `false` if the write failed.
-async fn send_status(writer: &mut IpcWriter, engine: &Engine, project_root: &str) -> bool {
-    let _perf = crate::perf::span("status_fanout");
-    if let Ok((worktrees, agents)) = engine.compute_full_status(project_root).await {
-        let resp = Response::StatusEvent { worktrees, agents };
-        write_response(writer, &resp).await.is_ok()
-    } else {
-        true
-    }
-}
-
-/// Streaming status subscription: pushes full StatusEvent on every state change.
-/// Client receives real-time updates without polling.
+/// Streaming status subscription: pushes a full StatusEvent on every state
+/// change. The project's status feed builds each event once and every
+/// subscriber writes the same bytes (see `engine::status_feed`).
 pub(super) async fn handle_status_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
-    engine: &Engine,
+    engine: &Arc<Engine>,
     project_root: &str,
 ) -> bool {
     let mut rx = engine.subscribe_status(project_root).await;
-    let pr = project_root.to_string();
 
     tracing::debug!(project_root, "status stream started");
 
-    // Send initial status immediately
-    if !send_status(writer, engine, &pr).await {
-        return true;
-    }
-
     loop {
         tokio::select! {
-            result = rx.recv() => {
-                match result {
-                    Ok(()) => {
-                        // Drain any queued signals (batch rapid changes)
-                        while rx.try_recv().is_ok() {}
-                        if !send_status(writer, engine, &pr).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(project_root, "status subscriber lagged {n} messages");
-                        if !send_status(writer, engine, &pr).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let frame = rx.borrow_and_update().clone();
+                if let Some(frame) = frame
+                    && writer.write_all(&frame.line).await.is_err()
+                {
+                    break;
                 }
             }
             frame = read_frame(reader, partial) => {
