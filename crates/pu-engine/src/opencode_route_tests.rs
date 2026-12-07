@@ -69,6 +69,7 @@ struct World {
     stub: Stub,
     staged: Arc<AtomicBool>,
     project: String,
+    route: Arc<OpencodeRoute>,
     _tmp: tempfile::TempDir,
 }
 
@@ -97,14 +98,12 @@ async fn world() -> World {
     let stub = stub(responder).await;
     let state = tmp.path().join("sidecar");
     std::fs::create_dir_all(&state).unwrap();
-    engine.register_action_route(
-        "opencode",
-        Arc::new(OpencodeRoute::with_launch(fake_launch(
-            &state,
-            stub.port,
-            "127.0.0.1",
-        ))),
-    );
+    let route = Arc::new(OpencodeRoute::with_launch(fake_launch(
+        &state,
+        stub.port,
+        "127.0.0.1",
+    )));
+    engine.register_action_route("opencode", route.clone());
     let agent_id = match engine
         .handle_request(Ipc::Spawn {
             prefer_chat: Default::default(),
@@ -135,6 +134,7 @@ async fn world() -> World {
         stub,
         staged,
         project: pr,
+        route,
         _tmp: tmp,
     }
 }
@@ -416,6 +416,41 @@ fn given_a_boundary_the_stash_does_not_hold_should_restore_nothing() {
     assert!(restored.is_empty());
     assert_eq!(stash.len(), 2);
     assert!(undo_cut(&items, "missing", &native, &HashMap::new()).is_empty());
+}
+
+#[tokio::test]
+async fn given_a_redo_whose_undone_items_were_not_kept_should_refuse_it_without_calling_the_server()
+{
+    // given: an undo whose stash is gone, as after a daemon restart
+    let world = world().await;
+    world.send("hello").await;
+    let snapshot = world.until(|s| s.session.title.is_some()).await;
+    let item_id = prompt_id(&snapshot);
+    world
+        .act(ConversationAction::Rewind {
+            item_id,
+            option_id: "undo".into(),
+        })
+        .await;
+    world.route.state.undone.lock().unwrap().clear();
+
+    // when
+    let redo = world.act(ConversationAction::Redo).await;
+
+    // then: OpenCode is not redone into a transcript that cannot follow
+    assert_eq!(code(&redo), "INVALID_STATE", "{redo:?}");
+    assert!(
+        world
+            .seen("DELETE", "/api/session/ses_turns/revert")
+            .is_empty()
+    );
+    assert_eq!(
+        world
+            .seen("POST", "/api/session/ses_turns/revert/stage")
+            .len(),
+        1,
+        "only the undo"
+    );
 }
 
 #[tokio::test]
