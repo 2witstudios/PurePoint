@@ -12,6 +12,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     var projectNodes: [SidebarNode] = []
     private var compact = false
     private var lastRenderState: SidebarRenderState?
+    /// What every row drew at the last rebuild, to find the rows the next one changes.
+    private var rowSnapshots: [SidebarRowSnapshot] = []
 
     /// Callback when user clicks a row — maps to SidebarSelection.
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
@@ -48,14 +50,11 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// there is no agent list to filter, so a pane cannot leak out as its own row.
     var workspacesByProject: [String: [Workspace]] = [:]
 
-    /// The workspace whose grid is on screen, for the active-row marker.
-    var activeWorkspaceId: String?
-
     /// Prevents feedback loops during programmatic selection changes.
     private var suppressSelectionCallback = false
 
-    /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and every
-    /// rebuild reloads, so the answer is kept here and replayed after each one.
+    /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and a rebuild
+    /// that adds, removes or moves rows reloads, so the answer is kept here and replayed.
     private let expansionStore: SidebarExpansionStore
 
     /// Set while the recorded state is replayed, so the notifications a real expand or
@@ -141,15 +140,28 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId, localName: localName, localHome: localHome, now: now)
+            localName: localName, localHome: localHome, now: now)
         guard nextRenderState != lastRenderState else { return }
+        lastRenderState = nextRenderState
+
+        let nextNodes = SidebarTree.build(
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
+        let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)
+        let change = SidebarTree.change(from: rowSnapshots, to: nextSnapshots)
+        rowSnapshots = nextSnapshots
+        guard change == .structure else {
+            // Same rows in the same places: keep the nodes the outline knows (and with them
+            // expansion, selection, hover and scroll) and redraw only the rows that changed.
+            for (node, next) in zip(projectNodes, nextNodes) { node.adopt(next) }
+            if case .rows(let keys) = change { redrawRows(Set(keys)) }
+            recordClosedRows(SidebarTree.expansion(projectNodes, closedRowKeys: expansionStore.closedRowKeys).closed)
+            return
+        }
 
         let oldSelectedKey = selectedNode()?.rowKey
         let scrollOrigin = scrollView.contentView.bounds.origin
 
-        projectNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
-        lastRenderState = nextRenderState
+        projectNodes = nextNodes
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
         isRestoringExpansion = true
@@ -166,11 +178,27 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         updateVisibleRowAppearance()
     }
 
+    /// Reconfigures the cells on hand for these rows in place. Rows without a cell — off
+    /// screen or inside a closed row — are configured from their node when they appear.
+    private func redrawRows(_ keys: Set<String>) {
+        outlineView.enumerateAvailableRowViews { _, row in
+            guard let node = outlineView.item(atRow: row) as? SidebarNode, keys.contains(node.rowKey),
+                let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell
+            else { return }
+            configure(cell, node: node, animateDisclosure: false)
+        }
+        updateVisibleRowAppearance()
+    }
+
     /// Close the rows the user closed and leave the rest open. `reloadData()` above leaves
     /// every row collapsed, so the recorded rows stay collapsed and everything else is
     /// expanded.
     private func restoreExpansionState() {
-        let liveClosed = applyExpansionState(projectNodes, parentOpen: true)
+        recordClosedRows(applyExpansionState(projectNodes, parentOpen: true))
+    }
+
+    /// Records the closed rows still in the tree as the whole closed set.
+    private func recordClosedRows(_ liveClosed: Set<String>) {
         // Rows that no longer exist are dropped here, so a removed row cannot resurrect
         // itself when it comes back. Until the tree is settled, though, a row with nothing
         // under it has simply not loaded yet, and recording that as the whole tree would
@@ -641,6 +669,15 @@ private class SidebarMenuItemContext: NSObject {
 
 /// The sidebar outline, with Return acting on a selected machine row.
 final class SidebarKeyOutlineView: NSOutlineView {
+    /// Full reloads so far. A refresh that only changes row content must not add one
+    /// (PERF-NAV-5); tests assert on it.
+    private(set) var fullReloadCount = 0
+
+    override func reloadData() {
+        fullReloadCount += 1
+        super.reloadData()
+    }
+
     /// Return pressed; true if handled.
     var onReturn: (() -> Bool)?
     /// Called once this view has joined a window, so a focus request made before that can land.

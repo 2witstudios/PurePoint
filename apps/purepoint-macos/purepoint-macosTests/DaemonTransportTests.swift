@@ -378,6 +378,28 @@ private func confirmThenClose(_ reply: String, opens: OpenCounter) -> InMemoryTr
     }
 }
 
+/// Answers the n-th connection's first request with the n-th reply (the last one repeats).
+private func answerInTurn(_ replies: [String], opens: OpenCounter) -> InMemoryTransport {
+    InMemoryTransport { server in
+        let n = opens.increment()
+        _ = try await DaemonLineReader(stream: server).readLine()
+        try await server.send(Data(replies[min(n, replies.count) - 1].utf8) + [0x0A])
+        server.close()
+    }
+}
+
+/// The app's view of an agent as a pane sees it, scripted call by call (the last one repeats).
+@MainActor
+private final class ScriptedPresence {
+    private let script: [AgentAttachPresence]
+    private(set) var calls = 0
+    init(_ script: [AgentAttachPresence]) { self.script = script }
+    func next() -> AgentAttachPresence {
+        calls += 1
+        return script[min(calls, script.count) - 1]
+    }
+}
+
 private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline, !(await condition()) {
@@ -438,6 +460,51 @@ struct DaemonStreamTransportTests {
             transport: confirmThenClose(#"{"type":"error","code":"AGENT_NOT_FOUND","message":"gone"}"#, opens: opens))
         let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
         let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client)
+        await session.start()
+        #expect(await session.isAgentGone)
+        #expect(opens.value == 1)
+    }
+
+    @MainActor @Test func attachSessionRetriesNotFoundWhileTheAgentIsStillStarting() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: answerInTurn([
+            #"{"type":"error","code":"AGENT_NOT_FOUND","message":"not yet"}"#,
+            #"{"type":"attach_ready","buffered_bytes":0}"#,
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { .starting })
+        await session.start()
+        #expect(await session.isAgentGone == false)
+        #expect(await session.didStreamEnd)
+        #expect(opens.value == 2)
+    }
+
+    @MainActor @Test func attachSessionWaitsOutASuspensionWithoutAskingTheDaemon() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: answerInTurn([
+            #"{"type":"error","code":"AGENT_NOT_FOUND","message":"suspended"}"#,
+            #"{"type":"attach_ready","buffered_bytes":0}"#,
+        ], opens: opens))
+        let presence = ScriptedPresence([.suspended, .suspended, .starting])
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { presence.next() })
+        await session.start()
+        #expect(await session.isAgentGone == false)
+        #expect(await session.didStreamEnd)
+        // The suspension is waited out locally; the daemon is only asked again once resumed.
+        #expect(opens.value == 2)
+        #expect(presence.calls >= 3)
+    }
+
+    @MainActor @Test func attachSessionStopsAtOnceWhenTheAppSaysTheAgentEnded() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(
+            transport: confirmThenClose(#"{"type":"error","code":"AGENT_NOT_FOUND","message":"gone"}"#, opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 200, height: 100))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, client: client, presence: { .ended })
         await session.start()
         #expect(await session.isAgentGone)
         #expect(opens.value == 1)
@@ -639,5 +706,98 @@ private struct SingleStreamTransport: DaemonTransport {
 private struct FailingConnectTransport: DaemonTransport {
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         throw DaemonClientError.notRunning
+    }
+}
+
+// MARK: - Attach before the PTY exists
+
+// What a pane does when the daemon answers its attach with AGENT_NOT_FOUND (PERF-NAV-ATTACH).
+// At launch a pane attaches before its agent's PTY exists — the agent is suspended, being
+// resumed or still spawning — so "not found" is only final when the app agrees the agent is gone.
+
+private func notFoundAgent(status: AgentStatus = .running, suspended: Bool = false) -> AgentModel {
+    AgentModel(id: "ag-1", name: "ag-1", agentType: "claude", status: status, prompt: "", startedAt: "", suspended: suspended)
+}
+
+struct AttachNotFoundPolicyTests {
+
+    // MARK: - Presence
+
+    @Test func givenTheAppsViewOfTheAgentShouldNameItsPresence() {
+        #expect(AgentAttachPresence(notFoundAgent()) == .starting)
+        #expect(AgentAttachPresence(notFoundAgent(suspended: true)) == .suspended)
+        #expect(AgentAttachPresence(notFoundAgent(status: .broken)) == .ended)
+        #expect(AgentAttachPresence(nil) == .unknown)
+        #expect(AgentAttachPresence.starting.isAlive)
+        #expect(AgentAttachPresence.suspended.isAlive)
+        #expect(!AgentAttachPresence.ended.isAlive)
+        #expect(!AgentAttachPresence.unknown.isAlive)
+    }
+
+    // MARK: - Retry and stop
+
+    @Test func givenAnAgentStillStartingShouldKeepRetryingQuicklyThenBackOff() {
+        var policy = AttachNotFoundPolicy()
+        for _ in 0..<AttachNotFoundPolicy.fastAttempts {
+            #expect(policy.record(.starting) == .retry(after: AttachNotFoundPolicy.fastDelay))
+        }
+        #expect(policy.record(.starting) == .retry(after: AttachNotFoundPolicy.slowDelay))
+    }
+
+    @Test func givenAnAgentThatNeverGetsATerminalShouldEventuallyStop() {
+        var policy = AttachNotFoundPolicy()
+        for _ in 0..<AttachNotFoundPolicy.maxStartingAttempts {
+            #expect(policy.record(.starting) != .gone)
+        }
+        #expect(policy.record(.starting) == .gone)
+    }
+
+    @Test func givenASuspendedAgentShouldWaitForItsResumeWithoutGivingUp() {
+        var policy = AttachNotFoundPolicy()
+        for _ in 0..<(AttachNotFoundPolicy.maxStartingAttempts * 2) {
+            #expect(policy.record(.suspended) == .waitWhileSuspended)
+        }
+        // Once resumed, the agent gets the full starting budget again.
+        #expect(policy.record(.starting) == .retry(after: AttachNotFoundPolicy.fastDelay))
+    }
+
+    @Test func givenAnAgentThatEndedShouldStopAtOnce() {
+        var policy = AttachNotFoundPolicy()
+        #expect(policy.record(.ended) == .gone)
+    }
+
+    @Test func givenAnAgentTheAppDoesNotKnowShouldAllowAShortGraceThenStop() {
+        // The app may not have read the agent's project yet; a removed agent never comes back.
+        var policy = AttachNotFoundPolicy()
+        for _ in 0..<AttachNotFoundPolicy.unknownGraceAttempts {
+            #expect(policy.record(.unknown) == .retry(after: AttachNotFoundPolicy.slowDelay))
+        }
+        #expect(policy.record(.unknown) == .gone)
+    }
+
+    @Test func givenAnAttachThatSucceededShouldStartCountingAgain() {
+        var policy = AttachNotFoundPolicy()
+        for _ in 0..<AttachNotFoundPolicy.maxStartingAttempts { _ = policy.record(.starting) }
+        policy.reset()
+        #expect(policy.record(.starting) == .retry(after: AttachNotFoundPolicy.fastDelay))
+    }
+
+    // MARK: - Reattach from the pane
+
+    @Test func givenAPaneMarkedGoneShouldReattachOnlyOnceItsAgentIsAliveAgain() {
+        func reattach(gone: Bool, ended: Bool = false, _ presence: AgentAttachPresence) -> Bool {
+            AttachNotFoundPolicy.shouldReattach(
+                isAttachDone: true, isAgentGone: gone, didStreamEnd: ended, presence: presence)
+        }
+        #expect(reattach(gone: true, .starting))
+        #expect(reattach(gone: true, .suspended))
+        #expect(!reattach(gone: true, .ended))
+        #expect(!reattach(gone: true, .unknown))
+        // A dropped connection reattaches as before; a finished stream only for a live agent.
+        #expect(reattach(gone: false, .unknown))
+        #expect(!reattach(gone: false, ended: true, .ended))
+        #expect(reattach(gone: false, ended: true, .starting))
+        #expect(!AttachNotFoundPolicy.shouldReattach(
+            isAttachDone: false, isAgentGone: true, didStreamEnd: false, presence: .starting))
     }
 }
