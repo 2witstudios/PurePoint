@@ -98,6 +98,10 @@ export interface AgentChatComposerProps {
   readonly announce?: ((text: string) => void) | undefined;
   /** Put this text in an empty draft (a rewound message). A new serial asks again. */
   readonly draftRequest?: { readonly text: string; readonly serial: number } | undefined;
+  /** Commands the agent refuses during the running turn, dimmed "after this turn". */
+  readonly waitingCommands?: ReadonlySet<string> | undefined;
+  /** A new number moves focus to the message field (Keep planning). */
+  readonly focusRequest?: number | undefined;
   readonly queued: readonly QueuedMessage[];
   readonly queueCount: number;
   readonly deliveriesByMessage?: Readonly<Record<string, Delivery>> | undefined;
@@ -290,6 +294,10 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   useEffect(() => {
     if (props.autoFocus) field.current?.focus();
   }, [props.autoFocus]);
+  const focusRequest = props.focusRequest ?? 0;
+  useEffect(() => {
+    if (focusRequest > 0) field.current?.focus();
+  }, [focusRequest]);
 
   const draftRequest = props.draftRequest;
   const [appliedDraftRequest, setAppliedDraftRequest] = useState<number | undefined>(undefined);
@@ -346,6 +354,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         templates ?? [],
         trigger.query,
         trigger.kind === 'skill',
+        props.waitingCommands,
       );
       const rows = groups.flatMap((group) => group.rows);
       if (rows.length > 0) menu = { kind: 'slash', groups, rows };
@@ -375,7 +384,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
       return;
     }
     const row = menu.rows[index];
-    if (row === undefined) return;
+    if (row === undefined || (row.kind !== 'prompt' && row.waits === true)) return;
     if (row.kind === 'prompt') {
       const beforeSubmit = submissionVersion.current;
       const body = (await props.templateBody(row.template.name)) ?? '';
@@ -669,6 +678,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
                           id={optionId(at)}
                           role="option"
                           aria-selected={at === active}
+                          aria-disabled={
+                            row.kind !== 'prompt' && row.waits === true ? true : undefined
+                          }
                           className="agent-chat-completion-row"
                           data-active={at === active}
                           onMouseEnter={() => {
@@ -683,6 +695,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
                         >
                           <span className="agent-chat-completion-name">/{row.name}</span>
                           <span className="agent-chat-completion-detail">{row.detail}</span>
+                          {row.kind !== 'prompt' && row.waits === true && (
+                            <span className="agent-chat-completion-waits">after this turn</span>
+                          )}
                         </div>
                       );
                     })}

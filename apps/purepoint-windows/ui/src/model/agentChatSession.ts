@@ -107,7 +107,12 @@ function countdown(at: number | undefined, now: number): number | null {
  * "Overloaded · retry in 8s", "Compacting · 0:21", "Rate limited", "Error" (Swift
  * `AgentChatStatus.derive`).
  */
-export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
+export function chatStatus(
+  snapshot: Snapshot | null,
+  now: number,
+  /** A review this client started is running (decision 16: "Reviewing"). */
+  reviewing = false,
+): ChatStatus {
   if (snapshot?.turn?.status === 'running' && snapshot.requests.length > 0) {
     return {
       kind: 'waiting',
@@ -181,10 +186,11 @@ export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
   if (turn?.status !== 'running') {
     return { kind: 'ready', label: 'Ready', accessibleLabel: 'Status: Ready', spinner: false };
   }
+  const word = reviewing ? 'Reviewing' : 'Working';
   return {
     kind: 'working',
-    label: `Working · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
-    accessibleLabel: 'Status: Working',
+    label: `${word} · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
+    accessibleLabel: `Status: ${word}`,
     spinner: false,
   };
 }

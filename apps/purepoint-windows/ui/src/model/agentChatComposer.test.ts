@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionCommand, TemplateInfo } from '../protocol';
 import {
+  CODEX_AFTER_TURN,
   applyComposerTrigger,
   chatComposerKeyAction,
   type ChatComposerKeyEvent,
@@ -311,6 +312,37 @@ describe('mentions', () => {
       { text: 'Make ', mention: false },
       { text: '@a.ts', mention: true },
       { text: ' nice', mention: false },
+    ]);
+  });
+});
+
+describe('the Codex / menu while a turn runs', () => {
+  it('should mark the commands Codex refuses during a turn, and only commands', () => {
+    const groups = slashMenu(
+      [
+        { name: 'review', kind: 'command' },
+        { name: 'goal', kind: 'command' },
+        { name: 'review', kind: 'skill' },
+      ],
+      [],
+      '',
+      false,
+      CODEX_AFTER_TURN,
+    );
+    const rows = groups.flatMap((group) => group.rows);
+    expect(rows.map((row) => [row.id, row.kind !== 'prompt' && row.waits === true])).toEqual([
+      ['command:review', true],
+      ['command:goal', false],
+      ['skill:review', false],
+    ]);
+    expect([...CODEX_AFTER_TURN]).toEqual([
+      'review',
+      'compact',
+      'plan',
+      'fork',
+      'init',
+      'resume',
+      'new',
     ]);
   });
 });

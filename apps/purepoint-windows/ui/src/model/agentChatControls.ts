@@ -141,9 +141,17 @@ function percentOf(utilization: number | undefined): number | null {
     : Math.min(100, Math.max(0, Math.round(utilization * 100)));
 }
 
+/** The share of a window at which the chip warns, whatever the agent's own status (decision 5). */
+export const LIMIT_WARNING = 0.8;
+
+/** A window at its warning: the agent says so, or 80% or more of it is used. */
+export function limitWarns(window: RateLimitWindow): boolean {
+  return window.status !== 'ok' || (window.utilization ?? 0) >= LIMIT_WARNING;
+}
+
 /** The amber chip beside Usage once any window warns, or null. */
 export function limitChip(session: SessionInfo | undefined): LimitChipModel | null {
-  const windows = (session?.rate_limits ?? []).filter((window) => window.status !== 'ok');
+  const windows = (session?.rate_limits ?? []).filter(limitWarns);
   const worst = mostConstrained(windows);
   if (worst === undefined) return null;
   const percent = percentOf(worst.utilization);
@@ -181,7 +189,7 @@ export function limitRows(windows: readonly RateLimitWindow[], now: number): Lim
     id: window.id,
     label: window.label,
     percent: percentOf(window.utilization),
-    warning: window.status !== 'ok',
+    warning: limitWarns(window),
     reset:
       window.resets_at_ms === undefined || window.resets_at_ms <= now
         ? null
@@ -412,7 +420,8 @@ export function rewindChoices(
   if (snapshot?.capabilities.rewind !== true) return [];
   const ids = new Set(item.rewind ?? []);
   if (ids.size === 0) return [];
-  const waits = snapshot.capabilities.redo === true && isConversationRunning(snapshot);
+  // Every harness's rewind waits for the turn to end (decision 9).
+  const waits = isConversationRunning(snapshot);
   return (snapshot.session?.rewind_options ?? [])
     .filter((option) => ids.has(option.id))
     .map((option) => ({
@@ -422,9 +431,12 @@ export function rewindChoices(
     }));
 }
 
-/** A rewind that forgets the message but leaves files puts its text back in the composer. */
-export function rewindRestoresDraft(option: RewindOption): boolean {
-  return option.rewinds_conversation && !option.restores_files;
+/**
+ * A rewind that forgets the message puts its text back in the composer, unless the agent can
+ * redo it (OpenCode's undo, which stages the prompt itself).
+ */
+export function rewindRestoresDraft(option: RewindOption, canRedo = false): boolean {
+  return option.rewinds_conversation && (!option.restores_files || !canRedo);
 }
 
 /** "Undid N messages · Redo": an undo the agent can redo, current until a new turn starts. */
@@ -460,9 +472,17 @@ export function undoIsCurrent(undo: UndoState | null, snapshot: Snapshot | null)
 }
 
 /** What a finished rewind announces. */
-export function rewindAnnouncement(option: RewindOption, undo: UndoState | null): string {
+export function rewindAnnouncement(
+  option: RewindOption,
+  undo: UndoState | null,
+  canRedo = false,
+): string {
   if (undo !== null) return undidText(undo.count);
-  if (rewindRestoresDraft(option)) return 'Conversation rewound. Message is back in the composer';
+  if (rewindRestoresDraft(option, canRedo)) {
+    return option.restores_files
+      ? 'Restored files and rewound the conversation. Message is back in the composer'
+      : 'Conversation rewound. Message is back in the composer';
+  }
   if (option.restores_files && !option.rewinds_conversation) {
     return 'Restored files to before this message';
   }

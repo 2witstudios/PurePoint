@@ -24,6 +24,8 @@ export interface MoreMenuProps {
   readonly openAgent?: ((agentId: string) => void) | undefined;
   /** Review… opens the review picker (round 2); absent until it exists. */
   readonly onReview?: (() => void) | undefined;
+  /** A turn runs: Review… waits, shown disabled with "After this turn" (decision 17). */
+  readonly reviewWaits?: boolean | undefined;
   readonly announce: (text: string) => void;
 }
 
@@ -387,6 +389,9 @@ export function AgentChatMoreMenu(props: MoreMenuProps) {
     .map((item) => ({
       id: item.id,
       label: item.label,
+      ...(item.id === 'review' && props.reviewWaits === true
+        ? { disabled: true, detail: 'After this turn' }
+        : {}),
       onSelect: () => {
         switch (item.id) {
           case 'fork':
