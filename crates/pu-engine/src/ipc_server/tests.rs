@@ -767,9 +767,19 @@ async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_orde
     })
     .await;
 
-    match next_response(&mut reader).await {
-        Response::ProjectsChanged { projects } => assert_eq!(projects, vec![opening, first]),
-        other => panic!("unexpected {other:?}"),
+    // Pushes before the registration do not list the project yet. The first
+    // that does is the one that would have snapped it to the bottom.
+    loop {
+        match next_response(&mut reader).await {
+            Response::ProjectsChanged { projects } if !projects.contains(&opening) => {
+                assert_eq!(projects, vec![first.clone()]);
+            }
+            Response::ProjectsChanged { projects } => {
+                assert_eq!(projects, vec![opening, first]);
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     handle.abort();
