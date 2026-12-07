@@ -43,7 +43,7 @@ struct AgentConversationView: View {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
             signedIn: conversation.signedIn,
-            nowMs: ConversationSnapshot.nowMs())
+            nowMs: ConversationSnapshot.nowMs(), items: conversation.items)
     }
 
     private var signInAction: (() -> Void)? {

@@ -640,6 +640,30 @@ final class AgentChatBannerTests: XCTestCase {
         ConversationTurn(id: "t", status: status, failure: failure, retryAtMs: retryAt)
     }
 
+    /// VIS-E: a provider error the agent put on the failed turn (OpenCode) is shown in its own
+    /// words with Retry; when an error notice in the turn already says it (Claude), the banner
+    /// stays "Lost connection" so it is not said twice (as Windows).
+    func testAFailedTurnsOwnErrorIsShownUnlessANoticeSaysIt() throws {
+        let failed = ConversationTurn(
+            id: "t", status: "failed", error: " This model's maximum context length is 100 tokens. ", failure: "other")
+        XCTAssertEqual(
+            AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now),
+            .turnError("This model's maximum context length is 100 tokens."))
+        let notice = try JSONDecoder().decode(
+            [ConversationItem].self,
+            from: Data(#"[{"id":"n","turn_id":"t","status":"completed","type":"notice","level":"error","text":"x"}]"#.utf8))
+        XCTAssertEqual(AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now, items: notice), .lostConnection)
+        let otherTurn = try JSONDecoder().decode(
+            [ConversationItem].self,
+            from: Data(#"[{"id":"n","turn_id":"t0","status":"completed","type":"notice","level":"error","text":"x"}]"#.utf8))
+        XCTAssertEqual(
+            AgentChatBanner.derive(turn: failed, rateLimit: nil, nowMs: now, items: otherTurn),
+            .turnError("This model's maximum context length is 100 tokens."), "an earlier turn's notice")
+        XCTAssertEqual(AgentChatBanner.derive(turn: turn("failed", failure: "other"), rateLimit: nil, nowMs: now), .lostConnection)
+        let limited = ConversationTurn(id: "t", status: "failed", error: "quota", failure: "usage_limit")
+        XCTAssertEqual(AgentChatBanner.derive(turn: limited, rateLimit: nil, nowMs: now), .usageLimit(resetsAtMs: nil))
+    }
+
     func testAuthFailureAsksToSignIn() {
         XCTAssertEqual(AgentChatBanner.derive(turn: turn("failed", failure: "auth"), rateLimit: nil, nowMs: now), .signIn)
         XCTAssertEqual(AgentChatBanner.derive(turn: nil, rateLimit: nil, signedIn: false, nowMs: now), .signIn)
@@ -861,6 +885,32 @@ final class AgentChatRewindTests: XCTestCase {
         XCTAssertEqual(AgentChatRewindMenu.announcement(options[0], undo: nil), "Restored files to before this message")
         XCTAssertEqual(
             AgentChatRewindMenu.announcement(options[1], undo: nil), "Conversation rewound. Message is back in the composer")
+    }
+
+    /// SES-D: Codex's one rewind, in the kit's words (`codex.rs` `rewind_options`), says files are
+    /// not restored, sends `rewind` with its ID and puts the message back (Codex has no redo).
+    func testCodexsRewindSaysFilesAreNotRestoredAndPutsTheMessageBack() throws {
+        let s = try JSONDecoder().decode(
+            ConversationSnapshot.self,
+            from: Data(#"""
+                {"agent_id":"a1","revision":1,"thread":{"driver":"codex"},"capabilities":{"rewind":true},
+                 "turn":{"id":"t1","status":"completed"},"requests":[],
+                 "items":[{"id":"u1","status":"completed","type":"user_message","text":"fix the test","rewind":["conversation"]},
+                          {"id":"a1","status":"completed","type":"assistant_message","text":"Done."}],
+                 "session":{"rewind_options":[{"id":"conversation","label":"Rewind conversation",
+                   "description":"Removes this message and everything after it from Codex's history. Files are not restored.",
+                   "restores_files":false,"rewinds_conversation":true}]}}
+                """#.utf8))
+        let menu = try XCTUnwrap(AgentChatRewindMenu(item: s.items[0], snapshot: s, agentName: "Codex"))
+        XCTAssertEqual(menu.options.map(\.label), ["Rewind conversation"], "no Restore files on Codex")
+        let option = menu.options[0]
+        XCTAssertTrue(option.description.hasSuffix("Files are not restored."))
+        XCTAssertFalse(option.restoresFiles)
+        XCTAssertFalse(option.undoes, "Codex has no redo")
+        XCTAssertEqual(ConversationAction.rewind(itemId: menu.itemId, optionId: option.id), .rewind(itemId: "u1", optionId: "conversation"))
+        XCTAssertTrue(AgentChatRewindMenu.restoresDraft(option))
+        XCTAssertNil(AgentChatUndo.after(undoing: "u1", with: option, snapshot: s))
+        XCTAssertEqual(AgentChatRewindMenu.announcement(option, undo: nil), "Conversation rewound. Message is back in the composer")
     }
 
     func testGivenAnUndoTheAgentCanRedoShouldCountTheTopLevelMessagesItRemoves() throws {

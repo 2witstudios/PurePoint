@@ -134,7 +134,8 @@ struct AgentChatPane: View {
     private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs())
+            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs(),
+            items: conversation.items)
     }
 
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.

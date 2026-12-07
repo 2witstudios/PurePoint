@@ -746,6 +746,32 @@ final class AgentChatComposerParityTests: XCTestCase {
         XCTAssertEqual(AgentChatModeCycle.announcement("Plan"), "Mode: Plan")
     }
 
+    /// KEY-A on iPhone and iPad: Shift+Tab reaches the composer only from a hardware keyboard,
+    /// through the `UIKeyCommand`s the text view registers from this list.
+    func testAHardwareKeyboardsShiftTabIsClaimedOnlyWhenItStepsTheMode() {
+        typealias Keys = ChatComposerHardwareKeys
+        let shiftTab = Keys.Press(.tab, .shift)
+        let steps = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: true)
+        XCTAssertTrue(steps.contains(shiftTab))
+        XCTAssertEqual(
+            ChatComposerKeyHandling.action(for: .tab, modifiers: [.shift], hasMarkedText: false, completionOpen: false),
+            .cycleMode, "the claimed press steps the mode")
+        let noOrder = Keys.claimed(composing: false, completionOpen: false, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertFalse(noOrder.contains(shiftTab), "no mode order: Shift+Tab moves focus as the system does")
+        XCTAssertTrue(noOrder.contains(Keys.Press(.tab, [.shift, .control])), "Control+Shift+Tab always leaves")
+        let menu = Keys.claimed(composing: false, completionOpen: true, handlesEscape: false, handlesModeCycle: false)
+        XCTAssertTrue(menu.contains(shiftTab), "held while a menu is open, so it does nothing")
+        XCTAssertTrue([Keys.Press(.tab), Keys.Press(.upArrow), Keys.Press(.downArrow), Keys.Press(.escape)].allSatisfy(menu.contains))
+        XCTAssertFalse(noOrder.contains(Keys.Press(.escape)))
+        XCTAssertTrue(Keys.claimed(composing: false, completionOpen: false, handlesEscape: true, handlesModeCycle: false)
+            .contains(Keys.Press(.escape)))
+        XCTAssertEqual(Keys.claimed(composing: true, completionOpen: true, handlesEscape: true, handlesModeCycle: true), [],
+            "an input method composing keeps every key")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.returnKey, .shift)), "\n")
+        XCTAssertEqual(Keys.fallbackText(Keys.Press(.tab)), "\t")
+        XCTAssertNil(Keys.fallbackText(shiftTab), "an unhandled Shift+Tab types nothing")
+    }
+
     /// Decision 3 (as Windows): no client-side refusal. Every change is sent; only one the agent
     /// took is announced, and Codex's refusal during its turn is the chat's error.
     func testEveryModeChangeIsSentAndOnlyAnAcceptedOneIsAnnounced() async {

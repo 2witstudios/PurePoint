@@ -1005,6 +1005,9 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     case usageLimit(resetsAtMs: Int64?)
     /// "Lost connection to Claude" with Retry.
     case lostConnection
+    /// The failed turn's own error (an OpenCode provider error, say) with Retry, when no error
+    /// notice in the turn already says it.
+    case turnError(String)
     /// "Message failed" with Retry once an auth failure has been resolved.
     case retryAfterSignIn
     /// "Codex isn’t signed in" with Sign in.
@@ -1014,7 +1017,8 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     /// limit, which wins over a lost connection. A completed turn proves the agent is signed in
     /// and clears every banner but a limit the agent still reports.
     static func derive(
-        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64
+        turn: ConversationTurn?, rateLimit: ConversationRateLimit?, signedIn: Bool? = nil, nowMs: Int64,
+        items: [ConversationItem] = []
     ) -> AgentChatBanner? {
         let failed = turn?.status == "failed"
         let completed = turn?.status == "completed"
@@ -1027,7 +1031,15 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
             let reset = (limitedTurn ? turn?.retryAtMs : nil) ?? rateLimit?.resetsAtMs
             return .usageLimit(resetsAtMs: reset.flatMap { $0 > nowMs ? $0 : nil })
         }
-        if failed { return authFailure ? .retryAfterSignIn : .lostConnection }
+        if failed && authFailure { return .retryAfterSignIn }
+        if failed, let turn {
+            let message = turn.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let noticed = items.contains {
+                guard $0.turnId == turn.id, case .notice(let level, _) = $0.body else { return false }
+                return level == "error"
+            }
+            return message.isEmpty || noticed ? .lostConnection : .turnError(message)
+        }
         return nil
     }
 

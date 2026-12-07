@@ -1691,6 +1691,18 @@ struct AgentChatBannerView: View {
                         .buttonStyle(AgentChatBannerButtonStyle(
                             foreground: AgentChatTheme.textPrimary, fill: AgentChatTheme.chip, stroke: .clear))
                 }
+            case .turnError(let message):
+                Image(systemName: "exclamationmark.circle").font(.system(size: 16)).foregroundStyle(AgentChatTheme.error)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .foregroundStyle(AgentChatTheme.errorText)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let onRetry {
+                    Button("Retry", action: onRetry)
+                        .buttonStyle(AgentChatBannerButtonStyle(
+                            foreground: AgentChatTheme.textPrimary, fill: AgentChatTheme.chip, stroke: .clear))
+                }
             case .signIn:
                 AgentChatCardLogo(size: 22)
                 Text(AgentChatBanner.signInTitle(agentName: agentName))
@@ -1731,7 +1743,7 @@ struct AgentChatBannerView: View {
     private var fill: Color {
         switch banner {
         case .usageLimit: return AgentChatTheme.warningBackground
-        case .lostConnection, .retryAfterSignIn: return AgentChatTheme.errorBackground
+        case .lostConnection, .retryAfterSignIn, .turnError: return AgentChatTheme.errorBackground
         case .signIn: return AgentChatTheme.surface
         }
     }
@@ -1739,7 +1751,7 @@ struct AgentChatBannerView: View {
     private var stroke: Color {
         switch banner {
         case .usageLimit: return AgentChatTheme.warning.opacity(0.28)
-        case .lostConnection, .retryAfterSignIn: return AgentChatTheme.error.opacity(0.28)
+        case .lostConnection, .retryAfterSignIn, .turnError: return AgentChatTheme.error.opacity(0.28)
         case .signIn: return AgentChatTheme.borderStrong
         }
     }

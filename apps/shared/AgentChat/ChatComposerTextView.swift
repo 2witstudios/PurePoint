@@ -532,26 +532,27 @@ extension ChatComposerTextView: UIViewRepresentable {
 
         override var keyCommands: [UIKeyCommand]? {
             // While an input method is composing, Return confirms the composition.
-            guard markedTextRange == nil else { return super.keyCommands }
-            var commands = [
-                command("\r", []), command("\r", .shift), command("\r", .alternate), command("\r", .command),
-            ]
-            if completionOpen {
-                commands += [
-                    command("\t", []), command(UIKeyCommand.inputUpArrow, []),
-                    command(UIKeyCommand.inputDownArrow, []), command(UIKeyCommand.inputEscape, []),
-                ]
-            } else if handlesEscape {
-                commands.append(command(UIKeyCommand.inputEscape, []))
-            }
-            // Shift+Tab steps the mode (or does nothing while a menu is open); Control+Shift+Tab
-            // leaves the composer.
-            if handlesModeCycle || completionOpen { commands.append(command("\t", .shift)) }
-            commands.append(command("\t", [.shift, .control]))
-            return commands + (super.keyCommands ?? [])
+            let presses = ChatComposerHardwareKeys.claimed(
+                composing: markedTextRange != nil, completionOpen: completionOpen, handlesEscape: handlesEscape,
+                handlesModeCycle: handlesModeCycle)
+            return presses.compactMap(command) + (super.keyCommands ?? [])
         }
 
-        private func command(_ input: String, _ flags: UIKeyModifierFlags) -> UIKeyCommand {
+        private func command(_ press: ChatComposerHardwareKeys.Press) -> UIKeyCommand? {
+            let input: String
+            switch press.key {
+            case .returnKey: input = "\r"
+            case .tab: input = "\t"
+            case .upArrow: input = UIKeyCommand.inputUpArrow
+            case .downArrow: input = UIKeyCommand.inputDownArrow
+            case .escape: input = UIKeyCommand.inputEscape
+            case .other: return nil
+            }
+            var flags: UIKeyModifierFlags = []
+            if press.modifiers.contains(.shift) { flags.insert(.shift) }
+            if press.modifiers.contains(.option) { flags.insert(.alternate) }
+            if press.modifiers.contains(.command) { flags.insert(.command) }
+            if press.modifiers.contains(.control) { flags.insert(.control) }
             let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(keyPressed(_:)))
             command.wantsPriorityOverSystemBehavior = true
             return command
@@ -572,8 +573,10 @@ extension ChatComposerTextView: UIViewRepresentable {
             if command.modifierFlags.contains(.alternate) { modifiers.insert(.option) }
             if command.modifierFlags.contains(.command) { modifiers.insert(.command) }
             if command.modifierFlags.contains(.control) { modifiers.insert(.control) }
-            if onKey?(key, modifiers) != true, key == .returnKey || (key == .tab && modifiers.isEmpty) {
-                insertText(key == .tab ? "\t" : "\n")
+            if onKey?(key, modifiers) != true,
+                let text = ChatComposerHardwareKeys.fallbackText(.init(key, modifiers))
+            {
+                insertText(text)
             }
         }
     }
