@@ -308,6 +308,12 @@ nonisolated struct AgentChatUsageSummary: Equatable, Sendable {
 
 /// The header's title and subtitle.
 nonisolated enum AgentChatHeaderText {
+    /// The iPhone's centred context line, read in full: "Project purepoint, branch main, machine Studio".
+    static func placeLabel(project: String, branch: String?, machine: String) -> String {
+        [("Project", project), ("branch", branch ?? ""), ("machine", machine)]
+            .filter { !$0.1.isEmpty }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+    }
+
     /// The session title, else "New chat · {Agent}" before the first message, else the agent's name.
     static func title(
         sessionTitle: String?, agentName: String, isEmpty: Bool, fallbackTitle: String? = nil

@@ -20,6 +20,12 @@ nonisolated struct AgentChatMenuRow: Equatable, Sendable, Identifiable {
     /// The description, or a file's folder (dimmed).
     let detail: String
     let action: Action
+    /// "after this turn": the agent refuses this command while a turn runs (Codex).
+    var waits: String? = nil
+
+    var accessibilityLabel: String {
+        [title, detail, waits ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 }
 
 nonisolated struct AgentChatMenuGroup: Equatable, Sendable, Identifiable {
@@ -38,7 +44,7 @@ nonisolated enum AgentChatMenu {
     /// each ranked for `query`; empty groups are left out.
     static func slashGroups(
         query: String, commands: [ConversationCommand], savedPrompts: [ConversationSavedPrompt],
-        skillsOnly: Bool = false
+        skillsOnly: Bool = false, waiting: Set<String> = []
     ) -> [AgentChatMenuGroup] {
         func commandRows(_ kinds: Set<String>) -> [AgentChatMenuRow] {
             let matching = commands.filter { kinds.contains($0.kind) }
@@ -47,7 +53,8 @@ nonisolated enum AgentChatMenu {
             ).map { command in
                 AgentChatMenuRow(
                     id: "\(command.kind):\(command.name)", title: "/\(command.name)", detail: command.description,
-                    action: .command(name: command.name, hint: command.argumentHint.flatMap { $0.isEmpty ? nil : $0 }))
+                    action: .command(name: command.name, hint: command.argumentHint.flatMap { $0.isEmpty ? nil : $0 }),
+                    waits: waiting.contains(command.name) ? "after this turn" : nil)
             }
         }
         let skills = AgentChatMenuGroup(title: "Skills", rows: commandRows(["skill"]))
@@ -64,6 +71,18 @@ nonisolated enum AgentChatMenu {
             skills,
             AgentChatMenuGroup(title: "Saved prompts", rows: prompts),
         ].filter { !$0.rows.isEmpty }
+    }
+
+    /// Commands Codex refuses while a turn runs; the menu dims them with "after this turn".
+    static func waitingCommands(_ snapshot: ConversationSnapshot?) -> Set<String> {
+        guard let snapshot, snapshot.thread.driver == "codex", snapshot.isRunning else { return [] }
+        return ["review", "compact", "plan", "fork", "init", "resume", "new"]
+    }
+
+    /// `/review` opens Review… when the agent takes review targets.
+    static func opensReview(_ row: AgentChatMenuRow, capabilities: ConversationCapabilities) -> Bool {
+        guard capabilities.reviewTargets, case .command("review", _) = row.action else { return false }
+        return true
     }
 
     /// The `@` menu: project files ranked by name, then path.
