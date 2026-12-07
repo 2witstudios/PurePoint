@@ -27,13 +27,14 @@ SOURCES = [
     root / 'AgentChatHeaderModel.swift',
     root / 'AgentChatComposerModel.swift',
     root / 'AgentChatTranscriptModel.swift',
+    root / 'AgentChatReviewModel.swift',
     conversation,
 ]
 VIEWS = [
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
     root / 'AgentChatTranscriptViews.swift', markdown / 'ChatBubble.swift',
     root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatSessionViews.swift',
-    root / 'AgentChatComposerBox.swift',
+    root / 'AgentChatComposerBox.swift', root / 'AgentChatReviewViews.swift',
     root / 'AgentChatScreen.swift',
 ]
 TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift']
