@@ -91,7 +91,9 @@ def main(arguments):
     if result.exists():
         try:
             lines += metric_lines(read_metrics(result))
-        except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        except subprocess.CalledProcessError as error:
+            print(f"PERF xctest metrics unavailable: {error}\n{error.stderr}", file=sys.stderr)
+        except json.JSONDecodeError as error:
             print(f"PERF xctest metrics unavailable: {error}", file=sys.stderr)
     else:
         print(f"PERF xctest metrics unavailable: no result bundle at {result}", file=sys.stderr)

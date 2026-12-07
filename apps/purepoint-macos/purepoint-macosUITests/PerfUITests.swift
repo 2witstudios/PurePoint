@@ -18,6 +18,9 @@ final class PerfUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // Every query walks the whole window's accessibility tree at the reference load
+        // (about a second each), so these tests need CI's maximum allowance.
+        executionTimeAllowance = 300
     }
 
     @MainActor
@@ -178,7 +181,7 @@ final class PerfUITests: XCTestCase {
         var last = ""
         while Date() < deadline {
             if probe.exists {
-                last = probe.label
+                last = Self.text(of: probe)
                 if Self.counts(last)[name, default: 0] >= count { return }
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -191,13 +194,13 @@ final class PerfUITests: XCTestCase {
     private func values(_ app: XCUIApplication) -> [String: [Double]] {
         let probe = app.staticTexts["perf-probe-report"]
         guard probe.waitForExistence(timeout: 5) else { return [:] }
-        return Self.values(probe.label)
+        return Self.values(Self.text(of: probe))
     }
 
     @MainActor
     private func load(_ app: XCUIApplication) -> String {
         let probe = app.staticTexts["perf-probe-report"]
-        guard probe.exists, let field = probe.label.split(separator: ";").first(where: { $0.hasPrefix("load=") })
+        guard probe.exists, let field = Self.text(of: probe).split(separator: ";").first(where: { $0.hasPrefix("load=") })
         else { return "" }
         let numbers = field.dropFirst("load=".count).split(separator: ",")
         guard numbers.count == 4 else { return "" }
@@ -210,6 +213,13 @@ final class PerfUITests: XCTestCase {
 
     private func added(_ before: [String: [Double]], _ after: [String: [Double]], _ name: String) -> [Double] {
         Array((after[name] ?? []).dropFirst(count(before, name)))
+    }
+
+    /// A macOS static text carries its string as its value; fall back to the label.
+    @MainActor
+    static func text(of element: XCUIElement) -> String {
+        if let value = element.value as? String, !value.isEmpty { return value }
+        return element.label
     }
 
     static func counts(_ label: String) -> [String: Int] {

@@ -196,8 +196,10 @@ struct PerfFixtureProbeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(probe.counts).accessibilityIdentifier("perf-probe-counts")
-            Text(probe.report).accessibilityIdentifier("perf-probe-report")
+            // A macOS static text reports its string as its value; the explicit label lets a
+            // test read it either way.
+            Text(probe.counts).accessibilityIdentifier("perf-probe-counts").accessibilityLabel(probe.counts)
+            Text(probe.report).accessibilityIdentifier("perf-probe-report").accessibilityLabel(probe.report)
         }
         .font(.system(size: 6))
         .lineLimit(1)
