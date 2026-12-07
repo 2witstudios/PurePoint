@@ -176,16 +176,45 @@ import SwiftUI
             let agent = fields["agent_id"] as? String ?? ""
             let known = agent == "ag-first" && mode != "fresh"
             let fresh = mode == "fresh" || agent.hasPrefix("ag-new-")
-            let items: [[String: Any]] = fresh ? [] : [
+            var items: [[String: Any]] = fresh ? [] : [
                 ["id": "user", "turn_id": "turn", "status": "completed", "type": "user_message", "text": "Read the fixture and check the saved tabs."],
                 ["id": "assistant", "turn_id": "turn", "status": "completed", "type": "assistant_message", "text": "The layout is ready for review."],
             ]
             let usage = known ? ["context_used": 76000, "context_window": 200000] : ["context_window": 200000]
+            var capabilities: [String: Any] = ["streaming": true]
+            var session: [String: Any] = ["usage": usage]
+            if mode == "actions" {
+                // A Codex chat that can rewind, fork at a message, review and break down its context.
+                capabilities = ["streaming": true, "rewind": true, "fork": true, "review_targets": true, "context_breakdown": true]
+                items.append(["id": "user-2", "turn_id": "turn-2", "status": "completed", "type": "user_message",
+                              "text": "Try it with a cache", "rewind": ["conversation"]])
+                session["rewind_options"] = [[
+                    "id": "conversation", "label": "Rewind conversation",
+                    "description": "Removes this message and everything after it from Codex's history. Files are not restored.",
+                    "restores_files": false, "rewinds_conversation": true,
+                ]]
+            }
             return try json(["type": "conversation", "snapshot": [
                 "agent_id": agent, "revision": 1, "thread": ["driver": "codex", "model": "fixture"],
-                "capabilities": ["streaming": true], "items": items, "requests": [], "queued": [],
-                "session": ["usage": usage],
+                "capabilities": capabilities, "items": items, "requests": [], "queued": [],
+                "session": session,
             ]])
+        case "conversation_action" where mode == "actions":
+            let agent = fields["agent_id"] as? String ?? ""
+            let action = (fields["action"] as? [String: Any])?["type"] as? String
+            let result: [String: Any] = action == "context_breakdown"
+                ? ["type": "context_breakdown", "total": 76000, "window": 200000, "categories": [
+                    ["name": "System prompt", "tokens": 3100], ["name": "Messages", "tokens": 72900]]]
+                : ["type": "ok"]
+            return try json(["type": "conversation_action_result", "agent_id": agent, "result": result])
+        case "conversation_review_sources" where mode == "actions":
+            return try json(["type": "conversation_review_sources", "agent_id": fields["agent_id"] as? String ?? "",
+                             "sources": [
+                                "uncommitted": ["files": 2, "added": 10, "removed": 3], "base_branch": "main",
+                                "branches": ["main", "origin/main"],
+                                "commits": [["sha": "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", "title": "Change add",
+                                             "author": "Ada", "at_ms": 1796615396000]],
+                             ]])
         default:
             throw AgentControlFailure(message: "Unsupported fixture request")
         }

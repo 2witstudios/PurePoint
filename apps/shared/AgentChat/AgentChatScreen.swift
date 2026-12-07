@@ -282,13 +282,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     banner: welcomeBanner, agentName: agentName,
                     onRetry: canAct ? actions.retry : nil, onSignIn: canAct ? onSignIn : nil, canNotify: canAct)
             }
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
+            ForEach(AgentChatComposerErrors.lines(error: error, dropErrors: dropErrors), id: \.self) { line in
+                Label(line, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
-            }
-            if !dropErrors.isEmpty {
-                Label(dropErrors.joined(separator: "\n"), systemImage: "exclamationmark.triangle")
-                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
             }
             if canAct, let steeringFeedback {
                 Text(steeringFeedback)

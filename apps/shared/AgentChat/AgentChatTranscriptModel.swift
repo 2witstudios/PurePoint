@@ -1323,6 +1323,39 @@ nonisolated enum AgentChatMessageActionsCopy {
     static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
 }
 
+/// A message's context menu (long-press on iPhone and iPad, right-click on the Mac): Copy (under
+/// "Message actions" on iPhone and iPad), then a user message's rewind options under "Rewind to
+/// before this message", then Fork from here.
+nonisolated struct AgentChatMessageMenu: Equatable, Sendable {
+    nonisolated enum Item: Equatable, Sendable {
+        case copy
+        case rewind(AgentChatRewindMenu.Option)
+        case fork(AgentChatForkFromHere)
+
+        var label: String {
+            switch self {
+            case .copy: return "Copy"
+            case .rewind(let option): return option.label
+            case .fork: return AgentChatForkFromHere.label
+            }
+        }
+    }
+
+    nonisolated struct Section: Equatable, Sendable {
+        let title: String?
+        let items: [Item]
+    }
+
+    let sections: [Section]
+
+    init(touch: Bool, rewind: AgentChatRewindMenu?, fork: AgentChatForkFromHere?) {
+        var sections = [Section(title: touch ? AgentChatMessageActionsCopy.title : nil, items: [.copy])]
+        if let rewind { sections.append(Section(title: AgentChatRewindMenu.title, items: rewind.options.map(Item.rewind))) }
+        if let fork { sections.append(Section(title: nil, items: [.fork(fork)])) }
+        self.sections = sections
+    }
+}
+
 /// Fork from here (SES-B): a new chat holding the conversation before this user message, with the
 /// message waiting in its message box. Claude and Codex fork at a message; ACP forks whole
 /// sessions only, so it is not offered there. Not offered on the first message unless earlier

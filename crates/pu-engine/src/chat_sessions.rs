@@ -1130,6 +1130,111 @@ fn claude_history(
 mod tests {
     use super::*;
 
+    /// LIVE through the daemon (`claude-live-verify.md`): `list_sessions`,
+    /// `open_session` on the listed session, what the opened chat showed, and
+    /// a turn in it; with the Claude transcript `open_session` read.
+    const LIVE_OPEN: &str =
+        include_str!("../../pu-core/tests/fixtures/conversation/live/claude-daemon-open.ndjson");
+    const LIVE_OPEN_TRANSCRIPT: &str = include_str!(
+        "../../pu-core/tests/fixtures/conversation/live/claude-daemon-open-transcript.jsonl"
+    );
+
+    #[test]
+    fn given_the_live_open_session_capture_should_read_back_what_the_opened_chat_showed() {
+        // given: the capture, and the transcript where Claude keeps the session
+        let lines: Vec<serde_json::Value> = LIVE_OPEN
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let call = |name: &str| {
+            lines
+                .iter()
+                .find(|line| line["call"] == name)
+                .unwrap_or_else(|| panic!("no {name} call"))
+        };
+        let listed = call("listed")["sessions"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        let id = listed[0]["id"].as_str().unwrap();
+        let opened = lines
+            .iter()
+            .find(|line| line["action"]["type"] == "open_session")
+            .unwrap();
+        assert_eq!(
+            opened["action"]["session_id"], id,
+            "opens the listed session"
+        );
+        let argv: Vec<&str> = call("launch")["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let resume = argv.iter().position(|arg| *arg == "--resume").unwrap();
+        assert_eq!(argv[resume + 1], id, "Claude resumes that session");
+        let shown: Vec<&str> = call("opened")["user_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| text.as_str().unwrap())
+            .collect();
+        let config = tempfile::tempdir().unwrap();
+        let projects = config.path().join("projects").join("-work");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{id}.jsonl")), LIVE_OPEN_TRANSCRIPT).unwrap();
+        let env = vec![
+            ("HOME".to_owned(), "/home/user".to_owned()),
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().to_string_lossy().into_owned(),
+            ),
+        ];
+
+        // when
+        let items = claude_resumed_history(id, None, "/work", &env).unwrap();
+
+        // then: the host reads back exactly what the opened chat showed
+        let said: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, shown);
+        let question = "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than \
+                        the ball. How much does the ball cost? Answer in one sentence.";
+        assert_eq!(said, ["Reply with just the word ok", question, question]);
+        let replies: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::AssistantMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.first(), Some(&"ok"));
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert!(replies[1..].iter().all(|reply| reply.contains("$0.05")));
+
+        // and Claude itself resumed it: asked what came before, it knew
+        let recall = lines
+            .iter()
+            .find(|line| line["call"] == "api_request")
+            .unwrap();
+        assert!(
+            recall["last_user"]
+                .as_str()
+                .unwrap()
+                .contains("what was my previous question about")
+        );
+        assert!(
+            recall["reply"]["text"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("bat")
+        );
+    }
+
     #[test]
     fn given_a_claude_fork_should_copy_its_source_history_through_the_fork_point() {
         // given: a Claude session on disk with two exchanges

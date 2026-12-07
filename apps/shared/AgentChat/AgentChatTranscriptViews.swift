@@ -769,18 +769,12 @@ private struct AgentChatMessageActions: ViewModifier {
         }
         .onHover { hovering = $0 }
         .contextMenu {
-            #if os(iOS)
-            Section(AgentChatMessageActionsCopy.title) {
-                Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
-            }
-            #else
-            Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
-            #endif
-            if let rewind {
-                Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
-            }
-            if let forkFromHere {
-                Button(AgentChatForkFromHere.label, systemImage: "arrow.triangle.branch") { onFork(forkFromHere) }
+            ForEach(Array(menu.sections.enumerated()), id: \.offset) { _, section in
+                if let title = section.title {
+                    Section(title) { menuItems(section.items) }
+                } else {
+                    menuItems(section.items)
+                }
             }
         }
         #if os(iOS)
@@ -803,6 +797,33 @@ private struct AgentChatMessageActions: ViewModifier {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { copied = false }
+        }
+    }
+
+    private var menu: AgentChatMessageMenu {
+        #if os(iOS)
+        AgentChatMessageMenu(touch: true, rewind: rewind, fork: forkFromHere)
+        #else
+        AgentChatMessageMenu(touch: false, rewind: rewind, fork: forkFromHere)
+        #endif
+    }
+
+    private func menuItems(_ items: [AgentChatMessageMenu.Item]) -> some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            switch item {
+            case .copy:
+                Button(item.label, systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+            case .rewind(let option):
+                Button {
+                    onRewind(option)
+                } label: {
+                    Text(option.label)
+                    Text(option.description)
+                }
+                .disabled(option.isDisabled)
+            case .fork(let fork):
+                Button(item.label, systemImage: "arrow.triangle.branch") { onFork(fork) }
+            }
         }
     }
 
