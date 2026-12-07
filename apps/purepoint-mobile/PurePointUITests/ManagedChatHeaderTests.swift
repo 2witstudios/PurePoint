@@ -54,7 +54,8 @@ final class ManagedChatHeaderTests: XCTestCase {
         more.tap()
         XCTAssertTrue(app.buttons["Split Below"].waitForExistence(timeout: 5))
         app.buttons["Workspace tabs"].tap()
-        XCTAssertTrue(menuTab("Prepare regression evidence").exists, "More exposes full tab names.")
+        // The native menu mounts after the tap; checking at once races its presentation.
+        XCTAssertTrue(menuTab("Prepare regression evidence").waitForExistence(timeout: 5), "More exposes full tab names.")
         XCTAssertFalse(menuTab("Separate agent").exists)
         menuTab("Reopen fixture").tap()
         XCTAssertTrue(tab(1, 6).wait(for: \.isSelected, toEqual: true, timeout: 10))
@@ -210,7 +211,8 @@ final class ManagedChatHeaderTests: XCTestCase {
 
     private func waitUntil(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed, file: file, line: line)
+        // Matches the tab-selection waits above; a loaded CI simulator can take longer than 8 s.
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, file: file, line: line)
     }
 
     private func capture(_ name: String) {
