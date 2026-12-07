@@ -31,6 +31,8 @@ export const conversationActOperations = Object.freeze([
   // Fork, rewind, share and the rest: they change the session or start agents,
   // so even the read-only queries among them need act access.
   "conversation_action",
+  // What a review can target (Review…), read from the agent's git: the phone has none.
+  "conversation_review_sources",
   "conversation_steer",
   "conversation_submit",
   "conversation_submit_steered",
@@ -98,6 +100,7 @@ const conversationCompatibleVersions = new Set([17, 18, 19, conversationProtocol
 /** Requests a daemon before protocol 20 cannot parse. */
 const chatControlOperations = new Set([
   "conversation_set_effort", "conversation_set_setting", "conversation_action",
+  "conversation_review_sources",
 ]);
 const chatControlsProtocolVersion = 20;
 const loginCommands = new Map([
