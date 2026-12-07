@@ -29,7 +29,7 @@ const INTEGRATIONS: &str = r#"[{"id":"int_docs","methods":[{"type":"oauth","id":
 const ATTEMPT: &str = r#"{"attemptID":"att_1","url":"http://127.0.0.1:1/authorize","instructions":"Sign in.","mode":"auto","time":{"expires":0}}"#;
 
 /// Pauses for chosen requests, keyed `"METHOD /path"`, in milliseconds.
-type Delays = Arc<StdMutex<HashMap<String, u64>>>;
+pub(super) type Delays = Arc<StdMutex<HashMap<String, u64>>>;
 
 /// The server side of `ses_turns`, tracking the revert boundary and title.
 fn server() -> (
@@ -95,11 +95,11 @@ fn route_reply(seen: &Seen, path: &str, state: &AtomicBool, renamed: &AtomicBool
     }
 }
 
-struct World {
-    engine: Engine,
-    agent_id: String,
+pub(super) struct World {
+    pub(super) engine: Engine,
+    pub(super) agent_id: String,
     stub: Stub,
-    staged: Arc<AtomicBool>,
+    pub(super) staged: Arc<AtomicBool>,
     delays: Delays,
     project: String,
     _tmp: tempfile::TempDir,
@@ -136,13 +136,13 @@ async fn world_with(agent: &str) -> World {
 
 /// A world whose route is made from the stub's sidecar launch by `route`.
 async fn world_routed(agent: &str, route: impl FnOnce(SidecarLaunch) -> OpencodeRoute) -> World {
-    world_on(agent, server(), route).await
+    world_served(agent, server(), route).await
 }
 
-/// A world whose stub answers with `server`'s responder.
-async fn world_on(
+/// A world whose sidecar stub answers with `served`'s responder.
+pub(super) async fn world_served(
     agent: &str,
-    server: (
+    served: (
         Arc<AtomicBool>,
         Delays,
         crate::opencode_sidecar::tests::Responder,
@@ -169,7 +169,7 @@ async fn world_on(
         ),
     )
     .unwrap();
-    let (staged, delays, responder) = server;
+    let (staged, delays, responder) = served;
     let stub = stub(responder).await;
     let state = tmp.path().join("sidecar");
     std::fs::create_dir_all(&state).unwrap();
@@ -211,7 +211,7 @@ async fn world_on(
 }
 
 impl World {
-    async fn snapshot(&self) -> Snapshot {
+    pub(super) async fn snapshot(&self) -> Snapshot {
         self.engine
             .chat(&self.agent_id)
             .await
@@ -220,7 +220,7 @@ impl World {
             .await
     }
 
-    async fn send(&self, text: &str) {
+    pub(super) async fn send(&self, text: &str) {
         self.engine
             .chat(&self.agent_id)
             .await
@@ -231,7 +231,7 @@ impl World {
     }
 
     /// Wait (up to 10 s) for the snapshot to satisfy `done`.
-    async fn until(&self, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    pub(super) async fn until(&self, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
         for _ in 0..200 {
             let snapshot = self.snapshot().await;
             if done(&snapshot) {
@@ -242,7 +242,7 @@ impl World {
         panic!("never settled: {:#?}", self.snapshot().await);
     }
 
-    async fn act(&self, action: ConversationAction) -> Response {
+    pub(super) async fn act(&self, action: ConversationAction) -> Response {
         self.engine
             .handle_request(Ipc::ConversationAction {
                 agent_id: self.agent_id.clone(),
@@ -255,7 +255,7 @@ impl World {
         self.delays.lock().unwrap().insert(request.to_owned(), ms);
     }
 
-    fn seen(&self, method: &str, path: &str) -> Vec<Seen> {
+    pub(super) fn seen(&self, method: &str, path: &str) -> Vec<Seen> {
         self.stub
             .seen
             .lock()
@@ -276,7 +276,7 @@ fn prompt_id(snapshot: &Snapshot) -> String {
         .expect("a prompt")
 }
 
-fn notices(snapshot: &Snapshot) -> Vec<String> {
+pub(super) fn notices(snapshot: &Snapshot) -> Vec<String> {
     snapshot
         .items
         .iter()
@@ -1264,6 +1264,3 @@ async fn given_a_chat_reopened_within_the_release_grace_should_be_followed_and_h
     assert_eq!(slot.users, 1, "{slots:?}");
     drop(second);
 }
-
-#[path = "opencode_route_live_tests.rs"]
-mod live;

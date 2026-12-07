@@ -1,135 +1,626 @@
-//! The OpenCode route through the engine against the replies a real
-//! `opencode serve` 2.1.3 gave, read from the live captures under
-//! `pu-core/tests/fixtures/conversation/live/opencode-server/`. The stub
-//! serves each recorded reply byte for byte (envelope, `204`s and all), so
-//! these tests run today's route on what OpenCode actually sends.
+//! The OpenCode route replayed against live `opencode serve` 2.1.3 bodies.
+//!
+//! The stub sidecar answers each request with the response body OpenCode
+//! itself sent for that request in a committed capture
+//! (`crates/pu-core/tests/fixtures/conversation/live/opencode-server/`),
+//! envelope and all, so these tests run today's route against the real
+//! shapes instead of hand-made ones.
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use pu_core::conversation::McpServerStatus;
+use pu_core::conversation::{
+    ActionResult, ConversationAction, ItemBody, McpServerStatus, PermissionAction,
+};
+use pu_core::protocol::Response;
+use serde_json::Value;
 
-use super::*;
+use super::OpencodeRoute;
+use super::tests::{World, notices, world_served};
+use crate::opencode_sidecar::tests::{Reply, Responder, Seen};
 
-const LIVE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../pu-core/tests/fixtures/conversation/live/opencode-server/"
+const REVERT: &str = include_str!(
+    "../../pu-core/tests/fixtures/conversation/live/opencode-server/revert-undo-redo.ndjson"
+);
+const SAVED: &str = include_str!(
+    "../../pu-core/tests/fixtures/conversation/live/opencode-server/saved-permissions-and-mcp.ndjson"
+);
+const DAEMON: &str = include_str!(
+    "../../pu-core/tests/fixtures/conversation/live/opencode-server/daemon-live-verify.ndjson"
 );
 
-/// The session the `revert-undo-redo` capture ran in.
-const REVERT_SESSION: &str = "ses_db153eb39ffeb22KbsLmMIFZNF";
-/// The session the `same-session-symlinked-cwd` capture ran in.
-const RENAME_SESSION: &str = "ses_db1619414ffehIxHoe1STUCI3P";
+/// The session the revert capture was taken on.
+const SES: &str = "ses_db153eb39ffeb22KbsLmMIFZNF";
+/// Its second prompt's OpenCode message ID, and the first reply of each turn.
+const SECOND_PROMPT: &str = "msg_24eac6487001nlHblTRLQsTTab";
+const FIRST_REPLY: &str = "msg_24eac2a97001k65X3Ts6g9vsUQ";
+const SECOND_REPLY: &str = "msg_24eac67a80017cusnvq2YNQEsN";
+/// The saved rule in the permissions capture.
+const RULE: &str = "psv_24eb0cada001Rqiyq5lxYo062M";
+/// linear-test's integration (and OAuth method) ID, and its sign-in attempt.
+const INTEGRATION: &str = "mcp_233313f27f316cca";
+const ATTEMPT: &str = "con_24eb2003a001gUcb0aQ1cbjEAO";
 
-/// The live user prompts of `revert-undo-redo`, oldest first.
-const FIRST_PROMPT: &str = "Run exactly this shell command once: echo hi > c.txt . Then create a file named b.txt whose entire content is the single word: one. Then reply with just: ok";
-const SECOND_PROMPT: &str =
-    "Overwrite b.txt so its entire content is the single word: two. Then reply with just: ok";
-
-type Recorded = (u16, &'static str);
-
-/// The server's reply at `line` (1-based) of the live capture `capture`.
-fn recorded(capture: &str, line: usize) -> Recorded {
-    let text = std::fs::read_to_string(format!("{LIVE}{capture}.ndjson")).unwrap();
-    let frame: serde_json::Value =
-        serde_json::from_str(text.lines().nth(line - 1).expect("line in capture")).unwrap();
-    assert_eq!(frame["dir"], "in", "{capture}:{line} is not a server reply");
-    let http = &frame["http"];
-    let status = u16::try_from(http["status"].as_u64().expect("a status")).unwrap();
-    let body = http.get("body").map(|b| b.to_string()).unwrap_or_default();
-    (status, Box::leak(body.into_boxed_str()))
+fn lines(capture: &str) -> Vec<Value> {
+    capture
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
 }
 
-/// A stub answering `"METHOD /path"` (query left off) with recorded replies.
-/// Phase `n` overrides phases before it; serving a request named in
-/// `advancing` moves to the next phase, as the server's state changed then.
-fn replay(
-    phases: Vec<Vec<(String, Recorded)>>,
-    advancing: &[&str],
-) -> (
-    Arc<AtomicBool>,
-    Delays,
-    crate::opencode_sidecar::tests::Responder,
-) {
-    let phase = Arc::new(AtomicUsize::new(0));
-    let advancing: Vec<String> = advancing.iter().map(|s| (*s).to_owned()).collect();
-    let info = recorded("same-session-symlinked-cwd", 23);
-    let responder = Arc::new(move |seen: &Seen, _| {
+/// Every `(request, response)` HTTP exchange in a capture.
+fn exchanges(capture: &str) -> Vec<(Value, Value)> {
+    let lines = lines(capture);
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l["dir"] == "out" && l.get("http").is_some())
+        .map(|(n, l)| {
+            let answer = lines[n + 1..]
+                .iter()
+                .find(|r| r["dir"] == "in" && r.get("http").is_some())
+                .expect("an answer");
+            (l["http"].clone(), answer["http"].clone())
+        })
+        .collect()
+}
+
+/// The body OpenCode answered to the first `method path` request that
+/// `matches`, as the stub sends it (leaked: the stub wants `'static`).
+fn answer(
+    capture: &str,
+    method: &str,
+    path: &str,
+    matches: impl Fn(&Value, &Value) -> bool,
+) -> &'static str {
+    let (_, response) = exchanges(capture)
+        .into_iter()
+        .find(|(req, res)| {
+            req["method"] == method
+                && req["path"].as_str().unwrap().split('?').next() == Some(path)
+                && matches(req, res)
+        })
+        .unwrap_or_else(|| panic!("no captured {method} {path}"));
+    let body = response
+        .get("body")
+        .map(|b| b.to_string())
+        .unwrap_or_default();
+    Box::leak(body.into_boxed_str())
+}
+
+fn status(capture: &str, method: &str, path: &str) -> u16 {
+    exchanges(capture)
+        .into_iter()
+        .find(|(req, _)| req["method"] == method && req["path"].as_str().unwrap().starts_with(path))
+        .map(|(_, res)| res["status"].as_u64().unwrap() as u16)
+        .unwrap_or_else(|| panic!("no captured {method} {path}"))
+}
+
+/// The raw `stats?tools=detail` frame from the daemon live run.
+fn stats_frame() -> &'static str {
+    let frame = lines(DAEMON)
+        .into_iter()
+        .find_map(|l| l.get("stats").filter(|s| s.get("data").is_some()).cloned())
+        .expect("the raw stats frame");
+    Box::leak(frame.to_string().into_boxed_str())
+}
+
+/// The two prompts of the revert capture, as the person typed them.
+fn captured_prompts() -> (String, String) {
+    let list: Value = serde_json::from_str(answer(
+        REVERT,
+        "GET",
+        &format!("/api/session/{SES}/message"),
+        |_, _| true,
+    ))
+    .unwrap();
+    let mut users: Vec<String> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["type"] == "user")
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect();
+    users.reverse(); // the list is newest first
+    (users[0].clone(), users[1].clone())
+}
+
+/// A stand-in `opencode acp` on the captured session: each turn's reply
+/// carries the message ID OpenCode gave the first reply of that turn.
+fn captured_agent() -> String {
+    format!(
+        r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":true}}}}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"{SES}\"}}}}" ;;
+    *'"session/prompt"'*)
+      case "$line" in *'word: two'*) mid={SECOND_REPLY} ;; *) mid={FIRST_REPLY} ;; esac
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SES}\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"$mid\",\"content\":{{\"type\":\"text\",\"text\":\"ok\"}}}}}}}}"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}" ;;
+  esac
+done
+"#
+    )
+}
+
+/// The sidecar side, answered from the captures. `staged` follows the
+/// revert boundary; `connected` flips once the MCP server reconnects.
+fn captured_server() -> (Arc<AtomicBool>, super::tests::Delays, Responder) {
+    let staged = Arc::new(AtomicBool::new(false));
+    let state = Arc::clone(&staged);
+    let renamed: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let session = format!("/api/session/{SES}");
+    let has_revert = |_: &Value, res: &Value| res["body"]["data"].get("revert").is_some();
+    let no_revert = |_: &Value, res: &Value| res["body"]["data"].get("revert").is_none();
+    let session_staged = answer(REVERT, "GET", &session, has_revert);
+    let session_clear = answer(REVERT, "GET", &session, no_revert);
+    let messages = answer(REVERT, "GET", &format!("{session}/message"), |_, _| true);
+    let stage = answer(
+        REVERT,
+        "POST",
+        &format!("{session}/revert/stage"),
+        |req, _| req["body"]["messageID"] == SECOND_PROMPT && req["body"]["files"] == true,
+    );
+    let cleared = status(REVERT, "DELETE", &format!("{session}/revert"));
+    let mcp = answer(SAVED, "GET", "/api/mcp", |_, _| true);
+    let connect = status(SAVED, "POST", "/api/experimental/mcp/linear-test/connect");
+    let saved = answer(SAVED, "GET", "/api/permission/saved", |_, res| {
+        res["body"]["data"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    });
+    let revoked = status(SAVED, "DELETE", &format!("/api/permission/saved/{RULE}"));
+    let saved_after = answer(SAVED, "GET", "/api/permission/saved", |req, res| {
+        req["path"] == "/api/permission/saved"
+            && res["body"]["data"].as_array().is_some_and(|a| a.is_empty())
+    });
+    let gone = Arc::new(AtomicBool::new(false));
+    let revoke_seen = Arc::clone(&gone);
+    let stats = stats_frame();
+    let integrations = answer(REVERT, "GET", "/api/integration", |_, _| true);
+    let oauth = format!("/api/integration/{INTEGRATION}/connect/oauth");
+    let attempt = answer(SAVED, "POST", &oauth, |_, _| true);
+    let pending = answer(SAVED, "GET", &format!("{oauth}/{ATTEMPT}"), |_, _| true);
+    let responder: Responder = Arc::new(move |seen: &Seen, _| {
         let path = seen.path.split('?').next().unwrap_or_default();
-        let key = format!("{} {path}", seen.method);
-        match key.as_str() {
-            "GET /api/event" => return Reply::Sse(vec![]),
-            "GET /api/info" => return Reply::Json(info.0, info.1),
-            _ => {}
-        }
-        let now = phase.load(Ordering::SeqCst);
-        let found = phases[..=now.min(phases.len() - 1)]
-            .iter()
-            .rev()
-            .find_map(|replies| replies.iter().find(|(k, _)| *k == key))
-            .map(|(_, reply)| *reply);
-        if found.is_some() && advancing.contains(&key) {
-            phase.fetch_add(1, Ordering::SeqCst);
-        }
-        match found {
-            Some((status, body)) => Reply::Json(status, body),
-            None => Reply::Json(404, r#"{"name":"NotFoundError","data":{"message":"no"}}"#),
+        match (seen.method.as_str(), path) {
+            ("GET", "/api/event") => Reply::Sse(vec![]),
+            ("GET", "/api/info") => Reply::Json(200, r#"{"version":"2.1.3"}"#),
+            ("GET", p) if p == session => {
+                if let Some(title) = renamed.lock().unwrap().clone() {
+                    let mut body: Value = serde_json::from_str(session_clear).unwrap();
+                    body["data"]["title"] = title.into();
+                    return Reply::Json(200, Box::leak(body.to_string().into_boxed_str()));
+                }
+                Reply::Json(
+                    200,
+                    if state.load(Ordering::SeqCst) {
+                        session_staged
+                    } else {
+                        session_clear
+                    },
+                )
+            }
+            ("PATCH", p) if p == session => {
+                let body: Value = serde_json::from_str(&seen.body).unwrap();
+                *renamed.lock().unwrap() = body["title"].as_str().map(str::to_owned);
+                Reply::Json(204, "")
+            }
+            ("GET", p) if p == format!("{session}/message") => Reply::Json(200, messages),
+            ("POST", p)
+                if p == format!("{session}/revert/stage") && seen.body.contains(SECOND_PROMPT) =>
+            {
+                state.store(true, Ordering::SeqCst);
+                Reply::Json(200, stage)
+            }
+            ("DELETE", p) if p == format!("{session}/revert") => {
+                state.store(false, Ordering::SeqCst);
+                Reply::Json(cleared, "")
+            }
+            ("GET", "/api/mcp") => Reply::Json(200, mcp),
+            ("POST", "/api/experimental/mcp/linear-test/connect") => Reply::Json(connect, ""),
+            ("GET", "/api/permission/saved") if gone.load(Ordering::SeqCst) => {
+                Reply::Json(200, saved_after)
+            }
+            ("GET", "/api/permission/saved") => Reply::Json(200, saved),
+            ("DELETE", p) if p == format!("/api/permission/saved/{RULE}") => {
+                revoke_seen.store(true, Ordering::SeqCst);
+                Reply::Json(revoked, "")
+            }
+            ("GET", "/api/experimental/session/stats") => Reply::Json(200, stats),
+            ("GET", "/api/integration") => Reply::Json(200, integrations),
+            ("POST", p) if p == oauth => Reply::Json(200, attempt),
+            ("GET", p) if p == format!("{oauth}/{ATTEMPT}") => Reply::Json(200, pending),
+            _ => Reply::Json(
+                404,
+                r#"{"name":"NotFoundError","data":{"message":"not captured"}}"#,
+            ),
         }
     });
-    (Arc::default(), Delays::default(), responder)
+    (staged, Arc::default(), responder)
 }
 
-fn at(request: &str, reply: Recorded) -> (String, Recorded) {
-    (request.to_owned(), reply)
-}
-
-/// The stand-in ACP agent, in the capture's session.
-fn agent_in(session: &str) -> String {
-    crate::chat::FAKE_ACP_TURNS.replace("ses_turns", session)
-}
-
-async fn live_world(
-    session: &str,
-    phases: Vec<Vec<(String, Recorded)>>,
-    advancing: &[&str],
-) -> World {
-    world_on(
-        &agent_in(session),
-        replay(phases, advancing),
+async fn captured_world() -> World {
+    world_served(
+        &captured_agent(),
+        captured_server(),
         OpencodeRoute::with_launch,
     )
     .await
 }
 
-fn user_item(snapshot: &Snapshot, text: &str) -> Option<String> {
-    snapshot.items.iter().find_map(|item| match &item.body {
-        ItemBody::UserMessage { text: t, .. } if t == text => Some(item.id.clone()),
-        _ => None,
-    })
+/// The captured server, but `stats` answered with the older `tools=summary`
+/// frame from the revert capture.
+async fn summary_stats_world() -> World {
+    let summary = answer(REVERT, "GET", "/api/experimental/session/stats", |_, _| {
+        true
+    });
+    let (staged, delays, inner) = captured_server();
+    let responder: Responder = Arc::new(move |seen: &Seen, n| {
+        if seen.path.starts_with("/api/experimental/session/stats") {
+            Reply::Json(200, summary)
+        } else {
+            inner(seen, n)
+        }
+    });
+    world_served(
+        &captured_agent(),
+        (staged, delays, responder),
+        OpencodeRoute::with_launch,
+    )
+    .await
 }
 
-/// The OpenCode session and MCP list `revert-undo-redo` read after its turns.
-fn revert_session_phase() -> Vec<(String, Recorded)> {
-    vec![
-        at(
-            &format!("GET /api/session/{REVERT_SESSION}"),
-            recorded("revert-undo-redo", 88),
-        ),
-        at("GET /api/mcp", recorded("revert-undo-redo", 122)),
-    ]
+/// Both captured turns, finished and re-read.
+async fn two_turns(world: &World) {
+    let (first, second) = captured_prompts();
+    world.send(&first).await;
+    world
+        .until(|s| s.session.title.is_some() && !super::turn_running(s))
+        .await;
+    world.send(&second).await;
+    world
+        .until(|s| {
+            !super::turn_running(s)
+                && s.items
+                    .iter()
+                    .filter(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+                    .count()
+                    == 2
+        })
+        .await;
+}
+
+fn ok(response: &Response) -> bool {
+    matches!(
+        response,
+        Response::ConversationActionResult {
+            result: ActionResult::Ok,
+            ..
+        }
+    )
 }
 
 #[tokio::test]
-async fn given_the_live_session_and_mcp_replies_should_show_their_title_usage_and_servers() {
-    // given: OC-F, the session info a finished turn re-reads
-    let world = live_world(REVERT_SESSION, vec![revert_session_phase()], &[]).await;
+async fn given_the_live_revert_capture_should_undo_the_second_turn_at_its_opencode_message_then_redo_it()
+ {
+    // given: the captured session after its two turns
+    let world = captured_world().await;
+    two_turns(&world).await;
+    let before = world.snapshot().await;
+    let second = before
+        .items
+        .iter()
+        .rev()
+        .find(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+        .unwrap()
+        .id
+        .clone();
 
     // when
-    world.send("hello").await;
-
-    // then: what OpenCode 2.1.3 reported, through its `data` envelope
-    let snapshot = world
-        .until(|s| s.session.title.as_deref() == Some("Create c.txt and b.txt"))
+    let undo = world
+        .act(ConversationAction::Rewind {
+            item_id: second.clone(),
+            option_id: "undo".into(),
+        })
         .await;
+
+    // then: staged at OpenCode's own ID for the second prompt, with files,
+    // and the notice names the file the capture restored
+    assert!(ok(&undo), "{undo:?}");
+    let stage = world.seen("POST", &format!("/api/session/{SES}/revert/stage"));
+    assert_eq!(stage.len(), 1);
+    let body: Value = serde_json::from_str(&stage[0].body).unwrap();
+    assert_eq!(body["messageID"], SECOND_PROMPT);
+    assert_eq!(body["files"], true);
+    let undone = world.snapshot().await;
+    assert!(
+        !undone.items.iter().any(|i| i.id == second),
+        "{:#?}",
+        undone.items
+    );
+    assert!(
+        notices(&undone)
+            .iter()
+            .any(|n| n.contains("Files restored: b.txt (modified).")),
+        "{:?}",
+        notices(&undone)
+    );
+    assert!(
+        undone
+            .items
+            .iter()
+            .any(|i| matches!(i.body, ItemBody::UserMessage { .. })),
+        "turn one stays"
+    );
+
+    // when
+    let redo = world.act(ConversationAction::Redo).await;
+
+    // then: the newest boundary was undone, so redo clears it and the turn is back
+    assert!(ok(&redo), "{redo:?}");
+    assert_eq!(
+        world
+            .seen("DELETE", &format!("/api/session/{SES}/revert"))
+            .len(),
+        1
+    );
+    assert!(!world.staged.load(Ordering::SeqCst));
+    let redone = world.snapshot().await;
+    for item in &before.items {
+        assert!(
+            redone.items.iter().any(|i| i.id == item.id),
+            "{} is back",
+            item.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_the_live_session_should_rename_it_and_show_the_re_read_title() {
+    // given
+    let world = captured_world().await;
+    two_turns(&world).await;
+    assert_eq!(
+        world.snapshot().await.session.title.as_deref(),
+        Some("Create c.txt and b.txt")
+    );
+
+    // when
+    let renamed = world
+        .act(ConversationAction::Rename {
+            title: "Renamed live".into(),
+        })
+        .await;
+
+    // then
+    assert!(ok(&renamed), "{renamed:?}");
+    let patch = world.seen("PATCH", &format!("/api/session/{SES}"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&patch[0].body).unwrap(),
+        serde_json::json!({"title": "Renamed live"})
+    );
+    assert_eq!(
+        world.snapshot().await.session.title.as_deref(),
+        Some("Renamed live")
+    );
+}
+
+#[tokio::test]
+async fn given_stats_should_ask_for_per_tool_detail_in_the_sessions_project_and_map_the_live_frame()
+{
+    // given
+    let world = captured_world().await;
+    two_turns(&world).await;
+
+    // when
+    let reply = world.act(ConversationAction::Stats).await;
+
+    // then: scoped to the captured session's project, with tool detail
+    let asked = world.seen("GET", "/api/experimental/session/stats");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].path,
+        "/api/experimental/session/stats?tools=detail&project=060e38619cdf2d0ef08f6b86483baf21e765cd26"
+    );
+    let Response::ConversationActionResult {
+        result: ActionResult::Stats { stats },
+        ..
+    } = reply
+    else {
+        panic!("expected stats, got {reply:?}");
+    };
+    assert_eq!(stats.sessions, Some(1));
+    assert_eq!(stats.tokens.as_ref().map(|t| t.input_tokens), Some(1200));
+    let tools: Vec<(&str, u64, Option<u64>)> = stats
+        .tools
+        .iter()
+        .map(|t| (t.name.as_str(), t.calls, t.failures))
+        .collect();
+    assert_eq!(tools, [("shell", 3, Some(0)), ("write", 2, Some(0))]);
+    assert_eq!(stats.models.len(), 1);
+}
+
+#[tokio::test]
+async fn given_mcp_reconnect_should_post_connect_for_the_worktree_then_re_read_the_servers() {
+    // given: the live list shows linear-test needing sign-in
+    let world = captured_world().await;
+    two_turns(&world).await;
+    let listed = world.until(|s| !s.session.mcp_servers.is_empty()).await;
+    assert_eq!(listed.session.mcp_servers[0].name, "linear-test");
+    let reads = world.seen("GET", "/api/mcp").len();
+
+    // when
+    let reconnect = world
+        .act(ConversationAction::McpReconnect {
+            server: "linear-test".into(),
+        })
+        .await;
+
+    // then: the capture's own reconnect request, then a fresh read
+    assert!(ok(&reconnect), "{reconnect:?}");
+    let posted = world.seen("POST", "/api/experimental/mcp/linear-test/connect");
+    assert_eq!(posted.len(), 1);
+    assert!(
+        posted[0].path.contains("location%5Bdirectory%5D="),
+        "{}",
+        posted[0].path
+    );
+    assert!(
+        world.seen("GET", "/api/mcp").len() > reads,
+        "re-read after reconnecting"
+    );
+    let reread = world.snapshot().await;
+    assert_eq!(
+        reread.session.mcp_servers[0].status,
+        McpServerStatus::NeedsAuth,
+        "still waiting for sign-in, as OpenCode re-listed it"
+    );
+}
+
+#[tokio::test]
+async fn given_mcp_reconnect_for_a_server_opencode_does_not_list_should_refuse_without_connecting()
+{
+    // given
+    let world = captured_world().await;
+    two_turns(&world).await;
+
+    // when
+    let reconnect = world
+        .act(ConversationAction::McpReconnect {
+            server: "nope".into(),
+        })
+        .await;
+
+    // then
+    assert!(
+        matches!(&reconnect, Response::Error { code, .. } if code == "INVALID_STATE"),
+        "{reconnect:?}"
+    );
+    assert!(world.seen("POST", "/api/experimental/mcp/").is_empty());
+}
+
+#[tokio::test]
+async fn given_the_live_saved_rule_should_list_it_and_revoke_it_by_its_opencode_id() {
+    // given
+    let world = captured_world().await;
+    two_turns(&world).await;
+
+    // when
+    let listed = world.act(ConversationAction::SavedPermissions).await;
+    let revoked = world
+        .act(ConversationAction::RevokePermission { id: RULE.into() })
+        .await;
+    let after = world.act(ConversationAction::SavedPermissions).await;
+
+    // then
+    let Response::ConversationActionResult {
+        result: ActionResult::SavedPermissions { rules },
+        ..
+    } = listed
+    else {
+        panic!("expected saved permissions, got {listed:?}");
+    };
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        (rules[0].id.as_str(), rules[0].pattern.as_str()),
+        (RULE, "echo *")
+    );
+    assert_eq!(rules[0].action, PermissionAction::Allow);
+    assert_eq!(
+        world.seen("GET", "/api/permission/saved")[0].path,
+        "/api/permission/saved?projectID=060e38619cdf2d0ef08f6b86483baf21e765cd26"
+    );
+    assert!(ok(&revoked), "{revoked:?}");
+    assert_eq!(
+        world
+            .seen("DELETE", &format!("/api/permission/saved/{RULE}"))
+            .len(),
+        1
+    );
+    // the list OpenCode gave after the revoke is empty
+    assert!(
+        matches!(&after, Response::ConversationActionResult {
+            result: ActionResult::SavedPermissions { rules }, ..
+        } if rules.is_empty()),
+        "{after:?}"
+    );
+    assert_eq!(world.seen("GET", "/api/permission/saved").len(), 2);
+}
+
+#[tokio::test]
+async fn given_mcp_authenticate_should_start_the_live_oauth_attempt_and_hand_back_its_url() {
+    // given: linear-test needs sign-in and lists an OAuth method
+    let world = captured_world().await;
+    two_turns(&world).await;
+    world.until(|s| !s.session.mcp_servers.is_empty()).await;
+
+    // when
+    let reply = world
+        .act(ConversationAction::McpAuthenticate {
+            server: "linear-test".into(),
+        })
+        .await;
+
+    // then: the attempt starts with the server's own method, for this worktree,
+    // and the person gets OpenCode's authorize URL and instructions
+    let Response::ConversationActionResult {
+        result: ActionResult::AuthUrl { url },
+        ..
+    } = reply
+    else {
+        panic!("expected an auth URL, got {reply:?}");
+    };
+    assert!(
+        url.starts_with("https://mcp.linear.app/authorize?response_type=code"),
+        "{url}"
+    );
+    assert!(
+        url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"),
+        "a loopback callback: {url}"
+    );
+    let started = world.seen(
+        "POST",
+        &format!("/api/integration/{INTEGRATION}/connect/oauth"),
+    );
+    assert_eq!(started.len(), 1);
+    assert!(
+        started[0].path.contains("location%5Bdirectory%5D="),
+        "{}",
+        started[0].path
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&started[0].body).unwrap(),
+        serde_json::json!({"methodID": INTEGRATION})
+    );
+    let shown = world.snapshot().await;
+    assert!(
+        notices(&shown)
+            .iter()
+            .any(|n| n.contains("Authorize linear-test in your browser")),
+        "{:?}",
+        notices(&shown)
+    );
+}
+
+#[tokio::test]
+async fn given_the_live_session_and_mcp_bodies_should_show_their_title_usage_and_servers() {
+    // given
+    let world = captured_world().await;
+
+    // when
+    two_turns(&world).await;
+
+    // then: what OpenCode 2.1.3 reported for the session, through its envelope
+    let snapshot = world.until(|s| !s.session.mcp_servers.is_empty()).await;
+    assert_eq!(
+        snapshot.session.title.as_deref(),
+        Some("Create c.txt and b.txt")
+    );
     let usage = snapshot.session.usage.clone().unwrap();
     assert_eq!(usage.total.unwrap().input_tokens, 484);
     assert_eq!(usage.cost.unwrap().amount, 0.00405319);
@@ -139,163 +630,53 @@ async fn given_the_live_session_and_mcp_replies_should_show_their_title_usage_an
         snapshot.session.mcp_servers[0].status,
         McpServerStatus::NeedsAuth
     );
-    world
-        .until(|s| {
-            s.items.iter().any(|i| {
-                matches!(&i.body, ItemBody::UserMessage { rewind: Some(r), .. } if r == &["undo".to_owned()])
-            })
-        })
-        .await;
+    assert_eq!(snapshot.session.rewind_options[0].id, "undo");
 }
 
 #[tokio::test]
-async fn given_the_live_revert_replies_should_undo_the_last_prompt_and_redo_it() {
-    // given: OC-G, two prompts with the capture's texts, and the server as
-    // it answered before the undo, after staging it, and after clearing it
-    let session = format!("/api/session/{REVERT_SESSION}");
-    let stage = format!("POST {session}/revert/stage");
-    let clear = format!("DELETE {session}/revert");
-    let world = live_world(
-        REVERT_SESSION,
-        vec![
-            [
-                revert_session_phase(),
-                vec![
-                    at(
-                        &format!("GET {session}/message"),
-                        recorded("revert-undo-redo", 43),
-                    ),
-                    at(&stage, recorded("revert-undo-redo", 49)),
-                ],
-            ]
-            .concat(),
-            vec![
-                at(&format!("GET {session}"), recorded("revert-undo-redo", 53)),
-                at(
-                    &format!("GET {session}/message"),
-                    recorded("revert-undo-redo", 55),
-                ),
-                at(&clear, recorded("revert-undo-redo", 82)),
-            ],
-            vec![at(
-                &format!("GET {session}"),
-                recorded("revert-undo-redo", 88),
-            )],
-        ],
-        &[&stage, &clear],
+async fn given_an_agent_that_gives_no_message_ids_should_undo_the_live_prompt_found_by_its_text() {
+    // given: the same capture, but an agent whose replies carry no IDs, so
+    // the route can only match the prompt by its text
+    let world = world_served(
+        &crate::chat::FAKE_ACP_TURNS.replace("ses_turns", SES),
+        captured_server(),
+        OpencodeRoute::with_launch,
     )
     .await;
-    world.send(FIRST_PROMPT).await;
-    world.until(|s| s.turn.is_none() || !turn_running(s)).await;
-    world.send(SECOND_PROMPT).await;
-    let snapshot = world
-        .until(|s| user_item(s, SECOND_PROMPT).is_some() && !turn_running(s))
-        .await;
-    let second = user_item(&snapshot, SECOND_PROMPT).unwrap();
+    two_turns(&world).await;
+    let (_, second_text) = captured_prompts();
+    let second = world
+        .snapshot()
+        .await
+        .items
+        .iter()
+        .find(|i| matches!(&i.body, ItemBody::UserMessage { text, .. } if *text == second_text))
+        .unwrap()
+        .id
+        .clone();
 
     // when
-    let undone = world
+    let undo = world
         .act(ConversationAction::Rewind {
             item_id: second.clone(),
             option_id: "undo".into(),
         })
         .await;
 
-    // then: the newest live user message is staged, with its files
-    assert!(ok(&undone), "{undone:?}");
-    let staged = world.seen("POST", &format!("{session}/revert/stage"));
-    let body: serde_json::Value = serde_json::from_str(&staged[0].body).unwrap();
-    assert_eq!(body["messageID"], "msg_24eac6487001nlHblTRLQsTTab");
-    assert_eq!(body["files"], true);
-    let snapshot = world.snapshot().await;
-    assert_eq!(user_item(&snapshot, SECOND_PROMPT), None);
-    assert!(user_item(&snapshot, FIRST_PROMPT).is_some());
-    assert!(
-        notices(&snapshot)
-            .iter()
-            .any(|n| n.contains("Files restored: b.txt (modified).")),
-        "{:?}",
-        notices(&snapshot)
-    );
-
-    // when: redo, at the live boundary (the newest user message)
-    let redone = world.act(ConversationAction::Redo).await;
-
-    // then: OpenCode clears the revert and the prompt is back
-    assert!(ok(&redone), "{redone:?}");
-    assert_eq!(world.seen("DELETE", &format!("{session}/revert")).len(), 1);
-    let snapshot = world.snapshot().await;
-    assert_eq!(user_item(&snapshot, SECOND_PROMPT), Some(second));
+    // then: staged at OpenCode's message with that text
+    assert!(ok(&undo), "{undo:?}");
+    let stage = world.seen("POST", &format!("/api/session/{SES}/revert/stage"));
+    let body: Value = serde_json::from_str(&stage[0].body).unwrap();
+    assert_eq!(body["messageID"], SECOND_PROMPT);
+    assert!(!world.snapshot().await.items.iter().any(|i| i.id == second));
 }
 
 #[tokio::test]
-async fn given_the_live_rename_replies_should_patch_the_title_and_show_opencodes() {
-    // given: OC-I, the session before the rename, the `204` the PATCH got,
-    // and the session after it
-    let session = format!("/api/session/{RENAME_SESSION}");
-    let patch = format!("PATCH {session}");
-    let world = live_world(
-        RENAME_SESSION,
-        vec![
-            vec![
-                at(
-                    &format!("GET {session}"),
-                    recorded("same-session-symlinked-cwd", 25),
-                ),
-                at("GET /api/mcp", recorded("saved-permissions-and-mcp", 82)),
-                at(&patch, recorded("same-session-symlinked-cwd", 56)),
-            ],
-            vec![at(
-                &format!("GET {session}"),
-                recorded("same-session-symlinked-cwd", 59),
-            )],
-        ],
-        &[&patch],
-    )
-    .await;
-    world.send("hello").await;
-    world.until(|s| s.session.mcp_servers.len() == 1).await;
-    assert_eq!(world.snapshot().await.session.title, None);
-
-    // when
-    let renamed = world
-        .act(ConversationAction::Rename {
-            title: "Renamed by server".into(),
-        })
-        .await;
-
-    // then
-    assert!(ok(&renamed), "{renamed:?}");
-    let sent = world.seen("PATCH", &session);
-    let body: serde_json::Value = serde_json::from_str(&sent[0].body).unwrap();
-    assert_eq!(body["title"], "Renamed by server");
-    world
-        .until(|s| s.session.title.as_deref() == Some("Renamed by server"))
-        .await;
-}
-
-#[tokio::test]
-async fn given_the_live_stats_reply_should_report_its_totals_for_the_sessions_project() {
-    // given: OC-J. The capture asked for `tools=summary`; the route asks for
-    // `tools=detail`, whose shape no capture has, so the summary reply
-    // stands in for it here.
-    let world = live_world(
-        REVERT_SESSION,
-        vec![
-            [
-                revert_session_phase(),
-                vec![at(
-                    "GET /api/experimental/session/stats",
-                    recorded("revert-undo-redo", 118),
-                )],
-            ]
-            .concat(),
-        ],
-        &[],
-    )
-    .await;
-    world.send("hello").await;
-    world.until(|s| s.session.title.is_some()).await;
+async fn given_a_summary_stats_frame_should_report_all_tools_as_one_row() {
+    // given: OpenCode answering with the `tools=summary` shape it gave in
+    // the revert capture
+    let world = summary_stats_world().await;
+    two_turns(&world).await;
 
     // when
     let reply = world.act(ConversationAction::Stats).await;
@@ -313,199 +694,10 @@ async fn given_the_live_stats_reply_should_report_its_totals_for_the_sessions_pr
     assert_eq!(stats.days, Some(52));
     assert_eq!(stats.tokens.unwrap().input_tokens, 135_081_131);
     assert_eq!(stats.models.len(), 2);
-    assert_eq!(stats.tools.len(), 1);
-    assert_eq!(stats.tools[0].calls, 32_052);
-    assert_eq!(stats.tools[0].failures, Some(407));
-    let asked = world.seen("GET", "/api/experimental/session/stats");
-    assert_eq!(
-        asked[0].path,
-        "/api/experimental/session/stats?tools=detail&project=060e38619cdf2d0ef08f6b86483baf21e765cd26"
-    );
-}
-
-#[tokio::test]
-async fn given_the_live_mcp_replies_should_reconnect_the_server_and_re_read_its_status() {
-    // given: OC-K, the MCP list, the `204` the connect got, and the list after
-    let connect = "POST /api/experimental/mcp/linear-test/connect";
-    let world = live_world(
-        REVERT_SESSION,
-        vec![
-            [
-                revert_session_phase(),
-                vec![
-                    at("GET /api/mcp", recorded("saved-permissions-and-mcp", 82)),
-                    at(connect, recorded("saved-permissions-and-mcp", 95)),
-                ],
-            ]
-            .concat(),
-            vec![at(
-                "GET /api/mcp",
-                recorded("saved-permissions-and-mcp", 98),
-            )],
-        ],
-        &[connect],
-    )
-    .await;
-    world.send("hello").await;
-    world.until(|s| s.session.mcp_servers.len() == 1).await;
-    let lists_before = world.seen("GET", "/api/mcp").len();
-
-    // when
-    let reconnected = world
-        .act(ConversationAction::McpReconnect {
-            server: "linear-test".into(),
-        })
-        .await;
-    let unknown = world
-        .act(ConversationAction::McpReconnect {
-            server: "nope".into(),
-        })
-        .await;
-
-    // then: connected in the chat's directory, then re-read
-    assert!(ok(&reconnected), "{reconnected:?}");
-    let sent = world.seen("POST", "/api/experimental/mcp/linear-test/connect");
-    assert_eq!(sent.len(), 1);
-    assert!(
-        sent[0].path.contains("location%5Bdirectory%5D="),
-        "{}",
-        sent[0].path
-    );
-    assert!(world.seen("GET", "/api/mcp").len() >= lists_before + 2);
-    assert_eq!(
-        world.snapshot().await.session.mcp_servers[0].status,
-        McpServerStatus::NeedsAuth
-    );
-    // a server OpenCode does not list is refused before any connect
-    assert_eq!(code(&unknown), "INVALID_STATE", "{unknown:?}");
-    assert_eq!(world.seen("POST", "/api/experimental/mcp/").len(), 1);
-}
-
-#[tokio::test]
-async fn given_the_live_oauth_replies_should_start_the_sign_in_and_hand_back_its_url() {
-    // given: OC-K sign-in, the integrations and the attempt OpenCode started
-    let integration = "/api/integration/mcp_233313f27f316cca/connect/oauth";
-    let world = live_world(
-        REVERT_SESSION,
-        vec![
-            [
-                revert_session_phase(),
-                vec![
-                    at("GET /api/integration", recorded("revert-undo-redo", 124)),
-                    at(
-                        &format!("POST {integration}"),
-                        recorded("saved-permissions-and-mcp", 86),
-                    ),
-                    at(
-                        &format!("GET {integration}/con_24eb2003a001gUcb0aQ1cbjEAO"),
-                        recorded("saved-permissions-and-mcp", 88),
-                    ),
-                ],
-            ]
-            .concat(),
-        ],
-        &[],
-    )
-    .await;
-    world.send("hello").await;
-    world.until(|s| s.session.mcp_servers.len() == 1).await;
-
-    // when
-    let reply = world
-        .act(ConversationAction::McpAuthenticate {
-            server: "linear-test".into(),
-        })
-        .await;
-
-    // then: the URL OpenCode gave, its method chosen from the integration
-    let Response::ConversationActionResult {
-        result: ActionResult::AuthUrl { url },
-        ..
-    } = reply
-    else {
-        panic!("expected an auth URL, got {reply:?}");
-    };
-    assert!(
-        url.starts_with("https://mcp.linear.app/authorize?response_type=code"),
-        "{url}"
-    );
-    let started = world.seen("POST", integration);
-    let body: serde_json::Value = serde_json::from_str(&started[0].body).unwrap();
-    assert_eq!(body["methodID"], "mcp_233313f27f316cca");
-    world
-        .until(|s| {
-            notices(s)
-                .iter()
-                .any(|n| n.starts_with("Signing in to linear-test:"))
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn given_the_live_saved_permission_replies_should_list_the_rule_and_revoke_it() {
-    // given: OC-L, the rule "always" saved, the `204` the revoke got, and the
-    // empty list after
-    let revoke = "DELETE /api/permission/saved/psv_24eb0cada001Rqiyq5lxYo062M";
-    let world = live_world(
-        REVERT_SESSION,
-        vec![
-            [
-                revert_session_phase(),
-                vec![
-                    at(
-                        "GET /api/permission/saved",
-                        recorded("saved-permissions-and-mcp", 33),
-                    ),
-                    at(revoke, recorded("saved-permissions-and-mcp", 57)),
-                ],
-            ]
-            .concat(),
-            vec![at(
-                "GET /api/permission/saved",
-                recorded("saved-permissions-and-mcp", 59),
-            )],
-        ],
-        &[revoke],
-    )
-    .await;
-    world.send("hello").await;
-    world.until(|s| s.session.title.is_some()).await;
-
-    // when
-    let listed = world.act(ConversationAction::SavedPermissions).await;
-    let revoked = world
-        .act(ConversationAction::RevokePermission {
-            id: "psv_24eb0cada001Rqiyq5lxYo062M".into(),
-        })
-        .await;
-    let after = world.act(ConversationAction::SavedPermissions).await;
-
-    // then
-    let Response::ConversationActionResult {
-        result: ActionResult::SavedPermissions { rules },
-        ..
-    } = listed
-    else {
-        panic!("expected saved permissions, got {listed:?}");
-    };
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].id, "psv_24eb0cada001Rqiyq5lxYo062M");
-    assert_eq!(rules[0].pattern, "echo *");
-    assert_eq!(rules[0].action, PermissionAction::Allow);
-    assert!(ok(&revoked), "{revoked:?}");
-    assert!(
-        matches!(&after, Response::ConversationActionResult {
-            result: ActionResult::SavedPermissions { rules }, ..
-        } if rules.is_empty()),
-        "{after:?}"
-    );
-    assert_eq!(
-        world
-            .seen(
-                "GET",
-                "/api/permission/saved?projectID=060e38619cdf2d0ef08f6b86483baf21e765cd26"
-            )
-            .len(),
-        2
-    );
+    let tools: Vec<(&str, u64, Option<u64>)> = stats
+        .tools
+        .iter()
+        .map(|t| (t.name.as_str(), t.calls, t.failures))
+        .collect();
+    assert_eq!(tools, [("all tools", 32_052, Some(407))]);
 }

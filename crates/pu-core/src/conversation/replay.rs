@@ -1390,7 +1390,7 @@ const LIVE: [(&str, DriverKind, &str); 28] = [
 /// (`docs/research/cli-parity-audits/opencode-acp-captures.md`). Most open
 /// with the cold-service `session/new` failure, which the driver retries.
 /// Checked for shape and scrubbing and folded like [`LIVE`].
-const LIVE_PARITY: [(&str, DriverKind, &str); 14] = [
+const LIVE_PARITY: [(&str, DriverKind, &str); 17] = [
     (
         "opencode-question",
         DriverKind::Acp,
@@ -1420,6 +1420,21 @@ const LIVE_PARITY: [(&str, DriverKind, &str); 14] = [
         "opencode-lsp-configured-write",
         DriverKind::Acp,
         include_str!("../../tests/fixtures/conversation/live/opencode-lsp-configured-write.ndjson"),
+    ),
+    (
+        "opencode-1196-lsp-diagnostics",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-1196-lsp-diagnostics.ndjson"),
+    ),
+    (
+        "opencode-quota",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-quota.ndjson"),
+    ),
+    (
+        "opencode-subagent-nested",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-subagent-nested.ndjson"),
     ),
     (
         "opencode-retry",
