@@ -24,6 +24,8 @@ pub(crate) type Responder = Arc<dyn Fn(&Seen, usize) -> Reply + Send + Sync>;
 
 pub(crate) enum Reply {
     Json(u16, &'static str),
+    /// `Json`, after a pause in milliseconds.
+    Slow(u64, u16, &'static str),
     Sse(Vec<&'static str>),
 }
 
@@ -104,7 +106,15 @@ async fn serve(mut socket: TcpStream, log: Arc<StdMutex<Vec<Seen>>>, responder: 
         log.push(request.clone());
         log.iter().filter(|s| s.path == request.path).count()
     };
-    match responder(&request, count) {
+    let reply = match responder(&request, count) {
+        Reply::Slow(ms, status, body) => {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Reply::Json(status, body)
+        }
+        other => other,
+    };
+    match reply {
+        Reply::Slow(..) => unreachable!(),
         Reply::Json(status, body) => {
             let reply = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
