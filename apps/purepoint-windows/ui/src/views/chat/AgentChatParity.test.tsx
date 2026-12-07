@@ -385,11 +385,51 @@ describe('⋯ menu', () => {
     saved_permissions: true,
   };
 
+  it('given running shells without stop_task should list them without Stop', async () => {
+    const { client } = daemon(() =>
+      chat({
+        session: {
+          background_tasks: [
+            {
+              id: 'b1',
+              kind: 'shell',
+              description: 'dev',
+              command: 'npm run dev',
+              status: 'running',
+            },
+          ],
+        },
+      }),
+    );
+    renderChat(client);
+    fireEvent.click(await screen.findByRole('button', { name: '1 background shell running' }));
+    const dialog = screen.getByRole('dialog', { name: 'Background shells' });
+    expect(within(dialog).getByText('npm run dev')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /^Stop/ })).toBeNull();
+  });
+
   it('given no session capabilities should show no ⋯', async () => {
     const { client } = daemon(() => chat());
     renderChat(client);
     await screen.findByRole('combobox', { name: 'Message Claude' });
     expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('given a host that cannot open chats should offer neither Fork nor Open', async () => {
+    const { client } = daemon(
+      () => chat({ capabilities: { fork: true, list_sessions: true } }),
+      (request) =>
+        request.type === 'conversation_action' && request.action.type === 'list_sessions'
+          ? result({ type: 'sessions', sessions: [{ id: 's0', cwd: '/w', label: 'Other' }] })
+          : undefined,
+    );
+    renderChat(client);
+    fireEvent.click(await screen.findByRole('button', { name: 'More options' }));
+    expect(screen.queryByRole('menuitem', { name: 'Fork this chat' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sessions…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Sessions' });
+    await within(dialog).findByText('Other');
+    expect(within(dialog).queryByRole('button', { name: 'Open Other' })).toBeNull();
   });
 
   it('opens Sessions, marks this chat Current and opens another in a new tab', async () => {
@@ -504,7 +544,7 @@ describe('⋯ menu', () => {
                 reasoning_tokens: 402_000,
               },
               cost: { amount: 48.12, currency: 'USD' },
-              tools: [{ name: 'bash', calls: 5812 }],
+              tools: [{ name: 'bash', calls: 5812, failures: 96 }],
             },
           });
         }
@@ -526,6 +566,7 @@ describe('⋯ menu', () => {
     expect(within(stats).getByText('42')).toBeInTheDocument();
     expect(within(stats).getByText('$48.12')).toBeInTheDocument();
     expect(within(stats).getByText('402k')).toBeInTheDocument();
+    expect(within(stats).getByText('5,812 · 96 failed')).toBeInTheDocument();
 
     fireEvent.click(more);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Saved permissions' }));
@@ -767,6 +808,7 @@ describe('header status, limits, usage and shells', () => {
       }),
     ).toBeInTheDocument();
     fireEvent.click(within(popover).getByRole('button', { name: 'Sign in to github' }));
+    expect(announced()).toBe('Opening sign-in for github in your browser');
     await waitFor(() => {
       expect(openUrl).toHaveBeenCalledWith('https://example.test/login');
     });

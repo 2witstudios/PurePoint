@@ -82,8 +82,8 @@ export function headerText(options: {
   };
 }
 
-/** The pill's colour: green dot, accent, amber (a retry or limit) or red. */
-export type ChatStatusKind = 'ready' | 'working' | 'compacting' | 'warning' | 'failed';
+/** The pill's colour: green dot, accent, amber (a retry or limit), blue (waiting) or red. */
+export type ChatStatusKind = 'ready' | 'working' | 'compacting' | 'warning' | 'waiting' | 'failed';
 
 export interface ChatStatus {
   readonly kind: ChatStatusKind;
@@ -101,25 +101,41 @@ function countdown(at: number | undefined, now: number): number | null {
 }
 
 /**
- * "Ready", or "Working · 0:48" from the turn's start while it runs (a pending request included).
- * A transient pause the agent reports (`session.activity`) takes the pill while it lasts (CP02):
- * "Retrying 2/5 · 0:08", "Overloaded · retry in 8s", "Compacting · 0:21", "Rate limited", "Error".
+ * "Ready", or "Working · 0:48" from the turn's start while it runs; "Waiting for you" while it
+ * waits on an approval or question; "Failed" after a failed turn. A transient pause the agent
+ * reports (`session.activity`) takes the pill while it lasts (CP02): "Retrying 2/5 · 0:08",
+ * "Overloaded · retry in 8s", "Compacting · 0:21", "Rate limited", "Error" (Swift
+ * `AgentChatStatus.derive`).
  */
 export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
+  if (snapshot?.turn?.status === 'running' && snapshot.requests.length > 0) {
+    return {
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    };
+  }
   const activity = snapshot?.session?.activity;
   const since = activity === undefined ? 0 : formatClock(elapsedSeconds(activity.since_ms, now));
   switch (activity?.kind) {
     case 'retrying': {
       const { attempt, max_attempts: max } = activity;
-      const counted = attempt !== undefined && max !== undefined;
+      const count =
+        attempt === undefined
+          ? ''
+          : max === undefined
+            ? ` ${String(attempt)}`
+            : ` ${String(attempt)}/${String(max)}`;
       return {
         kind: 'warning',
-        label: counted
-          ? `Retrying ${String(attempt)}/${String(max)} · ${String(since)}`
-          : `Retrying · ${String(since)}`,
-        accessibleLabel: counted
-          ? `Status: Retrying, attempt ${String(attempt)} of ${String(max)}`
-          : 'Status: Retrying',
+        label: `Retrying${count} · ${String(since)}`,
+        accessibleLabel:
+          attempt === undefined
+            ? 'Status: Retrying'
+            : max === undefined
+              ? `Status: Retrying, attempt ${String(attempt)}`
+              : `Status: Retrying, attempt ${String(attempt)} of ${String(max)}`,
         spinner: true,
       };
     }
@@ -159,6 +175,9 @@ export function chatStatus(snapshot: Snapshot | null, now: number): ChatStatus {
       break;
   }
   const turn = snapshot?.turn;
+  if (turn?.status === 'failed') {
+    return { kind: 'failed', label: 'Failed', accessibleLabel: 'Status: Failed', spinner: false };
+  }
   if (turn?.status !== 'running') {
     return { kind: 'ready', label: 'Ready', accessibleLabel: 'Status: Ready', spinner: false };
   }

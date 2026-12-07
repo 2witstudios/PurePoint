@@ -7,7 +7,6 @@ import {
   limitChip,
   limitRows,
   mcpRows,
-  messagesFrom,
   modeChangeRefusal,
   modeLabel,
   modelChangeAnnouncement,
@@ -15,7 +14,9 @@ import {
   nextCycleMode,
   optionSettings,
   resetTime,
+  rewindAnnouncement,
   rewindChoices,
+  rewindRestoresDraft,
   runningShells,
   sessionRows,
   settingAnnouncement,
@@ -24,6 +25,8 @@ import {
   shellRunningText,
   shellsChipText,
   undidText,
+  undoAfter,
+  undoIsCurrent,
 } from './agentChatControls.ts';
 
 const base: Snapshot = {
@@ -322,7 +325,7 @@ describe('mcpRows', () => {
       ['Failed', 'Reconnect sentry'],
       ['Connecting…', null],
       ['Disabled', null],
-      ['Unavailable', 'Reconnect odd'],
+      ['Other', null],
     ]);
   });
 
@@ -342,7 +345,7 @@ describe('moreMenu and sessions', () => {
       stats: true,
       saved_permissions: true,
     };
-    expect(moreMenu(all).map((item) => item.label)).toEqual([
+    expect(moreMenu(all, { openChat: true }).map((item) => item.label)).toEqual([
       'Sessions…',
       'Fork this chat',
       'Rename…',
@@ -350,11 +353,12 @@ describe('moreMenu and sessions', () => {
       'Saved permissions',
     ]);
     expect(moreMenu(all, { review: true }).map((item) => item.id)).toContain('review');
+    expect(moreMenu(all).map((item) => item.id)).not.toContain('fork');
     expect(moreMenu(base.capabilities)).toEqual([]);
     expect(moreMenu(undefined)).toEqual([]);
   });
 
-  it('marks this chat’s session Current and names unnamed ones by ID', () => {
+  it('marks this chat’s session Current and calls unnamed ones Untitled', () => {
     expect(
       sessionRows(
         [
@@ -365,7 +369,7 @@ describe('moreMenu and sessions', () => {
       ),
     ).toEqual([
       { id: 's1', title: 'Fix daemon', current: true },
-      { id: 's2', title: 's2', current: false },
+      { id: 's2', title: 'Untitled', current: false },
     ]);
   });
 });
@@ -379,7 +383,7 @@ describe('background shells', () => {
     ...extra,
   });
 
-  it('given the capability should list running shells only', () => {
+  it('lists running shells only', () => {
     const tasks = [
       task({ id: 'a' }),
       task({ id: 'b', status: 'completed' }),
@@ -392,7 +396,8 @@ describe('background shells', () => {
         session: { background_tasks: tasks },
       }).map((t) => t.id),
     ).toEqual(['a']);
-    expect(runningShells({ ...base, session: { background_tasks: tasks } })).toEqual([]);
+    expect(runningShells({ ...base, session: { background_tasks: tasks } })).toHaveLength(1);
+    expect(runningShells(null)).toEqual([]);
   });
 
   it('labels the chip and each row', () => {
@@ -412,22 +417,21 @@ describe('background shells', () => {
 });
 
 describe('rewind', () => {
-  const options = [
-    {
-      id: 'files',
-      label: 'Restore files',
-      description: 'Files back.',
-      restores_files: true,
-      rewinds_conversation: false,
-    },
-    {
-      id: 'conversation',
-      label: 'Rewind conversation',
-      description: 'Forget.',
-      restores_files: false,
-      rewinds_conversation: true,
-    },
-  ];
+  const files = {
+    id: 'files',
+    label: 'Restore files',
+    description: 'Files back.',
+    restores_files: true,
+    rewinds_conversation: false,
+  };
+  const conversation = {
+    id: 'conversation',
+    label: 'Rewind conversation',
+    description: 'Forget.',
+    restores_files: false,
+    rewinds_conversation: true,
+  };
+  const options = [files, conversation];
   const message = (rewind?: string[]): Extract<Item, { type: 'user_message' }> => ({
     id: 'u1',
     status: 'completed',
@@ -466,7 +470,7 @@ describe('rewind', () => {
     ).toEqual([]);
   });
 
-  it('given a running turn should wait to undo files and conversation together (OpenCode)', () => {
+  it('given an agent that can redo and a running turn should wait (OpenCode)', () => {
     const undo = {
       id: 'undo',
       label: 'Undo to here',
@@ -474,24 +478,19 @@ describe('rewind', () => {
       restores_files: true,
       rewinds_conversation: true,
     };
-    const opencode: Snapshot = running({
+    const idleOpencode: Snapshot = {
       ...withRewind,
       thread: { driver: 'acp' },
+      capabilities: { ...withRewind.capabilities, redo: true },
       session: { rewind_options: [undo] },
-    });
-    expect(rewindChoices(opencode, message(['undo']), 'OpenCode')[0]).toEqual({
+    };
+    expect(rewindChoices(running(idleOpencode), message(['undo']), 'OpenCode')[0]).toEqual({
       option: undo,
       disabled: true,
       description: 'Available when OpenCode finishes the turn.',
     });
-    expect(
-      rewindChoices(
-        { ...withRewind, thread: { driver: 'acp' }, session: { rewind_options: [undo] } },
-        message(['undo']),
-        'OpenCode',
-      )[0]?.disabled,
-    ).toBe(false);
-    // Claude's separate halves stay available while it works.
+    expect(rewindChoices(idleOpencode, message(['undo']), 'OpenCode')[0]?.disabled).toBe(false);
+    // Claude cannot redo, so its rewinds stay available while it works.
     expect(
       rewindChoices(running(withRewind), message(['files', 'conversation']), 'Claude').map(
         (choice) => choice.disabled,
@@ -499,18 +498,54 @@ describe('rewind', () => {
     ).toEqual([false, false]);
   });
 
-  it('counts the messages from a point on', () => {
-    const items: Item[] = [
-      { id: 'u0', status: 'completed', type: 'user_message', text: '' },
-      { id: 'a0', status: 'completed', type: 'assistant_message', text: '' },
-      { id: 'u1', status: 'completed', type: 'user_message', text: '' },
-      { id: 'c1', status: 'completed', type: 'command', command: 'ls', output: '' },
-      { id: 'a1', status: 'completed', type: 'assistant_message', text: '' },
-    ];
-    expect(messagesFrom(items, 'u1')).toBe(2);
-    expect(messagesFrom(items, 'u0')).toBe(4);
-    expect(messagesFrom(items, 'zz')).toBe(0);
+  const items: Item[] = [
+    { id: 'u0', status: 'completed', type: 'user_message', text: '' },
+    { id: 'a0', status: 'completed', type: 'assistant_message', text: '' },
+    { id: 'u1', status: 'completed', type: 'user_message', text: '' },
+    { id: 'c1', status: 'completed', type: 'command', command: 'ls', output: '' },
+    {
+      id: 's1',
+      status: 'completed',
+      type: 'assistant_message',
+      text: '',
+      parent_item_id: 'c1',
+    },
+    { id: 'a1', status: 'completed', type: 'assistant_message', text: '' },
+  ];
+
+  it('given redo should count the top-level messages undone and stay until a new turn', () => {
+    const redoable: Snapshot = {
+      ...withRewind,
+      capabilities: { ...withRewind.capabilities, redo: true },
+      turn: { id: 't1', status: 'completed', acknowledged: true, started_at_ms: 0 },
+      items,
+    };
+    const undo = undoAfter(redoable, 'u1', conversation);
+    expect(undo).toEqual({ count: 2, turnId: 't1' });
+    expect(undoAfter(redoable, 'u0', conversation)?.count).toBe(4);
+    expect(undoAfter(redoable, 'zz', conversation)).toBeNull();
+    expect(undoAfter(redoable, 'u1', files)).toBeNull();
+    expect(undoAfter(withRewind, 'u1', conversation)).toBeNull();
+    expect(undoIsCurrent(undo, redoable)).toBe(true);
+    expect(
+      undoIsCurrent(undo, {
+        ...redoable,
+        turn: { id: 't2', status: 'running', acknowledged: true, started_at_ms: 1 },
+      }),
+    ).toBe(false);
+    expect(undoIsCurrent(null, redoable)).toBe(false);
+  });
+
+  it('announces what each kind of rewind did', () => {
+    expect(rewindAnnouncement(conversation, null)).toBe(
+      'Conversation rewound. Message is back in the composer',
+    );
+    expect(rewindRestoresDraft(conversation)).toBe(true);
+    expect(rewindAnnouncement(files, null)).toBe('Restored files to before this message');
+    const both = { ...files, rewinds_conversation: true };
+    expect(rewindRestoresDraft(both)).toBe(false);
+    expect(rewindAnnouncement(both, null)).toBe('Rewound to before this message');
+    expect(rewindAnnouncement(both, { count: 3, turnId: 't' })).toBe('Undid 3 messages');
     expect(undidText(1)).toBe('Undid 1 message');
-    expect(undidText(3)).toBe('Undid 3 messages');
   });
 });

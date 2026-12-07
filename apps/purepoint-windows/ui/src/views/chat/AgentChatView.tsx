@@ -33,15 +33,19 @@ import {
   limitRows,
   type McpRow,
   mcpRows,
-  messagesFrom,
   modeChangeRefusal,
   modeLabel,
   modelChangeAnnouncement,
   moreMenu,
   nextCycleMode,
   optionSettings,
+  rewindAnnouncement,
   rewindChoices,
+  rewindRestoresDraft,
   runningShells,
+  undoAfter,
+  type UndoState,
+  undoIsCurrent,
 } from '../../model/agentChatControls.ts';
 import { isWelcome, latestPlan, transcriptSections } from '../../model/agentChatTranscript.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
@@ -377,13 +381,15 @@ export function AgentChatView({
     async (row: McpRow) => {
       if (row.action === null) return;
       if (row.action.kind === 'reconnect') {
+        announce(`Reconnecting ${row.name}`);
         await runAction({ type: 'mcp_reconnect', server: row.name });
         return;
       }
+      announce(`Opening sign-in for ${row.name} in your browser`);
       const result = await runAction({ type: 'mcp_authenticate', server: row.name });
       if (result?.type === 'auth_url') (host.openUrl ?? openExternal)(result.url);
     },
-    [runAction, host.openUrl],
+    [runAction, host.openUrl, announce],
   );
   const canBreakdown = capabilities?.context_breakdown === true;
   const loadBreakdown = useMemo(
@@ -570,24 +576,20 @@ export function AgentChatView({
         : readConversationImage(client, agentId, itemId, index, mime, signal),
     [agentId, client],
   );
-  const [undo, setUndo] = useState<{ count: number; session: string | undefined } | null>(null);
+  const [undo, setUndo] = useState<UndoState | null>(null);
   const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
     undefined,
   );
   const sessionId = snapshot?.thread.native_session_id;
   const rewind = async (item: Extract<Item, { type: 'user_message' }>, option: RewindOption) => {
-    const removed = messagesFrom(items, item.id);
+    const undone = undoAfter(snapshot, item.id, option);
     const result = await runAction({ type: 'rewind', item_id: item.id, option_id: option.id });
     if (result === null) return;
-    if (option.rewinds_conversation && capabilities?.redo === true) {
-      setUndo({ count: removed, session: sessionId });
-      announce(`Undid ${String(removed)} message${removed === 1 ? '' : 's'}`);
-    } else if (option.rewinds_conversation) {
+    setUndo(undone);
+    if (rewindRestoresDraft(option)) {
       setDraftRequest((previous) => ({ text: item.text, serial: (previous?.serial ?? 0) + 1 }));
-      announce('Conversation rewound. Message is back in the composer');
-    } else {
-      announce('Files restored to before this message');
     }
+    announce(rewindAnnouncement(option, undone));
   };
   const redo = async () => {
     const result = await runAction({ type: 'redo' });
@@ -595,7 +597,7 @@ export function AgentChatView({
     setUndo(null);
     announce('Redone. Messages and file changes restored');
   };
-  const shownUndo = undo !== null && undo.session === sessionId ? undo : null;
+  const shownUndo = undoIsCurrent(undo, snapshot) ? undo : null;
   const userActions = (item: Extract<Item, { type: 'user_message' }>) => {
     const choices = rewindChoices(snapshot, item, agentProductName(agentType));
     return choices.length === 0 ? null : (
@@ -644,10 +646,7 @@ export function AgentChatView({
           ? runningTurnId
           : undefined
       }
-      onSent={() => {
-        follow();
-        setUndo(null);
-      }}
+      onSent={follow}
       attachments={attachments}
       dropFrame={frame}
       dropScope={JSON.stringify([
@@ -691,7 +690,7 @@ export function AgentChatView({
     />
   );
 
-  const moreItems = moreMenu(capabilities);
+  const moreItems = moreMenu(capabilities, { openChat: host.openAgent !== undefined });
 
   const bannerViews = (
     <AgentChatBanners banners={banners} agent={agent} now={now} actions={bannerActions} />
@@ -719,7 +718,13 @@ export function AgentChatView({
         cost={chatCost(snapshot)}
         shells={
           shells.length === 0 ? null : (
-            <AgentChatShells shells={shells} now={now} runAction={runAction} announce={announce} />
+            <AgentChatShells
+              shells={shells}
+              now={now}
+              canStop={capabilities?.background_tasks === true}
+              runAction={runAction}
+              announce={announce}
+            />
           )
         }
         more={

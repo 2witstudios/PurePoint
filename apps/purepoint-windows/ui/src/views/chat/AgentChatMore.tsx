@@ -106,7 +106,7 @@ function Sessions({
                   {title}
                   {row.current && <span className="agent-chat-current-tag">Current</span>}
                 </span>
-                {!row.current && (
+                {!row.current && openAgent !== undefined && (
                   <button
                     type="button"
                     className="agent-chat-outline-button agent-chat-small-button"
@@ -270,12 +270,10 @@ function Stats({ props }: { props: MoreMenuProps }) {
                   : formatTokens(tokens.reasoning_tokens),
               ],
               [
-                'Cache read',
-                tokens === undefined ? undefined : formatTokens(tokens.cache_read_tokens),
-              ],
-              [
-                'Cache write',
-                tokens === undefined ? undefined : formatTokens(tokens.cache_write_tokens),
+                'Cache read · write',
+                tokens === undefined
+                  ? undefined
+                  : `${formatTokens(tokens.cache_read_tokens)} · ${formatTokens(tokens.cache_write_tokens)}`,
               ],
               [
                 'Cost',
@@ -301,7 +299,14 @@ function Stats({ props }: { props: MoreMenuProps }) {
       {tools.length > 0 && (
         <div className="agent-chat-usage-section">
           <div className="agent-chat-usage-section-title">Tools</div>
-          <StatRows rows={tools.map((tool) => [tool.name, count(tool.calls)])} />
+          <StatRows
+            rows={tools.map((tool) => [
+              tool.name,
+              tool.failures === undefined || tool.failures === 0
+                ? count(tool.calls)
+                : `${count(tool.calls) ?? ''} · ${count(tool.failures) ?? ''} failed`,
+            ])}
+          />
         </div>
       )}
     </>

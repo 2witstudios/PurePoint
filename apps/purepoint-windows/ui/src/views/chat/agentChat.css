@@ -1818,6 +1818,15 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 /* Status pill states */
+.agent-chat-status[data-kind='waiting'] {
+  background: color-mix(in srgb, var(--ac-info) 12%, transparent);
+  color: var(--ac-info);
+}
+
+.agent-chat-status[data-kind='waiting'] .agent-chat-status-dot {
+  background: var(--ac-info);
+}
+
 .agent-chat-status[data-kind='compacting'] {
   background: var(--ac-accent-soft);
   color: var(--ac-accent-text);

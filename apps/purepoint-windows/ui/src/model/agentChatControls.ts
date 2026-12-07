@@ -296,9 +296,9 @@ export function mcpRows(servers: readonly McpServer[], actions: boolean): McpRow
       default:
         return {
           name: server.name,
-          status: 'Unavailable',
+          status: server.status.charAt(0).toUpperCase() + server.status.slice(1),
           tone: 'muted',
-          action: actions ? reconnect : null,
+          action: null,
         };
     }
   });
@@ -314,18 +314,21 @@ export interface MoreMenuItem {
 }
 
 /**
- * The ⋯ menu, gated by capabilities: Sessions…, Fork this chat, Rename…, then Review… (when the
- * client can show the review picker), Stats and Saved permissions.
+ * The ⋯ menu, gated by capabilities: Sessions…, Fork this chat (when the host can open the new
+ * chat), Rename…, then Review… (when the client can show the review picker), Stats and Saved
+ * permissions.
  */
 export function moreMenu(
   capabilities: Capabilities | undefined,
-  options: { readonly review: boolean } = { review: false },
+  options: { readonly review?: boolean; readonly openChat?: boolean } = {},
 ): MoreMenuItem[] {
   const items: MoreMenuItem[] = [];
   if (capabilities?.list_sessions === true) items.push({ id: 'sessions', label: 'Sessions…' });
-  if (capabilities?.fork === true) items.push({ id: 'fork', label: 'Fork this chat' });
+  if (capabilities?.fork === true && options.openChat === true) {
+    items.push({ id: 'fork', label: 'Fork this chat' });
+  }
   if (capabilities?.rename === true) items.push({ id: 'rename', label: 'Rename…' });
-  if (options.review && capabilities?.review_targets === true) {
+  if (options.review === true && capabilities?.review_targets === true) {
     items.push({ id: 'review', label: 'Review…' });
   }
   if (capabilities?.stats === true) items.push({ id: 'stats', label: 'Stats' });
@@ -341,24 +344,23 @@ export interface SessionRow {
   readonly current: boolean;
 }
 
-/** The agent's sessions as listed, with this chat's marked Current. */
+/** The agent's sessions as listed, with this chat's marked Current; "Untitled" without a name. */
 export function sessionRows(
   sessions: readonly NativeSession[],
   currentSessionId: string | undefined,
 ): SessionRow[] {
   return sessions.map((session) => ({
     id: session.id,
-    title: session.label.trim() === '' ? session.id : session.label,
+    title: session.label.trim() === '' ? 'Untitled' : session.label,
     current: session.id === currentSessionId,
   }));
 }
 
 // MARK: - Background shells
 
-/** The shells the agent still runs in the background (`capabilities.background_tasks`). */
+/** The shells the agent still runs in the background; Stop needs `capabilities.background_tasks`. */
 export function runningShells(snapshot: Snapshot | null): BackgroundTask[] {
-  if (snapshot?.capabilities.background_tasks !== true) return [];
-  return (snapshot.session?.background_tasks ?? []).filter(
+  return (snapshot?.session?.background_tasks ?? []).filter(
     (task) => task.kind === 'shell' && task.status === 'running',
   );
 }
@@ -398,8 +400,9 @@ type UserMessage = Extract<Item, { type: 'user_message' }>;
 
 /**
  * The ways to rewind to before this user message: the session's `rewind_options` the item names,
- * in the session's order. Empty without the `rewind` capability. An undo of both files and
- * conversation (OpenCode) waits while a turn runs; `agent` names who it waits for.
+ * in the session's order. Empty without the `rewind` capability. An agent that can redo
+ * (OpenCode's undo) refuses while a turn runs, so its options wait for the turn; `agent` names
+ * who they wait for.
  */
 export function rewindChoices(
   snapshot: Snapshot | null,
@@ -409,26 +412,61 @@ export function rewindChoices(
   if (snapshot?.capabilities.rewind !== true) return [];
   const ids = new Set(item.rewind ?? []);
   if (ids.size === 0) return [];
-  const running = isConversationRunning(snapshot);
+  const waits = snapshot.capabilities.redo === true && isConversationRunning(snapshot);
   return (snapshot.session?.rewind_options ?? [])
     .filter((option) => ids.has(option.id))
-    .map((option) => {
-      const waits = running && option.restores_files && option.rewinds_conversation;
-      return {
-        option,
-        disabled: waits,
-        description: waits ? `Available when ${agent} finishes the turn.` : option.description,
-      };
-    });
+    .map((option) => ({
+      option,
+      disabled: waits,
+      description: waits ? `Available when ${agent} finishes the turn.` : option.description,
+    }));
 }
 
-/** The messages a rewind to `itemId` removes: it and every message after it. */
-export function messagesFrom(items: readonly Item[], itemId: string): number {
-  const at = items.findIndex((item) => item.id === itemId);
-  if (at === -1) return 0;
-  return items
+/** A rewind that forgets the message but leaves files puts its text back in the composer. */
+export function rewindRestoresDraft(option: RewindOption): boolean {
+  return option.rewinds_conversation && !option.restores_files;
+}
+
+/** "Undid N messages · Redo": an undo the agent can redo, current until a new turn starts. */
+export interface UndoState {
+  /** The user and agent messages the undo took out. */
+  readonly count: number;
+  /** The turn current at the undo; another one means a new prompt ended redo. */
+  readonly turnId: string | undefined;
+}
+
+/** The undo row after rewinding to `itemId` with `option`; null when the agent cannot redo. */
+export function undoAfter(
+  snapshot: Snapshot | null,
+  itemId: string,
+  option: RewindOption,
+): UndoState | null {
+  if (snapshot?.capabilities.redo !== true || !option.rewinds_conversation) return null;
+  const at = snapshot.items.findIndex((item) => item.id === itemId);
+  if (at === -1) return null;
+  const count = snapshot.items
     .slice(at)
-    .filter((item) => item.type === 'user_message' || item.type === 'assistant_message').length;
+    .filter(
+      (item) =>
+        item.parent_item_id === undefined &&
+        (item.type === 'user_message' || item.type === 'assistant_message'),
+    ).length;
+  return { count, turnId: snapshot.turn?.id };
+}
+
+/** Still redoable: the agent can redo and no new turn has started. */
+export function undoIsCurrent(undo: UndoState | null, snapshot: Snapshot | null): boolean {
+  return undo !== null && snapshot?.capabilities.redo === true && snapshot.turn?.id === undo.turnId;
+}
+
+/** What a finished rewind announces. */
+export function rewindAnnouncement(option: RewindOption, undo: UndoState | null): string {
+  if (undo !== null) return undidText(undo.count);
+  if (rewindRestoresDraft(option)) return 'Conversation rewound. Message is back in the composer';
+  if (option.restores_files && !option.rewinds_conversation) {
+    return 'Restored files to before this message';
+  }
+  return 'Rewound to before this message';
 }
 
 /** "Undid 3 messages", "Undid 1 message". */

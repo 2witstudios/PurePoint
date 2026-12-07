@@ -10,12 +10,15 @@ import { ChatIcon, ChatPopover } from './agentChatParts.tsx';
 export function AgentChatShells({
   shells,
   now,
+  canStop,
   runAction,
   announce,
 }: {
   /** The running shells; the chip is hidden by the caller when there are none. */
   shells: readonly BackgroundTask[];
   now: number;
+  /** `capabilities.background_tasks`: the agent can stop them. */
+  canStop: boolean;
   runAction: AgentConversation['runAction'];
   announce: (text: string) => void;
 }) {
@@ -73,17 +76,19 @@ export function AgentChatShells({
                     <code title={name}>{name}</code>
                     <span>{shellRunningText(task, now)}</span>
                   </span>
-                  <button
-                    type="button"
-                    className="agent-chat-outline-button agent-chat-small-button"
-                    aria-label={`Stop ${name}`}
-                    disabled={stopping.has(task.id)}
-                    onClick={() => {
-                      void stop(task);
-                    }}
-                  >
-                    Stop
-                  </button>
+                  {canStop && (
+                    <button
+                      type="button"
+                      className="agent-chat-outline-button agent-chat-small-button"
+                      aria-label={`Stop ${name}`}
+                      disabled={stopping.has(task.id)}
+                      onClick={() => {
+                        void stop(task);
+                      }}
+                    >
+                      Stop
+                    </button>
+                  )}
                 </li>
               );
             })}

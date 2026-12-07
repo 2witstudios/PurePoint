@@ -133,6 +133,10 @@ describe('chatStatus', () => {
     expect(paused({ kind: 'retrying', message: 'x', since_ms: 9_000 }).label).toBe(
       'Retrying · 0:01',
     );
+    expect(paused({ kind: 'retrying', message: 'x', attempt: 3, since_ms: 9_000 })).toMatchObject({
+      label: 'Retrying 3 · 0:01',
+      accessibleLabel: 'Status: Retrying, attempt 3',
+    });
   });
 
   it('given an overload should count down to the next attempt', () => {
@@ -162,6 +166,33 @@ describe('chatStatus', () => {
       kind: 'failed',
       label: 'Error',
     });
+  });
+
+  it('given a pending request should wait for the person, ahead of any pause', () => {
+    const waiting = chatStatus(
+      {
+        ...base,
+        turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 },
+        session: { activity: { kind: 'compacting', message: '', since_ms: 0 } },
+        requests: [{ id: 'r', kind: 'command', title: 'Run', options: [], status: 'pending' }],
+      },
+      0,
+    );
+    expect(waiting).toEqual({
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    });
+  });
+
+  it('given a failed turn should say Failed', () => {
+    expect(
+      chatStatus(
+        { ...base, turn: { id: 't', status: 'failed', acknowledged: true, started_at_ms: 0 } },
+        0,
+      ),
+    ).toMatchObject({ kind: 'failed', label: 'Failed', accessibleLabel: 'Status: Failed' });
   });
 
   it('given another kind of pause should keep Working', () => {
