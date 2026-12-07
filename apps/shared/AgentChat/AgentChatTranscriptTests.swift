@@ -1192,13 +1192,11 @@ final class AgentChatReviewTests: XCTestCase {
             return XCTFail("no agent section")
         }
         XCTAssertEqual(blocks.map(\.id), ["n1", "m"])
-        guard case .reviewStart = blocks[0], case .reviewResult = blocks[1] else {
+        guard case .reviewStart(let line, let request) = blocks[0], case .reviewResult = blocks[1] else {
             return XCTFail("\(blocks)")
         }
-        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: true),
-                       "Reviewing changes against 'main'")
-        XCTAssertEqual(AgentChatReviewResult.startLine("changes against 'main'", running: false),
-                       "Reviewed changes against 'main'")
+        XCTAssertEqual(request, "u")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing changes against 'main'", "older daemons: the notice")
     }
 
     func testAnUnparsableReviewIsOrdinaryTextAndOtherTurnsAreUntouched() {
@@ -1240,9 +1238,24 @@ final class AgentChatReviewTests: XCTestCase {
         request.review = .baseBranch("main")
         let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1)
         XCTAssertTrue(AgentChatReviewResult.isReviewing(items: [request], turn: running))
-        let items = [request, item("n1", .notice(level: "info", text: "changes against 'main'"))]
+        XCTAssertEqual(AgentChatReviewResult.runningReviewId(items: [request], turn: running), "u")
+        XCTAssertNil(AgentChatReviewResult.runningReviewId(
+            items: [request], turn: ConversationTurn(id: "t", status: "completed", startedAtMs: 1)))
+        let items = [request, item("n1", .notice(level: "info", text: "changes against 'main'")), read("r1")]
         guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last,
-              case .reviewStart = blocks.first else { return XCTFail() }
+              case .reviewStart(let line, let requestId) = blocks.first else { return XCTFail() }
+        XCTAssertEqual(blocks.map(\.id), ["review-u", "group-r1"], "the line comes from the target, not the notice")
+        XCTAssertEqual(requestId, "u")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing changes against 'main'")
+    }
+
+    func testTheReviewLineNamesTheTarget() {
+        XCTAssertEqual(AgentChatReviewResult.startLine(.uncommitted), "Reviewing uncommitted changes")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.baseBranch("pu/driver-gaps")), "Reviewing changes against 'pu/driver-gaps'")
+        XCTAssertEqual(
+            AgentChatReviewResult.startLine(.commit(sha: "fb71e83d218b", title: "Change add")), "Reviewing commit fb71e83: Change add")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.commit(sha: "fb71e83d218b", title: nil)), "Reviewing commit fb71e83")
+        XCTAssertEqual(AgentChatReviewResult.startLine(.custom(instructions: "Look at errors")), "Reviewing with your instructions")
     }
 
     func testAQuestionOutcomeStaysInTheTranscriptWhereItHappened() {
