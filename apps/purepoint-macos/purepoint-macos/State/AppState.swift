@@ -160,7 +160,7 @@ final class AppState {
 
     /// Whether the launch has drawn last session's projects, or had none to draw.
     @ObservationIgnored private var lastSessionShown = false
-    @ObservationIgnored private var lastSessionWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var lastSessionWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// The sidebar list from before the daemon owned it; read once, then deleted.
     private static let openProjectsKey = "PurePointOpenProjects"
@@ -530,16 +530,28 @@ final class AppState {
 
     /// Returns once the launch has drawn last session's sidebar and workspace (PERF-LAUNCH-1),
     /// so work that can wait, like verifying the bundle for Point Guard, starts after it.
+    /// Returns early when the waiting task is cancelled.
     func untilLastSessionShown() async {
         guard !lastSessionShown else { return }
-        await withCheckedContinuation { lastSessionWaiters.append($0) }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if lastSessionShown || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    lastSessionWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.lastSessionWaiters.removeValue(forKey: id)?.resume() }
+        }
     }
 
     private func markLastSessionShown() {
         guard !lastSessionShown else { return }
         lastSessionShown = true
-        let waiters = lastSessionWaiters
-        lastSessionWaiters = []
+        let waiters = lastSessionWaiters.values
+        lastSessionWaiters = [:]
         for waiter in waiters { waiter.resume() }
     }
 

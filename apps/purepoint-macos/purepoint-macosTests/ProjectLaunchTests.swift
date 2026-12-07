@@ -176,6 +176,32 @@ struct LaunchRestoreTests {
         #expect(app.projectState(forRoot: second)?.isProvisional == true)
     }
 
+    @Test func givenWaitForTheLastSessionCancelledShouldReturnWithoutItBeingShown() async {
+        // given: a launch that never shows the last session
+        let (app, _) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        let waiter = Task { await app.untilLastSessionShown() }
+
+        // when: the waiter gives up, as Point Guard does after its wait
+        await Task.yield()
+        waiter.cancel()
+
+        // then: the wait ends, so work queued behind it can start
+        let ended = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await waiter.value
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        #expect(ended)
+    }
+
     @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {
         // given: the daemon answered before the disk read finished
         let root = try makeProjectRoot()
