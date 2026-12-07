@@ -7,7 +7,8 @@ final class ManagedChatHeaderTests: XCTestCase {
     private var back: XCUIElement { app.buttons["managed-chat-back"] }
     private var more: XCUIElement { app.buttons["managed-chat-more"] }
     private var add: XCUIElement { app.buttons["managed-chat-new-tab"] }
-    private var context: XCUIElement { app.staticTexts["managed-chat-context"] }
+    /// The context line is a button that opens Usage, read as "Project …, branch …, machine …".
+    private var context: XCUIElement { app.buttons["managed-chat-context"] }
     private var meter: XCUIElement { app.descendants(matching: .any)["managed-chat-context-meter"].firstMatch }
 
     override func setUpWithError() throws {
@@ -18,7 +19,7 @@ final class ManagedChatHeaderTests: XCTestCase {
 
     func testFreshRootChatShowsCompactControls() {
         launch("fresh")
-        XCTAssertEqual(context.label, "PurePoint · Mac Studio")
+        XCTAssertEqual(context.label, "Project PurePoint, machine Mac Studio")
         XCTAssertTrue(tab(0, 0).waitForExistence(timeout: 5))
         XCTAssertTrue(tab(0, 0).isSelected)
         XCTAssertFalse(meter.exists)
@@ -29,7 +30,7 @@ final class ManagedChatHeaderTests: XCTestCase {
 
     func testActiveWorkspacePlacementSelectionAndReopen() {
         launch("active", narrow: true)
-        XCTAssertEqual(context.label, "PurePoint · pu/chat · Mac Studio")
+        XCTAssertEqual(context.label, "Project PurePoint, branch pu/chat, machine Mac Studio")
         assertCompactControls()
         XCTAssertTrue(meter.waitForExistence(timeout: 5))
         XCTAssertEqual(meter.value as? String, "38%")
@@ -138,6 +139,50 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertTrue(meter.waitForExistence(timeout: 10))
     }
 
+    /// VIS-A, CL-B: the context line opens Usage as a sheet with Done; opening it asks for the
+    /// context breakdown, which it shows.
+    func testContextLineOpensUsageAsASheetWithTheBreakdown() {
+        launch("actions")
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertEqual(context.label, "Project PurePoint, branch pu/chat, machine Mac Studio")
+        context.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Usage opens as a sheet with Done")
+        XCTAssertTrue(app.staticTexts["context used"].exists)
+        XCTAssertTrue(labelled("System prompt").waitForExistence(timeout: 5), "the breakdown the agent returned")
+        capture("iPhone managed chat · Usage sheet")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+    }
+
+    /// SES-C, SES-B: long-press on a user message lists Copy, the agent's rewind options and
+    /// Fork from here.
+    func testLongPressOnAUserMessageListsCopyRewindAndFork() {
+        launch("actions")
+        let bubble = labelled("Your message: Try it with a cache. Actions available")
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10))
+        bubble.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(labelled("Rewind conversation", type: .button).exists)
+        XCTAssertTrue(app.buttons["Fork from here"].exists)
+        capture("iPhone managed chat · message actions")
+    }
+
+    /// CX-D: ⋯ › Review… opens a sheet listing the daemon's review sources, on the recorded base.
+    func testReviewOpensASheetFromTheDaemonsSources() {
+        launch("actions")
+        XCTAssertTrue(meter.waitForExistence(timeout: 10))
+        more.tap()
+        let review = app.buttons["Review…"]
+        if !review.waitForExistence(timeout: 3) { more.tap() }
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(app.buttons["Start review"].waitForExistence(timeout: 5))
+        XCTAssertTrue(labelled("main (recorded base)").waitForExistence(timeout: 5), "conversation_review_sources' base")
+        XCTAssertTrue(app.buttons["Done"].exists)
+        capture("iPhone managed chat · Review sheet")
+    }
+
     func testSelectedTabCanOpenWhenAgentArrivesInInventory() {
         launch("inventory-gap")
         let notes = tab(0, 1)
@@ -206,6 +251,10 @@ final class ManagedChatHeaderTests: XCTestCase {
         app.buttons["New Agent"].tap()
         XCTAssertTrue(app.staticTexts["New Agent"].waitForExistence(timeout: 5))
         app.buttons["Codex"].tap()
+    }
+
+    private func labelled(_ text: String, type: XCUIElement.ElementType = .any) -> XCUIElement {
+        app.descendants(matching: type).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
     private func waitUntil(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {

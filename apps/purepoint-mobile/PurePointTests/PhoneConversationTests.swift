@@ -314,7 +314,7 @@ final class PhoneConversationTests: XCTestCase {
             ("conversation_interrupt", { conversation.interrupt() }),
             ("conversation_respond", { conversation.respond(to: request, decision: ConversationDecision(optionId: "allow")) }),
             ("conversation_set_model", { conversation.setModel("sonnet") }),
-            ("conversation_set_mode", { conversation.setMode("plan") }),
+            ("conversation_set_mode", { _ = await conversation.setMode("plan") }),
             ("conversation_steer_tracked", { conversation.sendNow(queuedId: "q1") }),
             ("conversation_unqueue", { conversation.unqueue(queuedId: "q1") }),
             ("conversation_compact", { conversation.compact() }),
@@ -430,6 +430,35 @@ final class PhoneConversationTests: XCTestCase {
         let data = await phone.fetchAttachment(itemId: "image", index: 0)
         XCTAssertEqual(data, Data([1, 2, 3]))
         XCTAssertEqual(bridge.calls.map { $0.fields["offset"] as? Int }, [0, 2])
+    }
+
+    /// CX-D: Review… on iPhone asks the daemon through the bridge (`conversation_review_sources`
+    /// with machine and agent, Control only) and offers what it lists.
+    func testGivenReviewShouldAskTheDaemonForItsSourcesOnlyWithControl() async throws {
+        let bridge = Bridge()
+        let phone = conversation(bridge, access: .read)
+        let blocked = await phone.reviewSource()
+        XCTAssertNil(blocked)
+        XCTAssertEqual(bridge.ops(), [], "View only asks nothing")
+        phone.setAccess(.act)
+        bridge.answer("conversation_review_sources", try Self.json(#"""
+        {"type":"conversation_review_sources","agent_id":"ag-chat","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+         "base_branch":"main","branches":["main","origin/main"],
+         "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+        """#))
+        let found = await phone.reviewSource()
+        let source = try XCTUnwrap(found)
+        XCTAssertEqual(bridge.ops(), ["conversation_review_sources"])
+        XCTAssertEqual(bridge.calls.last?.fields["machine"] as? String, "studio")
+        XCTAssertEqual(bridge.calls.last?.fields["agent_id"] as? String, "ag-chat")
+        XCTAssertEqual(source.recordedBase, "main")
+        XCTAssertEqual(source.branches, ["main", "origin/main"])
+        XCTAssertEqual(source.commits.map(\.shortSha), ["fb71e83"])
+        XCTAssertEqual(source.uncommitted, .init(files: 2, added: 10, removed: 3))
+        // A daemon before protocol 20: the bridge refuses, and Review… offers Uncommitted and Custom.
+        bridge.fail("conversation_review_sources", "This machine's daemon is too old for review sources.")
+        let refused = await phone.reviewSource()
+        XCTAssertNil(refused)
     }
 
     func testGivenHealthOnOpenShouldOfferSignInOnlyWithControl() async throws {
