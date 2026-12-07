@@ -35,25 +35,35 @@ nonisolated enum LaunchSnapshot {
     }
     #endif
 
-    /// Read every registered project that exists, in the registry's order. Blocking: call
-    /// off the main thread. `isTooBroad` drops roots the app never opens.
-    static func read(registryPath: String, isTooBroad: (String) -> Bool) -> [Project] {
+    /// How long the launch waits for the slowest project's files. A project on a hung or
+    /// slow volume is left out; the daemon reports it once it is up.
+    static let readDeadline: DispatchTimeInterval = .milliseconds(300)
+
+    /// Read every registered project that exists, in the registry's order, leaving out any
+    /// not read within `deadline`. Blocking: call off the main thread. `isTooBroad` drops
+    /// roots the app never opens.
+    static func read(
+        registryPath: String, deadline: DispatchTimeInterval = readDeadline, isTooBroad: (String) -> Bool,
+        readProject: @escaping @Sendable (String) -> Project? = readProject
+    ) -> [Project] {
         guard let data = FileManager.default.contents(atPath: registryPath) else { return [] }
-        let roots = registeredProjects(from: data).filter {
-            FileManager.default.fileExists(atPath: $0) && !isTooBroad($0)
-        }
-        var projects = [Project?](repeating: nil, count: roots.count)
-        // Each project's reads are independent; a slow volume only delays its own project.
-        projects.withUnsafeMutableBufferPointer { slots in
-            let slots = UnsafeMutableBufferPointerBox(slots)
-            DispatchQueue.concurrentPerform(iterations: roots.count) { index in
-                slots.buffer[index] = readProject(roots[index])
+        let roots = registeredProjects(from: data).filter { !isTooBroad($0) }
+        // Each project is read on its own, its existence check included, so a hung volume
+        // holds only its own project, and the launch stops waiting at the deadline.
+        let results = ProjectSlots(count: roots.count)
+        let group = DispatchGroup()
+        for (index, root) in roots.enumerated() {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                results.set(index, readProject(root))
             }
         }
-        return projects.compactMap { $0 }
+        _ = group.wait(timeout: .now() + deadline)
+        return results.finished()
     }
 
-    static func readProject(_ root: String) -> Project {
+    /// The project at `root` as the last session left it, nil when it no longer exists.
+    static func readProject(_ root: String) -> Project? {
+        guard FileManager.default.fileExists(atPath: root) else { return nil }
         let manifestPath = URL(fileURLWithPath: root)
             .appendingPathComponent(".pu").appendingPathComponent(DaemonWorkspaceService.manifestFilename).path
         let snapshot = FileManager.default.contents(atPath: manifestPath).flatMap { workspaceSnapshot(manifestData: $0) }
@@ -178,8 +188,19 @@ nonisolated enum LaunchSnapshot {
     }
 }
 
-/// Lets `concurrentPerform` write each result into its own slot.
-nonisolated private struct UnsafeMutableBufferPointerBox<Element>: @unchecked Sendable {
-    let buffer: UnsafeMutableBufferPointer<Element>
-    init(_ buffer: UnsafeMutableBufferPointer<Element>) { self.buffer = buffer }
+/// One result slot per project, written by whichever read finishes, read at the deadline.
+nonisolated private final class ProjectSlots: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [LaunchSnapshot.Project?]
+
+    init(count: Int) { slots = Array(repeating: nil, count: count) }
+
+    func set(_ index: Int, _ project: LaunchSnapshot.Project?) {
+        lock.withLock { slots[index] = project }
+    }
+
+    /// The projects read so far, in registry order.
+    func finished() -> [LaunchSnapshot.Project] {
+        lock.withLock { slots.compactMap { $0 } }
+    }
 }

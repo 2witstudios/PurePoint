@@ -571,8 +571,12 @@ final class WorkspaceRegistry {
     /// on the removed tabs, drop the workspace when nothing the user opened is left (the same
     /// rule the reconciler applies, applied now rather than at the next manifest change), and
     /// kill the removed agents.
+    ///
+    /// Nothing closes while the project is provisional (PERF-LAUNCH-1): its agents are the
+    /// last session's, and closing kills them through a daemon that has not confirmed them.
     private func removeTabs(workspaceId: String, surfaceIds: [Int], _ body: (inout Workspace) -> [String]) {
         guard let projectRoot = projectRoot(forWorkspace: workspaceId),
+            !provisionalProjects.contains(projectRoot),
             var list = workspacesByProject[projectRoot],
             let index = list.firstIndex(where: { $0.id == workspaceId })
         else { return }

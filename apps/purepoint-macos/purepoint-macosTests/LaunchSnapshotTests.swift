@@ -70,6 +70,27 @@ struct LaunchSnapshotTests {
         #expect(try Self.listing(dir) == before)
     }
 
+    @Test func givenOneProjectOnAHungVolumeShouldReadTheOthersByTheDeadline() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("launch-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let registry = dir.appendingPathComponent("daemon.sock.projects.json")
+        try Data(#"{"registered":["/hung","/a","/b"],"removed":[]}"#.utf8).write(to: registry)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+
+        let started = ContinuousClock.now
+        let launch = LaunchSnapshot.read(
+            registryPath: registry.path, deadline: .milliseconds(100), isTooBroad: { _ in false },
+            readProject: { root in
+                if root == "/hung" { release.wait() }
+                return LaunchSnapshot.Project(root: root, snapshot: nil, layout: nil)
+            })
+
+        #expect(launch.map(\.root) == ["/a", "/b"])
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
     private static func listing(_ dir: URL) throws -> [String: Date] {
         var result: [String: Date] = [:]
         let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])

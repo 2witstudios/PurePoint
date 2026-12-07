@@ -277,6 +277,73 @@ struct LaunchRestoreTests {
         #expect(!SidebarRenderState.workspace(workspace, in: project).isProvisional)
     }
 
+    @Test func givenDaemonNotListingAProvisionalProjectShouldCloseIt() throws {
+        // given: two projects drawn from the last session
+        let (kept, dropped) = (try makeProjectRoot(), try makeProjectRoot())
+        let (app, registry) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(kept, agents: ["ag-k"]), lastSession(dropped, agents: ["ag-d"])])
+
+        // when: the daemon lists only one of them
+        app.applyLocalProjects([kept])
+
+        // then: the other is closed and forgotten, the listed one stays where it was
+        #expect(app.projects.map(\.projectRoot) == [kept])
+        #expect(app.projectState(forRoot: dropped) == nil)
+        #expect(!registry.isProvisional(dropped))
+        #expect(registry.workspaces(forProject: dropped).isEmpty)
+    }
+
+    @Test func givenLayoutChangeWhileProvisionalShouldWriteItOnlyAfterTheDaemonConfirms() async throws {
+        // given: last session drawn, then the selection moved
+        let root = try makeProjectRoot()
+        let layoutFile = (root as NSString).appendingPathComponent(".pu/workspaces.json")
+        try FileManager.default.createDirectory(
+            atPath: (root as NSString).appendingPathComponent(".pu"), withIntermediateDirectories: true)
+        let snapshot = WorkspaceSnapshot(worktrees: [], rootAgents: ["ag-a1", "ag-a2"].map(suspendedAgent))
+        let (app, registry) = makeApp(snapshot: snapshot, loads: LoadCounter())
+        app.showLastSession([lastSession(root, agents: ["ag-a1", "ag-a2"])])
+        registry.activeWorkspaceId = registry.workspaces(forProject: root).last?.id
+
+        // then: held, not written, before the confirmation or on quit
+        #expect(!registry.hasPendingSave(projectRoot: root))
+        registry.saveAll()
+        #expect(!FileManager.default.fileExists(atPath: layoutFile))
+
+        // when: the daemon reports the project
+        let project = try #require(app.projectState(forRoot: root))
+        project.refresh()
+        while project.isRefreshing { await Task.yield() }
+
+        // then: the held save is scheduled, and written
+        #expect(registry.hasPendingSave(projectRoot: root))
+        registry.saveAll()
+        #expect(FileManager.default.fileExists(atPath: layoutFile))
+    }
+
+    @Test func givenProvisionalProjectShouldNotCloseItsTabsPanesOrWorkspacesNorKillTheirAgents() throws {
+        // given
+        let root = try makeProjectRoot()
+        let (app, registry) = makeApp(snapshot: emptySnapshot, loads: LoadCounter())
+        var killed: [String] = []
+        registry.onCloseAgent = { _, agentId in killed.append(agentId) }
+        app.showLastSession([lastSession(root, agents: ["ag-a1", "ag-a2", "ag-a3"])])
+        let layout = registry.workspaces(forProject: root)
+        let first = try #require(layout.first)
+        let second = try #require(layout.dropFirst().first)
+        let third = try #require(layout.last)
+        let surface = try #require(first.surfaces.first?.surface.id)
+        let leaf = try #require(second.panes.keys.first)
+
+        // when: Cmd-W, closing a pane, closing a workspace
+        registry.closeTab(workspaceId: first.id, surfaceId: surface)
+        registry.closePane(workspaceId: second.id, leafId: leaf)
+        registry.closeWorkspace(third.id)
+
+        // then: nothing closed, nothing killed
+        #expect(killed.isEmpty)
+        #expect(registry.workspaces(forProject: root) == layout)
+    }
+
     @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {
         // given: the daemon answered before the disk read finished
         let root = try makeProjectRoot()
