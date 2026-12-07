@@ -15,7 +15,11 @@ struct PerfFixture {
     nonisolated static let projectCount = 15
     /// The live agents, in sidebar order: two roots and three worktrees near the top.
     static let liveAgents = ["ag-perf-01", "ag-perf-01-a", "ag-perf-01-b", "ag-perf-02", "ag-perf-02-a"]
-    static let streamingAgents: Set<String> = ["ag-perf-01-b", "ag-perf-02-a"]
+    /// Two streaming agents at the reference load; `PP_PERF_STREAMING=all` streams every live
+    /// agent (PERF-NAV-6: switches with 5 streaming).
+    static let streamingAgents: Set<String> =
+        ProcessInfo.processInfo.environment["PP_PERF_STREAMING"] == "all"
+        ? Set(liveAgents) : ["ag-perf-01-b", "ag-perf-02-a"]
 
     let root: URL
     var defaults: UserDefaults { UserDefaults(suiteName: root.lastPathComponent) ?? .standard }
@@ -174,9 +178,17 @@ final class PerfFixtureProbe {
         }
     }
 
-    private func record(_ name: String, _ milliseconds: Double) {
+    fileprivate func record(_ name: String, _ milliseconds: Double) {
         durations[name, default: []].append(milliseconds)
+        if Self.stepped.contains(name) { steps[name, default: []].append(currentStep) }
     }
+
+    /// Records that are not one per navigation (stalls, spinners) also note the script step
+    /// they happened in, so a test can tell first opens from switches (PERF-NAV-1/2/6).
+    private static let stepped: Set<String> = [MainThreadStallWatch.name, AppPerf.Name.navTerminalSpinner.rawValue]
+    private var steps: [String: [Int]] = [:]
+    /// The script step running now; -1 before the first.
+    var currentStep = -1
 
     func count(_ name: String) -> Int { durations[name]?.count ?? 0 }
 
@@ -208,8 +220,11 @@ final class PerfFixtureProbe {
         let values = durations.keys.sorted().map { name in
             name + "=" + (durations[name] ?? []).map { String(format: "%.1f", $0) }.joined(separator: ",")
         }
-        return (["load=\(load.projects),\(load.sidebarRows),\(load.liveAgents),\(load.streamingAgents)"] + values)
-            .joined(separator: ";")
+        let stepValues = steps.keys.sorted().map { name in
+            name + ".step=" + (steps[name] ?? []).map(String.init).joined(separator: ",")
+        }
+        return (["load=\(load.projects),\(load.sidebarRows),\(load.liveAgents),\(load.streamingAgents)"] + values
+            + stepValues).joined(separator: ";")
     }
 }
 
@@ -244,7 +259,13 @@ enum PerfScript {
         // Launch settles first: the restored terminal draws and the first sidebar reloads land.
         _ = await probe.waitFor("launch.firstTerminal", atLeast: 1, timeout: .seconds(60))
         try? await Task.sleep(for: .seconds(1))
-        for step in steps {
+        // Main-thread stalls while the script runs, and only then: the test's accessibility
+        // queries after it would otherwise count.
+        let watch = MainThreadStallWatch()
+        watch.start()
+        defer { watch.stop() }
+        for (index, step) in steps.enumerated() {
+            probe.currentStep = index
             let targets = step.awaits.map { ($0, probe.count($0) + 1) }
             if select(rowEndingWith: step.rowSuffix) {
                 for (name, count) in targets {
@@ -279,6 +300,44 @@ enum PerfScript {
             if let outline = sidebarOutline(in: subview) { return outline }
         }
         return nil
+    }
+}
+
+/// How long the main thread kept a waiting block from running: a background thread queues a
+/// block on the main queue every few milliseconds and times its start. Each latency over the
+/// threshold is recorded as `main.stall`; one over a frame is a hitch the user could see.
+nonisolated final class MainThreadStallWatch: @unchecked Sendable {
+    static let name = "main.stall"
+    /// Latencies under this are scheduling noise, not stalls.
+    static let threshold = 8.0
+    private static let interval = 0.004
+
+    private let lock = NSLock()
+    private var running = false
+
+    func start() {
+        lock.withLock { running = true }
+        let thread = Thread { [self] in
+            while lock.withLock({ running }) {
+                let sent = DispatchTime.now().uptimeNanoseconds
+                let ran = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { [self] in
+                    let milliseconds = Double(DispatchTime.now().uptimeNanoseconds &- sent) / 1_000_000
+                    if milliseconds > Self.threshold, lock.withLock({ running }) {
+                        MainActor.assumeIsolated { PerfFixtureProbe.shared.record(Self.name, milliseconds) }
+                    }
+                    ran.signal()
+                }
+                ran.wait()
+                Thread.sleep(forTimeInterval: Self.interval)
+            }
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+
+    func stop() {
+        lock.withLock { running = false }
     }
 }
 

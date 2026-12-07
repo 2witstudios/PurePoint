@@ -1,0 +1,174 @@
+import XCTest
+
+/// The navigation budgets (PERF-NAV-1, PERF-NAV-2, PERF-NAV-6), measured by the fixture's
+/// in-app script (`PP_PERF_SCRIPT`, see `PerfUITests`): four first opens of live agents, then
+/// ten switches between the terminals they opened. Each step selects its sidebar row through
+/// the selection change a click makes and waits for that agent's own intervals before the
+/// next, so every step yields exactly one sample. While the script runs the test sends no
+/// events and makes no accessibility queries, which macOS would answer on the app's main thread
+/// and count among the stalls measured here.
+///
+/// Budgets are reported, not asserted: each `PERF` line ends in `met` or `OVER`, because
+/// absolute milliseconds from a Debug build on a shared CI runner vary too much to fail a build
+/// on. What is asserted is that every step landed and gave its sample.
+final class NavPerfUITests: XCTestCase {
+    private static let liveAgents = ["ag-perf-01", "ag-perf-01-a", "ag-perf-01-b", "ag-perf-02", "ag-perf-02-a"]
+    /// The first live agent is restored at launch; the others are opened for the first time.
+    private static let firstOpens = Array(liveAgents.dropFirst())
+    /// After the first opens, ten switches around the open terminals.
+    private static let switches = (0..<10).map { liveAgents[($0 + 1) % liveAgents.count] }
+    private static let awaits = ["nav.switch", "nav.terminal.content"]
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        // A query walks the whole reference-load window (about a second each).
+        executionTimeAllowance = 300
+    }
+
+    /// The reference load (2 agents streaming): NAV-1 switches and NAV-2 first opens.
+    @MainActor
+    func testNavigationPerf() throws {
+        let run = try runScript(streamingAll: false)
+        let context = "reference load \(run.load)"
+
+        Self.report("nav.switch", run.switches("nav.switch"), budgetP95: 50, context: "switch to an open terminal (NAV-1), \(context)")
+        Self.reportStalls(run.switchStalls, over: 16, budget: 0, context: "during \(Self.switches.count) switches (NAV-1)")
+
+        Self.report(
+            "nav.terminal.content", run.firstOpens("nav.terminal.content"), budgetP95: 150,
+            context: "click to first output of a terminal opened for the first time (NAV-2), \(context)")
+        let spinners = run.firstOpenSpinners
+        print(String(
+            format: "PERF nav.terminal.spinner shown=%d of %d first opens, budget 0 when output arrives within 150ms: %@ (NAV-2)",
+            spinners.count, Self.firstOpens.count, Self.verdict(spinners.isEmpty)))
+        Self.reportStalls(run.firstOpenStalls, over: 33, budget: nil, context: "during \(Self.firstOpens.count) first opens")
+    }
+
+    /// Every live agent streaming (5): NAV-6 switches under load.
+    @MainActor
+    func testNavigationUnderStreamingLoadPerf() throws {
+        let run = try runScript(streamingAll: true)
+        let context = "5 streaming \(run.load)"
+
+        Self.reportStalls(
+            run.switchStalls, over: 33, budget: 0, context: "during \(Self.switches.count) switches (NAV-6), \(context)")
+        Self.report("nav.switch", run.switches("nav.switch"), budgetP95: 50, context: "switch under load (NAV-6), \(context)")
+    }
+
+    // MARK: - Script
+
+    /// Launches the fixture once to build its repositories, then again with the script, sleeps
+    /// through the script without touching the app, and reads what it recorded.
+    @MainActor
+    private func runScript(streamingAll: Bool) throws -> ScriptRun {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_PERF_FIXTURE"] = UUID().uuidString
+        if streamingAll { app.launchEnvironment["PP_PERF_STREAMING"] = "all" }
+        addTeardownBlock { app.terminate() }
+
+        // Setup, outside the measurement: the first launch builds the fixture's repositories.
+        app.launch()
+        _ = app.staticTexts["perf-probe-counts"].waitForExistence(timeout: 120)
+        waitForCount(app, "launch.firstTerminal", timeout: 120)
+        app.terminate()
+
+        let steps = (Self.firstOpens + Self.switches).map { "/workspace:ws-\($0)|" + Self.awaits.joined(separator: "+") }
+        app.launchEnvironment["PP_PERF_SCRIPT"] = steps.joined(separator: ",")
+        app.launch()
+        // Off the app's main thread until the script is likely done, then rarely.
+        Thread.sleep(forTimeInterval: 8 + Double(steps.count))
+        waitForCount(app, "script.done", timeout: 240)
+
+        let counts = PerfUITests.counts(PerfUITests.text(of: app.staticTexts["perf-probe-counts"]))
+        XCTAssertEqual(counts["script.steps"], steps.count)
+        XCTAssertEqual(counts["script.misses"], 0, "A scripted navigation did not land")
+        let report = PerfUITests.text(of: app.staticTexts["perf-probe-report"])
+        return ScriptRun(values: PerfUITests.values(report), load: Self.load(report))
+    }
+
+    @MainActor
+    private func waitForCount(
+        _ app: XCUIApplication, _ name: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let probe = app.staticTexts["perf-probe-counts"]
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = ""
+        while Date() < deadline {
+            if probe.exists {
+                last = PerfUITests.text(of: probe)
+                if PerfUITests.counts(last)[name, default: 0] >= 1 { return }
+            }
+            Thread.sleep(forTimeInterval: 3)
+        }
+        XCTFail("\(name) never recorded: \(last)", file: file, line: line)
+    }
+
+    /// What one script run recorded, split into its first opens and its switches.
+    struct ScriptRun {
+        let values: [String: [Double]]
+        let load: String
+
+        private static var firstOpenSteps: Range<Int> { 0..<NavPerfUITests.firstOpens.count }
+        private static var stepCount: Int { NavPerfUITests.firstOpens.count + NavPerfUITests.switches.count }
+
+        /// One sample per step: the last `stepCount` are the script's, in step order.
+        private func perStep(_ name: String) -> [Double] {
+            Array((values[name] ?? []).suffix(Self.stepCount))
+        }
+
+        func firstOpens(_ name: String) -> [Double] {
+            let samples = perStep(name)
+            XCTAssertEqual(samples.count, Self.stepCount, "One \(name) per step")
+            return Array(samples.prefix(NavPerfUITests.firstOpens.count))
+        }
+
+        func switches(_ name: String) -> [Double] {
+            let samples = perStep(name)
+            XCTAssertEqual(samples.count, Self.stepCount, "One \(name) per step")
+            return Array(samples.suffix(NavPerfUITests.switches.count))
+        }
+
+        /// Values of a record noted with its step, for the steps in `range`.
+        private func inSteps(_ name: String, _ range: Range<Int>) -> [Double] {
+            let samples = values[name] ?? []
+            let steps = (values[name + ".step"] ?? []).map { Int($0) }
+            return zip(samples, steps).filter { range.contains($0.1) }.map(\.0)
+        }
+
+        var firstOpenStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps) }
+        var switchStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps.upperBound..<Self.stepCount) }
+        var firstOpenSpinners: [Double] { inSteps("nav.terminal.spinner", Self.firstOpenSteps) }
+    }
+
+    // MARK: - Report
+
+    private static func load(_ report: String) -> String {
+        guard let field = report.split(separator: ";").first(where: { $0.hasPrefix("load=") }) else { return "" }
+        let numbers = field.dropFirst("load=".count).split(separator: ",")
+        guard numbers.count == 4 else { return "" }
+        return "(projects=\(numbers[0]) rows=\(numbers[1]) live=\(numbers[2]) streaming=\(numbers[3]))"
+    }
+
+    private static func report(_ name: String, _ samples: [Double], budgetP95: Double, context: String) {
+        XCTAssertFalse(samples.isEmpty, "No \(name) samples")
+        let sorted = samples.sorted()
+        let p95 = PerfUITests.percentile(sorted, 0.95)
+        print(String(
+            format: "PERF %@ n=%d p50=%.1fms p95=%.1fms max=%.1fms budget p95<=%.0fms: %@ (%@)",
+            name, sorted.count, PerfUITests.percentile(sorted, 0.5), p95, sorted.last ?? 0, budgetP95,
+            verdict(p95 <= budgetP95), context))
+    }
+
+    /// Main-thread stalls longer than `threshold` ms, against a budget on their count. The
+    /// over-16ms count is printed as well only when the threshold is not 16.
+    private static func reportStalls(_ stalls: [Double], over threshold: Double, budget: Int?, context: String) {
+        let over = stalls.filter { $0 > threshold }.count
+        let budgetText = budget.map { " budget \($0): " + verdict(over <= $0) } ?? ""
+        let also = threshold == 16 ? "" : " over16ms=\(stalls.filter { $0 > 16 }.count)"
+        print(String(
+            format: "PERF main.stall over%.0fms=%d%@ max=%.1fms%@ (%@)",
+            threshold, over, also, stalls.max() ?? 0, budgetText, context))
+    }
+
+    private static func verdict(_ met: Bool) -> String { met ? "met" : "OVER" }
+}
