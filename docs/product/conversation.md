@@ -131,6 +131,8 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_set_model {agent_id, model}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); the snapshot's `current_model` changes on confirmation, or immediately for a staged Codex choice (CONV-029); `NOT_SUPPORTED` without `set_model`; `INVALID_STATE` for a model the agent did not list. |
 | `conversation_set_mode {agent_id, mode}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_mode` changes only when the agent confirms; `NOT_SUPPORTED` without `set_mode`; `INVALID_STATE` for a mode the agent did not list. |
 | `conversation_set_effort {agent_id, effort}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_effort` changes only when the agent confirms, or immediately for a staged Codex choice; `NOT_SUPPORTED` without `set_effort`; `INVALID_STATE` for an effort the agent did not list. |
+| `conversation_set_setting {agent_id, setting_id, value}` | `ok` once the driver hands the change to the agent. `value` is a choice ID, or `"true"`/`"false"` for a toggle. `current` changes when the agent confirms. Returns `NOT_SUPPORTED` when the agent lists no `settings`, and `INVALID_STATE` for an unknown setting or a value it does not take. |
+| `conversation_action {agent_id, action}` | `conversation_action_result {agent_id, result}` (see Actions below). Returns `NOT_SUPPORTED` when the action's capability is off (or the action is unknown to this daemon), `TIMEOUT` when no answer arrives within 30 s, and `ACTION_FAILED` with the agent's own message when the agent or route refuses. The daemon never holds the reply longer than the timeout. When the process stops first, the reply is `ACTION_FAILED` at once. |
 | `conversation_submit {agent_id, request_id, text, attachments?, mentions?, follow_up?, follow_up_turn_id?}` | Creates or looks up one durable `conversation_receipt`. A client can request non-interrupting follow-up and bind the observed turn when available. |
 | `conversation_submit_steered {agent_id, request_id, text, attachments?, mentions?, expected_turn_id?}` | Uses the same receipt and queue rules with explicit steering. |
 | `conversation_delivery {agent_id, request_id?, turn_id?}` | Looks up the receipt by request ID or reserved turn ID. |
@@ -147,9 +149,13 @@ The queue projection is authoritative for queue rows and actions. A tracked inpu
 
 Conversation revisions are ordered integers within JavaScript's exact range. The daemon reserves a new range before startup, so polling a revision from an earlier daemon returns a full snapshot.
 
+Events (CLI parity): `activity {activity?}` sets `session.activity`, or clears it when `activity` is absent. Every `turn_ended` also clears it.
+
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).
 
 `decision` is `{option_id?, answers?, text?}`: an approval names one of the request's option IDs; a question maps each question ID to the chosen labels or typed text. Status reports and manifest entries carry `mode: "chat"`.
+
+Errors (CLI parity): `TIMEOUT` (an action got no answer in time) and `ACTION_FAILED` (the agent or the route serving the action refused it, with its message).
 
 Errors: `NOT_SUPPORTED` (the driver does not report the capability the request needs; protocol 17), `NOT_A_CHAT` (conversation request on a terminal agent), `NOT_A_TERMINAL` (terminal request on a chat agent), `NOT_FOUND` (no such pending request), `INVALID_STATE` (no turn to interrupt), `SPAWN_FAILED` (the agent's program could not start).
 
@@ -179,6 +185,89 @@ QueuedMessage { id, text, attachments?: [Attachment { path, name, mime }], menti
 UserMessage += attachments?, mentions?
 ```
 
+### Model additions (CLI parity)
+
+All of these are additive and optional, and each action family is gated by a capability. There is no protocol bump: an older client decodes them as absent or `unknown`. The Rust source is byo-agent-kit's `src/conversation/{mod.rs,action.rs}` (the `cli-parity` branch), which pu-core re-exports.
+
+```text
+SessionInfo += {
+  rate_limits?: [RateLimitWindow { id, label, status: ok|warning|limited, utilization? (0..1),
+                                   resets_at_ms?, window_minutes? }]
+      // ids: five_hour, weekly, opus_weekly, primary, secondary, or the agent's own.
+      // A window without the agent's status is warning at utilization >= 0.8, limited at >= 1.
+      // An update with rate_limits and no rate_limit mirrors the most constrained window
+      // (worst status, then highest use, then soonest reset) into rate_limit for old clients.
+  activity?: Activity { kind: retrying|compacting|overloaded|rate_limited|error|other, message,
+                        attempt?, max_attempts?, next_retry_at_ms?, since_ms }
+      // set and cleared by `activity` events; cleared at every turn end. A provider error
+      // is also a notice item (level error), so it stays in the transcript.
+  settings?: [SessionSetting { id, label, description?, kind: choice|toggle,
+                               choices?: [{ id, label, description? }], current?,
+                               applies: next_turn|immediately }]
+      // ids: output_style, fast_mode, sandbox, service_tier, reasoning_summary, ...
+  mode_cycle?: [mode id]          // what Shift+Tab steps through, in order; empty = nothing special
+  rewind_options?: [RewindOption { id, label, description, restores_files, rewinds_conversation }]
+  background_tasks?: [BackgroundTask { id, kind: shell|agent|other, description,
+                                       status: running|completed|failed|stopped,
+                                       started_at_ms?, command? }]
+}
+// EFF-D: when an update replaces efforts and current_effort is not among them, current_effort
+// is cleared (daemon, macOS/iOS and Windows reducers alike).
+Capabilities += { list_sessions, fork, rewind, redo, background_tasks, context_breakdown,
+                  mcp_actions, review_targets, implement_plan, share, rename, stats,
+                  saved_permissions }   // left out of the JSON when false
+ItemBody += hook { event, name, output, exit_code?, outcome?: success|error|cancelled|other }
+          | permission_denied { tool, reason?, input_summary? }
+          | turn_diff { changes: [FileChange] }       // id "turn-diff:{turn_id}", replaced as it updates
+          | generated_image { path?, prompt?, revised_prompt? }   // bytes: conversation_attachment_read index 0
+          | plan_proposal { text }                    // approve with implement_plan {item_id}
+subagent += progress?: { tokens?, tool_uses?, last_tool?, summary? }, duration_ms?
+reasoning += summary?: bool        // the agent's summary, not the raw reasoning
+user_message += rewind?: [rewind option id]   // the options that can rewind to this message
+FileChange += diagnostics?: [Diagnostic { severity: error|warning|info|hint, message, line?, column?, source? }]
+WebResult += snippet?
+RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a URL elicitation to open)
+Usage: total (session) and last (call) already existed; TokenCounts.reasoning_tokens already existed (OC-E).
+```
+
+A generated image's bytes are read through `conversation_attachment_read` at index 0 and copied privately on first read, so they outlive the agent's file. Only these locations are allowed:
+
+- For Codex, the file must resolve, after links, to a regular `.png` or `.gif` whose bytes match its extension.
+- It must sit under `$CODEX_HOME/generated_images/` (default `~/.codex`, with `CODEX_HOME` read from the agent's environment), or under `<cwd>/generated_images/`, where Codex saves when it has no home.
+- No other agent names a directory, so their images are not read from disk. A driver without a saved path keeps the image inline.
+
+#### Actions
+
+`ConversationAction` is tagged by `type`. `ActionResult` is tagged by `type`, and an unknown result decodes as `unknown`.
+
+| Action | Capability | Result |
+|---|---|---|
+| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, cwd, label}]}`: this worktree's sessions, the same list `/resume` offers |
+| `open_session {session_id}` | `list_sessions` | `spawned {agent_id}`: a new chat agent of the same type, in the same worktree, that resumes that native session |
+| `fork {at_item_id?}` | `fork` | `spawned {agent_id}`: a new chat agent on a copy of this session |
+| `rewind {item_id, option_id}` | `rewind` | `ok` |
+| `redo` | `redo` | `ok` |
+| `stop_task {task_id}` | `background_tasks` | `ok` |
+| `context_breakdown` | `context_breakdown` | `context_breakdown {categories: [{name, tokens, color_hint?}], total, window?}` |
+| `mcp_reconnect {server}` | `mcp_actions` | `ok` |
+| `mcp_authenticate {server}` | `mcp_actions` | `ok` or `auth_url {url}` |
+| `review {target: uncommitted \| base_branch {branch} \| commit {sha, title?} \| custom {instructions}}` | `review_targets` | `ok` (the review runs as a turn) |
+| `implement_plan {item_id}` | `implement_plan` | `ok` |
+| `share` / `unshare` | `share` | `share_url {url}` / `ok` |
+| `rename {title}` | `rename` | `ok` (the new title arrives as `session_info.title`) |
+| `stats` | `stats` | `stats {stats: {period?, sessions?, messages?, days?, tokens?, cost?, models: [{model, messages?, tokens?, cost?}], tools: [{name, calls, failures?}]}}` |
+| `saved_permissions` | `saved_permissions` | `saved_permissions {rules: [{id, permission, pattern, action: allow\|deny\|ask\|other}]}` |
+| `revoke_permission {id}` | `saved_permissions` | `ok` |
+
+The daemon routes each action in this order:
+
+1. `open_session` is the engine's own job. It needs no driver.
+2. An `ActionRoute` registered for the agent type (`Engine::register_action_route`) serves actions the driver cannot reach, such as the OpenCode server API or Claude's on-disk session list. A route's `capabilities()` are unioned into every chat of that type. `ChatSession::extend_capabilities` adds ones that become known later.
+3. `list_sessions` with no route uses the `/resume` listing. Claude's sessions are read from disk, and the host reports the capability. The others go through `Driver::list_sessions`, which ACP reports when the agent lists sessions and Codex always reports. A listing-only process is started when none runs.
+4. Otherwise the driver gets `Driver::action(token, action)`. It answers with `Effect::ActionResult {token, result}`, either at once or from `handle` when the agent's reply frame arrives.
+
+Every path is bounded by the 30-second timeout. A result of `ActionReply::Spawn(SessionOrigin)` makes the engine spawn a sibling chat agent, and the reply carries its ID. The origin is `open {session_id}` or `fork {session_id, native_at?}`. It is saved beside the conversation (`<agent>.origin.json`), so a restart reopens the session the same way. A fork's driver receives `OpenOptions.fork` with `resume` set to the source session until the fork has history of its own. An open-session chat always resumes its session.
+
 ### What each driver supplies
 
 From the live captures (`docs/research/chat-parity-findings.md`). "—" means the field stays absent and its control is hidden.
@@ -207,6 +296,21 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `subagent` item + `parent_item_id` | `system/task_started` / `task_notification` keyed by `tool_use_id`; child frames by `parent_tool_use_id` | `subAgentActivity` and the child thread's items (`agentThreadId`) | — |
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
+| `rate_limits` (VIS-A/B) | pending driver: `rate_limit_event` per window (`five_hour`, `weekly`, …) | pending driver: `primary` and `secondary` windows | — |
+| `activity` (VIS-C/D/E) | pending driver: API retry / overloaded / compacting | pending driver: retry/error notifications, compaction | pending driver: `_meta["opencode/retry"]`, compaction |
+| `settings` | pending driver: output style (CL-F), fast mode (CL-G) | pending driver: sandbox (CX-E), service tier (CX-F), reasoning summary (CX-A) | pending driver |
+| `mode_cycle` (KEY-A) | pending driver (verified TUI order) | pending driver | pending driver |
+| `rewind_options`, `rewind`, `redo` | pending driver: `files` (`rewind_files`; the conversation is kept) | pending driver: `conversation` (`thread/rollback`; files unchanged) | pending server route: `undo` (`session.revert`) with `redo` (`unrevert`) |
+| `list_sessions` | host: on-disk sessions | `thread/list` | `session/list` when offered |
+| `fork` | pending driver: `--resume --fork-session` | pending driver: `thread/fork` | pending server route: `session.fork` |
+| `background_tasks`, `stop_task` (CL-A) | pending driver | — | — |
+| `context_breakdown` (CL-B) | pending driver: `get_context_usage` | — | — |
+| `subagent.progress` (CL-C, OC-D) | pending driver: `task_progress` | — | pending driver: child-session updates |
+| `hook` (CL-D), `permission_denied` (CL-E) | pending driver | — | — |
+| `mcp_actions` (CL-H/I, OC-K) | pending driver: `mcp_reconnect`, `mcp_authenticate` | — | pending server route |
+| MCP elicitation question (CL-J, VIS-G) | pending driver: form question with `server` | pending driver: `mcpServer/elicitation/request` with `server` | pending driver |
+| `turn_diff` (CX-B), `generated_image` (CX-H), `plan_proposal` + `implement_plan` (CX-C), `review_targets` (CX-D), `web_search.results[].snippet` (CX-G) | — | pending driver | — |
+| `diagnostics` (OC-C), `share`, `rename`, `stats`, `saved_permissions` (OC-H..L) | — | — | pending driver / server route |
 
 ### OpenCode server sidecar (OC-F)
 

@@ -7,6 +7,9 @@ import type {
   Delivery,
   Event,
   Item,
+  RateLimit,
+  RateLimitStatus,
+  RateLimitWindow,
   RuntimeRequest,
   SessionInfo,
   SessionInfoUpdate,
@@ -97,10 +100,15 @@ function appendText(item: Item, text: string): Item {
     case 'assistant_message':
     case 'reasoning':
     case 'notice':
+    case 'plan_proposal':
       return { ...item, text: item.text + text };
     case 'command':
     case 'tool':
+    case 'hook':
       return { ...item, output: item.output + text };
+    case 'permission_denied':
+    case 'turn_diff':
+    case 'generated_image':
     case 'file_change':
     case 'plan':
     case 'web_search':
@@ -126,6 +134,55 @@ function stampItem(item: Item, held: Item | undefined, now: number): Item {
     ...item,
     started_at_ms: started,
     ...(ended === undefined ? {} : { ended_at_ms: ended }),
+  };
+}
+
+/** Utilization at or above which a window warns when the agent gives no status. */
+export const RATE_LIMIT_WARNING_AT = 0.8;
+
+/**
+ * The status to show for a usage-limit window: the agent's own, else derived from utilization
+ * (`RateLimitStatus::derive` in the daemon).
+ */
+export function rateLimitStatus(
+  reported: RateLimitStatus | undefined,
+  utilization: number | undefined,
+): RateLimitStatus {
+  const derived: RateLimitStatus =
+    utilization === undefined
+      ? 'ok'
+      : utilization >= 1
+        ? 'limited'
+        : utilization >= RATE_LIMIT_WARNING_AT
+          ? 'warning'
+          : 'ok';
+  return reported === undefined || reported === 'ok' ? derived : reported;
+}
+
+const SEVERITY: Record<RateLimitStatus, number> = { ok: 0, warning: 1, limited: 2 };
+
+/** The single limit older views show: the most constrained window (`most_constrained`). */
+export function mostConstrained(windows: readonly RateLimitWindow[]): RateLimit | undefined {
+  let worst: RateLimitWindow | undefined;
+  for (const window of windows) {
+    if (worst === undefined) {
+      worst = window;
+      continue;
+    }
+    const bySeverity = SEVERITY[window.status] - SEVERITY[worst.status];
+    const byUse = (window.utilization ?? 0) - (worst.utilization ?? 0);
+    const byReset =
+      (worst.resets_at_ms ?? Number.MAX_SAFE_INTEGER) -
+      (window.resets_at_ms ?? Number.MAX_SAFE_INTEGER);
+    if (bySeverity > 0 || (bySeverity === 0 && (byUse > 0 || (byUse === 0 && byReset > 0)))) {
+      worst = window;
+    }
+  }
+  if (worst === undefined) return undefined;
+  return {
+    status: worst.status,
+    ...(worst.utilization === undefined ? {} : { utilization: worst.utilization }),
+    ...(worst.resets_at_ms === undefined ? {} : { resets_at_ms: worst.resets_at_ms }),
   };
 }
 
@@ -155,11 +212,53 @@ export function mergeSessionInfo(
     if (update.modes.length > 0) merged.modes = update.modes;
     else delete merged.modes;
   }
+  if (update.efforts !== undefined) {
+    if (update.efforts.length > 0) merged.efforts = update.efforts;
+    else delete merged.efforts;
+  }
+  if (update.current_effort !== undefined) merged.current_effort = update.current_effort;
   if (update.mcp_servers !== undefined) {
     if (update.mcp_servers.length > 0) merged.mcp_servers = update.mcp_servers;
     else delete merged.mcp_servers;
   }
+  if (update.rate_limits !== undefined) {
+    if (update.rate_limits.length > 0) merged.rate_limits = update.rate_limits;
+    else delete merged.rate_limits;
+    if (update.rate_limit === undefined) {
+      const mirrored = mostConstrained(update.rate_limits);
+      if (mirrored !== undefined) merged.rate_limit = mirrored;
+    }
+  }
+  if (update.settings !== undefined) {
+    if (update.settings.length > 0) merged.settings = update.settings;
+    else delete merged.settings;
+  }
+  if (update.mode_cycle !== undefined) {
+    if (update.mode_cycle.length > 0) merged.mode_cycle = update.mode_cycle;
+    else delete merged.mode_cycle;
+  }
+  if (update.rewind_options !== undefined) {
+    if (update.rewind_options.length > 0) merged.rewind_options = update.rewind_options;
+    else delete merged.rewind_options;
+  }
+  if (update.background_tasks !== undefined) {
+    if (update.background_tasks.length > 0) merged.background_tasks = update.background_tasks;
+    else delete merged.background_tasks;
+  }
+  // EFF-D: an effort the current model does not offer is no selection.
+  if (
+    update.efforts !== undefined &&
+    merged.current_effort !== undefined &&
+    !(merged.efforts ?? []).some((effort) => effort.id === merged.current_effort)
+  ) {
+    delete merged.current_effort;
+  }
   return merged;
+}
+
+function withoutActivity(session: SessionInfo): SessionInfo {
+  const { activity: _, ...rest } = session;
+  return rest;
 }
 
 /**
@@ -224,7 +323,20 @@ export function applyConversationEvent(
             : item,
         ),
         requests: [],
+        // A pause belongs to the turn it paused.
+        ...(snapshot.session?.activity === undefined
+          ? {}
+          : { session: withoutActivity(snapshot.session) }),
       };
+    }
+    case 'activity': {
+      if (event.activity === undefined) {
+        if (snapshot.session?.activity === undefined) return snapshot;
+        const next: Snapshot = { ...snapshot, session: withoutActivity(snapshot.session) };
+        if (Object.keys(next.session ?? {}).length === 0) delete next.session;
+        return next;
+      }
+      return { ...snapshot, session: { ...snapshot.session, activity: event.activity } };
     }
     case 'item': {
       const index = snapshot.items.findIndex((item) => item.id === event.item.id);

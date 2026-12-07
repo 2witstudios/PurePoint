@@ -210,21 +210,6 @@ impl QueuedEntry {
     }
 }
 
-/// The image type a generated image's file name says, `image/png` when it says none.
-fn image_mime(path: &str) -> &'static str {
-    match Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => "image/png",
-    }
-}
-
 /// How a process opens the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenPlan {
@@ -2256,6 +2241,33 @@ impl ChatSession {
         )
     }
 
+    /// Where this agent saves the images it generates. Codex writes
+    /// `$CODEX_HOME/generated_images/<thread>/<call>.<png|gif>` (CODEX_HOME
+    /// defaults to `~/.codex`), or `<cwd>/generated_images/` when it has no
+    /// home to save in. Other agents name no directory, so none is read.
+    fn generated_image_roots(&self) -> Vec<PathBuf> {
+        if self.launch.kind != DriverKind::Codex {
+            return Vec::new();
+        }
+        let env = |key: &str| {
+            self.launch
+                .env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(key).ok())
+                .filter(|value| !value.is_empty())
+        };
+        let home = env("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env("HOME").map(|home| Path::new(&home).join(".codex")));
+        home.into_iter()
+            .chain([PathBuf::from(&self.launch.cwd)])
+            .map(|root| root.join("generated_images"))
+            .collect()
+    }
+
     pub async fn read_attachment(
         &self,
         item_id: &str,
@@ -2278,23 +2290,11 @@ impl ChatSession {
                 })
         };
         if let Some(path) = generated {
-            let attachment = pu_core::conversation::Attachment {
-                mime: image_mime(&path).to_owned(),
-                path,
-            };
             let agent_id = self.agent_id.clone();
             let item_id = item_id.to_owned();
-            let project_root = PathBuf::from(&self.project_root);
-            let roots = vec![PathBuf::from(&self.launch.cwd)];
+            let roots = self.generated_image_roots();
             return tokio::task::spawn_blocking(move || {
-                crate::chat_attachments::read_generated(
-                    &project_root,
-                    &roots,
-                    &agent_id,
-                    &item_id,
-                    &attachment,
-                    offset,
-                )
+                crate::chat_attachments::read_generated(&roots, &agent_id, &item_id, &path, offset)
             })
             .await
             .map_err(|error| ChatError::InvalidState(error.to_string()))?;
@@ -4783,6 +4783,53 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn given_a_codex_chat_should_read_generated_images_only_from_codex_home_and_the_workspace()
+     {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), "true");
+        launch.kind = DriverKind::Codex;
+        launch.cwd = "/work".into();
+        launch.env = vec![
+            ("HOME".into(), "/home/user".into()),
+            ("CODEX_HOME".into(), "/srv/codex".into()),
+        ];
+        let codex = ChatSession::new(
+            "ag-1",
+            "/project",
+            launch.clone(),
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        launch.env.retain(|(key, _)| key != "CODEX_HOME");
+        let default_home = ChatSession::new(
+            "ag-2",
+            "/project",
+            launch.clone(),
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        launch.kind = DriverKind::Claude;
+        let claude = ChatSession::new("ag-3", "/project", launch, None, None, Arc::new(|| {}));
+
+        // then
+        assert_eq!(
+            codex.generated_image_roots(),
+            [
+                PathBuf::from("/srv/codex/generated_images"),
+                PathBuf::from("/work/generated_images"),
+            ]
+        );
+        assert_eq!(
+            default_home.generated_image_roots()[0],
+            PathBuf::from("/home/user/.codex/generated_images")
+        );
+        assert!(claude.generated_image_roots().is_empty());
+    }
+
     fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
         ChatSession::new(
             "ag-test",
@@ -7085,6 +7132,52 @@ done
             ItemBody::AssistantMessage { text } if text == "all done"
         ));
         assert!(s.requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_delivered_once_should_refuse_a_second_answer_and_send_only_one() {
+        // given: the stand-in agent records every answer it reads (VIS-G)
+        let dir = tempfile::tempdir().unwrap();
+        let answers = dir.path().join("answers");
+        let script = FAKE_ACP.replace(
+            "    *'\"perm-1\"'*)\n",
+            &format!(
+                "    *'\"perm-1\"'*)\n      printf '%s\\n' \"$line\" >> '{}'\n",
+                answers.display()
+            ),
+        );
+        let chat = session(dir.path(), &script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        let allow = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        let reject = Decision {
+            option_id: Some("no".into()),
+            ..Decision::default()
+        };
+
+        // when: answered, then answered again (a second client, a retry)
+        chat.respond(&request_id, &allow).await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        let again = chat.respond(&request_id, &reject).await;
+
+        // then: the agent read exactly the first answer
+        assert!(again.is_err(), "{again:?}");
+        let read = std::fs::read_to_string(&answers).unwrap();
+        assert_eq!(read.lines().count(), 1, "{read}");
+        assert!(read.contains("\"yes\""), "{read}");
+        assert!(chat.snapshot().await.requests.is_empty());
     }
 
     #[tokio::test]
