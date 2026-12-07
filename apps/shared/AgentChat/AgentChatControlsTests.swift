@@ -243,6 +243,11 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertNil(card.reason)
         XCTAssertNil(AgentChatApproval(request: request(kind: "tool", title: "Read-only — ", options: "[]")).reason)
         XCTAssertEqual(AgentChatApproval.reason(in: "Bash-like").subject, "Bash-like", "a plain hyphen is not the separator")
+        let question = decode(
+            ConversationRequest.self,
+            #"{"id":"r","kind":"question","title":"Questions — Pick one","status":"pending","questions":[{"id":"a","question":"A?"},{"id":"b","question":"B?"}]}"#)
+        XCTAssertNil(AgentChatApproval(request: question).reason, "question cards carry no reason, as on Windows")
+        XCTAssertEqual(AgentChatApproval(request: question).title, "Questions")
     }
 
     func testOtherToolAsksWithAQuestionMarkAndKeepsTheAgentsOptions() {
