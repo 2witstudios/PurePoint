@@ -83,3 +83,7 @@ drawn proposals.
 18. iPhone rewind: long-press and the context menu, plus the visible ↺ on focus.
 19. OpenCode undo during a turn on iPhone is a disabled item with its reason.
 20. The iPhone Usage sheet opens at medium height and can expand to large.
+
+Decided during the build:
+
+- iPhone ⋯: native Menu (keeps disabled items and toggles). It carries CP05's context header and groups, but stays the system menu rather than an action sheet, so Review… can show "After this turn" and Raw typing stays a toggle.

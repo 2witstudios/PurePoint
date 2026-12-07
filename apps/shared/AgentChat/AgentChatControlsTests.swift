@@ -950,7 +950,10 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertEqual(age(20_000), "now")
         XCTAssertEqual(age(40 * 60_000), "40 min ago")
         XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
+        XCTAssertEqual(age(23 * 3_600_000), "23 h ago", "elapsed hours, as Windows, not calendar days")
         XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(47 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(48 * 3_600_000), "2 days ago")
         XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
         XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
         XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
@@ -1053,6 +1056,50 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertNil(AgentChatMcpQuestion(request(signIn.replacingOccurrences(of: "https://", with: "javascript:")))?.url)
     }
 
+    func testQuestionLinesComeBackAfterAReload() {
+        // A snapshot as the daemon sends it on reconnect: no client state, only the transcript.
+        let reloaded = snapshot(driver: "codex", items: """
+            [{"id":"u1","turn_id":"t1","status":"completed","type":"user_message","text":"Set it up"},
+             {"id":"m1","turn_id":"t1","status":"completed","type":"assistant_message","text":"Asking pagespace."},
+             {"id":"question:e1","turn_id":"t1","status":"completed","type":"question","title":"Pick a project",
+              "server":"pagespace","outcome":"answered","summary":"Docs"},
+             {"id":"question:e2","turn_id":"t1","status":"completed","type":"question","title":"Sign in",
+              "server":"docs","page":true,"outcome":"cancelled"},
+             {"id":"question:e3","turn_id":"t1","status":"completed","type":"question","title":"Which?",
+              "outcome":"declined"}]
+            """)
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(reloaded.items).last else {
+            return XCTFail("no agent section")
+        }
+        let lines = blocks.compactMap { block -> String? in
+            guard case .questionOutcome(let item) = block else { return nil }
+            return AgentChatAnsweredLine.text(item)
+        }
+        XCTAssertEqual(lines, ["Sent to pagespace · Docs", "Sign-in cancelled · docs", "Declined the question"])
+        XCTAssertTrue(reloaded.requests.isEmpty, "nothing pending: the lines need no client record")
+    }
+
+    func testReviewingComesBackAfterAReload() {
+        let running = snapshot(driver: "codex", turn: #"{"id":"t2","status":"running","started_at_ms":1000}"#, items: """
+            [{"id":"u2","turn_id":"t2","status":"completed","type":"user_message","text":"/review",
+              "review":{"type":"commit","sha":"fb71e83d218b","title":"Change add"}},
+             {"id":"n1","turn_id":"t2","status":"completed","type":"notice","level":"info","text":"commit fb71e83: Change add"}]
+            """)
+        XCTAssertTrue(AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn))
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running.turn, pendingRequests: 0, nowMs: 49_000,
+                                   reviewing: AgentChatReviewResult.isReviewing(items: running.items, turn: running.turn)),
+            .reviewing(seconds: 48))
+        XCTAssertEqual(AgentChatReviewResult.runningReviewId(items: running.items, turn: running.turn), "u2")
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(running.items).last,
+              case .reviewStart(let line, "u2") = blocks.first else { return XCTFail() }
+        XCTAssertEqual(blocks.count, 1, "Codex's notice is not drawn")
+        XCTAssertEqual(AgentChatReviewResult.startLine(line), "Reviewing commit fb71e83: Change add")
+        let finished = snapshot(driver: "codex", turn: #"{"id":"t2","status":"completed","started_at_ms":1000}"#,
+                                items: "[\(#"{"id":"u2","status":"completed","type":"user_message","text":"/review","review":{"type":"uncommitted"}}"#)]")
+        XCTAssertNil(AgentChatReviewResult.runningReviewId(items: finished.items, turn: finished.turn))
+    }
+
     func testAQuestionsOutcomeIsAQuietLine() {
         func line(_ fields: String) -> String? {
             let item = decode(ConversationItem.self, """
@@ -1067,8 +1114,8 @@ final class AgentChatMcpQuestionTests: XCTestCase {
         XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"declined""#), "Declined pagespace’s request")
         XCTAssertEqual(line(#""title":"Pick","server":"pagespace","outcome":"cancelled""#), "Cancelled pagespace’s request")
         XCTAssertEqual(line(#""title":"Which?","outcome":"answered","summary":"Left""#), "Answered · Left")
-        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined · Which?")
-        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled · Which?")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"declined""#), "Declined the question")
+        XCTAssertEqual(line(#""title":"Which?","outcome":"cancelled""#), "Cancelled the question")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"answered""#), "Signed in to docs")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"cancelled""#), "Sign-in cancelled · docs")
         XCTAssertEqual(line(#""title":"Sign in","server":"docs","page":true,"outcome":"declined""#), "Declined docs’s request")

@@ -315,16 +315,16 @@ nonisolated struct AgentChatMcpQuestion: Equatable, Sendable {
 /// Approvals leave none.
 nonisolated enum AgentChatAnsweredLine {
     static func text(_ item: ConversationItem) -> String? {
-        guard case .question(let title, let reported, let page, let outcome, let answers) = item.body else { return nil }
+        guard case .question(_, let reported, let page, let outcome, let answers) = item.body else { return nil }
         let summary = answers.trimmingCharacters(in: .whitespacesAndNewlines)
         func with(_ lead: String, _ detail: String) -> String { detail.isEmpty ? lead : "\(lead) · \(detail)" }
         let server = reported.flatMap { $0.isEmpty ? nil : $0 }
         switch outcome {
         case "declined":
-            return server.map { "Declined \($0)’s request" } ?? with("Declined", title)
+            return server.map { "Declined \($0)’s request" } ?? "Declined the question"
         case "cancelled":
             if page, let server { return "Sign-in cancelled · \(server)" }
-            return server.map { "Cancelled \($0)’s request" } ?? with("Cancelled", title)
+            return server.map { "Cancelled \($0)’s request" } ?? "Cancelled the question"
         default:
             if page, let server { return "Signed in to \(server)" }
             return with(server.map { "Sent to \($0)" } ?? "Answered", summary)

@@ -5679,6 +5679,112 @@ done
     }
 
     #[tokio::test]
+    async fn given_an_effort_or_setting_change_should_refuse_what_the_agent_does_not_offer_and_send_the_choice_with_the_next_turn()
+     {
+        // given: a Codex model offering low and high effort
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$frame" in
+    *'"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"t"},"approvalPolicy":"on-request","model":"base","reasoningEffort":"low"}}\n' "$id" ;;
+    *'"model/list"'*)
+      printf '{"id":%s,"result":{"data":[{"id":"base","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"}]}}\n' "$id" ;;
+    *'"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn"}}}\n' "$id"
+      echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}' ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new(
+            "ag-codex-effort",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.start_early().await;
+        until(
+            &mut updates,
+            |event| matches!(event, Event::SessionInfo { session } if session.efforts.is_some()),
+        )
+        .await;
+        assert!(chat.snapshot().await.capabilities.set_effort);
+
+        // when
+        let unknown_effort = chat.set_effort("extreme").await.unwrap_err();
+        let unknown_setting = chat.set_setting("color", "red").await.unwrap_err();
+        let bad_value = chat
+            .set_setting("reasoning_summary", "verbose")
+            .await
+            .unwrap_err();
+        chat.set_effort("high").await.unwrap();
+        chat.set_setting("reasoning_summary", "concise")
+            .await
+            .unwrap();
+
+        // then: refusals never reach Codex; accepted choices show at once
+        assert!(
+            matches!(unknown_effort, ChatError::InvalidState(_)),
+            "{unknown_effort:?}"
+        );
+        assert!(
+            matches!(unknown_setting, ChatError::InvalidState(_)),
+            "{unknown_setting:?}"
+        );
+        assert!(
+            matches!(bad_value, ChatError::InvalidState(_)),
+            "{bad_value:?}"
+        );
+        let chosen = chat.snapshot().await;
+        assert_eq!(chosen.session.current_effort.as_deref(), Some("high"));
+        let summary = chosen
+            .session
+            .settings
+            .iter()
+            .find(|s| s.id == "reasoning_summary")
+            .unwrap();
+        assert_eq!(summary.current.as_deref(), Some("concise"));
+        // ...and wait for the next turn: nothing was sent to Codex yet
+        assert!(
+            !outgoing_frames(dir.path())
+                .iter()
+                .any(|f| f["method"] == "turn/start")
+        );
+
+        // when: the next message starts a turn
+        chat.send_message(UserMessage {
+            text: "go".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        until(&mut updates, |event| {
+            matches!(
+                event,
+                Event::TurnEnded {
+                    status: TurnStatus::Completed,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // then: that turn carries both choices
+        let frames = outgoing_frames(dir.path());
+        let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["effort"], "high");
+        assert_eq!(turn["params"]["summary"], "concise");
+        chat.stop().await;
+    }
+
+    #[tokio::test]
     async fn given_early_claude_choices_should_reuse_the_blank_id_and_deliver_the_first_image_after_restart()
      {
         let dir = tempfile::tempdir().unwrap();
@@ -8985,6 +9091,40 @@ mod action_tests {
         assert_eq!(
             *changed.lock().unwrap(),
             [("fast_mode".to_owned(), "true".to_owned())]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_without_the_effort_capability_should_refuse_an_effort_it_lists() {
+        // given: efforts are listed, but the agent does not take a change
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![Effect::event(Event::SessionInfo {
+                    session: Box::new(pu_core::conversation::SessionInfoUpdate {
+                        efforts: Some(vec![pu_core::conversation::EffortOption {
+                            id: "high".into(),
+                            label: "High".into(),
+                            description: None,
+                        }]),
+                        current_effort: Some("high".into()),
+                        ..Default::default()
+                    }),
+                })],
+            );
+        }
+
+        // when
+        let error = chat.set_effort("high").await.unwrap_err();
+
+        // then: refused by the session, before the driver is asked
+        assert!(
+            matches!(error, ChatError::Unsupported("changing the effort")),
+            "{error:?}"
         );
         chat.stop().await;
     }
