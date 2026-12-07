@@ -51,14 +51,14 @@ pub const BUDGETS: &[Budget] = &[
         interval: "input box ready → 4KB prompt submitted",
         limit: 400.0,
         unit: Unit::Millis,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-4",
         interval: "5 spawns with prompts → all delivered, ÷ one spawn",
         limit: 1.5,
         unit: Unit::Ratio,
-        enforced: false,
+        enforced: true,
     },
     Budget {
         goal: "AG-5 send",
