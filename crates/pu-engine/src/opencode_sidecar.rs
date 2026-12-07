@@ -102,6 +102,9 @@ pub struct Sidecar {
     stream_client: reqwest::Client,
     stdin: StdMutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
+    /// Windows: the kill-on-close job the server runs in. Dropping it ends
+    /// the server, so it lives as long as the sidecar.
+    _containment: crate::chat::Containment,
     stopped: watch::Sender<bool>,
 }
 
@@ -154,7 +157,7 @@ impl Sidecar {
         for key in &launch.env_remove {
             command.env_remove(key);
         }
-        let (mut child, _containment) = crate::chat::spawn_contained(&mut command)
+        let (mut child, containment) = crate::chat::spawn_contained(&mut command)
             .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
         let pid = child.id();
         let stdin = child.stdin.take();
@@ -191,6 +194,7 @@ impl Sidecar {
             stream_client: http_client(None)?,
             stdin: StdMutex::new(stdin),
             child: Mutex::new(Some(child)),
+            _containment: containment,
             stopped,
         }))
     }
@@ -343,11 +347,16 @@ impl Sidecar {
         let Some(mut child) = self.child.lock().await.take() else {
             return;
         };
-        if tokio::time::timeout(EXIT_GRACE, child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
+        let exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_ok();
+        // The server leads its own process group (MCP servers, language
+        // servers): end the group, not just the server.
+        match self.pid {
+            Some(pid) if exited => crate::chat::kill_group(pid),
+            Some(pid) => crate::chat::terminate(&mut child, pid).await,
+            None if !exited => {
+                let _ = child.kill().await;
+            }
+            None => {}
         }
     }
 }

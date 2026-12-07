@@ -223,8 +223,14 @@ impl Engine {
                         native_session_id: session.native_session_id().await,
                         session: session.clone(),
                     };
-                    match tokio::time::timeout(within, route.run(context, action)).await {
-                        Ok(reply) => reply,
+                    // The route runs to the end in its own task: undo and redo
+                    // change the agent's session and then the transcript, and
+                    // cutting them off between the two would leave them apart.
+                    // Only the reply gives up.
+                    let run = tokio::spawn(route.run(context, action));
+                    match tokio::time::timeout(within, run).await {
+                        Ok(Ok(reply)) => reply,
+                        Ok(Err(_)) => Err(ChatError::ActionFailed(format!("{name} stopped"))),
                         Err(_) => Err(ChatError::Timeout(name, within.as_secs())),
                     }
                 }
@@ -550,6 +556,60 @@ mod tests {
 
         // then
         assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+    }
+
+    /// A route that finishes its work after a delay, counting completions.
+    struct Slow {
+        finished: Arc<AtomicUsize>,
+    }
+
+    impl ActionRoute for Slow {
+        fn handles(&self, action: &ConversationAction) -> bool {
+            matches!(action, ConversationAction::ListSessions)
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list_sessions: true,
+                ..Default::default()
+            }
+        }
+        fn run(&self, _context: ActionContext, _action: ConversationAction) -> ActionFuture {
+            let finished = self.finished.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok(ActionResult::Ok.into())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_route_slower_than_the_timeout_should_still_finish_its_work() {
+        // given: a route whose change on the agent's side and transcript
+        // update must happen together, or not at all.
+        let (engine, pr, _tmp) = project().await;
+        let finished = Arc::new(AtomicUsize::new(0));
+        engine.register_action_route(
+            "fake",
+            Arc::new(Slow {
+                finished: finished.clone(),
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when: the reply times out first.
+        let response = engine
+            .conversation_action_within(
+                &agent_id,
+                ConversationAction::ListSessions,
+                Duration::from_millis(20),
+            )
+            .await;
+
+        // then: the route is not cut off part way.
+        assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
