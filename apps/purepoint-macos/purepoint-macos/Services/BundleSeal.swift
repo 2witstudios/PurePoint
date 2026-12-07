@@ -39,14 +39,77 @@ enum BundleSeal {
         return requirement
     }
 
-    /// Checks the main bundle before the bridge starts. Debug builds are signed
-    /// for local development and rebuilt in place, so they skip the check.
-    static func verifyMainBundle() throws {
+    /// What the launch knows about the seal before Point Guard starts (PERF-LAUNCH-4).
+    enum State: Equatable {
+        /// The bundle on disk is the one this version last verified.
+        case verified
+        /// It has to be verified; `fingerprint` is the bundle's as it was found.
+        case needsVerification(fingerprint: Data?)
+    }
+
+    /// Whether the bundle needs verifying, without hashing it: a stat of each entry Point
+    /// Guard runs from, compared with the fingerprint stored when this version last verified
+    /// it (`BundleFingerprint`). Debug builds are signed for local development and rebuilt
+    /// in place, so they skip the check.
+    @concurrent
+    static func cachedState(bundleURL: URL = Bundle.main.bundleURL) async -> State {
         #if DEBUG
         NSLog("PurePoint bundle seal check skipped in Debug build")
+        return .verified
         #else
-        try verify(Bundle.main.bundleURL, requirement: runningRequirement())
+        guard let cdhash = BundleFingerprint.runningCDHash() else { return .needsVerification(fingerprint: nil) }
+        let path = bundleURL.path
+        // The keychain read and the scan are independent; together they are the budget.
+        async let stored = BundleSealCache.stored(bundlePath: path)
+        let current = BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash)
+        return BundleSealCache.isVerified(stored: await stored, current: current)
+            ? .verified : .needsVerification(fingerprint: current)
         #endif
+    }
+
+    /// Verify what Point Guard runs: the app's own signature against the running app's
+    /// designated requirement and the resource seal over the bundle (which holds the bridge's
+    /// JavaScript and pins each helper's code-directory hash), then each Point Guard helper's
+    /// code in full for the architecture it launches as. Unlike the old whole-bundle check,
+    /// no other architecture and none of the app's other nested code (the engine, Sparkle)
+    /// is hashed. Records `fingerprint` as verified if the bundle did not change meanwhile.
+    static func verifyPointGuard(fingerprint: Data?, bundleURL: URL = Bundle.main.bundleURL) throws {
+        #if !DEBUG
+        try verifyPointGuardCode(bundleURL, requirement: runningRequirement())
+        guard let fingerprint, let cdhash = BundleFingerprint.runningCDHash(),
+            BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash) == fingerprint
+        else { return }
+        BundleSealCache.store(fingerprint, bundlePath: bundleURL.path)
+        #endif
+    }
+
+    /// The checks of `verifyPointGuard`, against `requirement`.
+    static func verifyPointGuardCode(_ bundleURL: URL, requirement: SecRequirement?) throws {
+        try verify(bundleURL, requirement: requirement, flags: resourceSealFlags)
+        let helpers = bundleURL.appendingPathComponent("Contents/Helpers")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: helpers.path)) ?? []
+        for name in names.sorted() {
+            let helper = helpers.appendingPathComponent(name)
+            guard FileManager.default.isExecutableFile(atPath: helper.path) else { continue }
+            // Pinned by the resource seal checked above, which records its cdhash.
+            try verify(helper, requirement: nil, flags: helperFlags)
+        }
+    }
+
+    static let resourceSealFlags = SecCSFlags(rawValue: SecCSFlags.RawValue(kSecCSStrictValidate))
+    static let helperFlags = SecCSFlags(rawValue: SecCSFlags.RawValue(kSecCSStrictValidate | kSecCSCheckNestedCode))
+
+    /// Validates `bundleURL` with `flags`.
+    static func verify(_ bundleURL: URL, requirement: SecRequirement?, flags: SecCSFlags) throws {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else {
+            throw PiChatError(modifiedMessage)
+        }
+        let status = SecStaticCodeCheckValidity(code, flags, requirement)
+        guard status == errSecSuccess else {
+            NSLog("PurePoint seal check failed (OSStatus %d) for %@", status, bundleURL.path)
+            throw PiChatError(modifiedMessage)
+        }
     }
 }
 #endif

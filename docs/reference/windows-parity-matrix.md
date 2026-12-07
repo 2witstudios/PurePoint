@@ -86,6 +86,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `PurePointiPadApp.swift` | 67 | — | — | excluded | Whole-file `#if os(iOS)` (iPad app entry point) |
 | `Services/AgentSignalNotifications.swift` | 173 | `ui/src/services/agentSignalNotifications.ts` (AppState glue in `ui/src/state/appState.ts`), `src-tauri/src/taskbar.rs` (taskbar overlay badge); toasts through `tauri-plugin-notification`, routed when the window next gains focus (the plugin delivers no toast click on Windows desktop) | WIN-7.7 | ported | — |
 | `Services/AttachmentUpload.swift` | 102 | `ui/src/services/attachmentUpload.ts` (Command-only paste is Ctrl-only) | WIN-9.7 | ported | — |
+| `Services/BundleFingerprint.swift` | 324 | — | — | excluded | PERF-LAUNCH-4: macOS-only perf cache that skips the code-signature check of an already verified installed bundle; the Windows seal (WIN-9.3) has no Authenticode check to skip |
 | `Services/BundleSeal.swift` | 52 | `src-tauri/src/pointguard/seal.rs` (SHA-256 manifest seal; Authenticode not provisioned) | WIN-9.3 | ported | — |
 | `Services/CLIInstaller.swift` | 215 | `src-tauri/src/installer/cli.rs`, `src-tauri/src/installer/user_path.rs`, `src-tauri/src/installer/mod.rs`, `ui/src/services/installer.ts` | WIN-10.1 | ported | — |
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
