@@ -28,6 +28,13 @@ struct AgentChatComposerBox: View {
     @State private var prompts: [ConversationSavedPrompt]?
     @State private var focused = false
     @State private var hoveredRow: String?
+    /// The mode chip flashes accent after Shift+Tab, and shakes when the agent refuses.
+    @State private var modeFlash = false
+    @State private var modeShake = 0
+    @State private var showsOptions = false
+    /// The session before the latest model change, to announce what it did to the effort.
+    @State private var settledSession: ConversationSessionInfo?
+    @State private var latestSession: ConversationSessionInfo?
 
     private var gating: AgentChatComposerGating { AgentChatComposerGating(snapshot: snapshot) }
     private var showsAttach: Bool { gating.attachments && actions.upload != nil }
@@ -68,6 +75,26 @@ struct AgentChatComposerBox: View {
         .onChange(of: draft) { _, text in
             if text.isEmpty { composerDraft.mentions = [] }
         }
+        .onChange(of: snapshot?.session, initial: true) { _, session in
+            latestSession = session
+            // Until the model changes, the settled session follows every other change.
+            if settledSession == nil || settledSession?.currentModel == session?.currentModel {
+                settledSession = session
+            }
+        }
+        .task(id: snapshot?.session.currentModel) {
+            // Claude re-reads the applied effort after a model change: let it land, then say
+            // what the change did to the effort chip.
+            guard let before = settledSession, before.currentModel != snapshot?.session.currentModel else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let after = latestSession else { return }
+            settledSession = after
+            if let text = AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: after, canSetEffort: snapshot?.capabilities.setEffort == true)
+            {
+                AgentChatAnnouncer.post(text)
+            }
+        }
     }
 
     // MARK: - Box
@@ -96,7 +123,9 @@ struct AgentChatComposerBox: View {
                     guard !composerDraft.isSending, draft.isEmpty, gating.stop else { return false }
                     actions.interrupt()
                     return true
-                }
+                },
+                onCycleMode: canCycleMode ? cycleMode : nil,
+                onLeave: { AgentChatAnnouncer.post("Left the message box") }
             )
             .overlay(alignment: .topLeading) { placeholder }
             .accessibilityLabel("Message \(agentName)")
@@ -110,19 +139,50 @@ struct AgentChatComposerBox: View {
                     .fixedSize()
                     .accessibilityLabel("Attach files or images")
                 }
-                if gating.modeChip, let setMode = actions.setMode, let session = snapshot?.session {
+                if gating.modeChip, actions.setMode != nil, let session = snapshot?.session {
+                    let label = modeLabel(session)
                     optionMenu(
-                        options: session.modes, current: session.currentMode,
-                        label: AgentChatComposerGating.label(current: session.currentMode, options: session.modes) ?? session.modes.first?.label ?? "",
-                        systemImage: "shield", filled: true, choose: setMode)
+                        options: session.modes, current: session.currentMode, label: label,
+                        systemImage: session.currentMode == "plan" ? "list.bullet.clipboard" : "shield", filled: true,
+                        accessibilityLabel: "Mode: \(label)", dimmed: modeRefusal != nil, flash: modeFlash,
+                        choose: chooseMode)
+                    .modifier(AgentChatShake(shakes: modeShake))
+                }
+                if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
+                    let label = AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models)
+                    optionMenu(
+                        options: session.models, current: session.currentModel, label: label,
+                        systemImage: nil, filled: false, accessibilityLabel: "Model: \(label)", choose: setModel)
+                }
+                if gating.effortChip, let setEffort = actions.setEffort, let session = snapshot?.session {
+                    let label = AgentChatComposerGating.effortLabel(current: session.currentEffort, options: session.efforts)
+                    let model = AgentChatUsageSummary.modelLabel(session: session, thread: snapshot?.thread)
+                    optionMenu(
+                        options: session.efforts, current: session.currentEffort, label: label,
+                        systemImage: "gauge.with.dots.needle.33percent", filled: false,
+                        accessibilityLabel: "Effort: \(label)",
+                        section: model.map { "Effort · \($0)" } ?? "Effort",
+                        choose: { effort in
+                            setEffort(effort)
+                            let chosen = AgentChatComposerGating.effortLabel(current: effort, options: session.efforts)
+                            AgentChatAnnouncer.post("Effort: \(chosen)")
+                        })
+                }
+                if gating.optionsChip, let setSetting = actions.setSetting, let session = snapshot?.session {
+                    Button { showsOptions = true } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AgentChatTheme.textSecondary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Options")
+                    .popover(isPresented: $showsOptions) {
+                        AgentChatOptionsPopover(rows: AgentChatOptionRow.rows(session.settings), set: setSetting)
+                    }
                 }
                 Spacer(minLength: 0)
-                if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
-                    optionMenu(
-                        options: session.models, current: session.currentModel,
-                        label: AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models),
-                        systemImage: nil, filled: false, choose: setModel)
-                }
                 if hasContent, let snapshot, snapshot.isRunning,
                     (snapshot.nativeFollowUpTurnId != nil && actions.queueNextTurn != nil)
                         || (snapshot.steeringActionLabel != nil && actions.steer != nil)
@@ -194,19 +254,14 @@ struct AgentChatComposerBox: View {
 
     private func optionMenu(
         options: [ConversationOption], current: String?, label: String, systemImage: String?, filled: Bool,
+        accessibilityLabel: String, section: String? = nil, dimmed: Bool = false, flash: Bool = false,
         choose: @escaping (String) -> Void
     ) -> some View {
         Menu {
-            ForEach(options) { option in
-                Button {
-                    choose(option.id)
-                } label: {
-                    if option.id == current {
-                        Label(option.label, systemImage: "checkmark")
-                    } else {
-                        Text(option.label)
-                    }
-                }
+            if let section {
+                Section(section) { optionButtons(options, current: current, choose: choose) }
+            } else {
+                optionButtons(options, current: current, choose: choose)
             }
         } label: {
             HStack(spacing: 6) {
@@ -216,13 +271,83 @@ struct AgentChatComposerBox: View {
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
             }
             .font(AgentChatTheme.smallFont)
-            .foregroundStyle(filled ? AgentChatControlsStyle.buttonText : AgentChatTheme.textSecondary)
+            .foregroundStyle(flash ? AgentChatControlsStyle.lightAccent
+                : filled ? AgentChatControlsStyle.buttonText : AgentChatTheme.textSecondary)
             .padding(.horizontal, filled ? 12 : 10).frame(height: 34)
-            .background(filled ? AgentChatTheme.chip : Color.clear, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            .background(
+                flash ? AgentChatTheme.accent.opacity(0.18) : filled ? AgentChatTheme.chip : Color.clear,
+                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            .overlay {
+                if flash { RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent) }
+            }
+            .opacity(dimmed ? 0.5 : 1)
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func optionButtons(
+        _ options: [ConversationOption], current: String?, choose: @escaping (String) -> Void
+    ) -> some View {
+        ForEach(options) { option in
+            Button {
+                choose(option.id)
+            } label: {
+                if option.id == current {
+                    Label(option.label, systemImage: "checkmark")
+                } else {
+                    Text(option.label)
+                }
+            }
+        }
+    }
+
+    // MARK: - Mode (KEY-A)
+
+    private func modeLabel(_ session: ConversationSessionInfo) -> String {
+        AgentChatComposerGating.label(current: session.currentMode, options: session.modes)
+            ?? session.modes.first?.label ?? ""
+    }
+
+    /// Codex holds its mode while a turn runs.
+    private var modeRefusal: String? { AgentChatModeCycle.refusal(snapshot: snapshot, agentName: agentName) }
+
+    private var canCycleMode: Bool {
+        gating.modeChip && actions.setMode != nil && !(snapshot?.session.modeCycle.isEmpty ?? true)
+    }
+
+    private func cycleMode() {
+        guard let session = snapshot?.session else { return }
+        if refuseModeChange() { return }
+        guard let next = AgentChatModeCycle.next(current: session.currentMode, cycle: session.modeCycle) else { return }
+        changeMode(to: next, session: session)
+    }
+
+    private func chooseMode(_ mode: String) {
+        guard let session = snapshot?.session, !refuseModeChange() else { return }
+        changeMode(to: mode, session: session)
+    }
+
+    private func changeMode(to mode: String, session: ConversationSessionInfo) {
+        actions.setMode?(mode)
+        let label = AgentChatComposerGating.label(current: mode, options: session.modes) ?? mode
+        AgentChatAnnouncer.post(AgentChatModeCycle.announcement(label))
+        withAnimation(.easeOut(duration: 0.15)) { modeFlash = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            withAnimation(.easeIn(duration: 0.2)) { modeFlash = false }
+        }
+    }
+
+    /// True, with a shake and the reason announced, when the agent cannot change mode now.
+    private func refuseModeChange() -> Bool {
+        guard let refusal = modeRefusal else { return false }
+        withAnimation(.linear(duration: 0.3)) { modeShake += 1 }
+        AgentChatAnnouncer.post(refusal)
+        return true
     }
 
     // MARK: - Menus
@@ -534,5 +659,90 @@ struct AgentChatComposerActionIcon: View {
             .frame(width: 36, height: 36)
             .background(stop ? AgentChatTheme.textPrimary :
                 enabled ? AgentChatTheme.accent : AgentChatTheme.chip, in: Circle())
+    }
+}
+
+/// ⚙ Options: one labelled row per agent setting. Changes apply from the next turn (or at once
+/// when the agent says so); the row shows the agent's confirmed value.
+struct AgentChatOptionsPopover: View {
+    let rows: [AgentChatOptionRow]
+    let set: (String, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Options")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AgentChatTheme.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) {
+                        Text(row.label).font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textSecondary)
+                        Spacer(minLength: 12)
+                        control(row)
+                    }
+                    if let description = row.description {
+                        Text(description)
+                            .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 300, idealWidth: 420, maxWidth: 520, alignment: .leading)
+        .background(AgentChatTheme.raised)
+    }
+
+    @ViewBuilder
+    private func control(_ row: AgentChatOptionRow) -> some View {
+        switch row.control {
+        case .toggle:
+            Toggle(row.label, isOn: Binding(get: { row.isOn }, set: { choose(row, AgentChatOptionRow.toggleValue($0)) }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .accessibilityLabel(row.label)
+        case .segmented:
+            Picker(row.label, selection: selection(row)) {
+                ForEach(row.choices) { Text($0.label).tag($0.id) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel(row.label)
+        case .menu:
+            Picker(row.label, selection: selection(row)) {
+                ForEach(row.choices) { Text($0.label).tag($0.id) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel(row.label)
+        }
+    }
+
+    private func selection(_ row: AgentChatOptionRow) -> Binding<String> {
+        Binding(get: { row.current ?? "" }, set: { choose(row, $0) })
+    }
+
+    private func choose(_ row: AgentChatOptionRow, _ value: String) {
+        guard value != row.current else { return }
+        set(row.id, value)
+        AgentChatAnnouncer.post(row.announcement(value: value))
+    }
+}
+
+/// A short horizontal shake: the agent refused the change.
+struct AgentChatShake: ViewModifier, Animatable {
+    var shakes: Int
+    var animatableData: CGFloat
+
+    init(shakes: Int) {
+        self.shakes = shakes
+        animatableData = CGFloat(shakes)
+    }
+
+    func body(content: Content) -> some View {
+        content.offset(x: 4 * sin(animatableData * .pi * 4))
     }
 }

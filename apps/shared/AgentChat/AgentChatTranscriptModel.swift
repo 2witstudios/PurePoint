@@ -865,3 +865,91 @@ nonisolated enum PiChatPresentation {
         ConversationItem(id: id, turnId: nil, status: .completed, body: .notice(level: "info", text: text))
     }
 }
+
+// MARK: - Rewind and undo (CLI parity, round 1)
+
+/// The ↺ menu on a user message: "Rewind to before this message" with the agent's options
+/// (`session.rewind_options`) that can rewind to this message (`item.rewind`).
+nonisolated struct AgentChatRewindMenu: Equatable, Sendable {
+    nonisolated struct Option: Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        /// The agent's one-line description, or why the option waits for the turn.
+        let description: String
+        let isDisabled: Bool
+        let restoresFiles: Bool
+        let rewindsConversation: Bool
+    }
+
+    static let title = "Rewind to before this message"
+    static let buttonLabel = "Rewind options for this message"
+
+    let itemId: String
+    let options: [Option]
+
+    /// Nil when the agent cannot rewind to this message. An agent that can redo (OpenCode's
+    /// undo) refuses while a turn runs, so its options wait for the turn.
+    init?(item: ConversationItem, snapshot: ConversationSnapshot?, agentName: String) {
+        guard let snapshot, snapshot.capabilities.rewind, case .userMessage = item.body, !item.rewind.isEmpty
+        else { return nil }
+        let offered = Set(item.rewind)
+        let waits = snapshot.capabilities.redo && snapshot.isRunning
+        let options = snapshot.session.rewindOptions.filter { offered.contains($0.id) }.map { option in
+            Option(
+                id: option.id, label: option.label,
+                description: waits ? "Available when \(agentName) finishes the turn." : option.description,
+                isDisabled: waits, restoresFiles: option.restoresFiles,
+                rewindsConversation: option.rewindsConversation)
+        }
+        guard !options.isEmpty else { return nil }
+        itemId = item.id
+        self.options = options
+    }
+
+    /// A rewind that forgets the message but leaves files puts its text back in the composer.
+    static func restoresDraft(_ option: Option) -> Bool { option.rewindsConversation && !option.restoresFiles }
+
+    /// What a finished rewind announces.
+    static func announcement(_ option: Option, undo: AgentChatUndo?) -> String {
+        if let undo { return undo.label }
+        if restoresDraft(option) { return "Conversation rewound. Message is back in the composer" }
+        if option.restoresFiles && !option.rewindsConversation { return "Restored files to before this message" }
+        return "Rewound to before this message"
+    }
+}
+
+/// "Undid N messages · Redo" after an undo the agent can redo (`capabilities.redo`). Redo
+/// stays until the next turn starts.
+nonisolated struct AgentChatUndo: Equatable, Sendable {
+    /// The user and agent messages the undo took out.
+    let count: Int
+    /// The turn current at the undo; a different one means a new prompt ended redo.
+    let turnId: String?
+
+    /// The row to show after undoing to `itemId` with `option`; nil when the agent cannot redo.
+    static func after(
+        undoing itemId: String, with option: AgentChatRewindMenu.Option, snapshot: ConversationSnapshot
+    ) -> AgentChatUndo? {
+        guard snapshot.capabilities.redo, option.rewindsConversation,
+            let start = snapshot.items.firstIndex(where: { $0.id == itemId })
+        else { return nil }
+        let count = snapshot.items[start...].filter { item in
+            guard item.parentItemId == nil else { return false }
+            switch item.body {
+            case .userMessage, .assistantMessage: return true
+            default: return false
+            }
+        }.count
+        return AgentChatUndo(count: count, turnId: snapshot.turn?.id)
+    }
+
+    /// Still redoable: the agent can redo and no new turn has started.
+    func isCurrent(in snapshot: ConversationSnapshot?) -> Bool {
+        guard let snapshot, snapshot.capabilities.redo else { return false }
+        return snapshot.turn?.id == turnId
+    }
+
+    var label: String { count == 1 ? "Undid 1 message" : "Undid \(count) messages" }
+
+    static let redoneAnnouncement = "Redone. Messages and file changes restored"
+}
