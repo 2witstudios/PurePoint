@@ -39,7 +39,7 @@ struct PerfFixture {
         PerfFixtureProbe.shared.start()
         let steps = PerfScriptStep.fromEnvironment()
         if !steps.isEmpty { Task { await PerfScript.run(steps) } }
-        viewCache.agentStatus = { [weak appState] agentId in appState?.agent(byId: agentId)?.status }
+        viewCache.agentLookup = { [weak appState] agentId in appState?.agent(byId: agentId) }
         viewCache.clientForAgent = { agentId in
             DaemonClient(transport: PerfFixtureAttachTransport(
                 agentId: agentId, streaming: Self.streamingAgents.contains(agentId)))
