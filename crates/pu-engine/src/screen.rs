@@ -24,8 +24,35 @@ impl InputBox {
         self.hidden_rows == 0 && self.text.trim().is_empty()
     }
 
-    /// Whether the box shows `want` (whitespace-squashed): all of it, or for
-    /// a scrolled box, its end below enough hidden rows to hold the rest.
+    /// How much of `want` (whitespace-squashed chars) this frame proves was
+    /// typed correctly, given that earlier frames proved `confirmed`.
+    ///
+    /// An unscrolled box must show a prefix of `want`. A scrolled box shows
+    /// only a window, so it must equal a stretch of `want` that starts no
+    /// later than `confirmed`: it then extends the proof without a gap, and
+    /// text lost above the window cannot pass unnoticed. `None` means the
+    /// frame contradicts `want` (a lost or stray character, a paste
+    /// placeholder). Comparing every frame while typing is what lets a
+    /// scrolled box be trusted at all.
+    pub fn confirms(&self, want: &[char], confirmed: usize) -> Option<usize> {
+        let seen: Vec<char> = squash(&self.text).chars().collect();
+        if self.hidden_rows == 0 {
+            return want.starts_with(&seen).then_some(seen.len());
+        }
+        if seen.is_empty() {
+            return None;
+        }
+        let room = self.hidden_rows * self.width;
+        (0..=confirmed.min(want.len().saturating_sub(seen.len())))
+            .rev()
+            .filter(|&start| start <= room)
+            .find(|&start| want[start..].starts_with(&seen))
+            .map(|start| start + seen.len())
+    }
+
+    /// Whether the box still holds `want` (whitespace-squashed): all of it,
+    /// or for a scrolled box, its end below enough hidden rows to hold the
+    /// rest. Only for text already proved typed by [`Self::confirms`].
     pub fn shows(&self, want: &str) -> bool {
         let seen = squash(&self.text);
         if self.hidden_rows == 0 {
@@ -124,12 +151,16 @@ fn find_input_box_ending(rows: &[String]) -> Option<(InputBox, usize)> {
 
 /// Incrementally feeds an [`OutputBuffer`] into a terminal emulator.
 pub struct ScreenTracker {
-    parser: vt100::Parser,
+    /// In a cell so the scrollback can be read on demand from `&self`.
+    parser: std::cell::RefCell<vt100::Parser>,
     offset: usize,
     rows: u16,
     cols: u16,
-    /// Scrollback then screen rows, dim cells blanked, as of the last sync.
-    history: Vec<String>,
+    /// Screen rows, dim cells blanked, as of the last sync.
+    screen: Vec<String>,
+    /// Scrollback then screen rows, built only when the screen alone shows
+    /// no whole box (it may reach into scrollback); dropped on every sync.
+    history: std::cell::RefCell<Option<Vec<String>>>,
 }
 
 /// Screens of scrollback kept, so an input box taller than the terminal
@@ -141,11 +172,12 @@ impl ScreenTracker {
     /// screen.
     pub fn new(buffer: &OutputBuffer, rows: u16, cols: u16) -> Self {
         let mut t = Self {
-            parser: vt100::Parser::new(rows, cols, rows as usize * SCROLLBACK_SCREENS),
+            parser: vt100::Parser::new(rows, cols, rows as usize * SCROLLBACK_SCREENS).into(),
             offset: 0,
             rows,
             cols,
-            history: Vec::new(),
+            screen: Vec::new(),
+            history: None.into(),
         };
         t.sync(buffer);
         t
@@ -157,20 +189,23 @@ impl ScreenTracker {
         if self.offset == 0 || gap {
             (bytes, next) = buffer.attach_snapshot();
         }
-        self.parser.process(&bytes);
+        let parser = self.parser.get_mut();
+        parser.process(&bytes);
         self.offset = next;
-        self.history = self.rows_with_scrollback();
+        self.screen = Self::rows_without_dim(parser.screen(), self.cols, self.rows);
+        *self.history.get_mut() = None;
     }
 
     pub fn rows(&self) -> Vec<String> {
-        self.parser.screen().rows(0, self.cols).collect()
+        self.parser.borrow().screen().rows(0, self.cols).collect()
     }
 
     /// The scrollback, oldest first, then the screen, read as by
     /// [`Self::rows_without_dim`].
-    fn rows_with_scrollback(&mut self) -> Vec<String> {
+    fn rows_with_scrollback(&self) -> Vec<String> {
         let rows = self.rows as usize;
-        let screen = self.parser.screen_mut();
+        let mut parser = self.parser.borrow_mut();
+        let screen = parser.screen_mut();
         screen.set_scrollback(usize::MAX);
         let mut above = screen.scrollback();
         let mut lines = Vec::new();
@@ -210,8 +245,14 @@ impl ScreenTracker {
     /// The input box on screen. Its top may have scrolled into scrollback,
     /// but a box that ends there is an old frame, not what is on screen.
     pub fn input_box(&self) -> Option<InputBox> {
-        let screen_top = self.history.len().saturating_sub(self.rows as usize);
-        find_input_box_ending(&self.history)
+        // A box wholly on screen is the last one in the scrollback too.
+        if let Some((found, _)) = find_input_box_ending(&self.screen) {
+            return Some(found);
+        }
+        let mut history = self.history.borrow_mut();
+        let history = history.get_or_insert_with(|| self.rows_with_scrollback());
+        let screen_top = history.len().saturating_sub(self.rows as usize);
+        find_input_box_ending(history)
             .filter(|(_, end)| *end >= screen_top)
             .map(|(found, _)| found)
     }
@@ -361,6 +402,55 @@ mod tests {
         // 21 hidden rows of 19 columns cannot hold this much more text, so
         // the screen is the tail of a prompt still being typed.
         assert!(!b.shows(&format!("{}dolorw0169loremipsumENDZ", "x".repeat(500))));
+    }
+
+    fn frame(text: &str, hidden_rows: usize) -> InputBox {
+        InputBox {
+            text: text.into(),
+            hidden_rows,
+            width: 10,
+        }
+    }
+
+    #[test]
+    fn given_unscrolled_frames_should_confirm_only_a_prefix() {
+        let want: Vec<char> = "abcdefghij".chars().collect();
+        assert_eq!(frame("abc", 0).confirms(&want, 0), Some(3));
+        assert_eq!(frame("", 0).confirms(&want, 0), Some(0));
+        // A lost character is never a prefix.
+        assert_eq!(frame("abd", 0).confirms(&want, 3), None);
+        assert_eq!(frame("abcdefghijk", 0).confirms(&want, 3), None);
+    }
+
+    #[test]
+    fn given_scrolled_window_should_confirm_it_only_when_it_joins_the_proof() {
+        let want: Vec<char> = "abcdefghijklmnopqrst".chars().collect();
+        // Overlaps the 8 characters already confirmed.
+        assert_eq!(frame("fghijkl", 1).confirms(&want, 8), Some(12));
+        // Starts just where the proof ends.
+        assert_eq!(frame("ijkl", 1).confirms(&want, 8), Some(12));
+        // Leaves a gap: what was typed before the window is unproved.
+        assert_eq!(frame("mnopqrst", 1).confirms(&want, 8), None);
+        // Not a stretch of `want` at all.
+        assert_eq!(frame("fgXij", 1).confirms(&want, 8), None);
+        // An empty scrolled box shows nothing to join.
+        assert_eq!(frame("", 1).confirms(&want, 8), None);
+    }
+
+    #[test]
+    fn given_text_lost_above_a_scrolled_window_should_never_confirm_the_end() {
+        // `c` was lost while the box was scrolling: every later window is a
+        // stretch of `want`, but one shifted past the gap.
+        let want: Vec<char> = "abcdefghijklmnop".chars().collect();
+        let typed = "abdefghijklmnop"; // missing `c`
+        let mut confirmed = frame(&typed[..2], 0).confirms(&want, 0).unwrap();
+        for end in 3..=typed.len() {
+            let window = &typed[end.saturating_sub(4)..end];
+            if let Some(k) = frame(window, 1).confirms(&want, confirmed) {
+                confirmed = k;
+            }
+        }
+        assert!(confirmed < want.len(), "confirmed {confirmed}");
     }
 
     #[test]

@@ -10,6 +10,11 @@ Knobs (env):
   SWALLOW_ENTER     number of leading Enter presses to ignore
   DROP_EVERY        drop every Nth printable character (models a TUI that
                     loses keystrokes, so typing never matches)
+  DROP_ONLY         drop only the Nth printable character, once (models a
+                    keystroke lost at the head of a long prompt)
+  SPINNER_MS        once typing starts, repaint a status line below the box
+                    this often (models Claude Code's spinner while it works:
+                    output that is not an echo)
   IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
   NO_ECHO           submit turns without drawing them above the box (models
                     an echo the screen check cannot see)
@@ -67,6 +72,8 @@ swallow = int(os.environ.get("SWALLOW_ENTER", "0"))
 blank = int(os.environ.get("BLANK_ON_ENTER", "0"))
 swallow_clears = os.environ.get("SWALLOW_CLEARS") == "1"
 drop_every = int(os.environ.get("DROP_EVERY", "0"))
+drop_only = int(os.environ.get("DROP_ONLY", "0"))
+spinner = int(os.environ.get("SPINNER_MS", "0")) / 1000
 no_echo = os.environ.get("NO_ECHO") == "1"
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
 log_path = (
@@ -176,6 +183,23 @@ def applier():
 
 threading.Thread(target=applier, daemon=True).start()
 
+
+def spin():
+    frames = "|/-\\"
+    n = 0
+    while not printable:
+        time.sleep(0.005)
+    while True:
+        time.sleep(spinner)
+        n += 1
+        with lock:
+            # Saves and restores the cursor, so the box is left as drawn.
+            emit("\x1b7\x1b[999;1H" + frames[n % 4] + " working\x1b8")
+
+
+if spinner:
+    threading.Thread(target=spin, daemon=True).start()
+
 while True:
     data = os.read(fd, 4096)
     if not data:
@@ -224,6 +248,8 @@ while True:
             elif ch >= " ":
                 printable += 1
                 if drop_every and printable % drop_every == 0:
+                    continue
+                if printable == drop_only:
                     continue
                 if PROCESS_DELAY:
                     last = pending[-1][0] if pending else time.time()
