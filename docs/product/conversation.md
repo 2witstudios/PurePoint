@@ -321,6 +321,7 @@ Some OpenCode features have no ACP method: undo/redo, rename, stats, MCP sign-in
 - **Canonical directory.** The sidecar runs in the canonical worktree path. A symlinked path such as `/tmp` records no file snapshots, and undo then restores no files.
 - **Re-read after every change.** Server events do not cross processes. After every ACP turn end, every sidecar action and every sidecar event-stream (re)connection, the daemon reads `session.get` and the MCP list into session info: title, whole-session token totals and USD cost, and MCP server status. The context fields from ACP's `usage_update` are kept.
 - **ACP runs a server too.** `opencode acp` 2.1.3 starts its own child `opencode serve --stdio --port 0`, whose password PurePoint does not hold. A worktree with an OpenCode chat therefore shows two `serve` processes: the ACP's and the sidecar. Both stop with the chat.
+- **Health.** `agent_health`, and so `pu doctor`, adds a `companions` row per OpenCode chat. Each row shows the sidecar's state and pid, its port and whether that port is on loopback, when the chat's session info was last re-read, and the last error. The error comes from the re-read, else from the start.
 - **Cold start.** A booting location answers 503 `ServiceUnavailableError` for up to about 60 s; calls retry within their timeout.
 
 | Action | Server call | Notes |
@@ -437,6 +438,7 @@ Chat redesign (protocol 17):
 - REQ-CONV-058: Given an OpenCode ACP turn end, a sidecar action or a sidecar event-stream reconnection, should re-read the session's title, token totals, cost and MCP status into session info, and offer `undo` on every prompt.
 - REQ-CONV-059: Given `rewind` with option `undo` on a prompt, should stage OpenCode's revert boundary on the matching OpenCode message with files restored, and report the restored files in a notice. Given `redo`, should move the boundary forward one prompt, or clear it after the last. Given a running ACP turn, should refuse both with `INVALID_STATE` without calling the server.
 - REQ-CONV-060: Given `rename`, `stats`, `mcp_authenticate`, `mcp_reconnect`, `saved_permissions` or `revoke_permission` on an OpenCode chat, should serve it through the sidecar. Stats and saved permissions are scoped to the session's project. Should not offer share.
+- REQ-CONV-061: Given an `agent_health` request, should add one `companions` row per followed OpenCode chat in the project: running, pid, port, loopback, last re-read time and last error. A report with no rows should keep the old wire shape.
 
 ## Edge Cases
 

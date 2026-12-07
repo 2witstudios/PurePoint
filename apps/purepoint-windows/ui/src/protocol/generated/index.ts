@@ -38,6 +38,7 @@ export type * from './ChannelReaction';
 export type * from './ChannelReference';
 export type * from './ChatSupport';
 export type * from './CommandKind';
+export type * from './CompanionHealth';
 export type * from './Config';
 export type * from './ContextCategory';
 export type * from './ConversationAction';

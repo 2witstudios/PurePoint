@@ -794,3 +794,21 @@ fn given_a_driver_message_id_should_find_the_user_message_that_started_it() {
     );
     assert_eq!(user_message_for(&users, "msg_0"), None);
 }
+
+#[test]
+fn given_a_health_report_without_companions_should_keep_the_old_wire_shape() {
+    use crate::protocol::Response;
+    // given an older daemon's report
+    let old: Response =
+        serde_json::from_str(r#"{"type":"agent_health_report","agents":[]}"#).unwrap();
+
+    // then it reads with no companions, and writes back without the field
+    let Response::AgentHealthReport { companions, .. } = &old else {
+        panic!("{old:?}");
+    };
+    assert!(companions.is_empty());
+    assert_eq!(
+        serde_json::to_string(&old).unwrap(),
+        r#"{"type":"agent_health_report","agents":[]}"#
+    );
+}

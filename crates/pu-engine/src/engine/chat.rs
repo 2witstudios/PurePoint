@@ -1699,7 +1699,8 @@ impl Engine {
                 .await;
             agents.push(health);
         }
-        Response::AgentHealthReport { agents }
+        let companions = self.route_health(project_root).await;
+        Response::AgentHealthReport { agents, companions }
     }
 
     async fn reported_health(
@@ -4230,7 +4231,7 @@ esac
             .await;
 
         // then
-        let Response::AgentHealthReport { agents } = response else {
+        let Response::AgentHealthReport { agents, .. } = response else {
             panic!("expected AgentHealthReport, got {response:?}");
         };
         assert!(
@@ -5557,7 +5558,7 @@ mod windows_probe_tests {
                 project_root: root.clone(),
             })
             .await;
-        let Response::AgentHealthReport { agents } = report else {
+        let Response::AgentHealthReport { agents, .. } = report else {
             panic!("{report:?}")
         };
         let slow = agents.iter().find(|agent| agent.agent == "codex").unwrap();

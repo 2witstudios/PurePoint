@@ -581,3 +581,118 @@ fn given_a_message_id_from_the_driver_should_tag_by_it_over_prompt_text() {
     assert_eq!(tags, [Some("msg_7"), Some("msg_7")]);
     assert_eq!(undo_cut(&items, "p1", &native, &HashMap::new())[0].0, None);
 }
+
+#[tokio::test]
+async fn given_a_followed_chat_should_report_its_sidecar_in_agent_health() {
+    // given: a turn has ended, so the session info was re-read
+    let world = world().await;
+    world.send("hello").await;
+    world.until(|s| s.session.title.is_some()).await;
+
+    // when
+    let report = world
+        .engine
+        .handle_request(Ipc::AgentHealth {
+            project_root: world.project.clone(),
+        })
+        .await;
+
+    // then
+    let Response::AgentHealthReport { companions, .. } = report else {
+        panic!("expected a health report, got {report:?}");
+    };
+    assert_eq!(companions.len(), 1, "{companions:?}");
+    let row = &companions[0];
+    assert_eq!(row.agent_id, world.agent_id);
+    assert_eq!(row.kind, "opencode serve");
+    assert!(row.running, "{row:?}");
+    assert!(row.loopback, "{row:?}");
+    assert_eq!(row.port, Some(world.stub.port));
+    assert!(row.pid.is_some());
+    assert!(row.last_refresh_ms.is_some(), "{row:?}");
+    assert_eq!(row.last_error, None);
+
+    // and: another project's report leaves it out
+    let other = world
+        .engine
+        .handle_request(Ipc::AgentHealth {
+            project_root: format!("{}-other", world.project),
+        })
+        .await;
+    if let Response::AgentHealthReport { companions, .. } = other {
+        assert!(companions.is_empty());
+    }
+}
+
+fn sidecar(directory: &str, url: Option<&str>, last_error: Option<&str>) -> SidecarHealth {
+    SidecarHealth {
+        directory: directory.into(),
+        users: 1,
+        running: url.is_some(),
+        pid: url.map(|_| 42),
+        url: url.map(str::to_owned),
+        last_error: last_error.map(str::to_owned),
+    }
+}
+
+#[test]
+fn given_sidecar_states_should_report_address_loopback_and_the_newest_error() {
+    let dir = std::env::temp_dir();
+    let canonical = canonical_dir(&dir).to_string_lossy().into_owned();
+    let followed = |error: Option<&str>| Followed {
+        project_root: "/p".into(),
+        directory: dir.to_string_lossy().into_owned(),
+        last_refresh_ms: Some(5),
+        last_error: error.map(str::to_owned),
+    };
+
+    // given a loopback sidecar
+    let row = companion_row(
+        "ag-1".into(),
+        followed(None),
+        &[sidecar(&canonical, Some("http://127.0.0.1:4100"), None)],
+    );
+    assert!(row.running && row.loopback);
+    assert_eq!(
+        (row.port, row.pid, row.last_refresh_ms),
+        (Some(4100), Some(42), Some(5))
+    );
+
+    // given IPv6 loopback, and an address that is not loopback
+    let v6 = companion_row(
+        "ag-1".into(),
+        followed(None),
+        &[sidecar(&canonical, Some("http://[::1]:4100"), None)],
+    );
+    assert!(v6.loopback);
+    let wide = companion_row(
+        "ag-1".into(),
+        followed(None),
+        &[sidecar(&canonical, Some("http://192.168.1.4:4100"), None)],
+    );
+    assert!(!wide.loopback);
+
+    // given a sidecar that failed to start: not running, its error shown
+    let failed = companion_row(
+        "ag-1".into(),
+        followed(None),
+        &[sidecar(&canonical, None, Some("opencode not found"))],
+    );
+    assert!(!failed.running && !failed.loopback);
+    assert_eq!(failed.last_error.as_deref(), Some("opencode not found"));
+
+    // given a failed re-read: the route's error wins
+    let reread = companion_row(
+        "ag-1".into(),
+        followed(Some("reading the session: timed out")),
+        &[sidecar(&canonical, Some("http://127.0.0.1:1"), Some("old"))],
+    );
+    assert_eq!(
+        reread.last_error.as_deref(),
+        Some("reading the session: timed out")
+    );
+
+    // given no sidecar yet
+    let none = companion_row("ag-1".into(), followed(None), &[]);
+    assert!(!none.running && none.port.is_none());
+}
