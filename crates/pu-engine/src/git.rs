@@ -177,15 +177,66 @@ pub async fn create_worktree(
     if run_git(&add, repo_root).await.is_ok() {
         return Ok(());
     }
-    // Usually a branch left over from a previous worktree, perhaps one whose
-    // directory was deleted: prune stale worktree references so the branch is
-    // no longer checked out, delete it (ignoring errors, as it may not exist),
-    // and try once more. Only this recovery pays for the prune, which keeps
-    // the add short while spawns queue for the project's worktree lock.
-    let _ = run_git(&["worktree", "prune"], repo_root).await;
+    // Usually a branch left over from a previous managed worktree whose
+    // directory was deleted: unregister that worktree alone so the branch is
+    // no longer checked out, delete the branch (ignoring errors, as it may not
+    // exist), and try once more. Never a repo-wide `git worktree prune`: it
+    // would also forget the user's own worktrees that are missing for now
+    // (an unmounted disk) and leave their branches unprotected.
+    if let Ok(admin_dirs) = admin_dirs(repo_root).await {
+        unregister_stale_managed(&admin_dirs, worktree_path, branch);
+    }
     let _ = run_git(&["branch", "-D", branch], repo_root).await;
     run_git(&add, repo_root).await?;
     Ok(())
+}
+
+/// The repository's `.git/worktrees` directory.
+async fn admin_dirs(repo_root: &Path) -> std::io::Result<PathBuf> {
+    let common = PathBuf::from(run_git(&["rev-parse", "--git-common-dir"], repo_root).await?);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        repo_root.join(common)
+    };
+    Ok(common.join("worktrees"))
+}
+
+/// Removes the admin dir of each worktree git still registers that is a
+/// missing, unlocked checkout in the same managed directory as
+/// `worktree_path`, and is either at that path or has `branch` checked out.
+/// What `git worktree prune` would do for those entries alone; worktrees
+/// outside the managed directory are never touched.
+fn unregister_stale_managed(admin_dirs: &Path, worktree_path: &Path, branch: &str) {
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(managed) = worktree_path.parent().and_then(canonical) else {
+        return;
+    };
+    let head = format!("ref: refs/heads/{branch}");
+    let Ok(entries) = std::fs::read_dir(admin_dirs) else {
+        return;
+    };
+    for admin in entries.flatten().map(|e| e.path()) {
+        let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        // `gitdir` names the checkout's `.git` file.
+        let Some(checkout) = Path::new(gitdir.trim()).parent() else {
+            continue;
+        };
+        let in_managed = checkout.parent().and_then(canonical).as_ref() == Some(&managed);
+        if !in_managed || checkout.exists() || admin.join("locked").exists() {
+            continue;
+        }
+        let same_path = checkout.file_name() == worktree_path.file_name();
+        let holds_branch =
+            std::fs::read_to_string(admin.join("HEAD")).is_ok_and(|h| h.trim() == head);
+        if (same_path || holds_branch)
+            && let Err(e) = std::fs::remove_dir_all(&admin)
+        {
+            tracing::warn!("cannot unregister stale worktree {}: {e}", admin.display());
+        }
+    }
 }
 
 /// Verify a linked checkout against the repository and return the commit of
@@ -1322,6 +1373,47 @@ mod tests {
         // then
         assert!(result.is_ok(), "{result:?}");
         assert!(again.join(".git").exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_failed_add_should_leave_other_missing_worktrees_registered() {
+        // given: a managed worktree on another branch and a user's worktree
+        // outside the managed directory, both missing for now (an unmounted
+        // disk), and a stale managed worktree holding the wanted branch
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let managed = repo.join(".pu/worktrees");
+        std::fs::create_dir_all(&managed).unwrap();
+        let elsewhere = tmp.path().join("disk");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for (path, branch) in [
+            (managed.join("wt-other"), "pu/other"),
+            (elsewhere.join("mine"), "feature"),
+            (managed.join("wt-gone"), "pu/reused"),
+        ] {
+            create_worktree(&repo, &path, branch, "HEAD").await.unwrap();
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+
+        // when: the wanted branch is reused, so the first add fails
+        let again = managed.join("wt-again");
+        let result = create_worktree(&repo, &again, "pu/reused", "HEAD").await;
+
+        // then: only the stale holder of `pu/reused` was unregistered
+        assert!(result.is_ok(), "{result:?}");
+        let listed = run_git(&["worktree", "list", "--porcelain"], &repo)
+            .await
+            .unwrap();
+        assert!(listed.contains("refs/heads/pu/other"), "{listed}");
+        assert!(listed.contains("refs/heads/feature"), "{listed}");
+        assert_eq!(
+            listed.matches("refs/heads/pu/reused").count(),
+            1,
+            "{listed}"
+        );
+        assert!(!listed.contains("wt-gone"), "{listed}");
     }
 
     #[tokio::test(flavor = "current_thread")]
