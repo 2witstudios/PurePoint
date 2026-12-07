@@ -85,6 +85,12 @@ pub fn worktree_path(project_root: &Path, worktree_id: &str) -> PathBuf {
     pu_dir(project_root).join("worktrees").join(worktree_id)
 }
 
+/// Deleted worktrees wait here, on the same volume, until their files are
+/// removed in the background.
+pub fn trash_dir(project_root: &Path) -> PathBuf {
+    pu_dir(project_root).join("trash")
+}
+
 pub fn templates_dir(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("templates")
 }

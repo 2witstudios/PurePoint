@@ -148,7 +148,12 @@ private struct PaneTab: View {
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
-    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.agent(byId: $0) } }
+    private var agent: AgentModel? { surface.content.agentId.flatMap { appState.observedAgent(byId: $0) } }
+    /// What a tab waiting on its spawn is called until the agent arrives (PERF-AG-1).
+    private var placeholderTitle: String? {
+        appState.projectState(forWorkspace: workspaceId, registry: registry)?
+            .placeholder(workspaceId: workspaceId, surface: surface)?.title
+    }
 
     private var hasUnseenOutput: Bool {
         guard !isActive, let agentId = surface.content.agentId else { return false }
@@ -243,7 +248,7 @@ private struct PaneTab: View {
         case .browser:
             Image(systemName: "globe").foregroundStyle(.secondary)
         case .empty:
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: placeholderTitle == nil ? "magnifyingglass" : "hourglass").foregroundStyle(.secondary)
         }
     }
 
@@ -270,7 +275,7 @@ private struct PaneTab: View {
     private var title: String {
         switch surface.content {
         case .agent(let agentId):
-            return agent?.displayName ?? agentId
+            return agent?.displayName ?? placeholderTitle ?? agentId
         case .pointGuard:
             return "Point Guard"
         case .file(let path):
@@ -278,7 +283,7 @@ private struct PaneTab: View {
         case .browser(_, let url):
             return BrowserAddress.tabTitle(for: url)
         case .empty:
-            return "New Tab"
+            return placeholderTitle ?? "New Tab"
         }
     }
 

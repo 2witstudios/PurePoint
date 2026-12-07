@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         str(source / "Views/Detail/WorkspaceFilesLayout.swift"),
         str(source / "Views/Detail/WorkspaceFilesSidebar.swift"),
         str(source / "State/WorkspaceFilesState.swift"),
+        str(source / "State/LRUCache.swift"),
+        str(source / "State/WorkspaceFilesCache.swift"),
         str(source / "State/SidebarVisibility.swift"),
         str(app / "verification/PointGuardSidebarChecks.swift"),
         str(app / "verification/WorkspaceFilesHeaderChecks.swift"),
