@@ -884,6 +884,27 @@ extension ConversationSnapshot {
     /// Now, in milliseconds since 1970.
     nonisolated static func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
 
+    /// Apply a batch of events in order, as `apply(_:)` would one at a time.
+    /// Consecutive deltas for the same item are joined first, so a streamed
+    /// run rebuilds the item's text once instead of once per chunk.
+    nonisolated mutating func apply(events: [ConversationEvent]) {
+        var index = events.startIndex
+        while index < events.endIndex {
+            guard case .textDelta(let itemId, let first) = events[index] else {
+                apply(events[index])
+                index += 1
+                continue
+            }
+            var text = first
+            index += 1
+            while index < events.endIndex, case .textDelta(itemId, let next) = events[index] {
+                text += next
+                index += 1
+            }
+            apply(.textDelta(itemId: itemId, text: text))
+        }
+    }
+
     /// Apply one event. The same fold as the daemon's reducer
     /// (crates/pu-core/src/conversation/reduce.rs), so a client that applies
     /// every update holds the daemon's state. Times come from daemon events.
