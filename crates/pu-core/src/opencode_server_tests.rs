@@ -983,3 +983,94 @@ fn given_server_events_should_concern_only_their_own_session_or_the_whole_locati
     );
     assert!(!ServerEvent::Other("x".into()).concerns("ses_a"));
 }
+
+#[test]
+fn given_the_daemon_live_run_should_have_passed_every_server_action_through_pu() {
+    // given: live_verify.py's evidence (real opencode 2.1.3 + pu-engine + pu CLI,
+    // MOCK PROVIDER for the model)
+    let capture = include_str!(
+        "../tests/fixtures/conversation/live/opencode-server/daemon-live-verify.ndjson"
+    );
+    let lines: Vec<Value> = capture
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let step = |name: &str| {
+        lines
+            .iter()
+            .find(|l| l["step"].as_str().is_some_and(|s| s.contains(name)))
+            .unwrap_or_else(|| panic!("no step {name}"))
+    };
+
+    // then: labelled as a mock-provider run on 2.1.3, and every step passed
+    assert!(
+        lines[0]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("MOCK PROVIDER")
+    );
+    assert_eq!(lines[0]["opencode"], "opencode v2.1.3");
+    assert!(lines.len() > 15);
+    for line in &lines[1..] {
+        assert_eq!(line["result"], "PASS", "{line}");
+    }
+    // undo restores the file and hides the turn; redo brings both back
+    assert_eq!(step("undo the last turn")["b.txt"], "one");
+    assert_eq!(step("undo the last turn")["prompt_removed"], true);
+    assert_eq!(step("redo restores")["b.txt"], "two");
+    assert_eq!(step("redo restores")["all_items_back"], true);
+    assert_eq!(step("rename")["title"], "Renamed through the daemon");
+    // the saved rule is listed, revoked, and asked for again
+    let saved = &step("saved_permissions lists")["saved_permissions"]["result"]["rules"];
+    assert!(
+        saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["pattern"] == "echo *")
+    );
+    assert_eq!(step("without asking")["asked"], 0);
+    assert_eq!(step("asks again")["asked"], 1);
+    // MCP sign-in completes through the daemon and the server reconnects
+    let signed = step("mcp_authenticate");
+    assert!(
+        signed["mcp_servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "oauthdemo" && s["status"] == "connected")
+    );
+    assert!(signed["notice"].as_str().unwrap().starts_with("Signed in"));
+    // the sidecar shows in agent health on loopback, and stops with the agent
+    let row = &step("agent_health")["companions"][0];
+    assert_eq!(
+        (row["running"].as_bool(), row["loopback"].as_bool()),
+        (Some(true), Some(true))
+    );
+    assert_eq!(step("killing the agent")["sidecars_left_in_repo"], 0);
+}
+
+#[test]
+fn given_the_live_detail_stats_frame_should_map_each_tool() {
+    // given: the raw `stats?tools=detail` answer from the daemon live run
+    let capture = include_str!(
+        "../tests/fixtures/conversation/live/opencode-server/daemon-live-verify.ndjson"
+    );
+    let frame = capture
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find_map(|l| l.get("stats").filter(|s| s.get("data").is_some()).cloned())
+        .unwrap();
+
+    // when
+    let mapped = to_session_stats(&Stats::parse(&frame).unwrap());
+
+    // then
+    let tools: Vec<(&str, u64, Option<u64>)> = mapped
+        .tools
+        .iter()
+        .map(|t| (t.name.as_str(), t.calls, t.failures))
+        .collect();
+    assert_eq!(tools, [("shell", 3, Some(0)), ("write", 2, Some(0))]);
+    assert_eq!(mapped.sessions, Some(1));
+}
