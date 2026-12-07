@@ -378,6 +378,12 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSetModel(agentId: String, model: String)
     /// Needs `capabilities.setMode`.
     case conversationSetMode(agentId: String, mode: String)
+    /// Needs `capabilities.setEffort`.
+    case conversationSetEffort(agentId: String, effort: String)
+    /// One of the session's `settings`: a choice ID, or `"true"`/`"false"` for a toggle.
+    case conversationSetSetting(agentId: String, settingId: String, value: String)
+    /// Answered with `conversationActionResult`. Each action needs its capability.
+    case conversationAction(agentId: String, action: ConversationAction)
     /// Send a queued message now. Needs `capabilities.steer`.
     case conversationSteer(agentId: String, queuedId: String)
     case conversationSteerTracked(agentId: String, queuedId: String, expectedTurnId: String?)
@@ -614,6 +620,19 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("conversation_set_mode", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(mode, forKey: .key("mode"))
+        case .conversationSetEffort(let agentId, let effort):
+            try container.encode("conversation_set_effort", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(effort, forKey: .key("effort"))
+        case .conversationSetSetting(let agentId, let settingId, let value):
+            try container.encode("conversation_set_setting", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(settingId, forKey: .key("setting_id"))
+            try container.encode(value, forKey: .key("value"))
+        case .conversationAction(let agentId, let action):
+            try container.encode("conversation_action", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(action, forKey: .key("action"))
         case .conversationSteer(let agentId, let queuedId):
             try container.encode("conversation_steer", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -952,6 +971,7 @@ nonisolated enum DaemonResponse: Decodable {
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
     case conversationSent(agentId: String, turnId: String)
     case conversationReceipt(agentId: String, delivery: ConversationDelivery)
+    case conversationActionResult(agentId: String, result: ConversationActionResult)
     case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
@@ -1129,6 +1149,9 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_receipt":
             let p = try ConversationReceiptPayload(from: decoder)
             self = .conversationReceipt(agentId: p.agentId, delivery: p.delivery)
+        case "conversation_action_result":
+            let p = try ConversationActionResultPayload(from: decoder)
+            self = .conversationActionResult(agentId: p.agentId, result: p.result)
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
@@ -1209,6 +1232,16 @@ nonisolated private struct ConversationReceiptPayload: Decodable {
     private enum CodingKeys: String, CodingKey {
         case agentId = "agent_id"
         case delivery
+    }
+}
+
+nonisolated struct ConversationActionResultPayload: Decodable {
+    let agentId: String
+    let result: ConversationActionResult
+
+    private enum CodingKeys: String, CodingKey {
+        case result
+        case agentId = "agent_id"
     }
 }
 

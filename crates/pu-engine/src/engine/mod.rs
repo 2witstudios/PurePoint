@@ -3,6 +3,8 @@ mod attach_file;
 mod build_cache;
 mod channel;
 mod chat;
+mod chat_actions;
+pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod definitions;
@@ -145,6 +147,8 @@ pub struct Engine {
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
     /// Last automatic terminal fallback that cannot be recomputed passively.
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
+    /// Engine-side handlers for conversation actions, by agent type.
+    action_routes: Arc<std::sync::Mutex<chat_actions::ActionRoutes>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
 }
@@ -285,6 +289,7 @@ impl Engine {
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
             chat_fallbacks: Arc::default(),
+            action_routes: Arc::default(),
             browsers: Arc::default(),
         }
     }
@@ -870,6 +875,21 @@ impl Engine {
             }
             Request::ConversationSetMode { agent_id, mode } => {
                 self.handle_conversation_set_mode(&agent_id, &mode).await
+            }
+            Request::ConversationSetEffort { agent_id, effort } => {
+                self.handle_conversation_set_effort(&agent_id, &effort)
+                    .await
+            }
+            Request::ConversationSetSetting {
+                agent_id,
+                setting_id,
+                value,
+            } => {
+                self.handle_conversation_set_setting(&agent_id, &setting_id, &value)
+                    .await
+            }
+            Request::ConversationAction { agent_id, action } => {
+                self.handle_conversation_action(&agent_id, action).await
             }
             Request::ConversationSteer {
                 agent_id,

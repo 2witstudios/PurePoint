@@ -197,6 +197,7 @@ pub(crate) fn read_cached(
     read_cached_at(
         &root,
         project_root,
+        &[],
         agent_id,
         item_id,
         index,
@@ -205,9 +206,36 @@ pub(crate) fn read_cached(
     )
 }
 
+/// [`read_cached`] for an image the agent generated (a `generated_image`
+/// item): the same private copy and path checks, with the file also allowed
+/// under `extra_roots` (the agent's working directory, and any directory the
+/// agent is known to save generated images in).
+pub(crate) fn read_generated(
+    project_root: &Path,
+    extra_roots: &[PathBuf],
+    agent_id: &str,
+    item_id: &str,
+    attachment: &Attachment,
+    offset: u64,
+) -> Result<(Vec<u8>, bool), ChatError> {
+    let root = cache_root().map_err(|_| ChatError::AttachmentNotFound(item_id.to_owned(), 0))?;
+    read_cached_at(
+        &root,
+        project_root,
+        extra_roots,
+        agent_id,
+        item_id,
+        0,
+        attachment,
+        offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn read_cached_at(
     root: &Path,
     project_root: &Path,
+    extra_roots: &[PathBuf],
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -220,8 +248,16 @@ fn read_cached_at(
         Err(error)
             if error.kind() == io::ErrorKind::NotFound && attachment.mime.starts_with("image/") =>
         {
-            recover_legacy_image(root, project_root, agent_id, item_id, index, attachment)
-                .map_err(|_| missing())?
+            recover_legacy_image(
+                root,
+                project_root,
+                extra_roots,
+                agent_id,
+                item_id,
+                index,
+                attachment,
+            )
+            .map_err(|_| missing())?
         }
         Err(_) => return Err(missing()),
     };
@@ -231,6 +267,7 @@ fn read_cached_at(
 fn recover_legacy_image(
     root: &Path,
     project_root: &Path,
+    extra_roots: &[PathBuf],
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -245,7 +282,15 @@ fn recover_legacy_image(
 
     let project = project_root.canonical().ok();
     let uploads = canonical_uploads(root).ok();
-    let roots: Vec<_> = project.into_iter().chain(uploads.iter().cloned()).collect();
+    let roots: Vec<_> = project
+        .into_iter()
+        .chain(uploads.iter().cloned())
+        .chain(
+            extra_roots
+                .iter()
+                .filter_map(|extra| extra.canonical().ok()),
+        )
+        .collect();
     let (real, source) = open_checked(requested, &roots)?;
     if let Some(uploads) = uploads.as_deref()
         && let Ok(relative) = real.strip_prefix(uploads)
@@ -437,13 +482,23 @@ mod tests {
             mime: "image/png".into(),
         };
 
-        let first =
-            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0).unwrap();
+        let first = read_cached_at(
+            &root,
+            &project,
+            &[],
+            "ag-test",
+            "user-legacy",
+            0,
+            &attachment,
+            0,
+        )
+        .unwrap();
         assert_eq!(first, (vec![b'b'; CHUNK_BYTES as usize], false));
         std::fs::remove_file(&original).unwrap();
         let last = read_cached_at(
             &root,
             &project,
+            &[],
             "ag-test",
             "user-legacy",
             0,
@@ -473,7 +528,16 @@ mod tests {
             mime: "image/png".into(),
         };
         assert!(matches!(
-            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0),
+            read_cached_at(
+                &root,
+                &project,
+                &[],
+                "ag-test",
+                "user-legacy",
+                0,
+                &attachment,
+                0
+            ),
             Err(ChatError::AttachmentNotFound(..))
         ));
         assert!(!root.exists());
@@ -499,6 +563,7 @@ mod tests {
         let first = read_cached_at(
             &root,
             &dir.path().join("project"),
+            &[],
             "ag-test",
             "user-legacy",
             2,
@@ -512,6 +577,7 @@ mod tests {
         let last = read_cached_at(
             &root,
             &dir.path().join("project"),
+            &[],
             "ag-test",
             "user-legacy",
             2,
@@ -543,6 +609,7 @@ mod tests {
             read_cached_at(
                 &root,
                 &dir.path().join("project"),
+                &[],
                 "ag-test",
                 "user-legacy",
                 0,

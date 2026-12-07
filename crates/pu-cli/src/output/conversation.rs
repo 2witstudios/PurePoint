@@ -183,13 +183,62 @@ pub fn format_item(item: &Item) -> Option<String> {
             out
         }
         ItemBody::Compaction { .. } => "Conversation compacted\n".to_owned(),
-        ItemBody::Subagent { title, agent } => {
+        ItemBody::Subagent { title, agent, .. } => {
             let who = agent.as_deref().unwrap_or("subagent");
             format!(
                 "Delegated to {}: {}{status}\n",
                 clean_text(who),
                 clean_text(title)
             )
+        }
+        ItemBody::Hook {
+            event,
+            name,
+            output,
+            ..
+        } => format!(
+            "Hook {} ({}){status}\n{}",
+            clean_text(name),
+            clean_text(event),
+            indent(output, MAX_OUTPUT_LINES)
+        ),
+        ItemBody::PermissionDenied {
+            tool,
+            reason,
+            input_summary,
+        } => {
+            let mut out = format!("Denied {}", clean_text(tool));
+            if let Some(input) = input_summary {
+                out.push_str(&format!(" ({})", clean_text(input)));
+            }
+            if let Some(reason) = reason {
+                out.push_str(&format!(": {}", clean_text(reason)));
+            }
+            out.push('\n');
+            out
+        }
+        ItemBody::TurnDiff { changes } => {
+            let paths: Vec<String> = changes.iter().map(|c| clean_text(&c.path)).collect();
+            format!("Turn changes{status}: {}\n", paths.join(", "))
+        }
+        ItemBody::GeneratedImage {
+            path,
+            prompt,
+            revised_prompt,
+        } => {
+            let what = revised_prompt
+                .as_deref()
+                .or(prompt.as_deref())
+                .unwrap_or("");
+            let at = path.as_deref().unwrap_or("");
+            format!(
+                "Generated image {}{status}\n  {}\n",
+                clean_text(at),
+                clean_text(what)
+            )
+        }
+        ItemBody::PlanProposal { text } => {
+            format!("Proposed plan{status}\n{}", indent(text, usize::MAX))
         }
     })
 }

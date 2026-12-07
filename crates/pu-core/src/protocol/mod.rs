@@ -329,6 +329,27 @@ pub enum Request {
         agent_id: String,
         mode: String,
     },
+    /// Change the agent's reasoning effort. Needs `set_effort`.
+    ConversationSetEffort {
+        agent_id: String,
+        effort: String,
+    },
+    /// Change one of the session's `settings`: a choice ID, or `"true"` /
+    /// `"false"` for a toggle. `NOT_SUPPORTED` when the agent lists no
+    /// settings, `INVALID_STATE` for an unknown setting or value.
+    ConversationSetSetting {
+        agent_id: String,
+        setting_id: String,
+        value: String,
+    },
+    /// Do or ask something of the agent's session (list sessions, fork,
+    /// rewind, share, ...). Answered with `conversation_action_result`, or
+    /// an error: `NOT_SUPPORTED` when the capability is off, `TIMEOUT` when
+    /// the agent never answered.
+    ConversationAction {
+        agent_id: String,
+        action: crate::conversation::ConversationAction,
+    },
     /// Send a queued message now instead of after the running turn. Needs `steer`.
     ConversationSteer {
         agent_id: String,
@@ -978,6 +999,10 @@ pub enum Response {
     ConversationAttachmentData {
         data_base64: String,
         done: bool,
+    },
+    ConversationActionResult {
+        agent_id: String,
+        result: crate::conversation::ActionResult,
     },
     ConversationUpdates {
         agent_id: String,

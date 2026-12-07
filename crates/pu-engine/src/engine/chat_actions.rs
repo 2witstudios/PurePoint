@@ -1,0 +1,515 @@
+//! `conversation_action`: actions and queries on a chat agent's session.
+//!
+//! An action goes, in order, to:
+//! 1. the engine itself for `open_session` (a new chat agent bound to an
+//!    existing native session);
+//! 2. an [`ActionRoute`] registered for the agent type, for actions the
+//!    driver cannot reach (an agent's server API, its on-disk session list);
+//! 3. the driver, through [`ChatSession::action`].
+//!
+//! Every path is bounded by [`ACTION_TIMEOUT`]. An answer that asks for a new
+//! agent ([`ActionReply::Spawn`]: fork, open) is carried out here: a chat agent
+//! of the same type in the same place, opened from that native session.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pu_core::conversation::{
+    ActionReply, ActionResult, Capabilities, ConversationAction, SessionOrigin,
+};
+use pu_core::protocol::Response;
+
+use super::Engine;
+use super::chat::chat_error;
+use crate::chat::{ACTION_TIMEOUT, ChatError, ChatSession};
+
+/// What a route's answer resolves to.
+pub type ActionFuture = Pin<Box<dyn Future<Output = Result<ActionReply, ChatError>> + Send>>;
+
+/// Where a chat agent runs, for a route serving an action on it.
+#[derive(Clone)]
+pub struct ActionContext {
+    pub agent_id: String,
+    pub agent_type: String,
+    pub project_root: String,
+    /// The agent's working directory (its worktree, or the project root).
+    pub cwd: String,
+    /// The agent's own session ID, once it has one.
+    pub native_session_id: Option<String>,
+    pub session: Arc<ChatSession>,
+}
+
+/// Serves some actions for one agent type outside the driver. Registered with
+/// [`Engine::register_action_route`].
+pub trait ActionRoute: Send + Sync {
+    /// Whether this route serves `action`. The first route that does gets it.
+    fn handles(&self, action: &ConversationAction) -> bool;
+    /// What this route adds to every chat of its agent type.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+    fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture;
+}
+
+/// Routes by agent type.
+pub(crate) type ActionRoutes = HashMap<String, Vec<Arc<dyn ActionRoute>>>;
+
+impl Engine {
+    /// Serve actions for every chat of `agent_type` with `route`, ahead of the driver.
+    pub fn register_action_route(&self, agent_type: &str, route: Arc<dyn ActionRoute>) {
+        self.action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(agent_type.to_owned())
+            .or_default()
+            .push(route);
+    }
+
+    /// What the registered routes add to a chat of `agent_type`.
+    pub(super) fn route_capabilities(&self, agent_type: &str) -> Capabilities {
+        self.action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_type)
+            .map(|routes| {
+                routes.iter().fold(Capabilities::default(), |all, route| {
+                    all.union(route.capabilities())
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    fn action_route(
+        &self,
+        agent_type: &str,
+        action: &ConversationAction,
+    ) -> Option<Arc<dyn ActionRoute>> {
+        self.action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_type)?
+            .iter()
+            .find(|route| route.handles(action))
+            .cloned()
+    }
+
+    pub(super) async fn handle_conversation_action(
+        &self,
+        agent_id: &str,
+        action: ConversationAction,
+    ) -> Response {
+        self.conversation_action_within(agent_id, action, ACTION_TIMEOUT)
+            .await
+    }
+
+    pub(super) async fn conversation_action_within(
+        &self,
+        agent_id: &str,
+        action: ConversationAction,
+        within: Duration,
+    ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let Some((project_root, entry, cwd, _)) = self.find_chat_entry(agent_id).await else {
+            return Self::agent_not_found(agent_id);
+        };
+        let capabilities = session.snapshot().await.capabilities;
+        if !capabilities.allows(&action) {
+            return chat_error(ChatError::Unsupported(action.name()));
+        }
+        let reply = match &action {
+            ConversationAction::OpenSession { session_id } => {
+                Ok(ActionReply::Spawn(SessionOrigin::Open {
+                    session_id: session_id.clone(),
+                }))
+            }
+            _ => match self.action_route(&entry.agent_type, &action) {
+                Some(route) => {
+                    let name = action.name();
+                    let context = ActionContext {
+                        agent_id: agent_id.to_owned(),
+                        agent_type: entry.agent_type.clone(),
+                        project_root: project_root.clone(),
+                        cwd: cwd.clone(),
+                        native_session_id: session.native_session_id().await,
+                        session: session.clone(),
+                    };
+                    match tokio::time::timeout(within, route.run(context, action)).await {
+                        Ok(reply) => reply,
+                        Err(_) => Err(ChatError::Timeout(name, within.as_secs())),
+                    }
+                }
+                // The listing `/resume` uses: Claude's from disk, the
+                // others' through `Driver::list_sessions`.
+                None if action == ConversationAction::ListSessions => {
+                    let name = action.name();
+                    match tokio::time::timeout(within, session.list_native_sessions()).await {
+                        Ok(listed) => {
+                            listed.map(|sessions| ActionResult::Sessions { sessions }.into())
+                        }
+                        Err(_) => Err(ChatError::Timeout(name, within.as_secs())),
+                    }
+                }
+                None => session.action(&action, within).await,
+            },
+        };
+        match reply {
+            Ok(ActionReply::Result(result)) => Response::ConversationActionResult {
+                agent_id: agent_id.to_owned(),
+                result,
+            },
+            Ok(ActionReply::Spawn(origin)) => match self.spawn_sibling(agent_id, origin).await {
+                Ok(spawned) => Response::ConversationActionResult {
+                    agent_id: agent_id.to_owned(),
+                    result: ActionResult::Spawned { agent_id: spawned },
+                },
+                Err(error) => error,
+            },
+            Err(error) => chat_error(error),
+        }
+    }
+
+    /// A new chat agent of `agent_id`'s type, in the same place, opened from
+    /// `origin`. Returns its ID.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn spawn_sibling(
+        &self,
+        agent_id: &str,
+        origin: SessionOrigin,
+    ) -> Result<String, Response> {
+        let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
+        else {
+            return Err(Self::agent_not_found(agent_id));
+        };
+        let cfg = pu_core::config::load_config_strict(Path::new(&project_root)).map_err(|e| {
+            Response::Error {
+                code: "CONFIG_ERROR".into(),
+                message: format!("failed to load config: {e}"),
+            }
+        })?;
+        let agent_cfg = pu_core::config::resolve_agent(&cfg, &entry.agent_type)
+            .cloned()
+            .ok_or_else(|| Response::Error {
+                code: "INVALID_ARGUMENT".into(),
+                message: format!("unknown agent type: {}", entry.agent_type),
+            })?;
+        let extra_args = self.read_chat_args(&project_root, agent_id, &entry).await?;
+        // Claude takes a session ID chosen up front: the opened session's own,
+        // or a new one for a fork.
+        let session_id = (entry.agent_type == "claude").then(|| match &origin {
+            SessionOrigin::Open { session_id } => session_id.clone(),
+            SessionOrigin::Fork { .. } => pu_core::id::session_id(),
+        });
+        let response = self
+            .spawn_chat(super::spawn::ChatSpawn {
+                project_root,
+                agent_cfg,
+                agent_id: pu_core::id::agent_id(),
+                agent_name: pu_core::id::root_agent_name(),
+                agent_type: entry.agent_type.clone(),
+                prompt: String::new(),
+                cwd,
+                worktree_id,
+                created_worktree: false,
+                base_branch: "HEAD".into(),
+                parent_worktree_id: None,
+                session_id,
+                extra_args,
+                plan_mode: false,
+                no_trigger: true,
+                trigger_name: None,
+                trigger_total: None,
+                bare_launch: entry.bare_launch,
+                placement: None,
+                origin: Some(origin),
+            })
+            .await;
+        match response {
+            Response::SpawnResult { agent_id, .. } => Ok(agent_id),
+            other => Err(other),
+        }
+    }
+
+    pub(super) fn chat_origin_path(project_root: &Path, agent_id: &str) -> PathBuf {
+        Self::chat_args_path(project_root, agent_id).with_extension("origin.json")
+    }
+
+    pub(super) async fn save_chat_origin(
+        project_root: &Path,
+        agent_id: &str,
+        origin: &SessionOrigin,
+    ) -> std::io::Result<()> {
+        let path = Self::chat_origin_path(project_root, agent_id);
+        let bytes = serde_json::to_vec(origin).map_err(std::io::Error::other)?;
+        tokio::task::spawn_blocking(move || {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            pu_core::private_fs::write_private_file(&path, &bytes)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    /// How a chat agent was made to open its session, if not fresh.
+    pub(super) async fn read_chat_origin(
+        project_root: &Path,
+        agent_id: &str,
+    ) -> Option<SessionOrigin> {
+        let bytes = tokio::fs::read(Self::chat_origin_path(project_root, agent_id))
+            .await
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pu_core::conversation::{NativeSession, Snapshot};
+    use pu_core::protocol::{Request, Response};
+
+    use super::*;
+
+    /// A route that answers `list_sessions` and `stats`, counting its calls.
+    struct Sessions {
+        calls: Arc<AtomicUsize>,
+        hang: bool,
+    }
+
+    impl ActionRoute for Sessions {
+        fn handles(&self, action: &ConversationAction) -> bool {
+            matches!(
+                action,
+                ConversationAction::ListSessions | ConversationAction::Stats
+            )
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list_sessions: true,
+                stats: true,
+                ..Default::default()
+            }
+        }
+        fn run(&self, context: ActionContext, action: ConversationAction) -> ActionFuture {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let hang = self.hang;
+            Box::pin(async move {
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                match action {
+                    ConversationAction::ListSessions => Ok(ActionResult::Sessions {
+                        sessions: vec![NativeSession {
+                            id: "ses_route".into(),
+                            cwd: context.cwd,
+                            label: "From the route".into(),
+                        }],
+                    }
+                    .into()),
+                    _ => Err(ChatError::ActionFailed("stats are unavailable".into())),
+                }
+            })
+        }
+    }
+
+    async fn project() -> (Engine, String, tempfile::TempDir) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let pr = root.to_string_lossy().to_string();
+        let engine = Engine::new();
+        engine
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        let script = tmp.path().join("agent.sh");
+        std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+            script.display()
+        );
+        std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
+        (engine, pr, tmp)
+    }
+
+    async fn spawned(engine: &Engine, pr: &str) -> String {
+        match engine
+            .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
+                mode: None,
+                project_root: pr.into(),
+                prompt: String::new(),
+                agent: "fake".into(),
+                name: None,
+                base: None,
+                root: true,
+                worktree: None,
+                command: None,
+                no_auto: false,
+                extra_args: vec![],
+                plan_mode: false,
+                no_trigger: false,
+                trigger: None,
+                placement: None,
+            })
+            .await
+        {
+            Response::SpawnResult { agent_id, .. } => agent_id,
+            other => panic!("expected SpawnResult, got {other:?}"),
+        }
+    }
+
+    async fn snapshot(engine: &Engine, agent_id: &str) -> Snapshot {
+        engine.chat(agent_id).await.unwrap().snapshot().await
+    }
+
+    fn code(response: &Response) -> &str {
+        match response {
+            Response::Error { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    async fn act(engine: &Engine, agent_id: &str, action: ConversationAction) -> Response {
+        engine
+            .handle_request(Request::ConversationAction {
+                agent_id: agent_id.into(),
+                action,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn given_an_action_the_agent_does_not_offer_should_refuse_it_as_not_supported() {
+        // given: the stand-in ACP agent reports no action capabilities
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when
+        let fork = act(
+            &engine,
+            &agent_id,
+            ConversationAction::Fork { at_item_id: None },
+        )
+        .await;
+        let unknown = act(&engine, &agent_id, ConversationAction::Unknown).await;
+
+        // then
+        assert_eq!(code(&fork), "NOT_SUPPORTED", "{fork:?}");
+        assert_eq!(code(&unknown), "NOT_SUPPORTED", "{unknown:?}");
+    }
+
+    #[tokio::test]
+    async fn given_a_registered_route_should_serve_its_actions_and_add_its_capabilities() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        engine.register_action_route(
+            "fake",
+            Arc::new(Sessions {
+                calls: calls.clone(),
+                hang: false,
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when
+        let listed = act(&engine, &agent_id, ConversationAction::ListSessions).await;
+        let stats = act(&engine, &agent_id, ConversationAction::Stats).await;
+
+        // then
+        let caps = snapshot(&engine, &agent_id).await.capabilities;
+        assert!(caps.list_sessions && caps.stats, "{caps:?}");
+        let Response::ConversationActionResult {
+            result: ActionResult::Sessions { sessions },
+            ..
+        } = listed
+        else {
+            panic!("expected sessions, got {listed:?}");
+        };
+        assert_eq!(sessions[0].id, "ses_route");
+        assert_eq!(code(&stats), "ACTION_FAILED", "{stats:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn given_a_route_that_never_answers_should_report_a_timeout_not_hang() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route(
+            "fake",
+            Arc::new(Sessions {
+                calls: Arc::default(),
+                hang: true,
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when
+        let response = engine
+            .conversation_action_within(
+                &agent_id,
+                ConversationAction::ListSessions,
+                Duration::from_millis(50),
+            )
+            .await;
+
+        // then
+        assert_eq!(code(&response), "TIMEOUT", "{response:?}");
+    }
+
+    #[tokio::test]
+    async fn given_open_session_should_spawn_a_sibling_bound_to_that_session() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route(
+            "fake",
+            Arc::new(Sessions {
+                calls: Arc::default(),
+                hang: false,
+            }),
+        );
+        let agent_id = spawned(&engine, &pr).await;
+
+        // when
+        let response = act(
+            &engine,
+            &agent_id,
+            ConversationAction::OpenSession {
+                session_id: "ses_fake".into(),
+            },
+        )
+        .await;
+
+        // then: a new chat agent, of the same type, that resumes the session
+        let Response::ConversationActionResult {
+            result: ActionResult::Spawned { agent_id: sibling },
+            ..
+        } = response
+        else {
+            panic!("expected spawned, got {response:?}");
+        };
+        assert_ne!(sibling, agent_id);
+        let origin = Engine::read_chat_origin(Path::new(&pr), &sibling).await;
+        assert_eq!(
+            origin,
+            Some(SessionOrigin::Open {
+                session_id: "ses_fake".into()
+            })
+        );
+        let session = engine.chat(&sibling).await.unwrap();
+        assert_eq!(
+            session.native_session_id().await.as_deref(),
+            Some("ses_fake")
+        );
+    }
+}

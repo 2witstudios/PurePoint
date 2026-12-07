@@ -32,6 +32,8 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 pub(super) fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
+        ChatError::ActionFailed(_) => "ACTION_FAILED",
+        ChatError::Timeout(..) => "TIMEOUT",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
         ChatError::SaveDelivery(_) => "DELIVERY_STORE_ERROR",
         ChatError::TriggerNotIdle
@@ -355,6 +357,13 @@ impl Engine {
             codex_sandbox: session.sandbox,
             model: session.model,
             session_id: entry.session_id.clone(),
+            origin: Self::read_chat_origin(Path::new(project_root), &entry.id).await,
+            // Claude's sessions are listed from disk, so the host serves
+            // `list_sessions` itself.
+            host_capabilities: self.route_capabilities(agent_type).union(pu_core::conversation::Capabilities {
+                list_sessions: kind == DriverKind::Claude,
+                ..Default::default()
+            }),
             workspace_context: Some(context),
         })
     }
@@ -564,6 +573,51 @@ impl Engine {
         .flatten()
     }
 
+    /// A chat agent's project, manifest entry, working directory and
+    /// worktree, read from its project's manifest.
+    pub(super) async fn find_chat_entry(
+        &self,
+        agent_id: &str,
+    ) -> Option<(String, AgentEntry, String, Option<String>)> {
+        let root = self.find_chat_project(agent_id).await?;
+        let manifest = self.read_manifest_async(&root).await.ok()?;
+        match manifest.find_agent(agent_id)? {
+            AgentLocation::Root(agent) => Some((root.clone(), agent.clone(), root, None)),
+            AgentLocation::Worktree { worktree, agent } => Some((
+                root,
+                agent.clone(),
+                worktree.path.clone(),
+                Some(worktree.id.clone()),
+            )),
+        }
+    }
+
+    /// The launch arguments saved for a chat agent at spawn, if any.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn read_chat_args(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        entry: &AgentEntry,
+    ) -> Result<Vec<String>, Response> {
+        if !entry.has_chat_launch_args {
+            return Ok(Vec::new());
+        }
+        let path = Self::chat_args_path(Path::new(project_root), agent_id);
+        tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+            let file = pu_core::private_fs::open_private_no_follow(&path)?;
+            pu_core::private_fs::check_private_file(&file, &path)?;
+            serde_json::from_reader(file).map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result)
+        .map_err(|e| Response::Error {
+            code: "IO_ERROR".into(),
+            message: format!("could not read saved chat launch arguments: {e}"),
+        })
+    }
+
     /// The session for a chat agent, rebuilt from the manifest and the stored
     /// conversation if this daemon has not loaded it yet.
     #[allow(clippy::result_large_err)]
@@ -620,23 +674,7 @@ impl Engine {
                 code: "INVALID_ARGUMENT".into(),
                 message: format!("unknown agent type: {}", entry.agent_type),
             })?;
-        let args = if entry.has_chat_launch_args {
-            let path = Self::chat_args_path(Path::new(&project_root), agent_id);
-            tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
-                let file = pu_core::private_fs::open_private_no_follow(&path)?;
-                pu_core::private_fs::check_private_file(&file, &path)?;
-                serde_json::from_reader(file).map_err(std::io::Error::other)
-            })
-            .await
-            .map_err(std::io::Error::other)
-            .and_then(|result| result)
-            .map_err(|e| Response::Error {
-                code: "IO_ERROR".into(),
-                message: format!("could not read saved chat launch arguments: {e}"),
-            })?
-        } else {
-            Vec::new()
-        };
+        let args = self.read_chat_args(&project_root, agent_id, entry).await?;
         let launch = self
             .chat_launch(&project_root, agent_cfg, entry, cwd, worktree_id, &args)
             .await?;
@@ -769,6 +807,7 @@ impl Engine {
             for id in agent_ids {
                 let _ = std::fs::remove_file(Self::chat_store(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));
+                let _ = std::fs::remove_file(Self::chat_origin_path(&project, &id));
                 crate::chat_attachments::remove_agent_cache(&id);
             }
         })
@@ -1087,6 +1126,29 @@ impl Engine {
     ) -> Response {
         match self.chat_for_activation(agent_id).await {
             Ok((_activity, session)) => ok_or_error(session.set_mode(mode).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_set_effort(
+        &self,
+        agent_id: &str,
+        effort: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_effort(effort).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_set_setting(
+        &self,
+        agent_id: &str,
+        setting_id: &str,
+        value: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_setting(setting_id, value).await),
             Err(e) => e,
         }
     }

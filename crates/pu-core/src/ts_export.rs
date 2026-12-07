@@ -43,6 +43,11 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"conversation_send","agent_id":"ag-abc","text":"see this","attachments":[{"path":"/u/a.png","mime":"image/png"}],"mentions":[{"path":"src/lib.rs"}]}"#,
     r#"{"type":"conversation_set_model","agent_id":"ag-abc","model":"opus"}"#,
     r#"{"type":"conversation_set_mode","agent_id":"ag-abc","mode":"acceptEdits"}"#,
+    r#"{"type":"conversation_set_effort","agent_id":"ag-abc","effort":"high"}"#,
+    r#"{"type":"conversation_set_setting","agent_id":"ag-abc","setting_id":"fast_mode","value":"true"}"#,
+    r#"{"type":"conversation_action","agent_id":"ag-abc","action":{"type":"list_sessions"}}"#,
+    r#"{"type":"conversation_action","agent_id":"ag-abc","action":{"type":"rewind","item_id":"user-1","option_id":"files"}}"#,
+    r#"{"type":"conversation_action","agent_id":"ag-abc","action":{"type":"review","target":{"type":"commit","sha":"abc123"}}}"#,
     r#"{"type":"conversation_steer","agent_id":"ag-abc","queued_id":"user-1"}"#,
     r#"{"type":"conversation_unqueue","agent_id":"ag-abc","queued_id":"user-1"}"#,
     r#"{"type":"conversation_compact","agent_id":"ag-abc"}"#,
@@ -133,6 +138,11 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"browser_tab","tab":{"tab_id":"T1","url":"http://localhost:3000/","title":"App","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800}}"#.into(),
         r#"{"type":"browser_frame","tab_id":"T1","seq":3,"data":"/9j/","width":1280.0,"height":800.0}"#.into(),
         r#"{"type":"browser_tab_closed","tab_id":"T1"}"#.into(),
+        r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"spawned","agent_id":"ag-2"}}"#.into(),
+        r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"context_breakdown","categories":[{"name":"Messages","tokens":1200}],"total":1200,"window":200000}}"#.into(),
+        r#"{"type":"conversation_update","agent_id":"ag-1","revision":4,"event":{"type":"activity","activity":{"kind":"retrying","message":"Overloaded","attempt":1,"since_ms":5}}}"#.into(),
+        r#"{"type":"conversation_update","agent_id":"ag-1","revision":5,"event":{"type":"session_info","session":{"rate_limits":[{"id":"primary","label":"5-hour limit","status":"ok","utilization":0.4}],"settings":[{"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"false","applies":"immediately"}],"mode_cycle":["default","plan"],"rewind_options":[{"id":"conversation","label":"Rewind conversation","description":"Files are not changed.","restores_files":false,"rewinds_conversation":true}],"background_tasks":[{"id":"b1","kind":"shell","description":"dev server","status":"running"}]}}}"#.into(),
+        r#"{"type":"conversation_update","agent_id":"ag-1","revision":6,"event":{"type":"item","item":{"id":"turn-diff:t1","status":"running","type":"turn_diff","changes":[{"path":"a.rs","kind":"modify","diff":"+x\n","diagnostics":[{"severity":"warning","message":"unused"}]}]}}}"#.into(),
         r#"{"type":"browser_console","tab_id":"T1","entries":[{"level":"error","text":"boom","timestamp_ms":1}]}"#.into(),
     ]
 }

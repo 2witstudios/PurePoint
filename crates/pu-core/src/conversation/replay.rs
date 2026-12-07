@@ -32,6 +32,9 @@ struct Replay {
     unmatched: VecDeque<Value>,
     requests: Vec<RuntimeRequest>,
     events: Vec<Event>,
+    /// Every action answer the driver gave, in order.
+    #[allow(dead_code)] // for drivers' action tests
+    actions: Vec<(super::ActionToken, Result<super::ActionReply, String>)>,
     script: VecDeque<Value>,
 }
 
@@ -58,6 +61,7 @@ impl Replay {
             unmatched: VecDeque::new(),
             requests: Vec::new(),
             events: Vec::new(),
+            actions: Vec::new(),
             script,
         };
         replay.absorb(effects);
@@ -73,6 +77,7 @@ impl Replay {
                 | Effect::NativeSessions { .. }
                 | Effect::NativeGoalRead { .. }
                 | Effect::NativeHistory { .. } => {}
+                Effect::ActionResult { token, result } => self.actions.push((token, result)),
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
@@ -919,8 +924,8 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
 /// closes, and the turn's usage.
 fn protocol_17_turn() -> Vec<Event> {
     use super::{
-        Account, CommandKind, Cost, FileChange, FileChangeKind, Hunk, Item, McpServer,
-        McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
+        Account, CommandKind, Cost, EffortOption, FileChange, FileChangeKind, Hunk, Item,
+        McpServer, McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
         RateLimitStatus, SessionCommand, SessionInfoUpdate, TokenCounts, Usage, WebResult,
     };
     let turn = || Some("turn-v17".to_owned());
@@ -950,6 +955,8 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemBody::Subagent {
                 title: "Explore the parser".into(),
                 agent: Some("Explore".into()),
+                progress: None,
+                duration_ms: None,
             },
         )
     };
@@ -967,6 +974,7 @@ fn protocol_17_turn() -> Vec<Event> {
                     .map(|n| WebResult {
                         title: format!("Result {n}"),
                         url: format!("https://example.com/{n}"),
+                        snippet: None,
                     })
                     .collect(),
             },
@@ -992,6 +1000,7 @@ fn protocol_17_turn() -> Vec<Event> {
                         "+let x = 2;".into(),
                     ],
                 }],
+                diagnostics: Vec::new(),
             }],
         },
     );
@@ -1074,6 +1083,12 @@ fn protocol_17_turn() -> Vec<Event> {
                     },
                 ]),
                 current_mode: Some("default".into()),
+                efforts: Some(vec![EffortOption {
+                    id: "high".into(),
+                    label: "High".into(),
+                    description: None,
+                }]),
+                current_effort: Some("high".into()),
                 usage: Some(usage(10_000, 500, 12_800, 0.042)),
                 rate_limit: Some(RateLimit {
                     status: RateLimitStatus::Ok,
@@ -1098,6 +1113,11 @@ fn protocol_17_turn() -> Vec<Event> {
                     label: "dev@example.com".into(),
                     plan: Some("Max".into()),
                 }),
+                rate_limits: None,
+                settings: None,
+                mode_cycle: None,
+                rewind_options: None,
+                background_tasks: None,
             }),
         },
         queued("q1", "also add tests", QueueState::Held),
@@ -1112,6 +1132,7 @@ fn protocol_17_turn() -> Vec<Event> {
                 text: "Clean up the parser.".into(),
                 attachments: None,
                 mentions: None,
+                rewind: None,
             },
         ),
         Event::TurnAcknowledged {
@@ -1152,6 +1173,7 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemStatus::Running,
             ItemBody::Reasoning {
                 text: "Checking the tests".into(),
+                summary: false,
             },
         ),
         Event::TurnEnded {
@@ -1380,7 +1402,10 @@ fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
         }
 
         // then
-        if !text.lines().any(|line| line.starts_with(r#"{"call":"send""#)) {
+        if !text
+            .lines()
+            .any(|line| line.starts_with(r#"{"call":"send""#))
+        {
             continue; // a capture of controls only, with no turn
         }
         let replied =

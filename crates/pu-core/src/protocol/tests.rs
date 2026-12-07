@@ -2878,6 +2878,8 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
         ItemBody::Subagent {
             title: "Explore".into(),
             agent: None,
+            progress: None,
+            duration_ms: None,
         },
     );
     item.parent_item_id = Some("s1".into());
@@ -2994,6 +2996,22 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
             "conversation_set_mode",
         ),
         (
+            r#"{"type":"conversation_set_effort","agent_id":"ag-1","effort":"high"}"#,
+            "conversation_set_effort",
+        ),
+        (
+            r#"{"type":"conversation_set_setting","agent_id":"ag-1","setting_id":"fast_mode","value":"true"}"#,
+            "conversation_set_setting",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"fork","at_item_id":"u1"}}"#,
+            "conversation_action",
+        ),
+        (
+            r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"review","target":{"type":"base_branch","branch":"main"}}}"#,
+            "conversation_action",
+        ),
+        (
             r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
             "conversation_steer",
         ),
@@ -3043,4 +3061,28 @@ fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_
         serde_json::to_value(response).unwrap()["data_base64"],
         "YQ=="
     );
+}
+
+#[test]
+fn given_an_action_result_should_round_trip_as_a_response() {
+    let json = r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"sessions","sessions":[{"id":"s1","cwd":"/work","label":"Fix the parser"}]}}"#;
+    let response: Response = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        response,
+        Response::ConversationActionResult { .. }
+    ));
+    assert_eq!(serde_json::to_string(&response).unwrap(), json);
+}
+
+#[test]
+fn given_an_action_this_daemon_does_not_know_should_still_read_the_request() {
+    let json = r#"{"type":"conversation_action","agent_id":"ag-1","action":{"type":"teleport","to":"mars"}}"#;
+    let request: Request = serde_json::from_str(json).unwrap();
+    assert!(matches!(
+        request,
+        Request::ConversationAction {
+            action: crate::conversation::ConversationAction::Unknown,
+            ..
+        }
+    ));
 }
