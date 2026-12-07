@@ -1,7 +1,7 @@
 // Codex review (CP04; CX-D, decisions 15–17): the Review… picker's sources (uncommitted changes,
 // branches, this branch's commits) read from git, the "Reviewing …" line, and findings parsed
 // from Codex's result text ("- [P1] title — path:a-b" with an indented body). Pure.
-import type { ReviewTarget, Snapshot } from '../protocol';
+import type { ReviewSources, ReviewTarget, Snapshot } from '../protocol';
 import { plural } from './agentChatFormat.ts';
 import { relativeToRoot } from './agentChatTranscript.ts';
 
@@ -53,6 +53,8 @@ export interface Commit {
   readonly sha: string;
   readonly short: string;
   readonly title: string;
+  /** Who wrote it, when the daemon says. */
+  readonly author?: string;
   /** Commit time in ms. */
   readonly at: number;
 }
@@ -75,6 +77,33 @@ export function filterCommits(commits: readonly Commit[], query: string): Commit
   return commits.filter(
     (commit) => commit.sha.startsWith(needle) || commit.title.toLowerCase().includes(needle),
   );
+}
+
+/** What the Review… picker offers: from the daemon (`conversation_review_sources`), or git. */
+export interface PickerSources {
+  /** Null when git could not say. */
+  readonly uncommitted: UncommittedSummary | null;
+  /** The worktree's recorded base as the daemon reports it; absent when only git was asked. */
+  readonly base?: string | null;
+  readonly branches: readonly string[];
+  /** This branch's commits, newest first. */
+  readonly commits: readonly Commit[];
+}
+
+/** The daemon's review sources (protocol 20) as the picker's. */
+export function sourcesFromDaemon(sources: ReviewSources): PickerSources {
+  return {
+    uncommitted: sources.uncommitted,
+    base: sources.base_branch ?? null,
+    branches: sources.branches,
+    commits: sources.commits.map((commit) => ({
+      sha: commit.sha,
+      short: commit.sha.slice(0, 7),
+      title: commit.title,
+      author: commit.author,
+      at: commit.at_ms,
+    })),
+  };
 }
 
 // MARK: - Running

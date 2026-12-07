@@ -68,6 +68,7 @@ import {
   parseReview,
   reviewingText,
   runningReview,
+  sourcesFromDaemon,
 } from '../../model/agentChatReview.ts';
 import type {
   AgentHealth,
@@ -431,6 +432,14 @@ export function AgentChatView({
   );
   const recordedBase = host.baseBranch ?? null;
   const loadReviewSources = useCallback(async (): Promise<ReviewSources> => {
+    // The daemon reads them where the worktree is (protocol 20), so a remote chat works too.
+    if (client !== null) {
+      const reply = await client
+        .send({ type: 'conversation_review_sources', agent_id: agentId })
+        .catch(() => null);
+      if (reply?.type === 'conversation_review_sources') return sourcesFromDaemon(reply.sources);
+    }
+    // An older daemon: ask git directly.
     const [numstat, refs, branchLog] = await Promise.all([
       git(['diff', 'HEAD', '--numstat']),
       git(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']),
@@ -445,7 +454,7 @@ export function AgentChatView({
       branches: refs === null ? [] : parseBranches(refs),
       commits: log === null ? [] : parseCommits(log),
     };
-  }, [git, recordedBase]);
+  }, [client, agentId, git, recordedBase]);
   const startReview = async (target: ReviewTarget) => {
     const result = await conversation.runAction({ type: 'review', target });
     if (result === null) return false;
