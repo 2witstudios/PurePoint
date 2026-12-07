@@ -444,6 +444,13 @@ async fn redo(bound: &Bound) -> Result<ActionReply, ChatError> {
             "nothing to redo: there is no undo since the last message".into(),
         ));
     };
+    // Redoing in OpenCode without the undone items kept with this chat
+    // would bring the messages back there and not in the transcript.
+    if load_stash(&bound.session, &bound.native).await.is_empty() {
+        return Err(ChatError::InvalidState(
+            "cannot redo: this chat has no record of the undone messages".into(),
+        ));
+    }
     let text = match &step {
         RedoStep::Stage(next) => {
             let revert = stage(bound, next).await?;
@@ -756,8 +763,10 @@ impl ActionRoute for OpencodeRoute {
         let session = Arc::downgrade(&session);
         tokio::spawn(async move {
             follow(&sidecars, &agent_id, &cwd, launch, &state, session).await;
-            sidecars.release(Path::new(&cwd)).await;
+            // Forget the chat before the sidecar's (up to 5 s) release, so a
+            // chat reopened meanwhile is followed and holds the sidecar again.
             state.agents.lock().unwrap().remove(&agent_id);
+            sidecars.release(Path::new(&cwd)).await;
         });
     }
 }

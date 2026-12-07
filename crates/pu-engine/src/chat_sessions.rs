@@ -1221,6 +1221,8 @@ done
                         id: "native-1".into(),
                         cwd: chat.launch.cwd.clone(),
                         label: "First".into(),
+                        updated_at_ms: None,
+                        created_at_ms: None,
                     }]),
                 }],
             );
