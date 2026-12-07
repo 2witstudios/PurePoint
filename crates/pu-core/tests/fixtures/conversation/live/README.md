@@ -53,3 +53,23 @@ The client sends requests the drivers do not send yet (`set_model`, `turn/steer`
 | `opencode-controls` | `session/request_permission` for an edit with a `diff` (old/new text) approved (12–14) and a shell command rejected (25–27); `session/set_mode` (31–33); `session/set_config_option` for mode and model with `config_option_update` (34–41); a model whose provider is not signed in (42–44); a second prompt while one runs, refused (52–54); `/compact` → `session_info_update` with `_meta["opencode/compaction"]` (59–63) |
 | `opencode-model` | a model switch that works (5–14); `session/set_mode` plan and a turn in it (15–23) |
 | `opencode-image` | an image part read by a vision model (5–13) |
+
+## OpenCode 2.1.3 parity captures (2026-12-07)
+
+Made by the same kind of scripted client for the CLI-parity work, in scratch repos (`/work`). These clients declare
+`elicitation.form`, `session.compaction` and `_meta["opencode/child-session-updates"]`, except where noted. Models:
+`opencode-go/claude-haiku-5-5` and `opencode-go/glm-5.3-flash`. The retry and error files use a local fake
+OpenAI-compatible provider (`fakeprov/m1`), declared in the scratch repo's `opencode.json`. Findings:
+`docs/research/cli-parity-audits/opencode-acp-captures.md`. Most of them open with a cold-service `session/new`
+failure (`errorName: ServiceUnavailableError`) followed by a retry that works.
+
+| File | Covers |
+|---|---|
+| `opencode-question` | `question` tool (13–14); `elicitation/create` with JSON-RPC id 0, a single-choice `oneOf` and a multi-choice `items.anyOf`, each with a `q{i}_custom` field (15); the answer (16–17); the tool result `metadata.answers` (18) and the reply that uses it (19) |
+| `opencode-subagent` | a `subagent` tool (13–14, 16, 23); `opencode/session/child_update` status `created`/`running`/`completed` (15, 17, 22) and child `update`s with prefixed tool ids (18–21) |
+| `opencode-subagent-no-opt-in` | the same without the opt-in: child updates as `session/update` on the parent with `_meta["opencode/child-session"]` (14–17) |
+| `opencode-edit-no-lsp` | an edit in a TypeScript project: `rawOutput.metadata.files`, no diagnostics on 2.1.3 (15) |
+| `opencode-retry` | `session_info_update._meta["opencode/retry"]` set (13, 15) and cleared with `null` (14, 16); a provider 401 → `-32000 Authentication required` (22) |
+| `opencode-errors` | a context-length 400: automatic compaction `in_progress` → `compaction_summary_chunk` → `failed` with `error` (10–13), then `-32603` with `data.errorName: "provider.invalid-request"` (14) |
+| `opencode-retry-cancel` | `session/cancel` during a retry wait → `stopReason: cancelled` with `_meta["opencode/retry"]` (13–16) |
+| `opencode-sessions` | effort set (11–13); `PromptResponse.usage.thoughtTokens` (19); `/compact` with `compaction_update` and `compaction_summary_chunk` (20–31); model switches that reset or drop the effort option (32–46); an invalid effort (47–49); `session/list` with titles (50–52, 69–71); `session/fork` (53–61); `session/close` (62–64); `session/resume` (65–68) |
