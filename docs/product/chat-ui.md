@@ -232,7 +232,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | "Undid N messages · Redo" | `capabilities.redo`, after an undo, until the next turn starts |
 | `/` menu groups | Commands / Skills: `session_info.commands` of that kind; Saved prompts: templates exist. Codex's turn-bound commands wait while a turn runs |
 | Codex plan card | a `plan_proposal` item; Implement plan / Keep planning need `capabilities.implement_plan`, no running turn and nothing sent after it; otherwise collapsed to a "Plan" line once something follows |
-| Review… dialog and findings | `capabilities.review_targets` (⋯ Review… or `/review` sent alone); disabled "After this turn" while a turn runs; findings parsed from a Codex agent message, else ordinary text; "Reviewing" while the review this client started runs |
+| Review… dialog and findings | `capabilities.review_targets` (⋯ Review… or `/review` sent alone); disabled "After this turn" while a turn runs; findings parsed from a Codex agent message, else ordinary text; "Reviewing" while a turn runs whose user message carries `review` (its target gives the text; survives a reload) |
 | Retry on an error notice | the turn failed, the notice belongs to it, and the host allows retry |
 | `@` menu | always (mentions are text for any agent; drivers pass them in their own form) |
 | Send now | `capabilities.steer` |
