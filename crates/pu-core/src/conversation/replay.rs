@@ -1193,7 +1193,7 @@ fn protocol_17_turn() -> Vec<Event> {
 /// by a scripted client rather than the drivers: see `live/README.md`. They
 /// hold requests today's drivers do not send yet, so they are checked for
 /// shape and scrubbing and folded through the drivers, not replayed exactly.
-const LIVE: [(&str, DriverKind, &str); 27] = [
+const LIVE: [(&str, DriverKind, &str); 28] = [
     (
         "claude-startup",
         DriverKind::Claude,
@@ -1243,6 +1243,11 @@ const LIVE: [(&str, DriverKind, &str); 27] = [
         "claude-rewind-off",
         DriverKind::Claude,
         include_str!("../../tests/fixtures/conversation/live/claude-rewind-off.ndjson"),
+    ),
+    (
+        "claude-rewind-settings",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-rewind-settings.ndjson"),
     ),
     (
         "claude-sessions",

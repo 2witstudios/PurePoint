@@ -37,6 +37,7 @@ The client sends requests the drivers do not send yet (`set_model`, `turn/steer`
 | `claude-effort-launch` | `--effort high`: `get_settings.applied.effort` (no turn) |
 | `claude-rewind` | `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`: two editing turns; `rewind_files` dry run, real and unknown id; `rewind_conversation`; a turn after it; `fork_conversation` refused |
 | `claude-rewind-off` | `rewind_files` without the checkpointing env var |
+| `claude-rewind-settings` | file checkpointing turned on through `--settings {"env":{"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING":"1"}}`, as the driver launches it |
 | `claude-sessions` | `-n` name: `session_title_changed`; `generate_session_title`; `rename_session` |
 | `claude-fork`, `claude-fork-at` | `--resume --fork-session`, and with `--resume-session-at` |
 | `claude-errors` | a fake API: `api_retry` on 529, then error results for 529 and 400 |
