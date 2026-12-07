@@ -65,7 +65,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-014: Given items with a `parent_item_id`, should reveal them only under that subagent’s disclosure.
 - REQ-CHATUI-015: Given a compaction item, should show a divider across the column: a line, "Earlier messages summarized", a line.
 - REQ-CHATUI-016: Given new output while the reader is at the bottom, should keep the newest line in view; given the reader has scrolled up, should not move.
-- REQ-CHATUI-017: Given a notice item (session restarted, version note), should show it as one muted line in the column.
+- REQ-CHATUI-017: Given a notice item (session restarted, version note, a launch flag chat mode cannot honour, Remote Control, why a safety check asks), should show it as one muted line in the column.
 - REQ-CHATUI-060: Given a standalone command, should show a closed line like "Ran npm test". Activating the line reveals command output and the reported exit status.
 
 ### Banners (States.dc.html)
@@ -174,7 +174,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Welcome | "What are we working on?" · header "New chat · {Agent}" |
 | Status pill | "Ready" · "Working · 0:48" · "Reviewing · 0:48" (a Codex review turn) · "Retrying 2/5 · 0:08" · "Overloaded · retry in 8s" · "Rate limited · retry in 8s" · "Compacting · 0:21" · "Waiting for you" · "Failed" · "Error" · labels "Status: Ready", "Status: Working", "Status: Reviewing", "Status: Retrying, attempt 2 of 5", "Status: Overloaded, retrying", "Status: Rate limited", "Status: Compacting", "Status: Waiting for you", "Status: Failed", "Status: Error" |
 | Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
-| Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" · label "Mode: {mode}" · announces "Mode: {mode}" once the agent accepts it · a refusal shows the agent's own reason as the chat's error (Codex: "Wait for Codex to finish before switching Plan mode.") and shakes the chip · leaving the composer announces "Left the message box" |
+| Mode chip | the agent's mode labels. Claude: Claude Code's own titles: "Manual", "Accept edits", "Plan", "Bypass Permissions" (launched with it) and "Auto" (Claude's classifier mode). Codex: PurePoint's "Ask", "Accept edits", "Auto" · label "Mode: {mode}" · announces "Mode: {mode}" once the agent accepts it · a refusal shows the agent's own reason as the chat's error (Codex: "Wait for Codex to finish before switching Plan mode.") and shakes the chip · leaving the composer announces "Left the message box" |
 | Model chip | label "Model: {model}" · announces "Model: {model}. Effort: {level}" / "Model: {model}. Effort unavailable" when a model change moves or hides the effort |
 | Effort chip | the agent's effort labels ("Low", "High", "Max", …), "Effort" with none confirmed · label "Effort: {level}" · menu "Effort · {model}" · announces "Effort: {level}" |
 | Options | label "Options" (icon only) · popover "Options" · the agent's setting labels, choices and descriptions · announces "{setting}: {value}", "On" / "Off" for a switch |
@@ -202,6 +202,8 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Subagent line | "{Agent type} agent, {task}, 0:42" · sub-line "12.4k tokens · 8 tool uses · Read" while it runs · label "{name}, {task}, running" / "{name}, {task} finished, 2 minutes 14 seconds" |
 | Hook line | "Hook PreToolUse:Bash · exit 0" (folded to its output) · "Hook {event} · {command} · exit 2" in amber, open · "Hook Stop · failed" |
 | Denial line | "Denied Bash · touch target/.daemon.lock", opening to the agent's reason |
+| Launch and Remote Control notices (Claude) | "Claude Code ignores --chrome in chat mode, so Claude in Chrome is off for this agent. Spawn it with --terminal to use it." · "Remote Control is on: {session link}" · "Remote Control didn't start: {reason}" · "Remote Control stopped: {reason}" ({reason} is "sign in to Claude Code again (/login)." for a lost sign-in) |
+| Safety check (Claude) | a warning line just before the card: "Claude's safety check asks even in Bypass Permissions: {Claude's reason}" (outside bypass: "Claude's safety check: {reason}") |
 | Diagnostics | "· 2 errors" on the edit line (errors only) · label "2 errors after this edit. Show" · rows "12:4 cannot find 'x' swift" (errors, then warnings) · list "2 errors in {file}" |
 | Changes in this turn | "Changes in this turn · 3 files +42 −9", opening to one diff per file |
 | Thought | "Thought 12s", opening to the agent's reasoning summary as paragraphs (Codex) or its reasoning text |

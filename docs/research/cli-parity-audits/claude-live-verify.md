@@ -51,6 +51,8 @@ CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build -p pu-engine -p pu-cli
 python3 docs/research/cli-parity-audits/claude-capture-scripts/live_verify.py --build "<commit>"
 # Rerun one chat only: --only effort   (the parity chat runs when --only is empty)
 python3 docs/research/cli-parity-audits/claude-capture-scripts/tui_shift_tab.py [-- <claude flags>]
+# Modes and launch flags (Claude with this account's own login, for Remote Control):
+python3 docs/research/cli-parity-audits/claude-capture-scripts/live_modes.py --real-login [--kit <kit checkout>]
 ```
 
 ## Results (2026-12-07, Claude Code 2.1.337)
@@ -79,6 +81,34 @@ Full run on `pu/cli-claude` e252adba with `byo-agent-kit` 4a0d945: 17 steps, 16 
 | fork at a message | SES-B | PASS | `fork {at_item_id: <second message>}` → a chat holding only the first message |
 | fast mode on Opus | CL-G | PASS | `set_model opus` offers `fast_mode`; set to true, Claude reports "Fast mode is turned off by a policy." (this account's extra usage is off), so no request carries `speed` |
 | `pu chat` | — | PASS | renders the conversation, including the MCP turns |
+
+## Permission modes and launch flags (2026-12-07, Claude Code 2.1.337)
+
+`live_modes.py --real-login` launches a chat agent as the user's `~/.pu/agent-settings.yaml` launches theirs: `launchArgs.claude: --dangerously-skip-permissions --chrome --rc`, with no project launchArgs. The run uses a temp HOME for the daemon. Claude runs with the account's own login, because Remote Control refuses a token-only login. The run was on `pu/cli-claude` with kit `fix/claude-modes` 1bb9fce, and passed 4 of 4 (`live-modes-evidence.ndjson`, fixture `claude-daemon-modes`; the kit's `claude-modes` is the same capture).
+
+| Step | Result | What the daemon showed |
+|---|---|---|
+| spawn | PASS | Claude was launched with `--permission-mode bypassPermissions` and with no `--chrome`, `--rc` or `--dangerously-skip-permissions`. The current mode is `bypassPermissions`, and the picker shows Manual / Accept edits / Plan / Bypass Permissions / Auto. The chat shows the `--chrome` warning and "Remote Control is on: https://claude.ai/code/session_…" |
+| plain command | PASS | `echo plain-ok` ran with no approval |
+| safety check | PASS | `rm -rf $(cat stale.txt)` asked in bypass (`decision_reason_type: safetyCheck`, "Dangerous rm operation on statically-unresolvable target: command substitution output"). The chat's warning line and the card title both say so. It was denied, and `build-cache` is still there |
+| plan and back | PASS | `conversation_set_mode plan`, then a plan, approved. Claude reported `bypassPermissions` on `system/status` without any request of ours, and the header followed it |
+
+Findings:
+
+- **The prompts on bypass-launched chat agents are Claude's safety checks, not mode drift.** Every recorded frame of the 22 chat agents running in this repo was checked:
+  - All 524 `system/init` frames say `bypassPermissions`.
+  - The only `set_permission_mode` requests were the daemon restoring `bypassPermissions` on restart.
+  - Of the 11 approval requests, 4 are `AskUserQuestion` and 7 are safety checks Claude makes even in bypass: an `rm` on a command-substitution target, an `rm` on the working directory or above, and commands Claude cannot be sure it parsed.
+
+  These now say why, on the card and in the chat. Claude Code's own escape hatch is `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`, which lets such `rm` commands run unasked in bypass; PurePoint does not set it.
+- **Two different modes were both labelled "Auto" (fixed).** The picker's "Auto" on a non-bypass agent was Claude's classifier mode. That mode still asks, and a choice in the picker is replayed on every restart. Modes now carry Claude Code's own titles.
+- **Mode changes Claude makes by itself reached the header only at the next turn (fixed).** An approved plan, or Remote Control, is reported on `system/status.permissionMode`, which the driver now reads.
+- **`--chrome` and `--rc` were forwarded but ignored.** Current source put them on Claude's command line, where `-p` stream-json mode does nothing with them:
+  - `--rc` starts no bridge.
+  - `--chrome` gives the same tools and MCP servers as without it.
+
+  `--rc` / `--remote-control [name]` now go through Claude's `remote_control` request, and `--chrome` is dropped from the command line with a warning in the chat. With a token-only login (`CLAUDE_CODE_OAUTH_TOKEN`), Claude fails the bridge (`failure_kind: auth`) and refuses the request (`remote_control_auth`, error "/login"). The chat shows that once, as "Remote Control didn't start: sign in to Claude Code again (/login)."
+- **This repo's own `.pu/config.yaml` sets claude launchArgs** (`--dangerously-skip-permissions --model opus --remote-control`). These replace the machine's `~/.pu/agent-settings.yaml` launchArgs entirely, so agents here never got `--chrome`.
 
 ## Findings
 
@@ -116,5 +146,6 @@ Full run on `pu/cli-claude` e252adba with `byo-agent-kit` 4a0d945: 17 steps, 16 
 | `claude-daemon-open`, `claude-daemon-open-transcript.jsonl` | pu-engine `chat_sessions.rs` `given_the_live_open_session_capture_should_read_back_what_the_opened_chat_showed`: the listed id is the one opened and resumed, the history read from the session file is exactly what the opened chat showed (no sender context), and Claude recalled the earlier question |
 | `claude-daemon-fork` | the forked chat's Claude starting on `--resume --fork-session`, from the first full run (the second run's fork showed its history before its Claude had started); scrub, shape and the fold (`replay.rs` `LIVE_DAEMON`) |
 | `claude-tui-shift-tab` | kit `given_auto_mode_on_for_the_model_should_step_through_auto_as_claudes_tui_does_from_launch` |
+| `claude-daemon-modes` | `claude_live_tests.rs` `given_launch_args_with_chrome_and_rc_should_launch_claude_in_bypass_and_ask_it_for_remote_control`; kit `claude-modes`: `given_the_live_bypass_launch_should_show_the_real_mode_why_claude_asked_and_the_remote_control_link` |
 
-`replay.rs` (`LIVE_DAEMON`) checks all five for scrubbing and shape, and folds the four daemon captures through the Claude driver.
+`replay.rs` (`LIVE_DAEMON`) checks all six for scrubbing and shape, and folds the five daemon captures through the Claude driver.
