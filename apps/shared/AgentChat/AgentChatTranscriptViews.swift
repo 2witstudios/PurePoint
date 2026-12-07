@@ -893,10 +893,8 @@ struct AgentChatBlockView: View {
                     id: "item:" + item.id, parts: parts, accessibleLabel: parts.map(\.text).joined()
                 ) {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                            AgentChatDiffTool(
-                                id: AgentChatDiff.disclosureID(itemID: item.id, path: change.path), change: change,
-                                failed: false, context: context)
+                        ForEach(AgentChatTurnDiff.files(itemId: item.id, changes), id: \.id) { file in
+                            AgentChatDiffTool(id: file.id, change: file.change, failed: false, context: context)
                         }
                     }
                 }
@@ -1057,10 +1055,8 @@ private struct AgentChatGeneratedImageCard: View {
         .accessibilityLabel(image.accessibilityLabel)
         .padding(.vertical, AgentChatTheme.space6)
         .task(id: image.itemId) {
-            guard let fetch, let data = await fetch(image.itemId, 0), !Task.isCancelled,
-                let source = CGImageSourceCreateWithData(data as CFData, nil)
-            else { return }
-            picture = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            guard let fetch, let loaded = await image.picture(fetch), !Task.isCancelled else { return }
+            picture = loaded
         }
         .sheet(isPresented: $enlarged) {
             VStack(alignment: .leading, spacing: AgentChatTheme.space12) {

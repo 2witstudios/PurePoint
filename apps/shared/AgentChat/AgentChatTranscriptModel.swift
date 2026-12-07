@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 // The agent chat transcript's pure rules (CHAT-3.2, CHAT-3.3): how the conversation's items
 // become what the transcript draws (user bubbles, agent sections, activity groups, cards), the
@@ -823,6 +824,26 @@ nonisolated enum AgentChatTurnDiff {
         return [.plain("Changes in this turn · \(files) \(files == 1 ? "file" : "files")")]
             + AgentChatActivity.lineCounts(added: added, removed: removed)
     }
+
+    /// What the row opens to: one diff per file, in the agent's order, each with its own
+    /// disclosure. A file named twice shows once, its diffs joined.
+    static func files(itemId: String, _ changes: [ConversationFileChange]) -> [(id: String, change: ConversationFileChange)] {
+        var order: [String] = []
+        var byPath: [String: ConversationFileChange] = [:]
+        for change in changes {
+            if let earlier = byPath[change.path] {
+                byPath[change.path] = ConversationFileChange(
+                    path: change.path, kind: earlier.kind, diff: earlier.diff + "\n" + change.diff,
+                    hunks: earlier.hunks + change.hunks, diagnostics: change.diagnostics)
+            } else {
+                order.append(change.path)
+                byPath[change.path] = change
+            }
+        }
+        return order.compactMap { path in
+            byPath[path].map { (AgentChatDiff.disclosureID(itemID: itemId, path: path), $0) }
+        }
+    }
 }
 
 /// A web search's results: a link per page, titled, with its domain.
@@ -862,6 +883,15 @@ nonisolated struct AgentChatGeneratedImage: Equatable, Sendable {
 
     var accessibilityLabel: String {
         caption.map { "Generated image: \($0). Enlarge" } ?? "Generated image. Enlarge"
+    }
+
+    /// The picture: the daemon's stored copy of the item's attachment 0, which the hosts read
+    /// with `conversation_attachment_read`; nil when it cannot be read or is not an image.
+    func picture(_ fetch: (String, Int) async -> Data?) async -> CGImage? {
+        guard let data = await fetch(itemId, 0), let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 

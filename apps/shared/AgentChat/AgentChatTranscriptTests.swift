@@ -1047,6 +1047,22 @@ final class AgentChatTranscriptItemTests: XCTestCase {
             AgentChatTurnDiff.parts([changes[1]]).map(\.text).joined(), "Changes in this turn · 1 file +1")
     }
 
+    /// CX-B: the row opens to one diff per file, each its own disclosure.
+    func testTurnDiffOpensToOneDiffPerFile() {
+        let changes = [
+            ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+a\n-c"),
+            ConversationFileChange(path: "/repo/b.swift", kind: "add", diff: "+x"),
+            ConversationFileChange(path: "/repo/a.swift", kind: "modify", diff: "+b"),
+        ]
+        let files = AgentChatTurnDiff.files(itemId: "diff-t1", changes)
+        XCTAssertEqual(files.map(\.change.path), ["/repo/a.swift", "/repo/b.swift"])
+        XCTAssertEqual(files[0].change.diff, "+a\n-c\n+b", "a file named twice shows once")
+        XCTAssertEqual(files[1].change.kind, "add")
+        XCTAssertEqual(Set(files.map(\.id)).count, 2, "each file opens on its own")
+        XCTAssertEqual(files[0].id, AgentChatDiff.disclosureID(itemID: "diff-t1", path: "/repo/a.swift"))
+        XCTAssertEqual(AgentChatTurnDiff.parts(changes).map(\.text).joined(), "Changes in this turn · 2 files +3 −1")
+    }
+
     func testSubagentProgressTicksThenFreezesAtItsOwnDuration() {
         let live = decodeItem("""
             {"id":"s","status":"running","type":"subagent","title":"Map the browser code","agent":"Explore",
@@ -1102,6 +1118,26 @@ final class AgentChatTranscriptItemTests: XCTestCase {
         XCTAssertEqual(bare.accessibilityLabel, "Generated image. Enlarge")
         XCTAssertEqual(AgentChatGeneratedImage.dialogTitle, "Generated image")
         XCTAssertEqual(AgentChatGeneratedImage.closeLabel, "Close image")
+    }
+
+    /// CX-H: the card reads the picture from the daemon's stored copy (attachment 0 of the item,
+    /// `conversation_attachment_read` on both hosts), not from the agent's path.
+    func testGeneratedImageReadsItsBytesFromTheDaemonsStoredCopy() async throws {
+        let image = try XCTUnwrap(AgentChatGeneratedImage(item("img-1", .generatedImage(
+            path: "/Users/someone/.codex/generated_images/a.png", prompt: "a fox", revisedPrompt: nil))))
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+        var reads: [String] = []
+        let picture = await image.picture { itemId, index in
+            reads.append("\(itemId)#\(index)")
+            return png
+        }
+        XCTAssertEqual(reads, ["img-1#0"])
+        XCTAssertEqual(picture?.width, 1)
+        let unreadable = await image.picture { _, _ in nil }
+        XCTAssertNil(unreadable, "the placeholder stays")
+        let notAnImage = await image.picture { _, _ in Data("not a png".utf8) }
+        XCTAssertNil(notAnImage)
     }
 }
 
