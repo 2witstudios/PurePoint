@@ -43,28 +43,31 @@ enum BundleSeal {
     enum State: Equatable {
         /// The bundle on disk is the one this version last verified.
         case verified
-        /// It has to be verified; `fingerprint` is the bundle's as it was found.
-        case needsVerification(fingerprint: Data?)
+        /// It has to be verified; `snapshot` is the bundle as it was found.
+        case needsVerification(snapshot: BundleFingerprint.Snapshot?)
     }
 
     /// Whether the bundle needs verifying, without hashing it: a stat of each entry Point
     /// Guard runs from, compared with the fingerprint stored when this version last verified
-    /// it (`BundleFingerprint`). Debug builds are signed for local development and rebuilt
-    /// in place, so they skip the check.
+    /// it, trusted only for a bundle this user cannot change (`BundleFingerprint`). Debug
+    /// builds are signed for local development and rebuilt in place, so they skip the check.
     @concurrent
     static func cachedState(bundleURL: URL = Bundle.main.bundleURL) async -> State {
         #if DEBUG
         NSLog("PurePoint bundle seal check skipped in Debug build")
         return .verified
         #else
-        guard let cdhash = BundleFingerprint.runningCDHash() else { return .needsVerification(fingerprint: nil) }
-        let path = bundleURL.path
-        // The keychain read and the scan are independent; together they are the budget.
-        async let stored = BundleSealCache.stored(bundlePath: path)
-        let current = BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash)
-        return BundleSealCache.isVerified(stored: await stored, current: current)
-            ? .verified : .needsVerification(fingerprint: current)
+        guard let cdhash = BundleFingerprint.runningCDHash() else { return .needsVerification(snapshot: nil) }
+        return cachedState(bundleURL: bundleURL, cdhash: cdhash, cache: BundleSealCache.directory)
         #endif
+    }
+
+    /// `cachedState` for the running app's `cdhash`, with the fingerprints in `cache`.
+    static func cachedState(bundleURL: URL, cdhash: Data, cache: URL) -> State {
+        let current = BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash)
+        let stored = BundleSealCache.stored(bundlePath: bundleURL.path, in: cache)
+        return BundleSealCache.isVerified(stored: stored, current: current)
+            ? .verified : .needsVerification(snapshot: current)
     }
 
     /// Verify what Point Guard runs: the app's own signature against the running app's
@@ -72,14 +75,15 @@ enum BundleSeal {
     /// JavaScript and pins each helper's code-directory hash), then each Point Guard helper's
     /// code in full for the architecture it launches as. Unlike the old whole-bundle check,
     /// no other architecture and none of the app's other nested code (the engine, Sparkle)
-    /// is hashed. Records `fingerprint` as verified if the bundle did not change meanwhile.
-    static func verifyPointGuard(fingerprint: Data?, bundleURL: URL = Bundle.main.bundleURL) throws {
+    /// is hashed. Records the fingerprint as verified if the bundle is protected and did not
+    /// change meanwhile; a bundle this user can change is verified every launch.
+    static func verifyPointGuard(snapshot: BundleFingerprint.Snapshot?, bundleURL: URL = Bundle.main.bundleURL) throws {
         #if !DEBUG
         try verifyPointGuardCode(bundleURL, requirement: runningRequirement())
-        guard let fingerprint, let cdhash = BundleFingerprint.runningCDHash(),
-            BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash) == fingerprint
+        guard let snapshot, snapshot.isProtected, let cdhash = BundleFingerprint.runningCDHash(),
+            BundleFingerprint.current(bundleURL: bundleURL, cdhash: cdhash) == snapshot
         else { return }
-        BundleSealCache.store(fingerprint, bundlePath: bundleURL.path)
+        BundleSealCache.store(snapshot.digest, bundlePath: bundleURL.path)
         #endif
     }
 

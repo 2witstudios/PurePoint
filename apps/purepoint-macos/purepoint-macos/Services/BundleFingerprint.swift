@@ -2,25 +2,33 @@
 import CryptoKit
 import Darwin
 import Foundation
-import LocalAuthentication
 import Security
 
 /// The Point Guard part of the app bundle as the filesystem describes it, so a bundle the seal
 /// check already verified is not hashed again on every launch (PERF-LAUNCH-4).
 ///
-/// Why a matching fingerprint means an unmodified bundle, for anyone who is not root:
+/// The seal guards against code running as the same user rewriting the bridge. Such code can
+/// read every input of the fingerprint and write any file the user can, including wherever the
+/// verified fingerprint is kept, so a stored fingerprint proves nothing on its own: tamper,
+/// compute the new fingerprint, store it. Signing a stored value needs a key such code cannot
+/// read, which on macOS means the data-protection keychain and a provisioning profile the app
+/// does not ship. So the stored fingerprint is trusted only for a bundle this user cannot
+/// change (`Snapshot.isProtected`): every entry Point Guard runs from is owned by root (an
+/// owner can always make a file writable again, and only root can give a root-owned file an
+/// access control list) and not writable by this user, as the kernel decides it from the
+/// permissions, groups and any ACL. Such a bundle changes only through root, and then:
 /// - Every file and directory Point Guard runs from is listed with its inode, size, mode,
-///   modification time and status-change time (`ctime`). Editing a file in place changes its
-///   `ctime` (and usually size and mtime); replacing, renaming or adding one changes an inode
-///   or a directory's times. `ctime` cannot be set back: no system call takes a value for it,
-///   so `touch -r` or `utimes` hiding an edit's mtime still moves it.
+///   owner, modification time and status-change time (`ctime`). Editing a file in place
+///   changes its `ctime`; replacing, renaming or adding one changes an inode or a directory's
+///   times. No system call sets `ctime`, so `touch -r` or `utimes` hiding an edit still moves it.
 /// - The bundle root and Point Guard's root are included by path, inode and times, so the
-///   whole tree being swapped for a copy is a different fingerprint too.
+///   whole tree being swapped for a copy is a different fingerprint too (and a copy this user
+///   made is this user's, so unprotected).
 /// - The running app's code-directory hash (cdhash) is included, so each installed version
 ///   verifies its own bundle once.
-/// - The verified fingerprint is kept in the login keychain (`BundleSealCache`), which only
-///   this app can read without the user being asked, so a fingerprint for a modified bundle
-///   cannot be planted next to it.
+/// A bundle this user or another non-root user owns (the usual drag-installed copy) is
+/// verified on every launch, after the workspace is drawn. Root, including root installing an
+/// already modified bundle, is out of scope: root can change anything the check relies on.
 nonisolated enum BundleFingerprint {
     /// One filesystem entry, by its path relative to the bundle.
     struct Entry: Hashable, Sendable {
@@ -31,8 +39,14 @@ nonisolated enum BundleFingerprint {
         let size: Int64
         let modified: Int64
         let changed: Int64
+        let owner: UInt32
+        /// Whether this process may write it, as the kernel decides (mode, groups, ACL).
+        let userWritable: Bool
 
-        init(path: String, mode: UInt16, device: Int32, inode: UInt64, size: Int64, modified: Int64, changed: Int64) {
+        init(
+            path: String, mode: UInt16, device: Int32, inode: UInt64, size: Int64, modified: Int64, changed: Int64,
+            owner: UInt32, userWritable: Bool
+        ) {
             self.path = path
             self.mode = mode
             self.device = device
@@ -40,17 +54,39 @@ nonisolated enum BundleFingerprint {
             self.size = size
             self.modified = modified
             self.changed = changed
+            self.owner = owner
+            self.userWritable = userWritable
         }
 
         /// A directory's size is left out: what it holds changes its times instead.
-        init(path: String, stat info: stat) {
+        init(path: String, stat info: stat, userWritable: Bool) {
             let isDirectory = info.st_mode & S_IFMT == S_IFDIR
             self.init(
                 path: path, mode: info.st_mode, device: info.st_dev, inode: info.st_ino,
                 size: isDirectory ? 0 : info.st_size,
                 modified: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec),
-                changed: Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec))
+                changed: Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec),
+                owner: info.st_uid, userWritable: userWritable)
         }
+
+        /// Whether `user` may be able to change it: it is not root's, or `user` is root, or
+        /// `user` may write it.
+        func isChangeable(by user: UInt32) -> Bool {
+            owner != 0 || user == 0 || userWritable
+        }
+    }
+
+    /// The bundle as found: its fingerprint, and whether the current user can change it.
+    struct Snapshot: Equatable, Sendable {
+        let digest: Data
+        /// No entry Point Guard runs from can be changed by the current user, so a fingerprint
+        /// verified earlier still describes it (see the type's documentation).
+        let isProtected: Bool
+    }
+
+    /// Whether none of `entries` can be changed by `user`.
+    static func isProtected(_ entries: [Entry], from user: UInt32) -> Bool {
+        !entries.isEmpty && !entries.contains { $0.isChangeable(by: user) }
     }
 
     /// What Point Guard runs from, relative to the bundle: entries listed alone, and trees
@@ -78,6 +114,7 @@ nonisolated enum BundleFingerprint {
         append(entry.size, to: &bytes)
         append(entry.modified, to: &bytes)
         append(entry.changed, to: &bytes)
+        append(entry.owner, to: &bytes)
     }
 
     /// Length-prefixed, so no two different lists encode the same.
@@ -90,11 +127,13 @@ nonisolated enum BundleFingerprint {
         withUnsafeBytes(of: value.littleEndian) { bytes += $0 }
     }
 
-    /// The fingerprint of the bundle at `bundleURL` now, nil when any part of it cannot be
-    /// read (then the bundle is verified in full).
-    static func current(bundleURL: URL, cdhash: Data) -> Data? {
+    /// The bundle at `bundleURL` now, nil when any part of it cannot be read (then the bundle
+    /// is verified in full).
+    static func current(bundleURL: URL, cdhash: Data) -> Snapshot? {
         guard let entries = scan(bundleURL: bundleURL) else { return nil }
-        return digest(cdhash: cdhash, bundlePath: bundleURL.path, entries: entries)
+        return Snapshot(
+            digest: digest(cdhash: cdhash, bundlePath: bundleURL.path, entries: entries),
+            isProtected: isProtected(entries, from: geteuid()))
     }
 
     /// Every entry `singleEntries` and `trees` name, in a fixed order; nil if one cannot be
@@ -105,9 +144,11 @@ nonisolated enum BundleFingerprint {
         let root = bundleURL.path
         var entries: [Entry] = []
         for path in singleEntries + trees {
+            let full = root + "/" + path
             var info = stat()
-            guard lstat(root + "/" + path, &info) == 0 else { return nil }
-            entries.append(Entry(path: path, stat: info))
+            guard lstat(full, &info) == 0 else { return nil }
+            let writable = faccessat(AT_FDCWD, full, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0
+            entries.append(Entry(path: path, stat: info, userWritable: writable))
         }
         var level = trees
         while !level.isEmpty, level.count < parallelWalks {
@@ -133,7 +174,7 @@ nonisolated enum BundleFingerprint {
     private static let parallelWalks = 64
 
     /// Everything under `relative`, depth-first; nil if any of it cannot be read.
-    private static func walk(root: String, relative: String) -> [Entry]? {
+    static func walk(root: String, relative: String) -> [Entry]? {
         var entries: [Entry] = []
         var pending = [relative]
         while let directory = pending.popLast() {
@@ -156,7 +197,8 @@ nonisolated enum BundleFingerprint {
         request.commonattr =
             attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_DEVID)
             | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME) | attrgroup_t(ATTR_CMN_CHGTIME)
-            | attrgroup_t(ATTR_CMN_ACCESSMASK) | attrgroup_t(ATTR_CMN_FILEID)
+            | attrgroup_t(ATTR_CMN_OWNERID) | attrgroup_t(ATTR_CMN_ACCESSMASK) | attrgroup_t(ATTR_CMN_USERACCESS)
+            | attrgroup_t(ATTR_CMN_FILEID)
         request.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
         let prefix = relative + "/"
         var entries: [Entry] = []
@@ -177,7 +219,8 @@ nonisolated enum BundleFingerprint {
                 entries.append(
                     Entry(
                         path: child, mode: entry.mode, device: entry.device, inode: entry.inode, size: entry.size,
-                        modified: entry.modified, changed: entry.changed))
+                        modified: entry.modified, changed: entry.changed, owner: entry.owner,
+                        userWritable: entry.userWritable))
                 if entry.isDirectory { directories.append(child) }
                 record += Int(record.loadUnaligned(as: UInt32.self))
             }
@@ -200,8 +243,9 @@ nonisolated enum BundleFingerprint {
 }
 
 /// One `getattrlistbulk` record, as requested by `readDirectory`: its length, the returned
-/// attribute set, then name, device, object type, modification and change times, access
-/// mask, file ID and (files only) data length, each 4-byte aligned.
+/// attribute set, then name, device, object type, modification and change times, owner,
+/// access mask, this process's access, file ID and (files only) data length,
+/// in attribute bit order, each 4-byte aligned.
 nonisolated private struct BulkRecord {
     let name: String
     let device: Int32
@@ -211,6 +255,8 @@ nonisolated private struct BulkRecord {
     let changed: Int64
     let inode: UInt64
     let size: Int64
+    let owner: UInt32
+    let userWritable: Bool
 
     init?(_ record: UnsafeMutableRawPointer) {
         let returned = record.loadUnaligned(fromByteOffset: MemoryLayout<UInt32>.size, as: attribute_set_t.self)
@@ -237,9 +283,17 @@ nonisolated private struct BulkRecord {
         offset += 16
         changed = time(at: offset)
         offset += 16
+        owner = record.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+        offset += 4
         // The access mask holds the type bits as well as the permissions.
         mode = UInt16(truncatingIfNeeded: record.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
         offset += 4
+        let access = record.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+        userWritable = access & UInt32(W_OK) != 0
+        offset += 4
+        // Fail closed if the kernel did not report the owner or this process's access.
+        let required = attrgroup_t(ATTR_CMN_OWNERID) | attrgroup_t(ATTR_CMN_USERACCESS)
+        guard returned.commonattr & required == required else { return nil }
         inode = record.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
         offset += 8
         // Only files have a data length; a directory's record ends with its file ID.
@@ -272,53 +326,36 @@ nonisolated private final class Slots: @unchecked Sendable {
     }
 }
 
-/// The fingerprint of the bundle as last verified, kept in the login keychain (PERF-LAUNCH-4).
-/// Only this app can read or change the item without the user being asked, so another
-/// process cannot plant a fingerprint matching a bundle it modified.
+/// The fingerprint of the bundle as last verified (PERF-LAUNCH-4), in the user's cache. Any
+/// process of this user can write it, so it is trusted only for a protected bundle, which
+/// this user cannot change to match a fingerprint they wrote (see `BundleFingerprint`).
 nonisolated enum BundleSealCache {
-    private static let service = "dev.purepoint.app.bundle-seal"
-
-    /// Whether the bundle on disk now is the one last verified. Fails closed: no fingerprint,
-    /// no stored one, or any difference means verifying again.
-    static func isVerified(stored: Data?, current: Data?) -> Bool {
-        guard let stored, let current else { return false }
-        return stored == current
+    /// Whether the bundle on disk now is one already verified. Fails closed: no snapshot, no
+    /// stored fingerprint, a bundle this user can change, or any difference means verifying.
+    static func isVerified(stored: Data?, current: BundleFingerprint.Snapshot?) -> Bool {
+        guard let stored, let current, current.isProtected else { return false }
+        return stored == current.digest
     }
 
-    static func stored(bundlePath: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: bundlePath,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            // Never prompt at launch: an item this app cannot read silently is not trusted.
-            kSecUseAuthenticationContext as String: noInteraction(),
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+    static var directory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.purepoint.app")
+            .appendingPathComponent("bundle-seal", isDirectory: true)
     }
 
-    private static func noInteraction() -> LAContext {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return context
+    /// One file per bundle path, named by the path's hash.
+    private static func file(bundlePath: String, in directory: URL) -> URL {
+        let name = SHA256.hash(data: Data(bundlePath.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(name)
     }
 
-    static func store(_ fingerprint: Data, bundlePath: String) {
-        let item: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: bundlePath,
-        ]
-        let update: [String: Any] = [kSecValueData as String: fingerprint]
-        if SecItemUpdate(item as CFDictionary, update as CFDictionary) == errSecItemNotFound {
-            var add = item
-            add[kSecValueData as String] = fingerprint
-            add[kSecAttrLabel as String] = "PurePoint verified bundle"
-            SecItemAdd(add as CFDictionary, nil)
-        }
+    static func stored(bundlePath: String, in directory: URL = directory) -> Data? {
+        try? Data(contentsOf: file(bundlePath: bundlePath, in: directory))
+    }
+
+    static func store(_ fingerprint: Data, bundlePath: String, in directory: URL = directory) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? fingerprint.write(to: file(bundlePath: bundlePath, in: directory), options: .atomic)
     }
 }
 #endif

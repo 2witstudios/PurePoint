@@ -66,13 +66,18 @@ import Security
 
         // The fingerprint is stable while nothing changes, and fails closed.
         let cdhash = Data([1, 2, 3])
-        let fingerprint = try XCTUnwrap(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash))
-        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash) == fingerprint, "unchanged bundle must keep its fingerprint")
-        precondition(BundleSealCache.isVerified(stored: fingerprint, current: fingerprint), "a verified unchanged bundle is trusted")
-        precondition(!BundleSealCache.isVerified(stored: nil, current: fingerprint), "nothing stored must verify")
+        let snapshot = try XCTUnwrap(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash))
+        let fingerprint = snapshot.digest
+        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash) == snapshot, "unchanged bundle must keep its fingerprint")
+        let protected = BundleFingerprint.Snapshot(digest: fingerprint, isProtected: true)
+        precondition(BundleSealCache.isVerified(stored: fingerprint, current: protected), "a verified unchanged protected bundle is trusted")
+        precondition(!BundleSealCache.isVerified(stored: nil, current: protected), "nothing stored must verify")
         precondition(!BundleSealCache.isVerified(stored: fingerprint, current: nil), "an unreadable bundle must verify")
-        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: Data([9])) != fingerprint, "another app version must verify its bundle")
+        precondition(!BundleSealCache.isVerified(stored: Data([0]), current: protected), "a different fingerprint must verify")
+        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: Data([9]))?.digest != fingerprint, "another app version must verify its bundle")
         print("ok: fingerprint is stable, version-bound and fails closed")
+
+        try checkProtection(folder, bundle: bundle, cdhash: cdhash)
 
         // Edit the bridge in place, keep its size and put its modification time back.
         let script = bundle.appendingPathComponent("Contents/Resources/PointGuard/bridge/network.js")
@@ -82,23 +87,111 @@ import Security
         try handle.write(contentsOf: Data("f".utf8))
         try handle.close()
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: script.path)
-        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash) != fingerprint, "an in-place edit with its mtime restored must change the fingerprint")
+        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)?.digest != fingerprint, "an in-place edit with its mtime restored must change the fingerprint")
         precondition(rejectsPointGuard(bundle, shipped), "a modified bridge script must fail the Point Guard check")
         print("ok: a hidden in-place edit changes the fingerprint and fails the check")
 
         // Tamper with a helper's code: the resource seal alone does not hash nested code.
         let fresh = try makeBundle(in: folder.appendingPathComponent("helper"))
         let helper = fresh.appendingPathComponent("Contents/Helpers/point-guard-helper")
-        let before = try XCTUnwrap(BundleFingerprint.current(bundleURL: fresh, cdhash: cdhash))
+        let before = try XCTUnwrap(BundleFingerprint.current(bundleURL: fresh, cdhash: cdhash)?.digest)
         let code = try FileHandle(forUpdating: helper)
         try code.seek(toOffset: 0x20)
         let byte = try XCTUnwrap(code.readData(ofLength: 1).first)
         try code.seek(toOffset: 0x20)
         try code.write(contentsOf: Data([byte ^ 0x01]))
         try code.close()
-        precondition(BundleFingerprint.current(bundleURL: fresh, cdhash: cdhash) != before, "a modified helper must change the fingerprint")
+        precondition(BundleFingerprint.current(bundleURL: fresh, cdhash: cdhash)?.digest != before, "a modified helper must change the fingerprint")
         precondition(rejectsPointGuard(fresh, designatedRequirement(fresh)), "a modified helper must fail the Point Guard check")
         print("ok: a modified Point Guard helper fails the check")
+    }
+
+    /// PERF-LAUNCH-4 review B1: same-user code can write wherever a fingerprint is kept and
+    /// compute a tampered bundle's fingerprint, so a stored fingerprint is trusted only for a
+    /// bundle this user cannot change.
+    static func checkProtection(_ folder: URL, bundle: URL, cdhash: Data) throws {
+        let me = geteuid()
+        func entry(owner: UInt32, writable: Bool = false) -> BundleFingerprint.Entry {
+            BundleFingerprint.Entry(
+                path: "x", mode: 0o100644, device: 1, inode: 1, size: 1, modified: 1, changed: 1,
+                owner: owner, userWritable: writable)
+        }
+        let user: UInt32 = 501
+        precondition(BundleFingerprint.isProtected([entry(owner: 0), entry(owner: 0)], from: user), "a tree only root can change is protected")
+        precondition(!BundleFingerprint.isProtected([entry(owner: 0), entry(owner: user)], from: user), "an entry the user owns can be made writable")
+        precondition(!BundleFingerprint.isProtected([entry(owner: 0), entry(owner: 502)], from: user), "an entry another user owns is unprotected")
+        precondition(!BundleFingerprint.isProtected([entry(owner: 0), entry(owner: 0, writable: true)], from: user), "a writable entry (permissions, group or ACL) is unprotected")
+        precondition(!BundleFingerprint.isProtected([entry(owner: 0)], from: 0), "nothing is protected from root")
+        precondition(!BundleFingerprint.isProtected([], from: user), "nothing scanned is unprotected")
+        print("ok: only a bundle the user cannot change is protected")
+
+        // The scan reads ownership and access from the filesystem: a system tree is protected,
+        // the user's own bundle is not, even with every write bit removed.
+        let system = try XCTUnwrap(BundleFingerprint.walk(root: "/System/Applications/Calculator.app", relative: "Contents"))
+        precondition(!system.isEmpty && BundleFingerprint.isProtected(system, from: me), "a root-owned system app must scan as protected")
+        // /usr/bin holds tools owned by `_uucp`: another user's files are not protected.
+        let mixed = try XCTUnwrap(BundleFingerprint.walk(root: "/usr", relative: "bin"))
+        precondition(mixed.contains { $0.owner != 0 } && !BundleFingerprint.isProtected(mixed, from: me), "a tree with another user's files must scan as unprotected")
+        precondition(BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)?.isProtected == false, "the user's own bundle must scan as unprotected")
+        try run("/bin/chmod", ["-R", "a-w", bundle.path])
+        let readOnly = BundleFingerprint.current(bundleURL: bundle, cdhash: cdhash)?.isProtected
+        try run("/bin/chmod", ["-R", "u+w", bundle.path])
+        precondition(readOnly == false, "a read-only bundle the user owns must scan as unprotected")
+        print("ok: system tree scans as protected, the user's bundle (even read-only) as unprotected")
+
+        // An ACL granting this user write is seen as writable, on a directory listed alone
+        // and on a file inside a tree.
+        let marked = try makeBundle(in: folder.appendingPathComponent("acl"))
+        let contents = marked.appendingPathComponent("Contents")
+        let script = contents.appendingPathComponent("Resources/PointGuard/bridge/network.js")
+        try run("/bin/chmod", ["-R", "a-w", marked.path])
+        let login = NSUserName()
+        try run("/bin/chmod", ["+a", "user:\(login) allow add_file,add_subdirectory,delete_child", contents.path])
+        try run("/bin/chmod", ["+a", "user:\(login) allow write", script.path])
+        let listed = BundleFingerprint.scan(bundleURL: marked)
+        try run("/bin/chmod", ["-R", "u+w", marked.path])
+        let scanned = try XCTUnwrap(listed)
+        precondition(scanned.first { $0.path == "Contents" }?.userWritable == true, "an ACL granting write on a listed directory must be seen")
+        precondition(scanned.first { $0.path == "Contents/Resources/PointGuard/bridge/network.js" }?.userWritable == true, "an ACL granting write on a file in a tree must be seen")
+        precondition(scanned.first { $0.path == "Contents/Info.plist" }?.userWritable == false, "a read-only file must read as not writable")
+        print("ok: write access through permissions or an ACL is seen")
+
+        // The attack: tamper with the bridge, compute the tampered bundle's fingerprint (every
+        // input is readable) and plant it where a fingerprint is kept. It must not be trusted.
+        let victim = try makeBundle(in: folder.appendingPathComponent("planted"))
+        let bridge = victim.appendingPathComponent("Contents/Resources/PointGuard/bridge/network.js")
+        try "export const ok = 'tampered';\n".write(to: bridge, atomically: true, encoding: .utf8)
+        let tampered = try XCTUnwrap(BundleFingerprint.current(bundleURL: victim, cdhash: cdhash))
+        let cache = folder.appendingPathComponent("cache", isDirectory: true)
+        BundleSealCache.store(tampered.digest, bundlePath: victim.path, in: cache)
+        precondition(BundleSealCache.stored(bundlePath: victim.path, in: cache) == tampered.digest, "the planted fingerprint is in place")
+        precondition(
+            BundleSeal.cachedState(bundleURL: victim, cdhash: cdhash, cache: cache) == .needsVerification(snapshot: tampered),
+            "a planted fingerprint for a bundle the user can change must not be trusted")
+        precondition(rejectsPointGuard(victim, designatedRequirement(victim)), "and the full check then rejects it")
+        // The same fingerprint planted as a login-keychain item any app can read (`-A`), as
+        // the old cache kept it: nothing reads the keychain any more, so it changes nothing.
+        let hex = tampered.digest.map { String(format: "%02x", $0) }.joined()
+        let account = victim.path
+        if (try? run("/usr/bin/security", ["add-generic-password", "-A", "-s", "dev.purepoint.app.bundle-seal", "-a", account, "-X", hex])) != nil {
+            defer { _ = try? run("/usr/bin/security", ["delete-generic-password", "-s", "dev.purepoint.app.bundle-seal", "-a", account]) }
+            precondition(
+                BundleSeal.cachedState(bundleURL: victim, cdhash: cdhash, cache: cache) == .needsVerification(snapshot: tampered),
+                "a pre-planted -A keychain item must not be trusted")
+            print("ok: a pre-planted -A keychain item is not trusted")
+        } else {
+            print("note: no login keychain to plant an -A item in; the planted cache file above covers the attack")
+        }
+        print("ok: a planted fingerprint for a tampered, user-writable bundle is not trusted")
+    }
+
+    static func run(_ tool: String, _ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Missing() }
     }
 
     struct Missing: Error {}

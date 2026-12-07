@@ -81,14 +81,15 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 let runtimeLoad = Task.detached(priority: .userInitiated) { try PointGuardRuntime.load(manifestURL: manifestURL) }
                 // The bridge runs JavaScript from the bundle, so refuse to start it unless the
                 // bundle still matches the signature the app was launched with. A bundle this
-                // version already verified is recognised from its file metadata; otherwise its
+                // version already verified and this user cannot change is recognised from its
+                // file metadata (`BundleFingerprint`); otherwise its
                 // Point Guard code is verified once the last workspace is on screen, at utility
                 // priority so it does not compete with the launch (PERF-LAUNCH-4).
-                if case .needsVerification(let fingerprint) = await BundleSeal.cachedState() {
+                if case .needsVerification(let snapshot) = await BundleSeal.cachedState() {
                     guard !Task.isCancelled else { return }
                     await self.untilLaunchRestored()
                     guard !Task.isCancelled else { return }
-                    try await Task.detached(priority: .utility) { try BundleSeal.verifyPointGuard(fingerprint: fingerprint) }.value
+                    try await Task.detached(priority: .utility) { try BundleSeal.verifyPointGuard(snapshot: snapshot) }.value
                 }
                 guard !Task.isCancelled else { return }
                 let runtime = try await runtimeLoad.value
