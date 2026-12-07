@@ -383,6 +383,7 @@ struct LaunchRestoreTests {
 }
 
 /// PERF-LAUNCH-1: a row drawn before the daemon confirmed its project offers no daemon actions.
+@MainActor
 struct SidebarAwaitingDaemonMenuTests {
     @Test func givenRowAwaitingTheDaemonShouldDisableOnlyDaemonActions() {
         let entries: [SidebarMenuEntry] = [
