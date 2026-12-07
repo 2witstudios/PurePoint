@@ -1490,7 +1490,12 @@ const LIVE_PARITY: [(&str, DriverKind, &str); 17] = [
 /// scripted Responses API, so every app-server frame is Codex's own and only
 /// the model's output is scripted (`live/README.md`). Checked and folded like
 /// [`LIVE`].
-const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 6] = [
+const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 7] = [
+    (
+        "codex-usage-limit",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-usage-limit.ndjson"),
+    ),
     (
         "codex-slash",
         DriverKind::Codex,
@@ -1528,6 +1533,43 @@ const LIVE_CODEX_PARITY: [(&str, DriverKind, &str); 6] = [
 /// and Shift+Tab in Claude's own TUI (`tui_shift_tab.py`). Checked for shape
 /// and scrubbing and folded like [`LIVE`]; `claude_live_tests` checks what
 /// they show.
+/// Codex captures the kit's driver tests replay one request at a time
+/// (`codex_tests.rs`): history reads, settings and config probes, and turns
+/// that need their own scripted answers. Here they are checked for shape and
+/// scrubbing only.
+const LIVE_CODEX_RECORDS: [(&str, DriverKind, &str); 6] = [
+    (
+        "codex-image",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-image.ndjson"),
+    ),
+    (
+        "codex-summary",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-summary.ndjson"),
+    ),
+    (
+        "codex-settings",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-settings.ndjson"),
+    ),
+    (
+        "codex-web",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-web.ndjson"),
+    ),
+    (
+        "codex-elicit",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-elicit.ndjson"),
+    ),
+    (
+        "codex-config",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-config.ndjson"),
+    ),
+];
+
 const LIVE_DAEMON: [(&str, DriverKind, &str); 4] = [
     (
         "claude-daemon-effort",
@@ -1557,6 +1599,7 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
         .iter()
         .chain(LIVE_PARITY.iter())
         .chain(LIVE_CODEX_PARITY.iter())
+        .chain(LIVE_CODEX_RECORDS.iter())
         .chain(LIVE_DAEMON.iter())
     {
         for (n, line) in text.lines().enumerate() {
@@ -1647,6 +1690,15 @@ fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
             }
             _ => false,
         });
-        assert!(replied, "{name} folds to no reply from the agent");
+        // A turn the account's usage limit refuses answers with its failure
+        // (`codex-usage-limit`).
+        let refused = conversation.snapshot().turn.as_ref().is_some_and(|turn| {
+            turn.status == super::TurnStatus::Failed
+                && turn.failure == Some(super::FailureKind::UsageLimit)
+        });
+        assert!(
+            replied || refused,
+            "{name} folds to no reply from the agent"
+        );
     }
 }
