@@ -6,8 +6,10 @@ import UIKit
 import Foundation
 import Observation
 
-/// Review state belongs to one root. Changing workspaces creates a new instance,
-/// so an in-flight read can never populate a different worktree's sidebar.
+/// Review state belongs to one root: each host and root has its own instance, kept by the
+/// app's `WorkspaceFilesCache`, so an in-flight read can never populate a different worktree's
+/// sidebar. A revisit reuses the instance: its rows, tab and expanded items are on screen on
+/// the first frame while the mounted sidebar refreshes them in the background (PERF-NAV-3).
 @Observable
 @MainActor
 final class WorkspaceFilesState {
@@ -27,7 +29,8 @@ final class WorkspaceFilesState {
     var expandedFolders: Set<String> = []
     var expandedPreviews: Set<String> = []
     var diffs: [String: FileDiff] = [:]
-    var loadingFiles: Set<String> = []
+    /// Bookkeeping only; no view reads it, so it does not publish.
+    @ObservationIgnored private var loadingFiles: Set<String> = []
     var fileErrors: [String: String] = [:]
     var error: String?
     var isLoading = true
@@ -50,6 +53,8 @@ final class WorkspaceFilesState {
     /// A .git watcher alone misses normal saves (and linked worktrees' .git is a
     /// static file). Poll while mounted, including expanded previews, instead.
     func observe() async {
+        // A cached tree stopped watching when its sidebar was last unmounted.
+        if treeLoaded { fileTree.resume() }
         defer { fileTree.stopWatching() }
         while !Task.isCancelled {
             #if os(macOS)
@@ -66,25 +71,30 @@ final class WorkspaceFilesState {
         }
     }
 
+    /// Publish point for the Changes rows (`nav.files.content`). Each property is written only
+    /// when its value changed, so an unchanged poll does not re-render the list.
     func refresh() async {
         do {
             let updated = try await git.fetchWorkingTreeChanges(worktreePath: rootPath)
             guard !Task.isCancelled else { return }
-            files = updated
+            if !FileDiff.sameRows(files, updated) { files = updated }
             let paths = Set(updated.map(\.filename))
-            expandedFiles.formIntersection(paths)
-            diffs = diffs.filter { paths.contains($0.key) }
-            fileErrors = fileErrors.filter { paths.contains($0.key) }
-            error = nil
-            isLoading = false
+            if !expandedFiles.isSubset(of: paths) { expandedFiles.formIntersection(paths) }
+            if diffs.keys.contains(where: { !paths.contains($0) }) { diffs = diffs.filter { paths.contains($0.key) } }
+            if fileErrors.keys.contains(where: { !paths.contains($0) }) {
+                fileErrors = fileErrors.filter { paths.contains($0.key) }
+            }
+            if error != nil { error = nil }
+            if isLoading { isLoading = false }
             for file in updated where expandedFiles.contains(file.filename) {
                 await loadDiff(file)
                 if Task.isCancelled { return }
             }
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
-            isLoading = false
+            let message = error.localizedDescription
+            if self.error != message { self.error = message }
+            if isLoading { isLoading = false }
         }
         if mode == .files {
             loadTreeIfNeeded()
@@ -129,11 +139,12 @@ final class WorkspaceFilesState {
         do {
             let diff = try await git.fetchWorkingTreeFileDiff(worktreePath: rootPath, file: file)
             guard !Task.isCancelled, expandedFiles.contains(file.filename) else { return }
-            diffs[file.filename] = diff
-            fileErrors[file.filename] = nil
+            if diffs[file.filename].map({ !$0.hasSameContent(as: diff) }) ?? true { diffs[file.filename] = diff }
+            if fileErrors[file.filename] != nil { fileErrors[file.filename] = nil }
         } catch {
             guard !Task.isCancelled else { return }
-            fileErrors[file.filename] = error.localizedDescription
+            let message = error.localizedDescription
+            if fileErrors[file.filename] != message { fileErrors[file.filename] = message }
         }
     }
 }

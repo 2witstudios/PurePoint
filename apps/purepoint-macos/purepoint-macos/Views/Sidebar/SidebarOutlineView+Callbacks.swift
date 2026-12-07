@@ -10,7 +10,9 @@ extension SidebarOutlineView {
         registry: WorkspaceRegistry, viewCache: TerminalViewCache, settingsState: SettingsState
     ) {
         vc.onSelectionChanged = { newSelection in
+            // Selection and what it activates change together: one ContentView body pass.
             selection.wrappedValue = newSelection
+            appState.applySidebarSelection(newSelection)
         }
 
         #if os(macOS)
