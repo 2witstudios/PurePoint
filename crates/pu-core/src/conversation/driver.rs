@@ -77,8 +77,19 @@ mod tests {
                 .any(|effect| matches!(effect, Effect::Write(frame)
             if frame["method"] == "thread/start" && frame["params"]["sandbox"] == "read-only"))
         );
-        driver
+        let opened = driver
             .handle(&json!({"id":3, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
+        // Codex's config holds Plan's effort; a Plan turn waits for it.
+        let config = opened
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Write(frame) if frame["method"] == "config/read" => {
+                    Some(frame["id"].clone())
+                }
+                _ => None,
+            })
+            .expect("the driver reads Codex's config");
+        driver.handle(&json!({"id": config, "result": {"config": {}}}));
 
         let effects = driver.send(ids(), "plan the change").unwrap();
         assert!(
