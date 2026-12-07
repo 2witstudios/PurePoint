@@ -72,7 +72,9 @@ mod tests {
     #[test]
     fn given_existing_dir_should_canonicalize_without_verbatim_prefix() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("Project");
+        // macOS temp dirs sit behind the /var -> /private/var symlink; start from the
+        // resolved root so the identity check compares one spelling of the path.
+        let dir = canonicalize(temp.path()).unwrap().join("Project");
         std::fs::create_dir(&dir).unwrap();
         let canonical = dir.canonical().unwrap();
         assert!(
