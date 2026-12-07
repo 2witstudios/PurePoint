@@ -158,6 +158,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                 let diff: Vec<&str> = changes.iter().map(|c| c.diff.as_str()).collect();
                 out.push(rec(&item.id, RecordKind::Notice, &diff.join("\n")));
             }
+            // The inline image bytes stay out of the text record.
             ItemBody::GeneratedImage {
                 path,
                 prompt,
@@ -297,7 +298,7 @@ mod tests {
                     path: Some("/tmp/a.png".into()),
                     prompt: Some("a cat".into()),
                     revised_prompt: None,
-                    data_base64: None,
+                    data_base64: Some("iVBORw0KGgo=".into()),
                 },
             ),
             (
