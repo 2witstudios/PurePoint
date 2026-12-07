@@ -300,24 +300,21 @@ mod tests {
     async fn given_a_burst_of_ten_changes_should_build_once_at_once_and_once_for_the_rest() {
         let (_tmp, root) = project();
         let engine = Arc::new(Engine::new());
-        let subs = subscribed(&engine, &root, 3).await;
+        let mut subs = subscribed(&engine, &root, 3).await;
         let before = latest(&subs[0]);
 
-        let mut watcher = subs[0].clone();
-        let leading = tokio::spawn(async move { next_frame(&mut watcher).await.build });
+        // The first change is built at once...
+        engine.notify_status_change(&root).await;
+        assert_eq!(next_frame(&mut subs[0]).await.build, before + 1);
+        // ...and the other nine land inside the window that build opened
+        // (sent back to back: no timer, so no OS timer resolution, decides).
         let started = tokio::time::Instant::now();
-        for i in 0..10 {
-            tokio::time::sleep_until(started + Duration::from_millis(4 * i)).await;
+        for _ in 1..10 {
             engine.notify_status_change(&root).await;
         }
         assert!(
             started.elapsed() < STATUS_COALESCE,
             "the burst fits one window"
-        );
-        assert_eq!(
-            leading.await.unwrap(),
-            before + 1,
-            "the first change is built at once"
         );
         tokio::time::sleep(STATUS_COALESCE * 4).await;
 
