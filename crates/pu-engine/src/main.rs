@@ -133,6 +133,9 @@ async fn main() {
     // Finish deleting worktrees a previous daemon moved to the trash
     server.engine().start_trash_sweeper();
 
+    // Remove worktrees a stopped daemon added but never published
+    server.engine().start_orphan_worktree_sweep();
+
     // In managed mode, exit when the parent process (macOS app) dies.
     // Without this, the daemon outlives app restarts and stale binaries persist.
     // process::exit(0) skips Drop, so explicitly kill agent process groups first
