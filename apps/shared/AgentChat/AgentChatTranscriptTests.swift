@@ -898,3 +898,47 @@ final class AgentChatTranscriptCacheTests: XCTestCase {
         }
     }
 }
+
+final class AgentChatDeliveryIndexTests: XCTestCase {
+    private func delivery(_ request: String, message: String, state: String = "accepted") throws -> ConversationDelivery {
+        try JSONDecoder().decode(ConversationDelivery.self, from: Data(
+            #"{"request_id":"\#(request)","message_id":"\#(message)","state":"\#(state)"}"#.utf8))
+    }
+
+    func testGivenDeliveriesByRequestShouldIndexThemByMessage() throws {
+        let first = try delivery("r1", message: "m1")
+        let second = try delivery("r2", message: "m2", state: "failed")
+
+        let index = AgentChatTranscriptBuilder.deliveriesByMessage(["r1": first, "r2": second])
+
+        XCTAssertEqual(index, ["m1": first, "m2": second])
+    }
+
+    func testGivenTheSameDeliveriesOnEveryEvaluationShouldIndexOnce() throws {
+        let deliveries = ["r1": try delivery("r1", message: "m1")]
+        let memo = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
+        var computed = 0
+        let index = { (deliveries: [String: ConversationDelivery]) in
+            memo.value(for: deliveries) {
+                computed += 1
+                return AgentChatTranscriptBuilder.deliveriesByMessage($0)
+            }
+        }
+
+        _ = index(deliveries)
+        let again = index(deliveries)
+
+        XCTAssertEqual(computed, 1)
+        XCTAssertEqual(again, AgentChatTranscriptBuilder.deliveriesByMessage(deliveries))
+    }
+
+    func testGivenChangedDeliveriesShouldReindex() throws {
+        let memo = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
+        _ = memo.value(for: ["r1": try delivery("r1", message: "m1")], AgentChatTranscriptBuilder.deliveriesByMessage)
+        let changed = ["r1": try delivery("r1", message: "m1", state: "failed")]
+
+        let index = memo.value(for: changed, AgentChatTranscriptBuilder.deliveriesByMessage)
+
+        XCTAssertEqual(index["m1"]?.state, "failed")
+    }
+}

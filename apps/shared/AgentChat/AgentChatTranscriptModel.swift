@@ -558,6 +558,13 @@ nonisolated enum AgentChatTranscriptBuilder {
         return nil
     }
 
+    /// The snapshot's deliveries (keyed by request) indexed by the user message they deliver.
+    static func deliveriesByMessage(_ deliveries: [String: ConversationDelivery]) -> [String: ConversationDelivery] {
+        ChatPerf.measure("TranscriptBuilder.deliveriesByMessage", count: deliveries.count) {
+            Dictionary(deliveries.values.map { ($0.messageId, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
     /// Whether the newest item already shows the agent at work (a running line, "Thinking", a
     /// running subagent), so no separate working indicator is needed.
     static func showsLiveActivity(_ items: [ConversationItem]) -> Bool {
@@ -588,6 +595,21 @@ nonisolated final class AgentChatTranscriptCache {
         self.items = items
         entries = AgentChatTranscriptBuilder.entries(items)
         return entries
+    }
+}
+
+/// One derived value kept between body evaluations, recomputed only when its input changes.
+/// Hold it in `@State`: it is not observed, so filling it during `body` does not invalidate.
+nonisolated final class AgentChatMemo<Key: Equatable, Value> {
+    private var cached: (key: Key, value: Value)?
+
+    init() {}
+
+    func value(for key: Key, _ compute: (Key) -> Value) -> Value {
+        if let cached, cached.key == key { return cached.value }
+        let value = compute(key)
+        cached = (key, value)
+        return value
     }
 }
 
