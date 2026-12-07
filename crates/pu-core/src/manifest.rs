@@ -142,9 +142,8 @@ fn persist_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuEr
     }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
     let path = paths::manifest_path(project_root);
-    // Forgotten first: should the write fail after the rename, the file is
-    // read again rather than trusted.
-    snapshot::forget(&path);
+    // The remembered version stays valid until the rename replaces the file,
+    // and its stamp no longer matches from then on.
     let stamp = write_atomic(&path, content.as_bytes())?;
     // Decoding the text just written yields exactly what reading the file
     // would, with no I/O.

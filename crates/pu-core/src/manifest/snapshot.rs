@@ -74,11 +74,11 @@ pub(super) fn lookup(path: &Path) -> Option<Manifest> {
     (entry.stamp == stamp).then(|| entry.manifest.clone())
 }
 
-/// Remembers a manifest this process just parsed from the file at `stamp`.
+/// Remembers a manifest this process just parsed from the file at `stamp`,
+/// unless that file is too fresh to trust. A racy read leaves the entry
+/// alone: it may belong to a newer write that landed while this read ran.
 pub(super) fn remember_read(path: &Path, stamp: Stamp, manifest: &Manifest) {
-    if stamp.is_racy() {
-        forget(path);
-    } else {
+    if !stamp.is_racy() {
         remember(path, stamp, manifest.clone());
     }
 }
@@ -307,6 +307,30 @@ mod tests {
         assert_eq!(
             read_manifest(tmp.path()).unwrap().agents["ag-1"].name,
             "alpha"
+        );
+    }
+
+    #[test]
+    fn given_a_racy_read_finishing_after_a_write_should_keep_the_written_snapshot() {
+        let tmp = project();
+        let path = paths::manifest_path(tmp.path());
+        // A read starts on the file as another process left it...
+        std::fs::write(
+            &path,
+            serde_json::to_string(&manifest_named(tmp.path(), "alpha")).unwrap(),
+        )
+        .unwrap();
+        let racy = super::Stamp::of(&std::fs::metadata(&path).unwrap()).unwrap();
+        let stale = read_manifest(tmp.path()).unwrap();
+        // ...this process writes meanwhile, and the read finishes last.
+        write_manifest(tmp.path(), &manifest_named(tmp.path(), "beta")).unwrap();
+        super::remember_read(&path, racy, &stale);
+
+        blank_in_place_keeping_stamp(&path);
+
+        assert_eq!(
+            read_manifest(tmp.path()).unwrap().agents["ag-1"].name,
+            "beta"
         );
     }
 
