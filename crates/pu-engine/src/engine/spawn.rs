@@ -1704,6 +1704,65 @@ mod project_lock_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn given_one_name_claimed_by_concurrent_spawns_and_a_worktree_create_should_give_it_to_one()
+     {
+        // given: four requests for a worktree named `same` at once. Its
+        // branch `pu/same` is the reservation, made under the repository's
+        // worktree-git lock.
+        let (engine, root, _tmp) = project(0).await;
+        let create = Request::CreateWorktree {
+            project_root: root.clone(),
+            name: Some("same".into()),
+            base: None,
+        };
+
+        // when
+        let replies = futures_util::future::join_all([
+            engine.handle_request(spawn(&root, Some("same"), "")),
+            engine.handle_request(spawn(&root, Some("same"), "")),
+            engine.handle_request(create),
+            engine.handle_request(spawn(&root, Some("same"), "")),
+        ])
+        .await;
+
+        // then: exactly one gets it, the others fail cleanly
+        let won = replies
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Response::SpawnResult { .. } | Response::CreateWorktreeResult { .. }
+                )
+            })
+            .count();
+        assert_eq!(won, 1, "{replies:?}");
+        for reply in &replies {
+            if let Response::Error { code, .. } = reply {
+                assert!(
+                    code == "SPAWN_FAILED" || code == "CREATE_WORKTREE_FAILED",
+                    "{reply:?}"
+                );
+            }
+        }
+        let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
+        let named: Vec<_> = manifest
+            .worktrees
+            .values()
+            .filter(|wt| wt.branch == "pu/same")
+            .collect();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(Path::new(&named[0].path).is_dir());
+        let listed = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert_eq!(listed.matches("refs/heads/pu/same").count(), 1, "{listed}");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn given_a_worktree_being_added_should_hold_the_next_worktree_spawn_until_it_is_done() {
         // given: another spawn's worktree add in progress
         let (engine, root, _tmp) = project(0).await;
