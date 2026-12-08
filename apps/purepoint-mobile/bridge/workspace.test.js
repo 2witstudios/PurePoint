@@ -660,6 +660,20 @@ async function until(fn) {
   throw Error("Requirement timed out");
 }
 
+test("fleet metadata carries each project's saved workspaces in the same stage", async (t) => {
+  const f = await fixture(t);
+  const machine = (await f.daemons.machines())[0];
+  const agentsInventory = { projects: [{ project_root: "/registered", available: true }] };
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"), { id: 8, kind: "file", path: "docs/notes.md" })));
+  const metadata = await projectMetadata(machine, { agentsInventory });
+  assert.deepEqual(metadata.projects[0].workspaces, [
+    { id: "ws-ag-1", worktreeId: null, panes: [["ag-1", ""]] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(metadata), /notes\.md/);
+  // Without the agents inventory's project list nothing is read, and nothing is guessed.
+  assert.equal((await projectMetadata(machine)).projects[0].workspaces, undefined);
+});
+
 test("registered empty projects, partial metadata, offline machines and malformed names stay distinct", async (t) => {
   const f = await fixture(t);
   assert.equal(
