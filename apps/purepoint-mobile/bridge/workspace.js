@@ -183,7 +183,11 @@ async function savedWorkspaces(machine, projects, signal) {
       }
     }),
   );
-  return new Map(entries.filter(Boolean));
+  return new Map(
+    /** @type {[string, unknown][]} */ (
+      entries.filter(Boolean)
+    ),
+  );
 }
 
 /** Metadata failures preserve the independent agents projection. */
