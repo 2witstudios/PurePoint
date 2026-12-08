@@ -147,7 +147,7 @@ struct NoticeBanner: View {
     }
 }
 
-/// The ringed PurePoint mark used on the Point Guard and Connections heroes.
+/// The ringed PurePoint mark used on the Point Guard and Devices heroes.
 struct LogoRing: View {
     var size: CGFloat = 64
     var body: some View {
@@ -366,7 +366,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
-    static let otherHostMessage = "This request was made through another paired computer. Select it in Connections to review it."
+    static let otherHostMessage = "This request was made through another paired computer. Select it in Devices to review it."
 
     func reviewWorkspace(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
@@ -772,7 +772,7 @@ struct HomeView: View {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
-                Text("Terminal access is off. Enable it on the computer you paired with (Connect phone on a Mac, pu phone on Linux).")
+                Text("Terminal access is off. Enable it on the computer you paired with (Devices on a Mac, pu phone on Linux).")
                     .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 48).accessibilityElement(children: .combine)
         }
@@ -963,8 +963,8 @@ struct HomeView: View {
     private var footer: some View {
         HStack {
             Button(action: openConnections) {
-                Label("Connections", systemImage: "point.3.connected.trianglepath.dotted").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).frame(minHeight: 44)
-            }.buttonStyle(.plain)
+                Label("Devices", systemImage: "point.3.connected.trianglepath.dotted").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).frame(minHeight: 44)
+            }.buttonStyle(.plain).accessibilityIdentifier("open-devices")
             Spacer()
             Button { Task { await model.refresh() } } label: {
                 Group { if model.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") } }.foregroundStyle(Theme.muted).frame(width: 44, height: 44)

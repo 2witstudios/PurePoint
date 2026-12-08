@@ -194,7 +194,7 @@ struct PointGuardScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
-                .accessibilityHint("Open connection settings")
+                .accessibilityHint("Open Devices")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { composerFocused = false; openHistory() } label: { Image(systemName: "clock.arrow.circlepath") }.disabled(!model.chatGrant.canRead).accessibilityLabel("Point Guard history")
