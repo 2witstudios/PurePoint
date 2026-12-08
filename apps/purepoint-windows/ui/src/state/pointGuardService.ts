@@ -505,18 +505,14 @@ export class PointGuardServiceState {
   async connectPhone(): Promise<void> {
     const generation = ++this.enrollmentGeneration;
     const lifetime = this.runtimeGeneration;
-    const remoteEndpoint = this.s.remoteEndpoint;
-    if (remoteEndpoint === null) {
-      this.error =
-        'Join a Wi-Fi or wired network, or connect Tailscale, on this PC. Adding a device starts once Point Guard has an address.';
-      return;
-    }
     const oldId = text(field(this.s.enrollment, 'enrollmentId'));
     this.set({ enrollment: null, enrollmentStatus: '' });
     if (oldId !== null) this.pendingEnrollmentCleanup.add(oldId);
     if (!(await this.retryEnrollmentCleanup()) || generation !== this.enrollmentGeneration) return;
     try {
-      const result = await this.request('pairing.create', { endpoint: remoteEndpoint });
+      // The runtime chooses every route it listens on (LANP-3); with none it answers
+      // with its own recovery copy, so the code never pins one advertised address.
+      const result = await this.request('pairing.create', {});
       if (lifetime !== this.runtimeGeneration) return;
       if (generation !== this.enrollmentGeneration) {
         const id = text(field(result, 'enrollmentId'));

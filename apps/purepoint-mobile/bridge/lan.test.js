@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lanAddresses, localName, startListenerSet } from "./lan.js";
-import { peerAllowed, explicitHosts, combineRemote } from "./runtime.js";
+import { peerAllowed, explicitHosts, combineRemote, safeLanAddresses } from "./runtime.js";
 import { pairingEndpoints, capEndpoints } from "./endpoints.js";
 
 const v4 = (address, internal = false) => ({ address, family: "IPv4", internal });
@@ -182,4 +182,29 @@ test("given at most 8 endpoints, capping should change nothing", () => {
   assert.deepEqual(capEndpoints(few), few);
   const lanOnly = Array.from({ length: 10 }, (_, i) => `wss://10.0.0.${i + 1}:8787/v1`);
   assert.deepEqual(capEndpoints(lanOnly), lanOnly.slice(0, 8));
+});
+
+test("given an address another program holds, the combined remote should report a bind collision with recovery", () => {
+  const set = {
+    endpoints: () => ["wss://192.168.1.20:8787/v1"],
+    status: () => ({ listening: ["192.168.1.20"], failed: [{ host: "10.0.0.5", code: "EADDRINUSE" }] }),
+    shutdown: async () => {},
+  };
+  const status = combineRemote({ set, tailnet: null, lan: true }).status();
+  assert.equal(status.state, "listening");
+  assert.equal(status.code, "remote_bind_failed");
+  assert.match(status.message, /10\.0\.0\.5/);
+  assert.match(status.recovery, /PI_MOBILE_PORT/);
+
+  // A vanished address is not a collision: no recovery is shown for it.
+  const gone = { ...set, status: () => ({ listening: ["192.168.1.20"], failed: [{ host: "10.0.0.5", code: "EADDRNOTAVAIL" }] }) };
+  assert.equal(combineRemote({ set: gone, tailnet: null, lan: true }).status().code, undefined);
+});
+
+test("given interfaces that cannot be read, LAN addresses should be empty so explicit hosts stay wanted", () => {
+  const unreadable = () => {
+    throw new Error("interfaces unavailable");
+  };
+  assert.deepEqual(safeLanAddresses(unreadable), []);
+  assert.deepEqual(safeLanAddresses(() => ["192.168.1.20"]), ["192.168.1.20"]);
 });

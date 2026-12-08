@@ -539,6 +539,14 @@ pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
             if s["remote"]["lan"].as_bool() == Some(false) {
                 lines.push("           phones on this network are off (Tailscale only)".into());
             }
+            // An address another program holds is reported even while other routes work.
+            if s["remote"]["code"].as_str() == Some("remote_bind_failed") {
+                for key in ["message", "recovery"] {
+                    if let Some(text) = s["remote"][key].as_str() {
+                        lines.push(format!("           {text}"));
+                    }
+                }
+            }
         }
         (None, Some(url)) => lines.push(format!("phones:    ready at {url}")),
         (None, None) => {
@@ -1249,6 +1257,15 @@ mod tests {
             "{lines}"
         );
         assert!(lines.contains("also wss://100.64.1.2:8787/v1"), "{lines}");
+        let held = super::bridge_status_lines(&serde_json::json!({
+            "endpoints": ["wss://192.168.1.20:8787/v1"],
+            "remote": {"state": "listening", "lan": true, "code": "remote_bind_failed",
+                "message": "Phones cannot reach this computer on its network address 10.0.0.5.",
+                "recovery": "Quit the program using the phone port."},
+        }))
+        .join("\n");
+        assert!(held.contains("address 10.0.0.5"), "{held}");
+        assert!(held.contains("Quit the program"), "{held}");
         let old = super::bridge_status_lines(&serde_json::json!({
             "chatURL": "wss://100.64.1.2:8787/v1",
         }))

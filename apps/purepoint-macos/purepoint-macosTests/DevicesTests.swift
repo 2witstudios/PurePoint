@@ -126,5 +126,13 @@ final class DevicesTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: PointGuardPhoneNetwork.allowsLANKey) as? Bool, false)
         XCTAssertFalse(PointGuardServiceModel(stateDirectory: directory, defaults: defaults).allowsLAN)
     }
+
+    func testChangingAllowPhonesRestartsOnlyWhenTheRunningLaunchUsedTheOtherValue() {
+        // Starting, not yet launched: the launch reads the new value, so no restart.
+        XCTAssertFalse(PointGuardPhoneNetwork.needsRestart(launched: nil, allowed: false))
+        XCTAssertTrue(PointGuardPhoneNetwork.needsRestart(launched: true, allowed: false))
+        // Toggled back to what is running: nothing to apply.
+        XCTAssertFalse(PointGuardPhoneNetwork.needsRestart(launched: false, allowed: false))
+    }
     #endif
 }

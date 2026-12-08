@@ -37,6 +37,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     @Published private(set) var endpoints: [String] = []
     /// "Allow phones on this network" (LANP-7). Read at each launch of the bridge.
     @Published private(set) var allowsLAN: Bool
+    /// The value the current launch passed to the bridge; nil until a launch reads it.
+    private var launchedAllowsLAN: Bool?
     private let defaults: UserDefaults
     private var process: Process?
     private var ownerLifetime: FileHandle?
@@ -83,7 +85,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         // Only the launch's own start measures `launch.pointGuard`; a restart is not launch time.
         if hasStarted { AppPerf.abandonLaunchMilestones([.launchPointGuard]) }
         hasStarted = true
-        error = nil; phase = "Starting Point Guard…"; expectedStop = false
+        error = nil; phase = "Starting Point Guard…"; expectedStop = false; launchedAllowsLAN = nil
         startTask = Task { [weak self] in
             guard let self else { return }
             defer { self.startTask = nil }
@@ -132,6 +134,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 let tailnetAddress = await tailnet.value
                 guard !Task.isCancelled else { return }
                 let allowsLAN = self.allowsLAN
+                self.launchedAllowsLAN = allowsLAN
                 child.environment = PointGuardPhoneNetwork.environment(
                     environment, tailnet: tailnetAddress, allowsLAN: allowsLAN,
                     localName: allowsLAN ? PointGuardPhoneNetwork.localHostName() : nil)
@@ -362,6 +365,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         allowsLAN = allowed
         defaults.set(allowed, forKey: PointGuardPhoneNetwork.allowsLANKey)
         guard process != nil || startTask != nil else { return }
+        // A launch that has not read the setting yet will use the new value.
+        guard PointGuardPhoneNetwork.needsRestart(launched: launchedAllowsLAN, allowed: allowed) else { return }
         guard ready, !chat.busy else { restartRequired = true; return }
         await restart(chat: chat)
     }
@@ -526,7 +531,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         runtimeGeneration += 1; authGeneration += 1; enrollmentGeneration += 1
         pollTask?.cancel(); pollTask = nil
         ready = false; activeCwd = ""; descriptor = nil; adminToken = ""; process = nil; remoteRecovery = nil
-        endpoints = []
+        endpoints = []; launchedAllowsLAN = nil
         activeAttemptId = nil; auth = .null; enrollment = .null; enrollmentStatus = ""
         pendingAuthCleanup.removeAll(); pendingEnrollmentCleanup.removeAll()
         hasPendingAuthCleanup = false; hasPendingEnrollmentCleanup = false

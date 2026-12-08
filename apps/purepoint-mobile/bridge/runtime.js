@@ -67,6 +67,14 @@ export function peerAllowed(mode, lan = true) {
     return kind === "loopback" || kind === "tailnet" || (lan && kind === "private");
   };
 }
+/** LAN addresses, or none when interfaces cannot be read (explicit hosts stay wanted). */
+export function safeLanAddresses(read = lanAddresses) {
+  try {
+    return read();
+  } catch {
+    return [];
+  }
+}
 /** Explicit listener hosts from the app (`PI_MOBILE_HOSTS`, comma separated, and legacy `PI_MOBILE_HOST`). */
 export function explicitHosts(env, lan) {
   const hosts = [
@@ -90,6 +98,17 @@ const NO_ROUTE = {
     "Connect Tailscale, or turn on Allow phones on this network; phone access starts automatically.",
   ],
 };
+const COLLISION = new Set(["EADDRINUSE", "EACCES"]);
+function collisionRecovery({ host, code }) {
+  const route = hostClass(host) === "tailnet" ? "Tailscale" : "network";
+  const cause = code === "EACCES" ? "permission to listen was refused" : "another program is using the phone port";
+  return {
+    code: "remote_bind_failed",
+    message: `Phones cannot reach this computer on its ${route} address ${host}: ${cause}.`,
+    recovery:
+      "Quit the program using the phone port (or set a different PI_MOBILE_PORT), then restart Point Guard when idle. Other routes keep working.",
+  };
+}
 /**
  * One remote surface over every route (LANP-2): explicit and LAN listeners,
  * plus headless tailnet discovery. `endpoints()` lists only listening
@@ -107,6 +126,11 @@ export function combineRemote({ set, tailnet, lan }) {
   const status = () => {
     const list = endpoints();
     const tail = tailnet?.status();
+    const failed = set?.status().failed;
+    // An address that exists but cannot be bound (another program holds the
+    // port, or permission is refused) is a collision, not a missing network:
+    // it is reported with recovery even while other routes listen.
+    const collision = failed?.find(({ code }) => COLLISION.has(code));
     if (list.length)
       return {
         state: "listening",
@@ -114,7 +138,8 @@ export function combineRemote({ set, tailnet, lan }) {
         endpoints: list,
         lan,
         ...(tail && tail.state !== "listening" ? { tailnet: tail } : {}),
-        ...(set?.status().failed ? { failed: set.status().failed } : {}),
+        ...(failed ? { failed } : {}),
+        ...(collision ? collisionRecovery(collision) : {}),
       };
     if (tail && (!lan || tail.code === "serve_required")) return { ...tail, lan };
     const [message, recovery] = NO_ROUTE[lan ? "lan" : "tailnet"];
@@ -125,6 +150,8 @@ export function combineRemote({ set, tailnet, lan }) {
       recovery,
       lan,
       ...(tail ? { tailnet: tail } : {}),
+      ...(failed ? { failed } : {}),
+      ...(collision ? collisionRecovery(collision) : {}),
     };
   };
   return {
@@ -436,9 +463,12 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         ? await startListenerSet({
             listen,
             port,
-            addresses: () => [...explicit, ...(lan && phones ? lanAddresses() : [])],
+            // A failed interface read drops only LAN addresses; explicit hosts stay bound.
+            addresses: () => [...explicit, ...(lan && phones ? safeLanAddresses() : [])],
             allowPeer: peerAllowed("interface", lan),
-            name: lan ? localName(env.PI_MOBILE_LOCAL_NAME) : null,
+            // The Mac passes its Bonjour name; other hosts advertise their host name,
+            // which mDNS (Avahi, Windows) answers. An unresolvable name only loses the race.
+            name: lan ? localName(env.PI_MOBILE_LOCAL_NAME ?? os.hostname()) : null,
           })
         : null;
     if (set || tailnet) remote = combineRemote({ set, tailnet, lan });
@@ -453,7 +483,8 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       chatURL: chatURL(),
       endpoints: remote?.endpoints() ?? [],
       ...(remote ? { remote: remote.status() } : {}),
-      ...(remote?.status().state === "unavailable" && remote.status().code
+      ...(remote?.status().code &&
+      (remote.status().state === "unavailable" || remote.status().code === "remote_bind_failed")
         ? {
             remoteRecovery: {
               code: remote.status().code,

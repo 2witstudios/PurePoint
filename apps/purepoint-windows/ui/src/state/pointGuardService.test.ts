@@ -242,7 +242,7 @@ describe('PointGuardServiceState', () => {
     expect(state.store.getState().enrollmentStatus).toBe('pending');
     expect(fake.sent.at(-1)).toEqual({
       operation: 'pairing.create',
-      fields: { endpoint: 'wss://100.100.1.2:8787/v1' },
+      fields: {},
     });
     await state.connectPhone();
     expect(fake.sent.map((r) => r.operation)).toContain('pairing.revoke');
@@ -300,15 +300,16 @@ describe('PointGuardServiceState', () => {
     expect(state.store.getState().enrollmentStatus).toBe('consumed');
   });
 
-  it('asks for Tailscale when there is no phone endpoint', async () => {
+  it('lets the runtime choose the routes even before an address is advertised', async () => {
     const fake = fakeBackend(standard());
     const state = new PointGuardServiceState({ backend: fake.backend });
     await state.attach();
     fake.emit(ready('run-1', null));
     await state.connectPhone();
-    expect(state.error).toBe(
-      'Join a Wi-Fi or wired network, or connect Tailscale, on this PC. Adding a device starts once Point Guard has an address.',
-    );
+    expect(fake.sent.find((r) => r.operation === 'pairing.create')).toEqual({
+      operation: 'pairing.create',
+      fields: {},
+    });
   });
 
   it('changes device access in order and holds the row while it runs', async () => {

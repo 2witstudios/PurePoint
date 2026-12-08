@@ -886,7 +886,8 @@ extension PiChatModel {
             } catch {
                 session?.invalidateAndCancel()
                 guard let self, attempt == self.pairingGeneration else { return }
-                self.pairing = false; self.pairingTask = nil
+                // The error is set before `pairing` clears, so a view watching `pairing`
+                // never mistakes a failure for a completed pairing.
                 switch (error as? EndpointFailure)?.kind {
                 case .pinMismatch?:
                     self.pairingError = "Mac certificate does not match this QR. Scan a new code deliberately."
@@ -899,6 +900,7 @@ extension PiChatModel {
                         "Pairing failed. " + error.localizedDescription
                         + " Create a new Mac QR code; enrollment is never replayed."
                 }
+                self.pairing = false; self.pairingTask = nil
             }
         }
     }

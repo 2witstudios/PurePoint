@@ -52,5 +52,10 @@ nonisolated enum PointGuardPhoneNetwork {
             ? "No Wi-Fi or wired network address is available on this Mac. Join a network or connect Tailscale; phone access starts automatically."
             : "Phones on this network are turned off, and Tailscale is not connected. Connect Tailscale, or turn on Allow phones on this network in Point Guard settings."
     }
+    /// Whether changing the setting to `allowed` needs a restart: only when a launch already
+    /// passed a different value to the bridge (nil: no launch has read it yet).
+    static func needsRestart(launched: Bool?, allowed: Bool) -> Bool {
+        launched.map { $0 != allowed } ?? false
+    }
 }
 #endif
