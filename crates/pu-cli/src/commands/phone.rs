@@ -126,7 +126,7 @@ pub enum PhoneAction {
 pub async fn run(action: PhoneAction) -> Result<(), CliError> {
     if !cfg!(target_os = "linux") && !cfg!(windows) {
         return Err(CliError::Other(
-            "`pu phone` runs Point Guard on headless Linux hosts. On a Mac, use the PurePoint app: Point Guard → Connect phone."
+            "`pu phone` runs Point Guard on headless Linux hosts. On a Mac, use the PurePoint app: Settings › Devices › Add device."
                 .into(),
         ));
     }
@@ -357,7 +357,9 @@ fn install(now: bool, port: u16) -> Result<(), CliError> {
         && !Path::new("/usr/local/bin/tailscale").exists()
         && !Path::new("/snap/bin/tailscale").exists()
     {
-        println!("Tailscale is not installed; phones reach this host only over your tailnet");
+        println!(
+            "Tailscale is not installed; phones reach this host on the same Wi-Fi or wired network (install Tailscale to reach it from anywhere)"
+        );
     }
     Ok(())
 }
@@ -524,9 +526,22 @@ pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
         ),
         format!("phase:     {}", s["phase"].as_str().unwrap_or("?")),
     ];
-    match s["chatURL"].as_str() {
-        Some(url) => lines.push(format!("phones:    ready at {url}")),
-        None => {
+    // Every route the bridge listens on (LANP-2), falling back to the single
+    // compatibility endpoint older bridges report.
+    let endpoints: Vec<&str> = s["endpoints"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match (endpoints.split_first(), s["chatURL"].as_str()) {
+        (Some((first, rest)), _) => {
+            lines.push(format!("phones:    ready at {first}"));
+            lines.extend(rest.iter().map(|url| format!("           also {url}")));
+            if s["remote"]["lan"].as_bool() == Some(false) {
+                lines.push("           phones on this network are off (Tailscale only)".into());
+            }
+        }
+        (None, Some(url)) => lines.push(format!("phones:    ready at {url}")),
+        (None, None) => {
             lines.push("phones:    not reachable".into());
             if let Some(m) = s["remote"]["message"].as_str() {
                 lines.push(format!("           {m}"));
@@ -1215,6 +1230,30 @@ impl Drop for CancelLogin<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn given_a_bridge_on_wifi_and_tailscale_status_should_list_every_endpoint() {
+        let lines = super::bridge_status_lines(&serde_json::json!({
+            "phase": "ready", "hostLabel": "studio", "hostKind": "linux", "cwd": "/w",
+            "chatURL": "wss://100.64.1.2:8787/v1",
+            "endpoints": ["wss://192.168.1.20:8787/v1", "wss://100.64.1.2:8787/v1"],
+            "remote": {"state": "listening", "lan": true},
+        }))
+        .join("\n");
+        assert!(
+            lines.contains("phones:    ready at wss://192.168.1.20:8787/v1"),
+            "{lines}"
+        );
+        assert!(lines.contains("also wss://100.64.1.2:8787/v1"), "{lines}");
+        let old = super::bridge_status_lines(&serde_json::json!({
+            "chatURL": "wss://100.64.1.2:8787/v1",
+        }))
+        .join("\n");
+        assert!(
+            old.contains("phones:    ready at wss://100.64.1.2:8787/v1"),
+            "{old}"
+        );
+    }
     use super::*;
 
     pub(super) const PAYLOAD: &str =

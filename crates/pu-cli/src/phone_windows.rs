@@ -11,8 +11,10 @@
 //! - State lives in `%LOCALAPPDATA%\PurePoint\point-guard`, where the bridge
 //!   keeps it; the owner talks to it over the token-guarded owner pipe.
 //! - The bridge discovers the tailnet itself (`POINT_GUARD_DISCOVER_TAILNET`),
-//!   binding only the address `tailscale ip -4` and an interface agree on;
-//!   without Tailscale it does not listen, and `status` says so.
+//!   binding only the address `tailscale ip -4` and an interface agree on,
+//!   and binds each private-network (Wi-Fi or wired LAN) address explicitly
+//!   unless `PI_MOBILE_LAN=off` (LANP-6). Without Tailscale it still offers
+//!   pairing over the LAN, and `status` lists every endpoint.
 //!
 //! Every outside effect (registry, Tailscale, processes) goes through an
 //! adapter, so tests run against temp homes with fakes.
