@@ -36,7 +36,7 @@ Pinned remote HTTPS/WSS reuses [Node HTTPS](https://nodejs.org/api/https.html) a
 - Given stale/canceled/expired login, should reject its credential commit under the storage lock even when newer credentials exist.
 - Given app/service restart or bundle replacement, should restore selected session/provider/cwd and host/device trust; owned children stop before replacement; uncertain messages remain manual recovery.
 - Given startup lock/listener/identity collision, should fail closed and show actionable recovery without adopting/killing another process.
-- Given Connect phone, should display exact short-lived QR enrollment for a reachable tailnet WSS endpoint with authenticated host pin.
+- Given Devices › Add device, should display exact short-lived QR enrollment carrying every reachable private-network and tailnet WSS endpoint (`endpoints`, plus the compatibility `endpoint`) with authenticated host pin.
 - Given expired/reused/concurrent QR redemption, should reject all but one valid redemption.
 - Given device credential, should bind client/queue identity to authenticated principal and reject header/message impersonation.
 - Given explicit revoke/rotation, should durably revoke and close active sockets while preserving unrelated devices and desktop chat.
@@ -263,3 +263,12 @@ Independent GitHub Codex review at4f50765 found that an unused `controller.accep
 POINT_GUARD_WORKFLOW_SOURCE is an explicit absolute local Pi package root for development; package.json must declare the pi manifest. POINT_GUARD_PERSONAL_DIR passes only the managed personal directory to the child; service secrets and builder PU identity remain excluded. Bundled Point Guard extension/package and selected workflow package load through native package resource resolution without changing personal Pi settings. /pointguard info distinguishes presence, registration and active capabilities; credentials are never included. Empty personal files are deliberate edits and remain empty. Files are bounded, owner-private regular files. Edits during an active model request take effect only at the next prompt boundary; reload waits for idle. Native skill duplicate-name warnings determine winner rather than a parallel search registry.
 
 Marketplace packages require published artifact/engine/dependency/RPC qualification before bundling. No new third-party browser/desktop package is activated as part of core soul delivery; exact packed candidate findings and remaining host permission proofs accompany the handoff.
+
+## Local-network pairing (LANP, 2026-12)
+
+Supersedes the tailnet-only reachability above; authorization is unchanged (pinned TLS, one-time expiring enrollment, per-device credentials).
+
+- One address rule for the bridge (`bridge/endpoints.js`), the iPhone and the iPad, tested against `apps/purepoint-mobile/address-rule/vectors.json`: private-network (RFC1918, `fc00::/7`), tailnet, loopback and single-label `.local` are accepted; public, link-local, wildcard and malformed hosts are rejected.
+- The bridge binds each allowed address explicitly (`bridge/lan.js`), re-reads interfaces every 10 s and rebinds. Env: `PI_MOBILE_HOSTS` (explicit addresses, e.g. the verified tailnet IP; `PI_MOBILE_HOST` still works), `PI_MOBILE_LAN=off` (tailnet only, peers filtered too), `PI_MOBILE_LOCAL_NAME` (Bonjour name). A failed bind is reported and retried, never advertised.
+- Status and `admin.json` carry `endpoints` (ordered `.local`, LAN, tailnet) next to `chatURL` (first tailnet, else first LAN).
+- Device management lives in Settings › Devices; Point Guard keeps agent options only.
