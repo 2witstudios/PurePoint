@@ -151,6 +151,39 @@ const inventoryWorktree = (w) => ({
   agentIds: w.agent_ids,
 });
 
+/**
+ * Each available project's saved workspaces, so the phone lists rows in the desktop's
+ * order with its pane and tab counts. A layout that can't be read leaves the project
+ * without `workspaces`, and the phone falls back to listing agents.
+ */
+async function withWorkspaces(machine, projects, signal) {
+  const result = [];
+  for (let offset = 0; offset < projects.length; offset += 8) {
+    result.push(
+      ...(await Promise.all(
+        projects.slice(offset, offset + 8).map(async (project) => {
+          if (!project.available) return project;
+          try {
+            const workspaces = await workspaceLayout({
+              projectId: project.id,
+              request: (ipc) =>
+                daemonRequest(machine.socket, ipc, {
+                  signal,
+                  timeout: 2500,
+                  maxFrameBytes: 6 * 1024 * 1024,
+                }),
+            }).summaries();
+            return { ...project, workspaces };
+          } catch {
+            return project;
+          }
+        }),
+      )),
+    );
+  }
+  return result;
+}
+
 /** Metadata failures preserve the independent agents projection. */
 export async function projectMetadata(
   machine,
@@ -203,7 +236,11 @@ export async function projectMetadata(
       : knownUnavailable
         ? `Unavailable projects: ${unavailable.map((p) => p.name || p.project_root).join(", ")}.`
         : "Project metadata incomplete or unsupported; refresh to retry",
-    projects: projectRows.map(inventoryProject),
+    projects: await withWorkspaces(
+      machine,
+      projectRows.map(inventoryProject),
+      signal,
+    ),
     worktrees:
       worktrees.status === "fulfilled"
         ? worktrees.value.worktrees.map(inventoryWorktree)

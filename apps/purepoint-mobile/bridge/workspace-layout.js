@@ -130,6 +130,33 @@ export function projectWorkspace(document, agentId, worktreeId) {
   };
 }
 
+/**
+ * The saved workspaces in sidebar order, as the desktop lists them: one row per
+ * workspace, its tabs in pane order then stack order. Point guard's workspace has no
+ * sidebar row. Only agent IDs leave the machine; file and browser tabs are counted.
+ */
+export function workspaceSummaries(document) {
+  return document.workspaces
+    .filter(
+      (workspace) =>
+        typeof workspace?.id === "string" &&
+        !workspace.id.startsWith("ws-point-guard:"),
+    )
+    .map((workspace) => ({
+      id: workspace.id,
+      worktreeId: workspace.worktreeId ?? null,
+      panes: panesOf(workspace.tree).map((pane) =>
+        (pane.tabs ?? []).map((tab) =>
+          tab.kind === "agent" && typeof tab.agentId === "string"
+            ? tab.agentId
+            : tab.kind === "empty"
+              ? null
+              : "",
+        ),
+      ),
+    }));
+}
+
 function placementTarget(
   document,
   placement,
@@ -334,6 +361,9 @@ export function workspaceLayout({ projectId, request }) {
     }
   };
   return {
+    async summaries() {
+      return workspaceSummaries((await load()).document);
+    },
     async project(agentId, worktreeId) {
       return projectWorkspace((await load()).document, agentId, worktreeId);
     },

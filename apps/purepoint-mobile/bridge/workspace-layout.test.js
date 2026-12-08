@@ -7,6 +7,7 @@ import {
   projectWorkspace,
   selectWorkspaceTab,
   workspaceLayout,
+  workspaceSummaries,
 } from "./workspace-layout.js";
 
 const fixture = async (version) => {
@@ -29,6 +30,38 @@ test("reads only the designated workspace and migrates version 2 tabs", async ()
     projectWorkspace(document, "ag-unrelated", "wt-1").id,
     "ws-ag-unrelated",
   );
+});
+
+test("summarizes saved workspaces in order, without point guard or file paths", async () => {
+  const document = await fixture(4);
+  document.workspaces.unshift({
+    id: "ws-point-guard:/projects/demo",
+    tree: {
+      type: "leaf",
+      leafId: 0,
+      activeTabId: 0,
+      tabs: [{ id: 0, kind: "point_guard" }],
+    },
+  });
+  document.workspaces.push({
+    id: "ws-ag-c",
+    tree: {
+      type: "leaf",
+      leafId: 0,
+      activeTabId: 0,
+      tabs: [{ id: 0, kind: "agent", agentId: "ag-c" }],
+    },
+  });
+  const summaries = workspaceSummaries(document);
+  assert.deepEqual(summaries, [
+    {
+      id: "ws-ag-a",
+      worktreeId: "wt-1",
+      panes: [["ag-a", ""], ["ag-b"], [null, ""]],
+    },
+    { id: "ws-ag-c", worktreeId: null, panes: [["ag-c"]] },
+  ]);
+  assert.ok(!JSON.stringify(summaries).includes("/"));
 });
 
 test("keeps a literal Unix backslash and negotiates conditional creation", async () => {
