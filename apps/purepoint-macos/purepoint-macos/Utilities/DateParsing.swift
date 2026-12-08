@@ -1,7 +1,7 @@
 import Foundation
 
 /// Shared date parsing for timestamps read from agent transcripts and indexes.
-enum DateParsing {
+nonisolated enum DateParsing {
     /// Parses an RFC 3339 / ISO 8601 internet date-time, with or without
     /// fractional seconds (e.g. `2026-03-01T09:00:00.123Z`, `2026-03-01T09:00:00Z`,
     /// `2026-03-01T09:00:00+02:00`). Returns nil when the string is not a valid timestamp.
