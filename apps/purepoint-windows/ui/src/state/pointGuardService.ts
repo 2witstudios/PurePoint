@@ -508,7 +508,7 @@ export class PointGuardServiceState {
     const remoteEndpoint = this.s.remoteEndpoint;
     if (remoteEndpoint === null) {
       this.error =
-        'Connect Tailscale on this PC, then restart Point Guard to enable phone pairing.';
+        'Join a Wi-Fi or wired network, or connect Tailscale, on this PC. Adding a device starts once Point Guard has an address.';
       return;
     }
     const oldId = text(field(this.s.enrollment, 'enrollmentId'));
@@ -531,7 +531,7 @@ export class PointGuardServiceState {
   }
 
   /**
-   * The Connect phone sheet's status poll: refresh the pending pairing code every `intervalMs`
+   * The Add device sheet's status poll: refresh the pending pairing code every `intervalMs`
    * until it is used, closed or replaced, `cancelled()` says so, or the code expires (`expiresAt`,
    * ms since the epoch) - an expired code can never be consumed, so asking is pointless.
    */

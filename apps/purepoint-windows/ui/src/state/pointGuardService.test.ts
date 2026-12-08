@@ -307,7 +307,7 @@ describe('PointGuardServiceState', () => {
     fake.emit(ready('run-1', null));
     await state.connectPhone();
     expect(state.error).toBe(
-      'Connect Tailscale on this PC, then restart Point Guard to enable phone pairing.',
+      'Join a Wi-Fi or wired network, or connect Tailscale, on this PC. Adding a device starts once Point Guard has an address.',
     );
   });
 

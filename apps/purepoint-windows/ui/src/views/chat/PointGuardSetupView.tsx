@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Chat/PointGuardSetupView.swift (WIN-9.5):
 // Point Guard setup — the owned runtime's status with Start/Stop/Restart, the working folder,
 // the provider sign-in (browser OAuth or API key, with the provider's prompts), the model, and
-// phone pairing with each paired device's access. `PointGuardPhoneView` is the Connect phone
+// adding devices with each paired device's access. `PointGuardPhoneView` is the Add device
 // sheet. The same view is the Settings › Point Guard pane and the chat's Setup sheet.
 //
 // Differences from Swift: the working folder is picked with the Tauri folder dialog
@@ -290,11 +290,11 @@ export function PointGuardSetupView({
 
       {pg.ready && (
         <fieldset className="pg-setup-group">
-          <legend>Phone</legend>
+          <legend>Devices</legend>
           {pg.remoteRecovery !== null && <p className="pg-setup-caption">{pg.remoteRecovery}</p>}
           <div className="pg-setup-row">
             <span className="pg-setup-caption">
-              Pair once. Saved devices reconnect through Tailscale.
+              Pair once. Phones and tablets reconnect on the same Wi-Fi or Tailscale network.
             </span>
             <span className="pg-spacer" />
             <button
@@ -305,7 +305,7 @@ export function PointGuardSetupView({
                 void service.connectPhone();
               }}
             >
-              Connect phone
+              Add device
             </button>
           </div>
           {devices.map(({ id, device }) => (
@@ -538,7 +538,7 @@ function LoginInteraction({
   );
 }
 
-/** The Connect phone sheet: a one-time pairing code, refreshed until it is used or expires. */
+/** The Add device sheet: a one-time pairing code, refreshed until it is used or expires. */
 export function PointGuardPhoneView({
   service,
   onDone,
@@ -581,15 +581,15 @@ export function PointGuardPhoneView({
   const expired = typeof expiresAt !== 'number' || now >= expiresAt;
 
   return (
-    <ChatSheet title="Connect your phone" onDone={close} width={460} testId="pg-phone-sheet">
+    <ChatSheet title="Add a device" onDone={close} width={460} testId="pg-phone-sheet">
       <div className="pg-phone">
         <p>
-          Open the iPhone app → Connections → Pair with a code. Keep Tailscale connected on both
-          devices.
+          On your iPhone or iPad, open PurePoint → Devices → Add computer, then paste this code.
+          Keep both devices on the same Wi-Fi or Tailscale network.
         </p>
         {pg.enrollmentStatus === 'consumed' ? (
           <span className="pg-setup-ok">
-            <Icon name="checkmark.circle.fill" size={14} /> Phone connected
+            <Icon name="checkmark.circle.fill" size={14} /> Device added
           </span>
         ) : payload !== null ? (
           expired ? (

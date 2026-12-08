@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Chat/PointGuardPaneControls.swift (WIN-8.13):
 // the connection controls that live in a Point Guard tab's strip — a status dot (typing dots
-// while Point Guard works) and an options menu with Connect phone, Setup and Connect/Disconnect.
+// while Point Guard works) and an options menu with Add device, Setup and Connect/Disconnect.
 // History controls stay in the conversation rail.
 import { useState } from 'react';
 import { useStore } from 'zustand';
@@ -35,7 +35,7 @@ export function PointGuardPaneControls({ session }: { session: PointGuardSession
         label="Point Guard options"
         items={[
           {
-            label: 'Connect phone',
+            label: 'Add device',
             onSelect: () => {
               setShowPhone(true);
               void service.connectPhone();
