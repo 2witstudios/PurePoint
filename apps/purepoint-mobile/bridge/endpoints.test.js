@@ -28,13 +28,8 @@ test("given the shared address vectors, the bridge rule should accept and classi
 test("given the shared address vectors, the bridge rule should reject public, link-local and malformed hosts", () => {
   for (const { host, why } of vectors.reject) {
     assert.equal(allowedHost(host), false, `${host} (${why})`);
-    let parsed = null;
-    try {
-      parsed = new URL(url(host));
-    } catch {}
-    // Hosts the URL parser rewrites into an accepted form are out of reach of a URL anyway.
-    if (parsed && parsed.hostname.replace(/^\[|\]$/g, "") === host.toLowerCase())
-      assert.throws(() => pairingEndpoint(url(host)), `${host} (${why})`);
+    // Including hosts the URL parser would rewrite into an accepted form (`10.0.1`).
+    assert.throws(() => pairingEndpoint(url(host)), `${host} (${why})`);
   }
 });
 

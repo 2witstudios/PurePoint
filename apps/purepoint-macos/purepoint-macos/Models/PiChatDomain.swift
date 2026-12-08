@@ -194,11 +194,31 @@ nonisolated enum PiConnectionAddress {
         return nil
     }
 
-    /// The endpoint list of one pairing: 1–8 unique WSS endpoints that each pass the rule and
-    /// include the single compatibility `endpoint`.
+    /// The endpoint list of one pairing: 1–8 WSS endpoints that each pass the rule, are unique
+    /// by `identity` (as the bridge compares normalized URLs) and include the single
+    /// compatibility `endpoint`. The original strings are kept; only the comparison is canonical.
     static func validEndpoints(_ endpoints: [String], including endpoint: String) -> Bool {
-        (1...maxEndpoints).contains(endpoints.count) && Set(endpoints).count == endpoints.count
-            && endpoints.contains(endpoint) && endpoints.allSatisfy { url($0)?.scheme == "wss" }
+        guard (1...maxEndpoints).contains(endpoints.count), endpoints.allSatisfy({ url($0)?.scheme == "wss" }) else { return false }
+        let identities = endpoints.compactMap(identity)
+        guard identities.count == endpoints.count, Set(identities).count == identities.count,
+              let compatibility = identity(endpoint) else { return false }
+        return identities.contains(compatibility)
+    }
+
+    /// The canonical form two endpoint strings are compared by: scheme and host lowercased,
+    /// IPv6 literals in their compressed form, the default port dropped.
+    static func identity(_ endpoint: String) -> String? {
+        guard let url = url(endpoint), let scheme = url.scheme?.lowercased(), let raw = url.host else { return nil }
+        var host = bareHost(raw).lowercased()
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &v6, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+            host = "[" + String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) + "]"
+        }
+        let defaultPort = scheme == "wss" ? 443 : 80
+        let port = url.port.map { $0 == defaultPort ? "" : ":\($0)" } ?? ""
+        return scheme + "://" + host + port + url.path
     }
 
     /// Four decimal octets 0–255 without leading zeros.

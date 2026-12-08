@@ -39,7 +39,7 @@ struct AddDeviceSheet: View {
             .padding([.horizontal, .top], 20)
             switch method {
             case .code:
-                DevicePairingCodeView(service: appState.pointGuardService) { dismiss() }
+                DevicePairingCodeView(service: appState.pointGuardService, chat: appState.pointGuardChat) { dismiss() }
             case .ssh:
                 AddMachineSheet()
             }
@@ -52,6 +52,7 @@ struct AddDeviceSheet: View {
 /// type. Each code adds one device and carries every route this Mac listens on.
 struct DevicePairingCodeView: View {
     @ObservedObject var service: PointGuardServiceModel
+    let chat: PiChatModel
     let onDone: () -> Void
     @State private var copied = false
 
@@ -80,7 +81,8 @@ struct DevicePairingCodeView: View {
                     }
                 }
             } else {
-                Text(service.error ?? "Preparing a one-time pairing code…").textSelection(.enabled)
+                Text(service.error ?? (service.ready ? "Preparing a one-time pairing code…" : "Starting Point Guard…"))
+                    .textSelection(.enabled)
             }
             if let routes = DeviceRoute.summary(for: service.endpoints) {
                 Text("Reachable over " + routes).font(.caption).foregroundStyle(.secondary)
@@ -97,7 +99,14 @@ struct DevicePairingCodeView: View {
         .multilineTextAlignment(.center)
         .padding(20)
         .frame(maxWidth: .infinity)
-        .task { service.error = nil; await service.createPairingCode() }
+        // A stopped service is started here; the code is created once it is ready.
+        .task {
+            service.error = nil; service.start(chat: chat)
+            if service.ready { await service.createPairingCode() }
+        }
+        .onChange(of: service.ready) { _, ready in
+            if ready { Task { await service.createPairingCode() } }
+        }
         .task(id: service.enrollment["enrollmentId"].text) {
             copied = false
             while !Task.isCancelled && service.enrollmentStatus == "pending" {

@@ -82,7 +82,14 @@ private struct DevicesList: View {
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
         }
-        .task { service.start(chat: chat); if service.ready { await service.refresh() } }
+        // The bridge rechecks network interfaces every 10 s; follow its routes while visible.
+        .task {
+            service.start(chat: chat)
+            while !Task.isCancelled {
+                if service.ready { await service.refresh() }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
         .sheet(isPresented: $showAdd) { AddDeviceSheet() }
         .confirmationDialog(
             removing.map { SidebarConfirmation.removeMachine($0).title } ?? "",

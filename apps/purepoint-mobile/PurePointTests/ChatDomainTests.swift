@@ -533,6 +533,8 @@ final class LANPairingTests: XCTestCase {
     private func vectors() throws -> Vectors {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("address-rule/vectors.json")
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: url.path),
+                          "vectors.json is read from the source checkout; run on a simulator or the Mac")
         return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
     }
     private static func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
@@ -588,6 +590,11 @@ final class LANPairingTests: XCTestCase {
         XCTAssertNil(PairingCode.parse(code(endpoints: [base, "ws://192.168.1.20:8787/v1"])), "not WSS")
         XCTAssertNil(PairingCode.parse(code(endpoints: ["wss://192.168.1.20:8787/v1"])), "endpoint not in the list")
         XCTAssertNil(PairingCode.parse(code(endpoints: [base, base])), "duplicate")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://Studio.local:8787/v1", "wss://studio.local:8787/v1"])), "duplicate by case")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://[FD12:3456:789a::42]:8787/v1", "wss://[fd12:3456:789a:0::42]:8787/v1"])), "duplicate IPv6 spelling")
+        XCTAssertNil(PairingCode.parse(code(endpoint: "wss://studio.local/v1", endpoints: ["wss://studio.local:443/v1", "wss://studio.local/v1"])), "duplicate default port")
+        let mixedCase = PairingCode.parse(code(endpoint: "wss://Studio.local:8787/v1", endpoints: ["wss://Studio.local:8787/v1", base]))
+        XCTAssertEqual(mixedCase?.allEndpoints, ["wss://Studio.local:8787/v1", base], "The original strings are kept")
         XCTAssertNil(PairingCode.parse(code(endpoints: [])), "empty")
         let nine = [base] + (1...8).map { "wss://192.168.1.\($0):8787/v1" }
         XCTAssertNil(PairingCode.parse(code(endpoints: nine)), "more than eight")
@@ -613,35 +620,39 @@ final class LANPairingTests: XCTestCase {
     }
 
     private static func nap(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
+    /// Waits until cancelled. Only cancellation ends it: a race that never cancels hangs the test.
+    private static func untilCancelled(_ cancelled: Flag) async throws -> String {
+        do { try await Task.sleep(nanoseconds: 3_600 * 1_000_000_000) } catch { cancelled.set(); throw error }
+        XCTFail("A losing attempt ran to completion instead of being cancelled")
+        throw CancellationError()
+    }
     func testGivenRaceShouldKeepFirstPinnedSuccessAndCancelTheRest() async throws {
-        let cancelled = Flag()
+        let cancelledA = Flag(), cancelledC = Flag()
         let result = try await EndpointRace.first(of: ["a", "b", "c"], attempt: { endpoint -> String in
             switch endpoint {
-            case "a": await Self.nap(2_000); if Task.isCancelled { cancelled.set() }; throw CancellationError()
-            case "b": await Self.nap(20); return "route-b"
-            default: await Self.nap(80); return "route-c"
+            case "a": return try await Self.untilCancelled(cancelledA)
+            case "b": return "route-b"
+            default: return try await Self.untilCancelled(cancelledC)
             }
         }, discard: { _ in })
         XCTAssertEqual(result.endpoint, "b")
         XCTAssertEqual(result.value, "route-b")
-        XCTAssertTrue(cancelled.value, "Slower attempts are cancelled once one wins")
+        XCTAssertTrue(cancelledA.value && cancelledC.value, "Every other attempt is cancelled once one wins")
     }
     func testGivenFastestEndpointFailsThePinShouldNeverWin() async throws {
         let result = try await EndpointRace.first(of: ["impostor", "mac"], attempt: { endpoint -> String in
             if endpoint == "impostor" { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled)) }
-            await Self.nap(50); return "verified"
+            return "verified"
         })
         XCTAssertEqual(result.endpoint, "mac")
     }
     func testGivenLateSecondSuccessShouldBeDiscarded() async throws {
-        let discarded = Flag()
-        let result = try await EndpointRace.first(of: ["a", "b"], attempt: { endpoint -> String in
-            // Neither attempt observes cancellation, so both complete.
-            try? await Task.sleep(nanoseconds: endpoint == "a" ? 10_000_000 : 40_000_000)
-            return endpoint
-        }, discard: { _ in discarded.set() })
-        XCTAssertEqual(result.endpoint, "a")
-        XCTAssertTrue(discarded.value)
+        let discarded = Recorded()
+        // Neither attempt observes cancellation, so both succeed; either may finish first.
+        let result = try await EndpointRace.first(of: ["a", "b"], attempt: { endpoint -> String in endpoint },
+                                                  discard: { discarded.append($0) })
+        XCTAssertEqual(result.value, result.endpoint)
+        XCTAssertEqual(discarded.values, [result.endpoint == "a" ? "b" : "a"], "Only the losing success is discarded")
     }
     func testGivenPinMismatchOnlyAtAMovedLANAddressShouldKeepRetryingNotRequirePairing() async {
         let paired = "wss://100.94.14.74:8787/v1", lan = "wss://192.168.1.10:8787/v1", local = "wss://studio.local:8787/v1"
@@ -701,6 +712,11 @@ final class LANPairingTests: XCTestCase {
             XCTAssertEqual(failure.kind, .unreachable); XCTAssertEqual(failure.endpoint, "a", "Ties report the preferred address")
         } catch { XCTFail("Unexpected \(error)") }
     }
+}
+private final class Recorded: @unchecked Sendable {
+    private let lock = NSLock(); private var recorded: [String] = []
+    func append(_ value: String) { lock.lock(); recorded.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
 }
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock(); private var raised = false

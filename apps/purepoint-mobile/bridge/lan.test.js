@@ -16,8 +16,11 @@ test("given interfaces, LAN addresses should be private, live and non-virtual on
     docker0: [v4("172.17.0.1")],
     "vEthernet (WSL)": [v4("172.20.0.1")],
     bridge0: [v4("192.168.64.1")],
+    "br-3f2a9c81d0e4": [v4("172.18.0.1")],
+    "br-lan": [v4("192.168.8.1")],
   });
-  assert.deepEqual(found, ["192.168.1.20", "10.0.0.5", "192.168.64.1"]);
+  // Docker's br-<12 hex> is virtual; a router's br-lan is a real network.
+  assert.deepEqual(found, ["192.168.1.20", "10.0.0.5", "192.168.64.1", "192.168.8.1"]);
   assert.ok(!found.includes("0.0.0.0"));
 });
 
@@ -218,4 +221,38 @@ test("given interfaces that cannot be read, LAN addresses should be empty so exp
   };
   assert.deepEqual(safeLanAddresses(unreadable), []);
   assert.deepEqual(safeLanAddresses(() => ["192.168.1.20"]), ["192.168.1.20"]);
+});
+
+test("given a refresh while a recheck is binding, the set should keep exactly one timer", async () => {
+  const armed = new Set();
+  let release;
+  const slow = new Promise((resolve) => (release = resolve));
+  let calls = 0;
+  const set = await startListenerSet({
+    listen: async (host) => {
+      calls += 1;
+      if (calls === 2) await slow;
+      return { shutdown: async () => {} };
+    },
+    port: 8787,
+    addresses: () => (calls === 0 ? ["192.168.1.20"] : ["192.168.1.20", "10.0.0.5"]),
+    allowPeer: () => true,
+    name: null,
+    setTimer: (fn) => {
+      const handle = { fn };
+      armed.add(handle);
+      return handle;
+    },
+    clearTimer: (handle) => armed.delete(handle),
+  });
+  assert.equal(armed.size, 1);
+  // The timer fires (its handle is spent) and its tick waits on a slow bind.
+  const [fired] = armed;
+  armed.delete(fired);
+  const ticking = fired.fn();
+  const refreshed = set.refresh();
+  release();
+  await Promise.all([ticking, refreshed]);
+  assert.equal(armed.size, 1);
+  await set.shutdown();
 });

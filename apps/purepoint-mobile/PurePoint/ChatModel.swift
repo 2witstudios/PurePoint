@@ -368,6 +368,8 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                     try await Self.probe(candidate, certificateSHA256: code.certificateSHA256)
                 }, discard: { $0.session.invalidateAndCancel() })
                 session = route.value.session
+                // A pairing cancelled during the race must not spend the one-time token.
+                guard !Task.isCancelled, attempt == self?.pairingGeneration else { session?.invalidateAndCancel(); return }
                 do {
                     var request = URLRequest(url: Self.httpURL(route.endpoint, path: "/pair/enroll"))
                     request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")

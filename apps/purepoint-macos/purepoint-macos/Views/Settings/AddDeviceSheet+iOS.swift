@@ -100,6 +100,11 @@ private struct MacPairingCodeEntry: View {
         .onChange(of: chat.pairingCompletions) { _, _ in
             if awaitingPair { awaitingPair = false; onDone() }
         }
+        // Switching to SSH or dismissing the sheet ends a pairing started here, so it cannot
+        // save and activate a Mac after the sheet is gone. Success clears `awaitingPair` first.
+        .onDisappear {
+            if awaitingPair { awaitingPair = false; chat.cancelPairing() }
+        }
         .sheet(isPresented: $showScanner) {
             PointGuardPairingScanner { code in
                 showScanner = false; start(code)

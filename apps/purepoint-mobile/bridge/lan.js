@@ -2,7 +2,9 @@ import os from "node:os";
 import { hostClass, endpointURL, orderEndpoints } from "./endpoints.js";
 
 /** Virtual bridges for containers and VMs are not the network a phone is on. */
-const VIRTUAL = /^(?:docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|podman|vEthernet)/i;
+// Container and VM bridges. `br-` is only Docker's `br-<12 hex>`: a router's `br-lan`
+// can be the host's one real network.
+const VIRTUAL = /^(?:docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|cni|flannel|podman|vEthernet)/i;
 const RECHECK = 10000;
 
 /**
@@ -83,13 +85,25 @@ export async function startListenerSet({
       }
     }
   };
+  let queued = 0;
   const schedule = () => {
     if (stopped) return;
     timer = setTimer(run, recheck);
     timer?.unref?.();
   };
+  // One recheck timer: a refresh during a tick queues another tick, and only the
+  // last queued tick arms the next timer.
   const run = () => {
-    running = running.then(tick).catch(() => {}).then(schedule);
+    clearTimer(timer);
+    timer = null;
+    queued += 1;
+    running = running
+      .then(tick)
+      .catch(() => {})
+      .then(() => {
+        queued -= 1;
+        if (queued === 0) schedule();
+      });
     return running;
   };
   await run();
@@ -110,10 +124,7 @@ export async function startListenerSet({
         ? { failed: [...failed].map(([host, code]) => ({ host, code })) }
         : {}),
     }),
-    refresh: () => {
-      clearTimer(timer);
-      return run();
-    },
+    refresh: run,
     shutdown: async () => {
       stopped = true;
       clearTimer(timer);

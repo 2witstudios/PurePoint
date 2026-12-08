@@ -422,11 +422,11 @@ private struct AddressVector: Decodable {
 private struct AddressVectors: Decodable { let accept: [AddressVector]; let reject: [AddressVector] }
 
 /// The bridge's table, read from the repository (apps/purepoint-mobile/address-rule/vectors.json).
+/// Only readable where the source checkout is (a simulator or the Mac), not on a device.
+private let addressVectorsURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("purepoint-mobile/address-rule/vectors.json")
 private func addressVectors() throws -> AddressVectors {
-    let apps = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent()
-    let url = apps.appendingPathComponent("purepoint-mobile/address-rule/vectors.json")
-    return try JSONDecoder().decode(AddressVectors.self, from: Data(contentsOf: url))
+    try JSONDecoder().decode(AddressVectors.self, from: Data(contentsOf: addressVectorsURL))
 }
 
 private func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
@@ -438,11 +438,27 @@ private final class Flag: @unchecked Sendable {
     var value: Bool { lock.lock(); defer { lock.unlock() }; return raised }
 }
 
+private final class Recorded: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    func append(_ value: String) { lock.lock(); recorded.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
+}
+
+/// Waits until cancelled. Only cancellation ends it: a race that never cancels hangs the test.
+private func untilCancelled(_ cancelled: Flag) async throws -> String {
+    do { try await Task.sleep(nanoseconds: 3_600 * 1_000_000_000) } catch { cancelled.set(); throw error }
+    Issue.record("A losing attempt ran to completion instead of being cancelled")
+    throw CancellationError()
+}
+
 private func nap(_ milliseconds: UInt64) async { try? await Task.sleep(nanoseconds: milliseconds * 1_000_000) }
 
 @Suite("Point Guard LAN pairing")
 struct PointGuardLANPairingTests {
-    @Test func sharedVectorsMatchTheBridge() throws {
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: addressVectorsURL.path),
+                   "vectors.json is read from the source checkout; run on a simulator or the Mac"))
+    func sharedVectorsMatchTheBridge() throws {
         let table = try addressVectors()
         #expect(!table.accept.isEmpty && !table.reject.isEmpty)
         for vector in table.accept {
@@ -472,6 +488,14 @@ struct PointGuardLANPairingTests {
         #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://[fe80::1]:8787/v1"])) == nil)
         #expect(PiEnrollmentCode.parse(codeJSON(endpoints: ["wss://192.168.1.20:8787/v1"])) == nil)
         #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, endpoint])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://Studio.local:8787/v1", "wss://studio.local:8787/v1"])) == nil,
+                "duplicate by case")
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://[FD12:3456:789a::42]:8787/v1", "wss://[fd12:3456:789a:0::42]:8787/v1"])) == nil,
+                "duplicate IPv6 spelling")
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoint: "wss://studio.local/v1", endpoints: ["wss://studio.local:443/v1", "wss://studio.local/v1"])) == nil,
+                "duplicate default port")
+        let mixedCase = PiEnrollmentCode.parse(codeJSON(endpoint: "wss://Studio.local:8787/v1", endpoints: ["wss://Studio.local:8787/v1", endpoint]))
+        #expect(mixedCase?.allEndpoints == ["wss://Studio.local:8787/v1", endpoint], "The original strings are kept")
         #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [])) == nil)
         let nine = [endpoint] + (1...8).map { "wss://192.168.1.\($0):8787/v1" }
         #expect(PiEnrollmentCode.parse(codeJSON(endpoints: nine)) == nil)
@@ -509,16 +533,16 @@ struct PointGuardLANPairingTests {
     }
 
     @Test func raceKeepsTheFirstPinnedSuccessAndCancelsTheRest() async throws {
-        let cancelled = Flag()
+        let cancelledA = Flag(), cancelledC = Flag()
         let result = try await EndpointRace.first(of: ["a", "b", "c"]) { endpoint -> String in
             switch endpoint {
-            case "a": await nap(2_000); if Task.isCancelled { cancelled.set() }; throw CancellationError()
-            case "b": await nap(20); return "route-b"
-            default: await nap(80); return "route-c"
+            case "a": return try await untilCancelled(cancelledA)
+            case "b": return "route-b"
+            default: return try await untilCancelled(cancelledC)
             }
         }
         #expect(result.endpoint == "b" && result.value == "route-b")
-        #expect(cancelled.value)
+        #expect(cancelledA.value && cancelledC.value, "Every other attempt is cancelled once one wins")
     }
 
     @Test func pinMismatchNeverWinsEvenWhenFastest() async throws {
@@ -526,9 +550,18 @@ struct PointGuardLANPairingTests {
             if endpoint == "impostor" {
                 throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled))
             }
-            await nap(50); return "verified"
+            return "verified"
         }
         #expect(result.endpoint == "mac")
+    }
+
+    @Test func lateSecondSuccessIsDiscarded() async throws {
+        let discarded = Recorded()
+        // Neither attempt observes cancellation, so both succeed; either may finish first.
+        let result = try await EndpointRace.first(of: ["a", "b"], attempt: { endpoint -> String in endpoint },
+                                                  discard: { discarded.append($0) })
+        #expect(result.value == result.endpoint)
+        #expect(discarded.values == [result.endpoint == "a" ? "b" : "a"], "Only the losing success is discarded")
     }
 
     @Test func allFailuresReportTheMostInformativeError() async {

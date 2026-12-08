@@ -54,7 +54,12 @@ export function bindableHost(host) {
 
 export function pairingEndpoint(endpoint) {
   const url = new URL(endpoint);
+  // The URL parser rewrites shorthand IPv4 (`10.0.1`) and IPv4-mapped IPv6 into forms
+  // the rule accepts; the shared rule (and the apps) judge the host as written.
+  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:\[([^\]]*)\]|([^/?#:]*))/i.exec(String(endpoint));
   if (
+    !written ||
+    !allowedHost(written[1] ?? written[2]) ||
     url.protocol !== "wss:" ||
     !allowedHost(url.hostname.replace(/^\[|\]$/g, "")) ||
     url.pathname !== "/v1" ||

@@ -20,7 +20,12 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     @Published private(set) var devices: [PiJSONValue] = []
     /// Devices with an access change or revoke in flight; their row stays disabled until it lands.
     @Published private(set) var deviceUpdates: Set<String> = []
+    /// Apply and restart is needed: for new credentials or folder, or a LAN setting the running
+    /// service has not picked up. Derived from the two reasons so reverting the LAN setting
+    /// clears only its own reason.
     @Published private(set) var restartRequired = false
+    private var settingsRestartRequired = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
+    private var lanRestartPending = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
     @Published private(set) var hasPendingAuthCleanup = false
     @Published private(set) var hasPendingEnrollmentCleanup = false
     @Published private(set) var cwd = ""
@@ -290,7 +295,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                         self.auth = .object(display)
                         if status["status"].text != "pending" {
                             self.activeAttemptId = nil
-                            if status["status"].text == "complete" { self.restartRequired = true; await self.refresh() }
+                            if status["status"].text == "complete" { self.settingsRestartRequired = true; await self.refresh() }
                             return
                         }
                         try await Task.sleep(for: .milliseconds(500))
@@ -344,7 +349,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             let folder = try PointGuardWorkingFolder.validated(cwd)
             if ready {
                 _ = try await request("runtime.configure", fields: ["cwd": .string(folder.path)])
-                launchCwd = nil; restartRequired = true
+                launchCwd = nil; settingsRestartRequired = true
             } else {
                 // Explicit recovery override is passed to the next owned launch;
                 // the runtime still validates schema/lock/private state before saving.
@@ -364,10 +369,12 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         guard allowed != allowsLAN else { return }
         allowsLAN = allowed
         defaults.set(allowed, forKey: PointGuardPhoneNetwork.allowsLANKey)
-        guard process != nil || startTask != nil else { return }
+        guard process != nil || startTask != nil else { lanRestartPending = false; return }
         // A launch that has not read the setting yet will use the new value.
-        guard PointGuardPhoneNetwork.needsRestart(launched: launchedAllowsLAN, allowed: allowed) else { return }
-        guard ready, !chat.busy else { restartRequired = true; return }
+        guard PointGuardPhoneNetwork.needsRestart(launched: launchedAllowsLAN, allowed: allowed) else {
+            lanRestartPending = false; return
+        }
+        guard ready, !chat.busy else { lanRestartPending = true; return }
         await restart(chat: chat)
     }
     /// Creates a one-time pairing code for a phone or tablet (Devices › Add device). The
@@ -464,7 +471,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     }
     func restart(chat: PiChatModel) async {
         guard !chat.busy else { error = "Wait for Point Guard to finish or Stop this run before restarting."; return }
-        do { try await stop(); restartRequired = false; start(chat: chat) }
+        do { try await stop(); settingsRestartRequired = false; lanRestartPending = false; start(chat: chat) }
         catch { self.error = error.localizedDescription }
     }
     func stop() async throws {

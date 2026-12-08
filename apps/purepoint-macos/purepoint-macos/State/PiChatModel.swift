@@ -868,6 +868,10 @@ extension PiChatModel {
                         }
                     }, discard: { $0.session.invalidateAndCancel() })
                 session = route.value.session
+                // A pairing cancelled during the race must not spend the one-time token.
+                guard !Task.isCancelled, attempt == self?.pairingGeneration else {
+                    session?.invalidateAndCancel(); return
+                }
                 let saved: TrustedHost
                 do { saved = try await bridge.enroll(code, route.endpoint, route.value.session) } catch {
                     throw PiBridgeTrust.failure(error, endpoint: route.endpoint, pin: route.value.pin)
