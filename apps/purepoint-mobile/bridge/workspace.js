@@ -153,7 +153,12 @@ const inventoryWorktree = (w) => ({
   agentIds: w.agent_ids,
 });
 
-/** Whether `projectId` is a registered, available project on `machine` (browser streams). */
+/**
+ * Whether `projectId` is a registered, available project on `machine` (browser streams).
+ * @param {any} machine
+ * @param {string} projectId
+ * @param {{ signal?: AbortSignal }} [options]
+ */
 export async function registeredAvailableProject(machine, projectId, { signal } = {}) {
   const { projects } = await readInventory(machine, "projects", { signal });
   return projects.some((p) => p.project_root === projectId && p.available === true);
