@@ -113,16 +113,14 @@ export function compatibilityEndpoint(urls) {
 }
 
 /**
- * At most `max` endpoints for one pairing code (the apps accept 1–8), in the
- * given order, always keeping the compatibility endpoint for installed apps.
+ * At most `max` endpoints for one pairing code (the apps accept 1–8), from an
+ * ordered, unique list, always keeping the compatibility endpoint for installed apps.
  */
-export function capEndpoints(urls, max = MAX_ENDPOINTS) {
-  const ordered = [...new Set(urls)];
-  if (ordered.length <= max) return ordered;
+export function capEndpoints(ordered, max = MAX_ENDPOINTS) {
+  const first = ordered.slice(0, max);
+  if (ordered.length <= max) return first;
   const keep = compatibilityEndpoint(ordered);
-  const chosen = ordered.slice(0, max);
-  if (keep && !chosen.includes(keep)) chosen[max - 1] = keep;
-  return ordered.filter((url) => chosen.includes(url));
+  return keep && !first.includes(keep) ? [...first.slice(0, max - 1), keep] : first;
 }
 
 export function endpointURL(host, port) {

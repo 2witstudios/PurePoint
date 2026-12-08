@@ -516,6 +516,15 @@ fn status(as_json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The remote route's message and recovery, indented under the `phones:` line.
+fn push_remote_detail(lines: &mut Vec<String>, remote: &Value) {
+    for key in ["message", "recovery"] {
+        if let Some(text) = remote[key].as_str() {
+            lines.push(format!("           {text}"));
+        }
+    }
+}
+
 /// The bridge's own status (`status` admin operation) as `pu phone status` lines.
 pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
     let mut lines = vec![
@@ -539,24 +548,15 @@ pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
             if s["remote"]["lan"].as_bool() == Some(false) {
                 lines.push("           phones on this network are off (Tailscale only)".into());
             }
-            // An address another program holds is reported even while other routes work.
-            if s["remote"]["code"].as_str() == Some("remote_bind_failed") {
-                for key in ["message", "recovery"] {
-                    if let Some(text) = s["remote"][key].as_str() {
-                        lines.push(format!("           {text}"));
-                    }
-                }
+            // Recovery is reported even while other routes work (an address another program holds).
+            if s["remote"]["recovery"].is_string() {
+                push_remote_detail(&mut lines, &s["remote"]);
             }
         }
         (None, Some(url)) => lines.push(format!("phones:    ready at {url}")),
         (None, None) => {
             lines.push("phones:    not reachable".into());
-            if let Some(m) = s["remote"]["message"].as_str() {
-                lines.push(format!("           {m}"));
-            }
-            if let Some(r) = s["remote"]["recovery"].as_str() {
-                lines.push(format!("           {r}"));
-            }
+            push_remote_detail(&mut lines, &s["remote"]);
         }
     }
     let model = match (s["provider"].as_str(), s["model"].as_str()) {

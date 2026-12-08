@@ -97,9 +97,7 @@ nonisolated enum EndpointRace {
     /// name stays a pin mismatch. Either way the endpoint has already lost the race.
     static func reportable(_ failure: EndpointFailure, pairedAt: String?) -> EndpointFailure {
         guard failure.kind == .pinMismatch, let pairedAt, failure.endpoint != pairedAt,
-              let raw = URL(string: failure.endpoint)?.host else { return failure }
-        let host = raw.hasPrefix("[") && raw.hasSuffix("]") ? String(raw.dropFirst().dropLast()) : raw
-        guard ConnectionAddress.hostClass(host) == .privateNetwork else { return failure }
+              ConnectionAddress.hostClass(ofEndpoint: failure.endpoint) == .privateNetwork else { return failure }
         return EndpointFailure(kind: .unreachable, endpoint: failure.endpoint, underlying: failure.underlying)
     }
 }

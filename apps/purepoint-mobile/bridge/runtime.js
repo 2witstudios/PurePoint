@@ -115,14 +115,11 @@ function collisionRecovery({ host, code }) {
  * addresses; `chatURL()` is the compatibility endpoint for installed apps.
  */
 export function combineRemote({ set, tailnet, lan }) {
-  // Capped so a host with many addresses still makes a valid pairing code.
   const endpoints = () =>
-    capEndpoints(
-      orderEndpoints([
-        ...(set?.endpoints() ?? []),
-        ...(tailnet?.chatURL() ? [tailnet.chatURL()] : []),
-      ]),
-    );
+    orderEndpoints([
+      ...(set?.endpoints() ?? []),
+      ...(tailnet?.chatURL() ? [tailnet.chatURL()] : []),
+    ]);
   const status = () => {
     const list = endpoints();
     const tail = tailnet?.status();
@@ -131,6 +128,7 @@ export function combineRemote({ set, tailnet, lan }) {
     // port, or permission is refused) is a collision, not a missing network:
     // it is reported with recovery even while other routes listen.
     const collision = failed?.find(({ code }) => COLLISION.has(code));
+    const extras = { ...(failed ? { failed } : {}), ...(collision ? collisionRecovery(collision) : {}) };
     if (list.length)
       return {
         state: "listening",
@@ -138,8 +136,7 @@ export function combineRemote({ set, tailnet, lan }) {
         endpoints: list,
         lan,
         ...(tail && tail.state !== "listening" ? { tailnet: tail } : {}),
-        ...(failed ? { failed } : {}),
-        ...(collision ? collisionRecovery(collision) : {}),
+        ...extras,
       };
     if (tail && (!lan || tail.code === "serve_required")) return { ...tail, lan };
     const [message, recovery] = NO_ROUTE[lan ? "lan" : "tailnet"];
@@ -150,8 +147,7 @@ export function combineRemote({ set, tailnet, lan }) {
       recovery,
       lan,
       ...(tail ? { tailnet: tail } : {}),
-      ...(failed ? { failed } : {}),
-      ...(collision ? collisionRecovery(collision) : {}),
+      ...extras,
     };
   };
   return {
@@ -473,42 +469,39 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         : null;
     if (set || tailnet) remote = combineRemote({ set, tailnet, lan });
     const chatURL = () => remote?.chatURL() ?? null;
-    const status = () => ({
-      phase:
-        ownershipLost || controller.error || persistError ? "failed" : "ready",
-      instanceId,
-      pid: process.pid,
-      contractVersion: 1,
-      nativeChatURL,
-      chatURL: chatURL(),
-      endpoints: remote?.endpoints() ?? [],
-      ...(remote ? { remote: remote.status() } : {}),
-      ...(remote?.status().code &&
-      (remote.status().state === "unavailable" || remote.status().code === "remote_bind_failed")
-        ? {
-            remoteRecovery: {
-              code: remote.status().code,
-              message: remote.status().message,
-              recovery: remote.status().recovery,
-            },
-          }
-        : {}),
-      hostKind: hostInfo.hostKind,
-      hostLabel: hostInfo.hostLabel,
-      hostId: trust.hostId,
-      certificateSHA256: trust.certificateSHA256,
-      desktopClientId: state.value.desktopClientId,
-      sessionId: controller.state.sessionId,
-      provider: controller.state.model?.provider,
-      model: controller.state.model?.id,
-      cwd,
-      ...(controller.error
-        ? {
-            recovery:
-              "Point Guard stopped or transport failed. Inspect history, then restart the owned service. No uncertain prompt will be replayed.",
-          }
-        : {}),
-    });
+    const status = () => {
+      const link = remote?.status();
+      return {
+        phase:
+          ownershipLost || controller.error || persistError ? "failed" : "ready",
+        instanceId,
+        pid: process.pid,
+        contractVersion: 1,
+        nativeChatURL,
+        chatURL: chatURL(),
+        endpoints: remote?.endpoints() ?? [],
+        ...(link ? { remote: link } : {}),
+        // Any remote status with recovery is actionable, listening or not.
+        ...(link?.code && link.recovery
+          ? { remoteRecovery: { code: link.code, message: link.message, recovery: link.recovery } }
+          : {}),
+        hostKind: hostInfo.hostKind,
+        hostLabel: hostInfo.hostLabel,
+        hostId: trust.hostId,
+        certificateSHA256: trust.certificateSHA256,
+        desktopClientId: state.value.desktopClientId,
+        sessionId: controller.state.sessionId,
+        provider: controller.state.model?.provider,
+        model: controller.state.model?.id,
+        cwd,
+        ...(controller.error
+          ? {
+              recovery:
+                "Point Guard stopped or transport failed. Inspect history, then restart the owned service. No uncertain prompt will be replayed.",
+            }
+          : {}),
+      };
+    };
     const exclusive = async (action) => {
       state.assertHeld();
       if (ownershipLost)
@@ -616,7 +609,8 @@ export async function runManaged(env = process.env, platform = platformDefaults(
                 "unreachable",
                 remote?.status().recovery ?? copy.unreachable,
               );
-            const endpoints = remote.endpoints();
+            // Every listening route, capped to what one pairing code carries (LANP-3).
+            const endpoints = capEndpoints(remote.endpoints());
             if (r.endpoint !== undefined && !endpoints.includes(r.endpoint))
               throw new AdminError(
                 "endpoint",

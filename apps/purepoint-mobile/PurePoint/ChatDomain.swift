@@ -206,8 +206,18 @@ nonisolated enum ConnectionAddress {
         guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let raw = url.host,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path == "/v1" else { return nil }
-        let host = raw.hasPrefix("[") && raw.hasSuffix("]") ? String(raw.dropFirst().dropLast()) : raw
-        return hostClass(host) == nil ? nil : url
+        return hostClass(bareHost(raw)) == nil ? nil : url
+    }
+
+    /// The class of an endpoint URL's host, or nil when it has none or it is not allowed.
+    static func hostClass(ofEndpoint endpoint: String) -> HostClass? {
+        guard let raw = URL(string: endpoint)?.host else { return nil }
+        return hostClass(bareHost(raw))
+    }
+
+    /// A URL host without the brackets of an IPv6 literal.
+    private static func bareHost(_ raw: String) -> String {
+        raw.hasPrefix("[") && raw.hasSuffix("]") ? String(raw.dropFirst().dropLast()) : raw
     }
 
     /// The class of a URL host given without brackets, or nil when it is not an allowed endpoint.

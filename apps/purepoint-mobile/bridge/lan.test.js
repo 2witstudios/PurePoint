@@ -169,7 +169,9 @@ test("given a host with many addresses, the pairing code should stay within 8 en
     shutdown: async () => {},
   };
   const remote = combineRemote({ set, tailnet, lan: true });
-  const endpoints = remote.endpoints();
+  // Status lists every listening route; only the pairing code is capped.
+  assert.equal(remote.endpoints().length, 14);
+  const endpoints = capEndpoints(remote.endpoints());
   assert.equal(endpoints.length, 8);
   assert.equal(endpoints[0], "wss://studio.local:8787/v1");
   assert.equal(endpoints.at(-1), "wss://100.94.14.74:8787/v1");
