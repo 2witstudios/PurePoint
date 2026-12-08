@@ -61,6 +61,7 @@ nonisolated struct EndpointFailure: LocalizedError {
 nonisolated enum EndpointRace {
     static func first<Value: Sendable>(
         of endpoints: [String],
+        pairedAt: String? = nil,
         attempt: @escaping @Sendable (String) async throws -> Value,
         discard: @escaping @Sendable (Value) -> Void = { _ in }
     ) async throws -> (endpoint: String, value: Value) {
@@ -78,7 +79,7 @@ nonisolated enum EndpointRace {
                 case .success(let value):
                     if winner == nil { winner = (endpoints[index], value); group.cancelAll() } else { discard(value) }
                 case .failure(let error):
-                    failures.append((index, EndpointFailure.classify(error, endpoint: endpoints[index], identityRejected: false)))
+                    failures.append((index, reportable(EndpointFailure.classify(error, endpoint: endpoints[index], identityRejected: false), pairedAt: pairedAt)))
                 }
             }
             if let winner { return .success(winner) }
@@ -87,6 +88,19 @@ nonisolated enum EndpointRace {
             return .failure(reported.failure)
         }
         return try outcome.get()
+    }
+
+    /// A private-network IP comes from DHCP and the bridge port is fixed, so another computer
+    /// can hold an old LAN address of this one. A pin mismatch there says the address moved,
+    /// not that the paired host changed: report it as unreachable so reconnect keeps retrying.
+    /// A mismatch at the address the host was paired at, its tailnet address or its `.local`
+    /// name stays a pin mismatch. Either way the endpoint has already lost the race.
+    static func reportable(_ failure: EndpointFailure, pairedAt: String?) -> EndpointFailure {
+        guard failure.kind == .pinMismatch, let pairedAt, failure.endpoint != pairedAt,
+              let raw = URL(string: failure.endpoint)?.host else { return failure }
+        let host = raw.hasPrefix("[") && raw.hasSuffix("]") ? String(raw.dropFirst().dropLast()) : raw
+        guard ConnectionAddress.hostClass(host) == .privateNetwork else { return failure }
+        return EndpointFailure(kind: .unreachable, endpoint: failure.endpoint, underlying: failure.underlying)
     }
 }
 nonisolated enum PairingSecret {

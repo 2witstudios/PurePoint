@@ -50,34 +50,14 @@ nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
         return routes.isEmpty ? nil : routes.map(\.title).joined(separator: " · ")
     }
 
+    /// Labels follow the shared address rule (`PiConnectionAddress.hostClass`, tested against
+    /// `address-rule/vectors.json`), so routes cannot drift from what the apps accept.
     private static func of(host: String) -> DeviceRoute? {
-        if host.hasSuffix(".ts.net"), host.split(separator: ".").count >= 3 { return .tailscale }
-        if host.hasSuffix(".local") { return host.split(separator: ".").count == 2 ? .wifi : nil }
-        if let octets = ipv4(host) {
-            if octets[0] == 100 && (64...127).contains(octets[1]) { return .tailscale }
-            if octets[0] == 10 { return .wifi }
-            if octets[0] == 172 && (16...31).contains(octets[1]) { return .wifi }
-            if octets[0] == 192 && octets[1] == 168 { return .wifi }
-            return nil
+        switch PiConnectionAddress.hostClass(host) {
+        case .tailnet: .tailscale
+        case .privateNetwork, .local: .wifi
+        case .loopback, nil: nil
         }
-        guard host.contains(":"), !host.contains("%"), !host.contains("."),
-              let first = host.split(separator: ":", omittingEmptySubsequences: false).first,
-              first.count <= 4, let leading = UInt16(first.isEmpty ? "0" : first, radix: 16) else { return nil }
-        // fd7a:115c:a1e0::/48 is Tailscale's; the rest of fc00::/7 is unique-local.
-        if host.hasPrefix("fd7a:115c:a1e0:") { return .tailscale }
-        return leading & 0xfe00 == 0xfc00 ? .wifi : nil
-    }
-
-    private static func ipv4(_ host: String) -> [Int]? {
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var octets: [Int] = []
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3, part.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let value = Int(part), value <= 255, part == "0" || !part.hasPrefix("0") else { return nil }
-            octets.append(value)
-        }
-        return octets
     }
 }
 

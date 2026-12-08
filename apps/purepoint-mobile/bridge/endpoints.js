@@ -112,6 +112,19 @@ export function compatibilityEndpoint(urls) {
   );
 }
 
+/**
+ * At most `max` endpoints for one pairing code (the apps accept 1–8), in the
+ * given order, always keeping the compatibility endpoint for installed apps.
+ */
+export function capEndpoints(urls, max = MAX_ENDPOINTS) {
+  const ordered = [...new Set(urls)];
+  if (ordered.length <= max) return ordered;
+  const keep = compatibilityEndpoint(ordered);
+  const chosen = ordered.slice(0, max);
+  if (keep && !chosen.includes(keep)) chosen[max - 1] = keep;
+  return ordered.filter((url) => chosen.includes(url));
+}
+
 export function endpointURL(host, port) {
   return `wss://${host.includes(":") ? `[${host}]` : host}:${port}/v1`;
 }

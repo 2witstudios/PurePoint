@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { lanAddresses, localName, startListenerSet } from "./lan.js";
 import { peerAllowed, explicitHosts, combineRemote } from "./runtime.js";
+import { pairingEndpoints, capEndpoints } from "./endpoints.js";
 
 const v4 = (address, internal = false) => ({ address, family: "IPv4", internal });
 const v6 = (address, scopeid = 0) => ({ address, family: "IPv6", internal: false, scopeid });
@@ -16,7 +17,7 @@ test("given interfaces, LAN addresses should be private, live and non-virtual on
     "vEthernet (WSL)": [v4("172.20.0.1")],
     bridge0: [v4("192.168.64.1")],
   });
-  assert.deepEqual(found, ["192.168.1.20", "10.0.0.5", "192.168.64.1", "fd12::20"]);
+  assert.deepEqual(found, ["192.168.1.20", "10.0.0.5", "192.168.64.1"]);
   assert.ok(!found.includes("0.0.0.0"));
 });
 
@@ -153,4 +154,32 @@ test("given every route, the combined remote should list all endpoints and keep 
   const empty = combineRemote({ set: { ...set, endpoints: () => [] }, tailnet: null, lan: true });
   assert.equal(empty.status().code, "remote_unavailable");
   assert.match(empty.status().recovery, /Wi-Fi/);
+});
+
+test("given a host with many addresses, the pairing code should stay within 8 endpoints and keep the tailnet one", async () => {
+  const many = Array.from({ length: 12 }, (_, i) => `wss://10.0.0.${i + 1}:8787/v1`);
+  const set = {
+    endpoints: () => ["wss://studio.local:8787/v1", ...many],
+    status: () => ({ listening: [] }),
+    shutdown: async () => {},
+  };
+  const tailnet = {
+    chatURL: () => "wss://100.94.14.74:8787/v1",
+    status: () => ({ state: "listening", mode: "interface" }),
+    shutdown: async () => {},
+  };
+  const remote = combineRemote({ set, tailnet, lan: true });
+  const endpoints = remote.endpoints();
+  assert.equal(endpoints.length, 8);
+  assert.equal(endpoints[0], "wss://studio.local:8787/v1");
+  assert.equal(endpoints.at(-1), "wss://100.94.14.74:8787/v1");
+  assert.equal(remote.chatURL(), "wss://100.94.14.74:8787/v1");
+  assert.doesNotThrow(() => pairingEndpoints(endpoints, remote.chatURL()));
+});
+
+test("given at most 8 endpoints, capping should change nothing", () => {
+  const few = ["wss://192.168.1.20:8787/v1", "wss://100.94.14.74:8787/v1"];
+  assert.deepEqual(capEndpoints(few), few);
+  const lanOnly = Array.from({ length: 10 }, (_, i) => `wss://10.0.0.${i + 1}:8787/v1`);
+  assert.deepEqual(capEndpoints(lanOnly), lanOnly.slice(0, 8));
 });

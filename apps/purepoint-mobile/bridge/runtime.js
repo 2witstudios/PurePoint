@@ -36,6 +36,7 @@ import {
   bindableHost,
   orderEndpoints,
   compatibilityEndpoint,
+  capEndpoints,
 } from "./endpoints.js";
 import { lanAddresses, localName, startListenerSet } from "./lan.js";
 import { startupFailure } from "./runtime-errors.js";
@@ -95,11 +96,14 @@ const NO_ROUTE = {
  * addresses; `chatURL()` is the compatibility endpoint for installed apps.
  */
 export function combineRemote({ set, tailnet, lan }) {
+  // Capped so a host with many addresses still makes a valid pairing code.
   const endpoints = () =>
-    orderEndpoints([
-      ...(set?.endpoints() ?? []),
-      ...(tailnet?.chatURL() ? [tailnet.chatURL()] : []),
-    ]);
+    capEndpoints(
+      orderEndpoints([
+        ...(set?.endpoints() ?? []),
+        ...(tailnet?.chatURL() ? [tailnet.chatURL()] : []),
+      ]),
+    );
   const status = () => {
     const list = endpoints();
     const tail = tailnet?.status();

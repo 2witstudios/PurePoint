@@ -979,6 +979,7 @@ extension PiChatModel {
                 // device wins, and the rest are cancelled.
                 let route = try await EndpointRace.first(
                     of: saved.allEndpoints,
+                    pairedAt: saved.endpoint,
                     attempt: { candidate in
                         let pin = PinnedHostSession(endpoint: candidate, certificateSHA256: saved.certificateSHA256)
                         let connection = pin.makeSession()

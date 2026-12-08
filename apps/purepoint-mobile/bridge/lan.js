@@ -6,24 +6,25 @@ const VIRTUAL = /^(?:docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|podman|vEth
 const RECHECK = 10000;
 
 /**
- * Private-network addresses (RFC1918 IPv4 and IPv6 ULA) held by live,
- * non-loopback, non-virtual interfaces. Tailnet, link-local and public
- * addresses are never LAN endpoints. IPv4 first, then IPv6, each in
- * interface order.
+ * Private-network IPv4 addresses (RFC1918) held by live, non-loopback,
+ * non-virtual interfaces, in interface order. Tailnet, link-local and public
+ * addresses are never LAN endpoints. IPv6 unique-local addresses pass the
+ * address rule but are not discovered (D13): hosts hold several, temporary
+ * ones rotate, and a phone on the same Wi-Fi always has IPv4.
  */
 export function lanAddresses(interfaces = os.networkInterfaces()) {
-  const v4 = [];
-  const v6 = [];
+  const found = [];
   for (const [name, entries] of Object.entries(interfaces)) {
     if (VIRTUAL.test(name)) continue;
-    for (const entry of entries ?? []) {
-      if (entry.internal || hostClass(entry.address) !== "private") continue;
-      const family = String(entry.family).replace("IPv", "");
-      if (family === "4") v4.push(entry.address);
-      else if (family === "6" && !entry.scopeid) v6.push(entry.address);
-    }
+    for (const entry of entries ?? [])
+      if (
+        !entry.internal &&
+        String(entry.family).replace("IPv", "") === "4" &&
+        hostClass(entry.address) === "private"
+      )
+        found.push(entry.address);
   }
-  return [...new Set([...v4, ...v6])];
+  return [...new Set(found)];
 }
 
 /** The `.local` Bonjour name, only when it passes the address rule. */

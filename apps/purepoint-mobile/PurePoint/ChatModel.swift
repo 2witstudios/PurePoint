@@ -466,7 +466,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                 guard saved.valid, saved.endpoint == address else { throw TrustFailure("Saved trust for this computer is invalid.") }
                 if let selected = self.selectedMachine, !selected.id.hasPrefix("legacy:"), selected.id != saved.hostId { throw TrustFailure("Selected computer identity changed.") }
                 // Every saved address races; the first to pass the pin and verify this device wins.
-                let route = try await EndpointRace.first(of: saved.allEndpoints, attempt: { candidate in
+                let route = try await EndpointRace.first(of: saved.allEndpoints, pairedAt: saved.endpoint, attempt: { candidate in
                     try await Self.verifyRoute(candidate, saved: saved)
                 }, discard: { $0.session.invalidateAndCancel() })
                 let connection = route.value.session; session = connection

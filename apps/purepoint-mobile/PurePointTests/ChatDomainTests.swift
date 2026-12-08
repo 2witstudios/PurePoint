@@ -643,6 +643,35 @@ final class LANPairingTests: XCTestCase {
         XCTAssertEqual(result.endpoint, "a")
         XCTAssertTrue(discarded.value)
     }
+    func testGivenPinMismatchOnlyAtAMovedLANAddressShouldKeepRetryingNotRequirePairing() async {
+        let paired = "wss://100.94.14.74:8787/v1", lan = "wss://192.168.1.10:8787/v1", local = "wss://studio.local:8787/v1"
+        // Another computer now answers at the old LAN address; the tailnet route is down.
+        do {
+            _ = try await EndpointRace.first(of: [lan, paired], pairedAt: paired, attempt: { endpoint -> String in
+                if endpoint == lan { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.serverCertificateUntrusted)) }
+                throw URLError(.cannotConnectToHost)
+            })
+            XCTFail("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            XCTAssertEqual(failure.kind, .unreachable)
+        } catch { XCTFail("Unexpected \(error)") }
+        // A mismatch at the paired address, a tailnet address or the .local name stays fatal.
+        for fatal in [paired, local] {
+            do {
+                _ = try await EndpointRace.first(of: [lan, fatal], pairedAt: paired, attempt: { endpoint -> String in
+                    if endpoint == fatal { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.serverCertificateUntrusted)) }
+                    throw URLError(.cannotConnectToHost)
+                })
+                XCTFail("Every endpoint failed")
+            } catch let failure as EndpointFailure {
+                XCTAssertEqual(failure.kind, .pinMismatch, fatal)
+            } catch { XCTFail("Unexpected \(error)") }
+        }
+        // A LAN-only computer paired at that LAN address still asks for re-pairing.
+        let reported = EndpointRace.reportable(EndpointFailure(kind: .pinMismatch, endpoint: lan, underlying: URLError(.serverCertificateUntrusted)), pairedAt: lan)
+        XCTAssertEqual(reported.kind, .pinMismatch)
+    }
+
     func testGivenEveryEndpointFailsShouldReportPinMismatchOverTrustOverUnreachable() async {
         do {
             _ = try await EndpointRace.first(of: ["lan", "local", "tailnet"], attempt: { endpoint -> String in

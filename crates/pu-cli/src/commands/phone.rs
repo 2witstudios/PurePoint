@@ -1230,6 +1230,10 @@ impl Drop for CancelLogin<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    pub(super) const PAYLOAD: &str =
+        r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.64.1.2:8787/v1"}"#;
 
     #[test]
     fn given_a_bridge_on_wifi_and_tailscale_status_should_list_every_endpoint() {
@@ -1254,10 +1258,6 @@ mod tests {
             "{old}"
         );
     }
-    use super::*;
-
-    pub(super) const PAYLOAD: &str =
-        r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.64.1.2:8787/v1"}"#;
 
     #[test]
     fn given_pairing_payload_should_print_qr_or_paste_code() {

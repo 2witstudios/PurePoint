@@ -736,14 +736,14 @@ final class AppState {
         return state
     }
 
-    /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
-    /// projects and agents on the machine are untouched.
     /// Show Settings at `section` (Point Guard and the pane link to Devices this way).
     func openSettings(_ section: SettingsSection) {
         requestedSettingsSection = section
         showSettings = true
     }
 
+    /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
+    /// projects and agents on the machine are untouched.
     func removeMachine(_ state: MachineState) {
         state.disconnect()
         machines.removeAll { $0 === state }
