@@ -96,7 +96,10 @@ nonisolated enum EndpointRace {
     /// A mismatch at the address the host was paired at, its tailnet address or its `.local`
     /// name stays a pin mismatch. Either way the endpoint has already lost the race.
     static func reportable(_ failure: EndpointFailure, pairedAt: String?) -> EndpointFailure {
-        guard failure.kind == .pinMismatch, let pairedAt, failure.endpoint != pairedAt,
+        // The paired address is compared by canonical identity: `:443` or a different case
+        // or IPv6 spelling is still the address the host was paired at.
+        guard failure.kind == .pinMismatch, let pairedAt,
+              (ConnectionAddress.identity(failure.endpoint) ?? failure.endpoint) != (ConnectionAddress.identity(pairedAt) ?? pairedAt),
               ConnectionAddress.hostClass(ofEndpoint: failure.endpoint) == .privateNetwork else { return failure }
         return EndpointFailure(kind: .unreachable, endpoint: failure.endpoint, underlying: failure.underlying)
     }

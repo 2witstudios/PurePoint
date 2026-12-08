@@ -681,6 +681,11 @@ final class LANPairingTests: XCTestCase {
         // A LAN-only computer paired at that LAN address still asks for re-pairing.
         let reported = EndpointRace.reportable(EndpointFailure(kind: .pinMismatch, endpoint: lan, underlying: URLError(.serverCertificateUntrusted)), pairedAt: lan)
         XCTAssertEqual(reported.kind, .pinMismatch)
+        // The same address written with the default port is still the paired address.
+        let samePaired = EndpointRace.reportable(
+            EndpointFailure(kind: .pinMismatch, endpoint: "wss://192.168.1.20:443/v1", underlying: URLError(.serverCertificateUntrusted)),
+            pairedAt: "wss://192.168.1.20/v1")
+        XCTAssertEqual(samePaired.kind, .pinMismatch)
     }
 
     func testGivenEveryEndpointFailsShouldReportPinMismatchOverTrustOverUnreachable() async {
