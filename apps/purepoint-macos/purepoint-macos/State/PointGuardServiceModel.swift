@@ -374,7 +374,10 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         guard PointGuardPhoneNetwork.needsRestart(launched: launchedAllowsLAN, allowed: allowed) else {
             lanRestartPending = false; return
         }
-        guard ready, !chat.busy else { lanRestartPending = true; return }
+        // Pending until a restart succeeds (`restart` clears it), so a failed automatic
+        // restart still offers Apply and restart.
+        lanRestartPending = true
+        guard ready, !chat.busy else { return }
         await restart(chat: chat)
     }
     /// Creates a one-time pairing code for a phone or tablet (Devices › Add device). The
