@@ -6,7 +6,7 @@ trap 'rm -rf "$task_dir"' EXIT HUP INT TERM
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -D PHONE_CONTROL_CHECKS \
   "$module_root/PurePoint/ChatDomain.swift" "$module_root/PurePoint/AgentControlDomain.swift" \
   "$module_root/PurePoint/AgentControlModel.swift" "$module_root/PurePoint/PhoneConversation.swift" \
-  "$module_root/../shared/AgentChat/AgentConversationControls.swift" \
+  "$module_root/../shared/AgentChat/AgentConversationControls.swift" "$module_root/../shared/AgentChat/AgentChatReviewModel.swift" "$module_root/../shared/AgentChat/AgentChatHeaderModel.swift" "$module_root/../shared/AgentChat/AgentChatApprovalModel.swift" "$module_root/../shared/AgentChat/AgentChatComposerModel.swift" "$module_root/../shared/AgentChat/AgentChatTranscriptModel.swift" "$module_root/../shared/AgentChat/ChatComposerInput.swift" "$module_root/../shared/AgentChat/ChatFuzzyMatch.swift" "$module_root/../shared/ChatMarkdown/ChatMarkdown.swift" \
   "$module_root/../purepoint-macos/purepoint-macos/Models/Conversation.swift" \
   "$module_root/PurePointTests/AgentControlScenarios.swift" \
   "$module_root/verification/AgentControlChecks.swift" -o "$task_dir/checks"

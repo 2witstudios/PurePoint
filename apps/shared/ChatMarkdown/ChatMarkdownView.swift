@@ -79,19 +79,19 @@ struct ChatMarkdownView: View, Equatable {
                 if case .heading = block { gap += Self.headingSpacing }
                 var spacer = AttributedString("\n\n")
                 // A line is about 1.2 times its font size tall.
-                spacer[spacer.characters.index(after: spacer.startIndex)...].font = .system(size: max(1, gap / 1.2))
+                spacer[spacer.characters.index(after: spacer.startIndex)...][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: max(1, gap / 1.2))
                 content += spacer
             }
             switch block {
             case .heading(let level, let text):
                 var heading = inline(text)
-                for headingRun in heading.runs where headingRun.font == nil { heading[headingRun.range].font = headingFont(level) }
-                heading.accessibilityHeadingLevel = Self.headingLevel(level)
+                for headingRun in heading.runs where headingRun[AttributeScopes.SwiftUIAttributes.FontAttribute.self] == nil { heading[headingRun.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = headingFont(level) }
+                heading[heading.startIndex..<heading.endIndex][AttributeScopes.AccessibilityAttributes.HeadingLevelAttribute.self] = Self.headingLevel(level)
                 content += heading
             case .paragraph(let text):
                 var paragraph = inline(text)
                 if let color = style.textColor {
-                    for paragraphRun in paragraph.runs where paragraphRun.foregroundColor == nil { paragraph[paragraphRun.range].foregroundColor = color }
+                    for paragraphRun in paragraph.runs where paragraphRun[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] == nil { paragraph[paragraphRun.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = color }
                 }
                 content += paragraph
             default: break
