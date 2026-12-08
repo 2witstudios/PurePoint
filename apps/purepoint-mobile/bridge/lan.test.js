@@ -198,6 +198,15 @@ test("given an address another program holds, the combined remote should report 
   assert.match(status.message, /10\.0\.0\.5/);
   assert.match(status.recovery, /PI_MOBILE_PORT/);
 
+  assert.match(status.recovery, /Other routes keep working/);
+
+  // Held on every address: unavailable, and the copy never claims another route works.
+  const held = { ...set, endpoints: () => [], status: () => ({ listening: [], failed: [{ host: "192.168.1.20", code: "EADDRINUSE" }] }) };
+  const none = combineRemote({ set: held, tailnet: null, lan: true }).status();
+  assert.equal(none.state, "unavailable");
+  assert.equal(none.code, "remote_bind_failed");
+  assert.doesNotMatch(none.recovery, /Other routes/);
+
   // A vanished address is not a collision: no recovery is shown for it.
   const gone = { ...set, status: () => ({ listening: ["192.168.1.20"], failed: [{ host: "10.0.0.5", code: "EADDRNOTAVAIL" }] }) };
   assert.equal(combineRemote({ set: gone, tailnet: null, lan: true }).status().code, undefined);

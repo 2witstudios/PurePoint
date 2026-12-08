@@ -99,14 +99,15 @@ const NO_ROUTE = {
   ],
 };
 const COLLISION = new Set(["EADDRINUSE", "EACCES"]);
-function collisionRecovery({ host, code }) {
+function collisionRecovery({ host, code }, listening) {
   const route = hostClass(host) === "tailnet" ? "Tailscale" : "network";
   const cause = code === "EACCES" ? "permission to listen was refused" : "another program is using the phone port";
   return {
     code: "remote_bind_failed",
     message: `Phones cannot reach this computer on its ${route} address ${host}: ${cause}.`,
     recovery:
-      "Quit the program using the phone port (or set a different PI_MOBILE_PORT), then restart Point Guard when idle. Other routes keep working.",
+      "Quit the program using the phone port (or set a different PI_MOBILE_PORT), then restart Point Guard when idle." +
+      (listening ? " Other routes keep working." : ""),
   };
 }
 /**
@@ -128,7 +129,7 @@ export function combineRemote({ set, tailnet, lan }) {
     // port, or permission is refused) is a collision, not a missing network:
     // it is reported with recovery even while other routes listen.
     const collision = failed?.find(({ code }) => COLLISION.has(code));
-    const extras = { ...(failed ? { failed } : {}), ...(collision ? collisionRecovery(collision) : {}) };
+    const extras = { ...(failed ? { failed } : {}), ...(collision ? collisionRecovery(collision, list.length > 0) : {}) };
     if (list.length)
       return {
         state: "listening",

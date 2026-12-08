@@ -95,10 +95,10 @@ private struct MacPairingCodeEntry: View {
             }
         }
         .padding(20)
-        // Pairing finished without an error: the Mac is saved (or re-paired with an identical
-        // record, which leaves `pairedMacs` unchanged), so the sheet's work is done.
-        .onChange(of: chat.pairing) { _, inProgress in
-            if !inProgress && awaitingPair && chat.pairingError == nil { awaitingPair = false; onDone() }
+        // Only a pairing that saved the Mac closes the sheet, including a re-pair that leaves
+        // `pairedMacs` unchanged. A failure or a cancel (also by backgrounding) keeps it open.
+        .onChange(of: chat.pairingCompletions) { _, _ in
+            if awaitingPair { awaitingPair = false; onDone() }
         }
         .sheet(isPresented: $showScanner) {
             PointGuardPairingScanner { code in

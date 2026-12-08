@@ -54,6 +54,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     /// Macs this iPad has paired with; `endpoint` follows the selected one (IPAD-011).
     @Published private(set) var pairedMacs = PiPairedMacs()
     @Published private(set) var pairing = false
+    /// Counts pairings that saved a Mac, so a view can close on success alone; a cancelled
+    /// or failed pairing (including one cancelled by backgrounding) never changes it.
+    @Published private(set) var pairingCompletions = 0
     @Published var pairingError: String?
     /// Set when the Mac revoked this iPad or its certificate changed; only a new QR clears it.
     @Published private(set) var repairRequired = false
@@ -883,11 +886,10 @@ extension PiChatModel {
                 let machine = self.pairedMacs.remember(
                     hostId: saved.hostId, endpoint: saved.endpoint, endpoints: saved.allEndpoints)
                 self.activate(machine)
+                self.pairingCompletions += 1
             } catch {
                 session?.invalidateAndCancel()
                 guard let self, attempt == self.pairingGeneration else { return }
-                // The error is set before `pairing` clears, so a view watching `pairing`
-                // never mistakes a failure for a completed pairing.
                 switch (error as? EndpointFailure)?.kind {
                 case .pinMismatch?:
                     self.pairingError = "Mac certificate does not match this QR. Scan a new code deliberately."
