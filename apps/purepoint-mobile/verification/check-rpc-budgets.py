@@ -71,6 +71,16 @@ matrix = {
     "workspace.layout": (target_ms + request_ms + layout_request_ms, 35_000),
     "workspace.selectTab": (target_ms + request_ms + 3 * layout_attempts * layout_request_ms, 50_000),
 }
+# Browser streams: open reads the project list, then attaches; the attach waits at most
+# connectDaemon's default deadline (no override) for `browser_attached`. The other browser
+# operations write one line to the open stream and answer at once.
+browsers = (bridge / "browsers.js").read_text()
+browser_open = browsers.split("const open = async", 1)[1].split("const request = async", 1)[0]
+assert "timeout" not in browser_open.split("connectDaemon(", 1)[1].split("onFrame", 1)[0], "Review the browser attach deadline"
+assert browser_open.count("await ") == 3, "Review browser.open stages: resolve, project check, attach"
+matrix["browser.open"] = (2 * request_ms, 35_000)
+for operation in ["browser.ack", "browser.input", "browser.resize", "browser.control", "browser.navigate", "browser.history", "browser.close"]:
+    matrix[operation] = (0, 35_000)
 for operation, (bridge_ms, expected_phone_ms) in matrix.items():
     assert phone_ms.get(operation, 35_000) == expected_phone_ms, (operation, "Exact receipt deadline mismatch")
     assert expected_phone_ms >= bridge_ms + 5_000, (operation, bridge_ms, "Reserve transport/projection margin")
