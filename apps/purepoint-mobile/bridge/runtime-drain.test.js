@@ -71,6 +71,7 @@ async function checkDrain(loss) {
       {
         env: {
           ...process.env,
+          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,
@@ -160,6 +161,7 @@ async function checkDrain(loss) {
         {
           env: {
             ...process.env,
+            PI_MOBILE_LAN: "off",
             HOME: home,
             USERPROFILE: home, // Windows os.homedir()
             POINT_GUARD_STATE_DIR: stateDir,
