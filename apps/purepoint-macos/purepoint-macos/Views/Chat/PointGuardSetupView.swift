@@ -1,17 +1,18 @@
 #if os(macOS)
 import AppKit
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
+/// Point Guard's agent options. Pairing, devices and their access live in Settings › Devices
+/// (LANP-12); this links there and keeps only the network toggle that the service applies.
 struct PointGuardSetupView: View {
     @ObservedObject var service: PointGuardServiceModel
     @ObservedObject var chat: PiChatModel
-    let homeMachines: [(id: String, name: String)]
+    /// Opens Settings › Devices; the caller closes any sheet this view is in first.
+    var onOpenDevices: (() -> Void)?
     @State private var provider = ""
     @State private var model = ""
     @State private var response = ""
     @State private var workingDirectory = ""
-    @State private var showPhone = false
     private var selected: PiJSONValue { service.providers.first { $0["id"].text == provider } ?? .null }
     private func flag(_ value: PiJSONValue) -> Bool { if case .bool(true) = value { return true }; return false }
     private func values(_ value: PiJSONValue) -> [PiJSONValue] { if case .array(let result) = value { return result }; return [] }
@@ -31,7 +32,6 @@ struct PointGuardSetupView: View {
                 .font(.callout).foregroundStyle(.secondary)
             if let error = service.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if service.hasPendingAuthCleanup { Button("Retry pending login cancellations") { Task { await service.retryAuthCleanup() } } }
-            if service.hasPendingEnrollmentCleanup { Button("Retry pending pairing revocations") { Task { await service.retryEnrollmentCleanup() } } }
             if service.restartRequired {
                 HStack {
                     Text("Setup saved. Apply when Point Guard is idle.")
@@ -50,6 +50,27 @@ struct PointGuardSetupView: View {
                                 Task { await service.configure(cwd: url.path) }
                             }
                         }.disabled(chat.busy)
+                    }.padding(8)
+                }
+                GroupBox("Phones and tablets") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Allow phones on this network", isOn: Binding(
+                            get: { service.allowsLAN },
+                            set: { allowed in Task { await service.setAllowsLAN(allowed, chat: chat) } }
+                        ))
+                        .toggleStyle(.switch)
+                        Text(service.allowsLAN
+                             ? "Phones and tablets on the same Wi-Fi or Tailscale network can reach this Mac. Turn off to allow Tailscale only."
+                             : "Only phones and tablets on your Tailscale network can reach this Mac.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let onOpenDevices {
+                            HStack {
+                                Text("Add devices and choose what each may do in Devices.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Open Devices") { onOpenDevices() }
+                            }
+                        }
                     }.padding(8)
                 }
             if service.ready {
@@ -87,22 +108,6 @@ struct PointGuardSetupView: View {
                         }
                     }.padding(8)
                 }
-                GroupBox("Phone") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let recovery = service.remoteRecovery { Text(recovery).foregroundStyle(.secondary).textSelection(.enabled) }
-                        HStack {
-                            Text("Pair once. Saved devices reconnect through Tailscale.")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Connect phone") { showPhone = true; Task { await service.connectPhone() } }
-                        }
-                        let devices = service.devices.compactMap { device in device["deviceId"].text.map { (id: $0, device: device) } }
-                        ForEach(devices, id: \.id) { row in
-                            Divider()
-                            deviceRow(id: row.id, row.device)
-                        }
-                    }.padding(8)
-                }
             }
         }
         .task { service.start(chat: chat); if service.ready { await service.refresh() } }
@@ -120,45 +125,8 @@ struct PointGuardSetupView: View {
         .onChange(of: service.selectedModel) { _, value in if provider == service.selectedProvider { model = value } }
         .onChange(of: service.auth["prompt"]["id"].text) { _, _ in response = "" }
         .onChange(of: service.auth["status"].text) { _, value in if value != "pending" { response = "" } }
-        .sheet(isPresented: $showPhone) { PointGuardPhoneView(service: service, isPresented: $showPhone) }
     }
 
-    private func deviceHomeToggle(_ device: PiJSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
-        Toggle("Home on \(name)", isOn: Binding(
-            get: { device["machineHomes"][machineId].text != nil },
-            set: { enabled in Task { await service.setHomeAccess(id, machineId: machineId, enabled: enabled) } }
-        ))
-        .disabled(busy)
-    }
-
-    private func deviceRow(id: String, _ device: PiJSONValue) -> some View {
-        let busy = service.deviceUpdates.contains(id)
-        let name = device["name"].text ?? "Phone"
-        let manages: Bool = { if case .bool(let allowed) = device["workspaceManagement"] { return allowed }; return false }()
-        let level = PointGuardPhoneAccess.Level(terminals: device["terminals"].text ?? "off", workspaceManagement: manages)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                Label(name, systemImage: name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone")
-                Spacer()
-                Picker("Access", selection: Binding(
-                    get: { level },
-                    set: { next in Task { await service.setAccess(id, to: next) } }
-                )) {
-                    ForEach(PointGuardPhoneAccess.Level.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).fixedSize()
-                .disabled(busy)
-                Button("Revoke", role: .destructive) { Task { await service.revokeDevice(id) } }
-                    .disabled(busy)
-            }
-            Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            deviceHomeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
-            ForEach(homeMachines, id: \.id) { machine in
-                deviceHomeToggle(device, id: id, machineId: machine.id, name: machine.name, busy: busy)
-            }
-        }
-    }
     @ViewBuilder private var loginInteraction: some View {
         if service.auth["provider"].text == provider, let status = service.auth["status"].text {
             if status == "complete" {
@@ -204,51 +172,4 @@ struct PointGuardSetupView: View {
     }
 }
 
-struct PointGuardPhoneView: View {
-    @ObservedObject var service: PointGuardServiceModel
-    @Binding var isPresented: Bool
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("Connect your phone").font(.title2)
-            Text("Open the iPhone app → Connections → Scan pairing code. Keep Tailscale connected on both devices.")
-            if service.enrollmentStatus == "consumed" {
-                Label("Phone connected", systemImage: "checkmark.circle.fill")
-            } else if let payload = service.enrollment["payload"].text, let image = qr(payload) {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let expired = expiry.map { context.date >= $0 } ?? true
-                    if expired { Text("This QR has expired. Generate a new code.") }
-                    else {
-                        Image(nsImage: image).interpolation(.none).resizable().frame(width: 260, height: 260)
-                            .padding(16).background(.white)
-                        Text("One-time code · expires " + (expiry?.formatted(date: .omitted, time: .standard) ?? "soon"))
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            } else { Text(service.error ?? "Preparing a one-time pairing code…") }
-            Text("This QR enrolls one device. Revoke saved devices from Point Guard setup.").font(.callout).foregroundStyle(.secondary)
-            HStack {
-                if service.hasPendingEnrollmentCleanup { Button("Retry revocation") { Task { await service.retryEnrollmentCleanup() } } }
-                Button("New code") { Task { await service.closeEnrollment(); await service.connectPhone() } }
-                Button("Done") { isPresented = false }.keyboardShortcut(.cancelAction)
-            }
-        }.padding(28).frame(width: 420)
-         .task(id: service.enrollment["enrollmentId"].text) {
-            while !Task.isCancelled && service.enrollmentStatus == "pending" {
-                await service.refreshEnrollment()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-        .onDisappear { Task { await service.closeEnrollment(); await service.refresh() } }
-    }
-    private var expiry: Date? {
-        if case .number(let milliseconds) = service.enrollment["expiresAt"] { return Date(timeIntervalSince1970: milliseconds / 1000) }
-        return nil
-    }
-    private func qr(_ payload: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator(); filter.message = Data(payload.utf8); filter.correctionLevel = "M"
-        guard let output = filter.outputImage,
-              let image = CIContext().createCGImage(output.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), from: output.extent.applying(CGAffineTransform(scaleX: 8, y: 8))) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-    }
-}
 #endif

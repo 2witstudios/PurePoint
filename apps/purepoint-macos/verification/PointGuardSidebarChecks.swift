@@ -19,7 +19,9 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     func projectState(forRoot root: String) -> ProjectFixture? { projects.first { $0.projectRoot == root } }
     func pointGuardPrompts() async -> [PointGuardPrompt]? { [] }
     func pointGuardPrompt(named name: String) async -> PointGuardPrompt? { nil }
+    func openSettings(_ section: SettingsSection) { showSettings = true }
 }
+enum SettingsSection { case devices }
 struct MachineFixture {
     struct Machine { let name: String }
     let id: UUID
@@ -32,7 +34,6 @@ struct ProjectFixture {
 }
 @MainActor final class ServiceFixture {
     func start(chat: PiChatModel) {}
-    func connectPhone() async {}
 }
 enum SidebarSelection { case fixture }
 enum SurfaceContent { case pointGuard, agent }
@@ -68,12 +69,7 @@ struct Workspace {
 struct PointGuardSetupView: View {
     let service: ServiceFixture
     let chat: PiChatModel
-    let homeMachines: [(id: String, name: String)]
-    var body: some View { Color.clear }
-}
-struct PointGuardPhoneView: View {
-    let service: ServiceFixture
-    @Binding var isPresented: Bool
+    var onOpenDevices: (() -> Void)?
     var body: some View { Color.clear }
 }
 extension Notification.Name {
