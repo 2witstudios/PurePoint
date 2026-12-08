@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B7055E1000000000000000A2 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000A1 /* BrowserInput.swift */; };
+		B7055E1000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */; };
 		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
 		C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
 		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
@@ -101,6 +103,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		B7055E1000000000000000A1 /* BrowserInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserInput.swift"; path = "../shared/Browser/BrowserInput.swift"; sourceTree = SOURCE_ROOT; };
+		B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserCanvas+iOS.swift"; path = "../shared/Browser/BrowserCanvas+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
 		C0A7C0A70000000000000001 /* AgentConversationControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentConversationControls.swift; path = ../shared/AgentChat/AgentConversationControls.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
@@ -208,6 +212,8 @@
 				C35201020000000000000004 /* SyntaxHighlightManager.swift */,
 				C35201020000000000000005 /* EditorTheme.swift */,
 				AA11223344556677889900A0 /* AgentChatTheme.swift */,
+				B7055E1000000000000000A1 /* BrowserInput.swift */,
+				B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */,
 				C0A7C0A70000000000000001 /* AgentConversationControls.swift */,
 				AA11223344556677889900A1 /* AgentChatView.swift */,
 				C3B600000000000000000801 /* AgentChatScreen.swift */,
@@ -468,6 +474,8 @@
 				C35201010000000000000004 /* SyntaxHighlightManager.swift in Sources */,
 				C35201010000000000000005 /* EditorTheme.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				B7055E1000000000000000A2 /* BrowserInput.swift in Sources */,
+				B7055E1000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
 				C3B600000000000000000802 /* AgentChatScreen.swift in Sources */,
