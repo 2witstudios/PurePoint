@@ -895,7 +895,8 @@ test("continues to read chat from a protocol 17 daemon", async (t) => {
 test("refuses chat controls on a daemon from before them but still relays the rest", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
-  f.studio.state.version = conversationProtocolVersion - 1;
+  // Chat controls arrived in protocol 20.
+  f.studio.state.version = 19;
   const controls = ["conversation_set_effort", "conversation_set_setting", "conversation_action", "conversation_review_sources"];
   for (const op of controls) {
     await assert.rejects(
