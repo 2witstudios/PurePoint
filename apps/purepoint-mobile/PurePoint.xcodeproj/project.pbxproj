@@ -48,6 +48,7 @@
 		CC0200000000000000000001 /* AgentControlModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000001 /* AgentControlModel.swift */; };
 		CC0200000000000000000002 /* AgentTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000002 /* AgentTerminalView.swift */; };
 		CC0200000000000000000003 /* AgentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000003 /* AgentsView.swift */; };
+		B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000C1 /* PhoneBrowserView.swift */; };
 		CC0200000000000000000004 /* AgentControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000004 /* AgentControlTests.swift */; };
 		CC0300000000000000000001 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = CC0300000000000000000002 /* SwiftTerm */; };
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
@@ -147,6 +148,7 @@
 		CC0100000000000000000001 /* AgentControlModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlModel.swift; sourceTree = "<group>"; };
 		CC0100000000000000000002 /* AgentTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTerminalView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000003 /* AgentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsView.swift; sourceTree = "<group>"; };
+		B7055E1000000000000000C1 /* PhoneBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneBrowserView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000004 /* AgentControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversation.swift; sourceTree = "<group>"; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
@@ -270,6 +272,7 @@
 			children = (
 				273E7B0E984A3DD6E2D1A676 /* ChatDomain.swift */,
 				CC0100000000000000000003 /* AgentsView.swift */,
+				B7055E1000000000000000C1 /* PhoneBrowserView.swift */,
 				CC0100000000000000000002 /* AgentTerminalView.swift */,
 				CC0100000000000000000001 /* AgentControlModel.swift */,
 				CC0100000000000000000000 /* AgentControlDomain.swift */,
@@ -501,6 +504,7 @@
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
 				12D470CE39B24951FAF76E04 /* ChatDomain.swift in Sources */,
 				CC0200000000000000000003 /* AgentsView.swift in Sources */,
+				B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */,
 				CC0200000000000000000002 /* AgentTerminalView.swift in Sources */,
 				CC0200000000000000000001 /* AgentControlModel.swift in Sources */,
 				CC0200000000000000000000 /* AgentControlDomain.swift in Sources */,
