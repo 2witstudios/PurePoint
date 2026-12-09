@@ -168,7 +168,8 @@ pub mod tracker {
     static SCANNER: Once = Once::new();
 
     fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, RunTree>>> {
-        RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        RUNS.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Start learning `run_id`'s members; `root` leads its own session.
