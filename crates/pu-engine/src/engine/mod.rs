@@ -152,6 +152,8 @@ pub struct Engine {
     projects_changed: tokio::sync::broadcast::Sender<()>,
     /// Registered projects' git identities, refreshed by watching `.git`.
     git_identities: Arc<git_identity::GitIdentities>,
+    /// Clones in flight, by request ID; signalled to cancel one.
+    clones: placement::Clones,
     /// Keys local-only projects (D-H16); read lazily from `install_id_path`.
     install_id: std::sync::OnceLock<String>,
     /// `<daemon state dir>/install-id`; `None` keeps a per-engine random ID.
@@ -331,6 +333,7 @@ impl Engine {
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
             git_identities: Arc::default(),
+            clones: Default::default(),
             install_id: std::sync::OnceLock::new(),
             install_id_path: None,
             registry_scan_done: tokio::sync::watch::Sender::new(true),
@@ -773,14 +776,16 @@ impl Engine {
                 self.handle_publish_project(&project_root, &remote_url, remote_name, push)
                     .await
             }
-            // Protocol 24 clone requests (plan §9 C5): decoded now so
-            // clients can build against them; served by the goals that follow.
-            Request::SuggestCloneDir { .. }
-            | Request::CloneProject { .. }
-            | Request::CancelClone { .. } => Self::inventory_error(
-                "UNSUPPORTED",
-                "cloning is not served by this daemon yet".into(),
-            ),
+            Request::SuggestCloneDir { remote_url } => self.suggest_clone_dir(&remote_url),
+            Request::CloneProject {
+                request_id,
+                remote_url,
+                dest_dir,
+            } => {
+                self.clone_project(&request_id, &remote_url, &dest_dir, None)
+                    .await
+            }
+            Request::CancelClone { request_id } => self.cancel_clone(&request_id),
             Request::Status {
                 project_root,
                 agent_id,

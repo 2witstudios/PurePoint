@@ -1,13 +1,24 @@
 //! Placing a project (plan §9 C4, C5): publish a local-only project to a
-//! remote. Publishing runs git, which is how a remote is contacted; the
-//! identity that results is read from `.git` as always.
+//! remote, and clone a project onto this computer. Both run git, which is how
+//! a remote is contacted; the identity that results is read from `.git` as
+//! always.
 
-use pu_core::git_identity::{redact_credentials, strip_credentials};
-use pu_core::protocol::{self as protocol, Response};
-use std::path::Path;
+use pu_core::git_identity::{redact_credentials, repository_name, strip_credentials};
+use pu_core::protocol::{self as protocol, ClonePhase, Response};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{mpsc, watch};
 
 use super::Engine;
-use crate::git::{local_git, remote_git_output};
+use crate::git::{local_git, remote_git_command, remote_git_output};
+
+/// Clones in flight by request ID, each with the sender that cancels it.
+pub(super) type Clones = Arc<Mutex<HashMap<String, watch::Sender<bool>>>>;
+
+/// Where a clone sends its `CloneProgress` replies as it runs.
+pub type CloneProgressSink = mpsc::UnboundedSender<Response>;
 
 /// A remote name git accepts and no option parser can mistake for a flag.
 fn valid_remote_name(name: &str) -> bool {
@@ -150,6 +161,435 @@ impl Engine {
         let (_, identity) = self.refresh_git_identity_since(root, since).await;
         let _ = self.projects_changed.send(());
         identity
+    }
+}
+
+impl Engine {
+    /// `SuggestCloneDir`: the parent folder of the most recently registered
+    /// project (still registered), else Home, joined with the repository's
+    /// name.
+    pub(super) fn suggest_clone_dir(&self, remote_url: &str) -> Response {
+        let Some(name) = repository_name(remote_url) else {
+            return Self::inventory_error(
+                protocol::INVALID_REMOTE,
+                "cannot tell the repository's name from this URL".into(),
+            );
+        };
+        let parent = {
+            let registry = self.project_registry.lock().unwrap();
+            registry
+                .last_registered
+                .as_ref()
+                .filter(|root| registry.registered.contains(root))
+                .or(registry.registered.last())
+                .and_then(|root| Path::new(root).parent().map(Path::to_path_buf))
+        };
+        let Some(parent) = parent.or_else(|| self.home.clone()) else {
+            return Self::inventory_error("NOT_FOUND", "no Home folder to clone into".into());
+        };
+        Response::SuggestedCloneDir {
+            path: parent.join(name).to_string_lossy().into_owned(),
+        }
+    }
+
+    /// `CancelClone`: always `Ok`, at once. A clone in flight ends with
+    /// `CANCELLED`; an unknown or finished one is left alone.
+    pub(super) fn cancel_clone(&self, request_id: &str) -> Response {
+        if let Some(cancel) = self.clones.lock().unwrap().get(request_id) {
+            let _ = cancel.send(true);
+        }
+        Response::Ok
+    }
+
+    /// Cancels the clone `request_id` if one is running (a client that hung up).
+    pub fn cancel_clone_by_id(&self, request_id: &str) {
+        let _ = self.cancel_clone(request_id);
+    }
+
+    /// `CloneProject`: clone `remote_url` into `dest_dir` with this
+    /// computer's credentials, sending `CloneProgress` to `progress`, then
+    /// register it like `AddProject`. Answers the final reply:
+    /// `CloneProjectResult` or `Error`. Nothing is registered unless the clone
+    /// completed, and on failure the folder is removed only if this clone
+    /// created it (an empty folder it was given is emptied again).
+    pub async fn clone_project(
+        &self,
+        request_id: &str,
+        remote_url: &str,
+        dest_dir: &str,
+        progress: Option<CloneProgressSink>,
+    ) -> Response {
+        let url = remote_url.trim();
+        if !valid_remote_url(url) {
+            return Self::inventory_error(
+                protocol::INVALID_REMOTE,
+                format!("{} is not a git remote URL", redact_credentials(url, url)),
+            );
+        }
+        let dest = PathBuf::from(dest_dir);
+        if !dest.is_absolute() {
+            return Self::inventory_error(
+                "INVALID_ARGUMENT",
+                "choose an absolute destination folder".into(),
+            );
+        }
+        let (cancel_tx, cancel) = watch::channel(false);
+        {
+            let mut clones = self.clones.lock().unwrap();
+            if clones.contains_key(request_id) {
+                return Self::inventory_error(
+                    "INVALID_ARGUMENT",
+                    format!("a clone with request ID {request_id} is already running"),
+                );
+            }
+            clones.insert(request_id.to_owned(), cancel_tx);
+        }
+        let _registered = CloneEntry {
+            clones: self.clones.clone(),
+            request_id: request_id.to_owned(),
+        };
+        let place = match Placement::prepare(&dest).await {
+            Ok(place) => place,
+            Err(response) => return response,
+        };
+        let send = |phase, percent| {
+            if let Some(progress) = &progress {
+                let _ = progress.send(Response::CloneProgress {
+                    request_id: request_id.to_owned(),
+                    phase,
+                    percent,
+                });
+            }
+        };
+        send(ClonePhase::Connecting, None);
+
+        let outcome = run_clone(url, &dest, cancel.clone(), &send).await;
+        let cancelled = || *cancel.borrow();
+        let failure = match outcome {
+            CloneOutcome::Done if cancelled() => Some(cancelled_error()),
+            CloneOutcome::Done => None,
+            CloneOutcome::Cancelled => Some(cancelled_error()),
+            CloneOutcome::Failed(code, message) => Some(Self::inventory_error(
+                code,
+                redact_credentials(&message, url),
+            )),
+        };
+        if let Some(error) = failure {
+            place.undo().await;
+            return error;
+        }
+        // From here the clone completes: a late cancel no longer stops it.
+        let root = match tokio::task::spawn_blocking({
+            let dest = dest.clone();
+            move || {
+                use pu_core::canon::CanonicalPath as _;
+                dest.canonical()
+            }
+        })
+        .await
+        {
+            Ok(Ok(root)) => root.to_string_lossy().into_owned(),
+            _ => dest.to_string_lossy().into_owned(),
+        };
+        let registered = self.open_project_with_git(&root, true, false).await;
+        if !matches!(registered, Response::InitResult { .. }) {
+            place.undo().await;
+            return registered;
+        }
+        if !self.registered_projects().iter().any(|r| r == &root) {
+            place.undo().await;
+            return Self::inventory_error(
+                "INVALID_PROJECT_FOLDER",
+                format!("{root} cannot be a project"),
+            );
+        }
+        Response::CloneProjectResult {
+            request_id: request_id.to_owned(),
+            project_root: root.clone(),
+            identity: self.git_identity(&root).await,
+        }
+    }
+}
+
+fn cancelled_error() -> Response {
+    Engine::inventory_error(protocol::CANCELLED, "clone cancelled".into())
+}
+
+/// Removes a clone's request ID when the clone ends, however it ends.
+struct CloneEntry {
+    clones: Clones,
+    request_id: String,
+}
+
+impl Drop for CloneEntry {
+    fn drop(&mut self) {
+        self.clones.lock().unwrap().remove(&self.request_id);
+    }
+}
+
+/// What a clone may undo: the topmost folder it created, or the contents of
+/// an empty folder it was given.
+struct Placement {
+    dest: PathBuf,
+    created: Option<PathBuf>,
+}
+
+impl Placement {
+    /// Checks `dest` is missing or empty, creating it (and missing parents)
+    /// when missing.
+    async fn prepare(dest: &Path) -> Result<Self, Response> {
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            match std::fs::read_dir(&dest) {
+                Ok(mut entries) => {
+                    if entries.next().is_some() {
+                        return Err(Engine::inventory_error(
+                            protocol::DEST_EXISTS,
+                            format!("{} exists and is not empty", dest.display()),
+                        ));
+                    }
+                    return Ok(Self {
+                        dest,
+                        created: None,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) if dest.exists() => {
+                    return Err(Engine::inventory_error(
+                        protocol::DEST_EXISTS,
+                        format!("{} exists and is not an empty folder", dest.display()),
+                    ));
+                }
+                Err(error) => return Err(io_error(&error)),
+            }
+            let mut top = dest.clone();
+            while let Some(parent) = top.parent() {
+                if parent.exists() {
+                    break;
+                }
+                top = parent.to_path_buf();
+            }
+            std::fs::create_dir_all(&dest).map_err(|error| io_error(&error))?;
+            Ok(Self {
+                dest,
+                created: Some(top),
+            })
+        })
+        .await
+        .unwrap_or_else(|error| Err(Engine::inventory_error("INTERNAL_ERROR", error.to_string())))
+    }
+
+    async fn undo(self) {
+        let _ = tokio::task::spawn_blocking(move || match &self.created {
+            Some(top) => {
+                let _ = std::fs::remove_dir_all(top);
+            }
+            None => {
+                if let Ok(entries) = std::fs::read_dir(&self.dest) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let _ = if path.is_dir() && !path.is_symlink() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                    }
+                }
+            }
+        })
+        .await;
+    }
+}
+
+fn io_error(error: &std::io::Error) -> Response {
+    let code = if error.kind() == std::io::ErrorKind::StorageFull {
+        protocol::NO_SPACE
+    } else {
+        "IO_ERROR"
+    };
+    Engine::inventory_error(code, error.to_string())
+}
+
+enum CloneOutcome {
+    Done,
+    Cancelled,
+    Failed(&'static str, String),
+}
+
+/// Runs `git clone --progress`, turning its progress lines into
+/// `send(phase, percent)` calls, until it exits or `cancel` is set.
+async fn run_clone(
+    url: &str,
+    dest: &Path,
+    mut cancel: watch::Receiver<bool>,
+    send: &impl Fn(ClonePhase, Option<u8>),
+) -> CloneOutcome {
+    let dest_arg = dest.to_string_lossy();
+    let cwd = dest.parent().unwrap_or(dest);
+    let mut command = remote_git_command(&["clone", "--progress", "--", url, &dest_arg], cwd);
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return CloneOutcome::Failed("IO_ERROR", error.to_string()),
+    };
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let mut parser = ProgressParser::default();
+    let mut buffer = [0u8; 4096];
+    loop {
+        tokio::select! {
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
+                    let _ = child.kill().await;
+                    return CloneOutcome::Cancelled;
+                }
+            }
+            read = stderr.read(&mut buffer) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    for (phase, percent) in parser.feed(&buffer[..n]) {
+                        send(phase, percent);
+                    }
+                }
+            },
+        }
+    }
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = async {
+            // The guard `wait_for` returns is not Send: drop it here.
+            let _ = cancel.wait_for(|cancelled| *cancelled).await.is_ok();
+        } => {
+            let _ = child.kill().await;
+            return CloneOutcome::Cancelled;
+        }
+    };
+    match status {
+        Ok(status) if status.success() => CloneOutcome::Done,
+        Ok(_) => {
+            let message = parser.message();
+            CloneOutcome::Failed(classify_clone_failure(&message), message)
+        }
+        Err(error) => CloneOutcome::Failed("IO_ERROR", error.to_string()),
+    }
+}
+
+/// Reads `git clone --progress` stderr: lines end in `\r` (a progress
+/// update) or `\n`.
+#[derive(Default)]
+struct ProgressParser {
+    partial: Vec<u8>,
+    last: Option<(ClonePhase, Option<u8>)>,
+    /// The lines that are not progress, for the error message.
+    lines: Vec<String>,
+}
+
+impl ProgressParser {
+    /// The progress changes in `bytes`, deduplicated.
+    fn feed(&mut self, bytes: &[u8]) -> Vec<(ClonePhase, Option<u8>)> {
+        let mut changes = Vec::new();
+        for &byte in bytes {
+            if byte != b'\r' && byte != b'\n' {
+                self.partial.push(byte);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned();
+            match progress_of(&line) {
+                Some(update) => {
+                    if self.last != Some(update) {
+                        self.last = Some(update);
+                        changes.push(update);
+                    }
+                }
+                None if !line.trim().is_empty() => {
+                    self.lines.push(line.trim().to_owned());
+                    if self.lines.len() > 20 {
+                        self.lines.remove(0);
+                    }
+                }
+                None => {}
+            }
+        }
+        changes
+    }
+
+    /// git's own words, without the progress lines.
+    fn message(&mut self) -> String {
+        if !self.partial.is_empty() {
+            let line = String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned();
+            if progress_of(&line).is_none() && !line.trim().is_empty() {
+                self.lines.push(line.trim().to_owned());
+            }
+        }
+        let message = self.lines.join("\n");
+        if message.is_empty() {
+            "git clone failed".into()
+        } else {
+            message
+        }
+    }
+}
+
+/// The phase and percentage a progress line reports, if it is one.
+fn progress_of(line: &str) -> Option<(ClonePhase, Option<u8>)> {
+    let line = line.trim_start_matches("remote: ").trim();
+    let phase = if line.starts_with("Cloning into") {
+        return Some((ClonePhase::Connecting, None));
+    } else if line.starts_with("Receiving objects:") {
+        ClonePhase::Receiving
+    } else if line.starts_with("Resolving deltas:") {
+        ClonePhase::Resolving
+    } else if line.starts_with("Updating files:") || line.starts_with("Checking out files:") {
+        ClonePhase::Checkout
+    } else if line.starts_with("Enumerating objects:")
+        || line.starts_with("Counting objects:")
+        || line.starts_with("Compressing objects:")
+        || line.starts_with("Total ")
+    {
+        // The remote preparing the pack: still connecting, as far as the
+        // person is concerned.
+        return Some((ClonePhase::Connecting, None));
+    } else {
+        return None;
+    };
+    let percent = line.find('%').and_then(|end| {
+        let start = line[..end]
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        line[start..end].parse::<u8>().ok().filter(|p| *p <= 100)
+    });
+    Some((phase, percent))
+}
+
+/// The contract's error code for git's failure message (plan §9 C5).
+fn classify_clone_failure(message: &str) -> &'static str {
+    let text = message.to_ascii_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if any(&["no space left on device", "disk quota exceeded"]) {
+        protocol::NO_SPACE
+    } else if any(&[
+        "host key verification failed",
+        "remote host identification has changed",
+        "no matching host key",
+    ]) {
+        protocol::HOST_KEY
+    } else if any(&[
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "permission denied",
+        "terminal prompts disabled",
+        "access denied",
+        "repository not found",
+        "the requested url returned error: 401",
+        "the requested url returned error: 403",
+    ]) {
+        protocol::AUTH_FAILED
+    } else {
+        // Unreachable hosts, refused or reset connections, timeouts, and a
+        // remote that is not a repository.
+        protocol::NETWORK
     }
 }
 

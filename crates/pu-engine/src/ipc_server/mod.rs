@@ -291,6 +291,17 @@ impl IpcServer {
         if let Err(response) = engine.prepare_request(&mut request).await {
             return write_response(writer, &response).await.is_ok();
         }
+        if let Request::CloneProject {
+            request_id,
+            remote_url,
+            dest_dir,
+        } = &request
+        {
+            return streams::handle_clone_stream(
+                reader, pending, writer, engine, request_id, remote_url, dest_dir,
+            )
+            .await;
+        }
         let is_shutdown = matches!(request, Request::Shutdown);
         let stream_mode = StreamMode::from_request(&request);
         // A browser `open` whose reply cannot be delivered made a tab nobody knows the

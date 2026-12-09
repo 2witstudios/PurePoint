@@ -764,6 +764,27 @@ pub fn identifying_remote<'a>(
     remotes.into_iter().find(|remote| *remote == tracked)
 }
 
+/// The folder name `git clone` would give `url`: its last path segment
+/// without a trailing `/` or `.git`. `None` when `url` cannot be parsed or
+/// names no repository (`https://host/`, `..`).
+pub fn repository_name(url: &str) -> Option<String> {
+    let stripped = strip_credentials(url)?;
+    let helper = split_transport(&stripped);
+    let address = helper.map_or(stripped.as_str(), |(_, address)| address);
+    let address = address.trim_end_matches(['/', '\\']);
+    let after_scheme = split_scheme(address).map_or(address, |(_, rest)| {
+        // Only a path after the authority names a repository, except in a
+        // remote helper's address (`codecommit::region://repo`).
+        rest.find('/')
+            .map_or(if helper.is_some() { rest } else { "" }, |slash| {
+                &rest[slash..]
+            })
+    });
+    let last = after_scheme.rsplit(['/', '\\', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+}
+
 /// `text` (a git error message) safe to show: every occurrence of `url` is
 /// replaced by its [`strip_credentials`] form (or `<remote>` when it cannot
 /// be parsed), and any other `scheme://userinfo@` loses its userinfo, so a

@@ -44,6 +44,7 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
             )
             .await
         }
+        ProjectsAction::Clone { remote, dir, json } => clone(socket, remote, dir, json).await,
         ProjectsAction::Remove {
             path,
             suspend_agents,
@@ -61,6 +62,66 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
             .await
         }
     }
+}
+
+/// `pu projects clone`: ask for the default folder when none is given, then
+/// clone with progress on stderr; stdout gets the project ID (or the JSON
+/// result).
+async fn clone(
+    socket: &Path,
+    remote: String,
+    dir: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    daemon_ctrl::ensure_protocol(
+        socket,
+        daemon_ctrl::PROJECT_PLACEMENT_PROTOCOL,
+        "cloning a project",
+    )
+    .await?;
+    let dest_dir = match dir {
+        Some(dir) => resolve(Some(dir), RootDefault::Explicit)?,
+        None => {
+            let suggested = client::send_request(
+                socket,
+                &Request::SuggestCloneDir {
+                    remote_url: remote.clone(),
+                },
+            )
+            .await?;
+            match output::check_response(suggested, json)? {
+                pu_core::protocol::Response::SuggestedCloneDir { path } => path,
+                other => {
+                    return Err(CliError::Other(format!(
+                        "unexpected reply to suggest_clone_dir: {other:?}"
+                    )));
+                }
+            }
+        }
+    };
+    let request = Request::CloneProject {
+        request_id: format!(
+            "cli-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ),
+        remote_url: remote,
+        dest_dir,
+    };
+    let response = client::send_streaming(
+        socket,
+        &request,
+        |response| matches!(response, pu_core::protocol::Response::CloneProgress { .. }),
+        |update| {
+            if !json {
+                let _ = output::print_response(update, false);
+            }
+        },
+    )
+    .await?;
+    let response = output::check_response(response, json)?;
+    output::print_response(&response, json)
 }
 
 async fn send(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {

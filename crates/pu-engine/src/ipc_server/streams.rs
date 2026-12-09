@@ -891,6 +891,60 @@ async fn browser_stream_loop(
     true
 }
 
+/// `CloneProject`: every `CloneProgress` as it happens, then the final reply.
+/// A client that hangs up cancels the clone, as `CancelClone` would. The
+/// connection is the clone's alone: a request sent on it before the final
+/// reply is not served, and the connection closes after that reply.
+pub(super) async fn handle_clone_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    request_id: &str,
+    remote_url: &str,
+    dest_dir: &str,
+) -> bool {
+    let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let clone = engine.clone_project(request_id, remote_url, dest_dir, Some(progress));
+    tokio::pin!(clone);
+    let mut connected = true;
+    let mut cancelled = false;
+    let mut watching = true;
+    let result = loop {
+        tokio::select! {
+            biased;
+            Some(update) = updates.recv() => {
+                if connected && write_response(writer, &update).await.is_err() {
+                    connected = false;
+                }
+            }
+            result = &mut clone => break result,
+            // Only a hang-up is acted on while the clone runs.
+            frame = read_frame(reader, partial), if watching && connected && !cancelled => {
+                match frame {
+                    Ok(Frame::Line(_)) => watching = false,
+                    Ok(Frame::Eof) | Err(_) => connected = false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        connected = false;
+                    }
+                }
+            }
+        }
+        if !connected && !cancelled {
+            cancelled = true;
+            engine.cancel_clone_by_id(request_id);
+        }
+    };
+    // Progress sent before the clone ended goes out first.
+    while let Ok(update) = updates.try_recv() {
+        if connected && write_response(writer, &update).await.is_err() {
+            connected = false;
+        }
+    }
+    connected && write_response(writer, &result).await.is_ok() && watching
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;

@@ -503,3 +503,22 @@ fn given_an_unparseable_url_in_a_message_should_hide_it_whole() {
     );
     assert_eq!(redact_credentials("plain text", ""), "plain text");
 }
+
+#[test]
+fn given_remote_urls_should_name_the_folder_a_clone_gets() {
+    for (url, name) in [
+        ("https://github.com/owner/repo.git", Some("repo")),
+        ("https://user:tok@github.com/owner/repo/", Some("repo")),
+        ("git@github.com:owner/repo.git", Some("repo")),
+        ("host:repo", Some("repo")),
+        ("ssh://git@host:2222/a/b/project.git", Some("project")),
+        ("file:///srv/git/notes.git", Some("notes")),
+        ("/srv/git/notes.git", Some("notes")),
+        ("codecommit::us-east-1://my-repo", Some("my-repo")),
+        ("https://github.com/", None),
+        ("https://github.com", None),
+        ("", None),
+    ] {
+        assert_eq!(repository_name(url).as_deref(), name, "{url}");
+    }
+}

@@ -173,3 +173,217 @@ async fn given_a_tokened_remote_that_fails_the_cli_should_never_print_the_token(
         assert!(!text.contains("CLISECRET"), "{text}");
     }
 }
+
+// --- Clone (C5) ---
+
+use pu_core::protocol::{Request, Response};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+async fn open(socket: &Path, request: &Request) -> BufReader<tokio::net::UnixStream> {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    stream
+        .write_all(format!("{}\n", serde_json::to_string(request).unwrap()).as_bytes())
+        .await
+        .unwrap();
+    BufReader::new(stream)
+}
+
+async fn next(reader: &mut BufReader<tokio::net::UnixStream>) -> Response {
+    let mut line = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        reader.read_line(&mut line),
+    )
+    .await
+    .expect("a reply within 15 s")
+    .unwrap();
+    assert!(!line.is_empty(), "the daemon closed the stream");
+    serde_json::from_str(&line).unwrap()
+}
+
+/// A bare repository with one commit, as a `file://` URL.
+fn source(tmp: &Path) -> String {
+    let work = tmp.join("src-work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("README.md"), "hi\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    git(tmp, &["clone", "-q", "--bare", "src-work", "src.git"]);
+    format!(
+        "file://{}",
+        tmp.join("src.git").canonical().unwrap().display()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_clone_project_over_ipc_should_stream_progress_then_the_result() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let url = source(tmp.path());
+    let dest = tmp.path().join("clones").join("src");
+
+    let mut stream = open(
+        &daemon.socket,
+        &Request::CloneProject {
+            request_id: "r-1".into(),
+            remote_url: url.clone(),
+            dest_dir: dest.to_string_lossy().into_owned(),
+        },
+    )
+    .await;
+    let mut progress = 0;
+    let result = loop {
+        match next(&mut stream).await {
+            Response::CloneProgress { request_id, .. } => {
+                assert_eq!(request_id, "r-1");
+                progress += 1;
+            }
+            other => break other,
+        }
+    };
+
+    assert!(progress > 0);
+    let Response::CloneProjectResult {
+        request_id,
+        project_root,
+        identity,
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    assert_eq!(request_id, "r-1");
+    assert_eq!(identity.remote_url.as_deref(), Some(url.as_str()));
+    // A late cancel is still Ok, and the clone stays registered.
+    let mut cancel = open(
+        &daemon.socket,
+        &Request::CancelClone {
+            request_id: "r-1".into(),
+        },
+    )
+    .await;
+    assert!(matches!(next(&mut cancel).await, Response::Ok));
+    let output = pu(&daemon.socket, tmp.path(), &["projects", "list", "--json"]).await;
+    let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(list["projects"][0]["project_root"], project_root.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_cancel_clone_over_ipc_should_answer_ok_and_end_the_clone_stream_cancelled() {
+    // Rev 2.1: CancelClone answers Ok at once and is idempotent; the clone's
+    // own stream then ends with CANCELLED and nothing is left behind.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "git://127.0.0.1:{}/r.git",
+        listener.local_addr().unwrap().port()
+    );
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let dest = tmp.path().join("slow").join("r");
+    let mut clone = open(
+        &daemon.socket,
+        &Request::CloneProject {
+            request_id: "r-2".into(),
+            remote_url: url,
+            dest_dir: dest.to_string_lossy().into_owned(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        next(&mut clone).await,
+        Response::CloneProgress { .. }
+    ));
+
+    let started = std::time::Instant::now();
+    let mut cancel = open(
+        &daemon.socket,
+        &Request::CancelClone {
+            request_id: "r-2".into(),
+        },
+    )
+    .await;
+    let reply = next(&mut cancel).await;
+    let answered_in = started.elapsed();
+    let ended = loop {
+        match next(&mut clone).await {
+            Response::CloneProgress { .. } => continue,
+            other => break other,
+        }
+    };
+
+    assert!(matches!(reply, Response::Ok), "{reply:?}");
+    assert!(
+        answered_in < std::time::Duration::from_secs(2),
+        "{answered_in:?}"
+    );
+    assert!(
+        matches!(&ended, Response::Error { code, .. } if code == "CANCELLED"),
+        "{ended:?}"
+    );
+    assert!(!tmp.path().join("slow").exists());
+    for id in ["r-2", "unknown"] {
+        let mut again = open(
+            &daemon.socket,
+            &Request::CancelClone {
+                request_id: id.into(),
+            },
+        )
+        .await;
+        assert!(matches!(next(&mut again).await, Response::Ok));
+    }
+    silent.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_pu_projects_clone_should_print_the_project_id_and_register_the_clone() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let url = source(tmp.path());
+    let dest = tmp.path().join("work").join("src");
+
+    let output = pu(
+        &daemon.socket,
+        tmp.path(),
+        &["projects", "clone", &url, &dest.to_string_lossy()],
+    )
+    .await;
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    assert!(id.starts_with("l-") || id.starts_with("p-"), "{id:?}");
+    assert!(dest.join("README.md").exists());
+    let list = pu(&daemon.socket, tmp.path(), &["projects", "list", "--json"]).await;
+    let list: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["projects"][0]["project_id"], id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_pu_projects_clone_into_a_non_empty_folder_should_fail_with_dest_exists() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let url = source(tmp.path());
+    let dest = tmp.path().join("busy");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("x"), "x").unwrap();
+
+    let output = pu(
+        &daemon.socket,
+        tmp.path(),
+        &["projects", "clone", &url, &dest.to_string_lossy(), "--json"],
+    )
+    .await;
+
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("DEST_EXISTS"), "{text}");
+}

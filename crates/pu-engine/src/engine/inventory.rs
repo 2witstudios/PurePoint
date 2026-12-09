@@ -24,6 +24,10 @@ pub(super) struct ProjectRegistry {
     /// it only matters for the seconds an open takes (`REQUESTED_ORDER_TTL`).
     #[serde(skip)]
     requested_order: Option<RequestedOrder>,
+    /// The root registered most recently, whatever the order: a clone goes
+    /// beside it by default (C5 `SuggestCloneDir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_registered: Option<String>,
 }
 
 /// A client's requested project order, and when it asked.
@@ -403,6 +407,7 @@ impl Engine {
             next.removed.retain(|root| project_key(root) != key);
             let now = Instant::now();
             let index = next.registration_index(&root, now);
+            next.last_registered = Some(root.clone());
             next.registered.insert(index, root);
             let settled = next.requested_order.as_ref().is_some_and(|requested| {
                 now.saturating_duration_since(requested.at) >= REQUESTED_ORDER_TTL

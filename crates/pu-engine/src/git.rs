@@ -20,6 +20,20 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// Run git with no stdin (it can never stop to prompt) and a timeout, killing
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
+    let command = noninteractive_git(args, cwd).output();
+    tokio::time::timeout(GIT_TIMEOUT, command)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {} timed out", args.join(" ")),
+            )
+        })?
+}
+
+/// git that can never stop to prompt: no stdin, no askpass, no terminal
+/// prompt, killed when dropped. The caller chooses how to run it.
+fn noninteractive_git(args: &[&str], cwd: &Path) -> tokio::process::Command {
     let mut command = scoped_git_command(cwd);
     command
         .args(args)
@@ -40,18 +54,10 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
                 .as_deref(),
         ),
     );
-    let command = command
+    command
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    tokio::time::timeout(GIT_TIMEOUT, command)
-        .await
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("git {} timed out", args.join(" ")),
-            )
-        })?
+        .kill_on_drop(true);
+    command
 }
 
 fn scoped_git_command(cwd: &Path) -> tokio::process::Command {
@@ -132,6 +138,15 @@ pub(crate) async fn remote_git_output(
     let mut full = REMOTE_GUARD.to_vec();
     full.extend_from_slice(args);
     git_output(&full, cwd).await
+}
+
+/// A git command against a client-supplied remote, for a caller that reads
+/// its output as it runs (a clone's progress): the same guards as
+/// [`remote_git_output`] and no timeout; the caller kills it by dropping it.
+pub(crate) fn remote_git_command(args: &[&str], cwd: &Path) -> tokio::process::Command {
+    let mut full = REMOTE_GUARD.to_vec();
+    full.extend_from_slice(args);
+    noninteractive_git(&full, cwd)
 }
 
 /// Run a local git command, returning trimmed stdout or the stderr as the error.

@@ -283,3 +283,354 @@ async fn given_an_unregistered_root_should_refuse_it() {
     assert!(matches!(response, Response::Error { .. }), "{response:?}");
     assert_eq!(git(&other, &["remote"]), "");
 }
+
+// --- Clone (C5) ---
+
+/// A bare repository with one commit on `main`, as a `file://` URL so git
+/// uses its transport (and reports progress) rather than a local copy.
+fn source_repo(tmp: &Path) -> (PathBuf, String) {
+    use pu_core::canon::CanonicalPath as _;
+    let work = tmp.join("source-work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    git(&work, &["add", "README.md"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    git(tmp, &["clone", "-q", "--bare", "source-work", "source.git"]);
+    let bare = tmp.join("source.git").canonical().unwrap();
+    let url = format!("file://{}", bare.display());
+    (bare, url)
+}
+
+/// A git daemon stand-in that accepts connections and never answers, so a
+/// clone from it waits until it is cancelled.
+async fn silent_git_server() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    (format!("git://127.0.0.1:{port}/repo.git"), handle)
+}
+
+fn clone_request(id: &str, url: &str, dest: &Path) -> Request {
+    Request::CloneProject {
+        request_id: id.into(),
+        remote_url: url.into(),
+        dest_dir: dest.to_string_lossy().into_owned(),
+    }
+}
+
+#[tokio::test]
+async fn given_a_remote_clone_project_should_clone_register_and_report_progress() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (_, url) = source_repo(tmp.path());
+    let dest = tmp.path().join("code").join("source");
+    let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let mut changed = engine.subscribe_projects();
+
+    let response = engine
+        .clone_project("c1", &url, &dest.to_string_lossy(), Some(sink))
+        .await;
+
+    let Response::CloneProjectResult {
+        request_id,
+        project_root,
+        identity,
+    } = response
+    else {
+        panic!("{response:?}")
+    };
+    assert_eq!(request_id, "c1");
+    assert!(Path::new(&project_root).join("README.md").exists());
+    assert!(engine.registered_projects().contains(&project_root));
+    assert_eq!(identity.remote_url.as_deref(), Some(url.as_str()));
+    assert_eq!(identity.default_branch.as_deref(), Some("main"));
+    assert!(changed.try_recv().is_ok(), "the project list is pushed");
+    let mut phases = Vec::new();
+    while let Ok(update) = updates.try_recv() {
+        let Response::CloneProgress {
+            request_id,
+            phase,
+            percent,
+        } = update
+        else {
+            panic!("{update:?}")
+        };
+        assert_eq!(request_id, "c1");
+        assert!(percent.is_none_or(|p| p <= 100));
+        phases.push(phase);
+    }
+    assert_eq!(
+        phases.first(),
+        Some(&pu_core::protocol::ClonePhase::Connecting)
+    );
+}
+
+#[tokio::test]
+async fn given_a_clone_its_project_id_matches_other_checkouts_of_the_same_remote() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (_, url) = source_repo(tmp.path());
+    // The same repository already checked out here, with origin = the URL.
+    let (root, _) = setup(&tmp, &engine).await;
+    git(Path::new(&root), &["remote", "add", "origin", &url]);
+    let existing = engine.refresh_identity_after_change(&root).await.project_id;
+
+    let response = engine
+        .handle_request(clone_request("c2", &url, &tmp.path().join("again")))
+        .await;
+
+    let Response::CloneProjectResult { identity, .. } = response else {
+        panic!("{response:?}")
+    };
+    assert!(existing.is_some());
+    assert_eq!(identity.project_id, existing);
+}
+
+#[tokio::test]
+async fn given_a_non_empty_destination_should_refuse_with_dest_exists_and_keep_it() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (_, url) = source_repo(tmp.path());
+    let dest = tmp.path().join("taken");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("keep.txt"), "mine").unwrap();
+
+    let response = engine
+        .handle_request(clone_request("c3", &url, &dest))
+        .await;
+
+    assert_eq!(error_code(&response), pu_core::protocol::DEST_EXISTS);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("keep.txt")).unwrap(),
+        "mine"
+    );
+}
+
+#[tokio::test]
+async fn given_a_failed_clone_should_remove_only_what_it_created_and_register_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let missing = format!("file://{}/missing.git", tmp.path().display());
+    let created = tmp.path().join("new-parent");
+    let given = tmp.path().join("given-empty");
+    std::fs::create_dir_all(&given).unwrap();
+
+    let fresh = engine
+        .handle_request(clone_request("c4", &missing, &created.join("child")))
+        .await;
+    let into_empty = engine
+        .handle_request(clone_request("c5", &missing, &given))
+        .await;
+
+    assert!(matches!(fresh, Response::Error { .. }), "{fresh:?}");
+    assert!(
+        matches!(into_empty, Response::Error { .. }),
+        "{into_empty:?}"
+    );
+    assert!(!created.exists(), "the folders this clone made are gone");
+    assert!(given.is_dir(), "a folder it was given stays");
+    assert_eq!(std::fs::read_dir(&given).unwrap().count(), 0);
+    assert!(engine.registered_projects().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_tokened_url_that_fails_the_clone_error_never_echoes_the_token() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let url = "https://user:ghp_CLONESECRET9@127.0.0.1:9/o/r.git";
+
+    let response = engine
+        .handle_request(clone_request("c6", url, &tmp.path().join("r")))
+        .await;
+
+    assert_eq!(error_code(&response), pu_core::protocol::NETWORK);
+    let json = serde_json::to_string(&response).unwrap();
+    assert!(!json.contains("CLONESECRET"), "{json}");
+}
+
+#[tokio::test]
+async fn given_cancel_clone_should_answer_ok_at_once_end_the_clone_cancelled_and_clean_up() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (url, server) = silent_git_server().await;
+    let dest = tmp.path().join("slow").join("repo");
+    let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let clone = tokio::spawn({
+        let engine = engine.clone();
+        let dest = dest.clone();
+        async move {
+            engine
+                .clone_project("c7", &url, &dest.to_string_lossy(), Some(sink))
+                .await
+        }
+    });
+    // The clone has started once it reports its first phase.
+    assert!(updates.recv().await.is_some());
+
+    let cancel = engine
+        .handle_request(Request::CancelClone {
+            request_id: "c7".into(),
+        })
+        .await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), clone)
+        .await
+        .expect("the clone ends after a cancel")
+        .unwrap();
+
+    assert!(matches!(cancel, Response::Ok), "{cancel:?}");
+    assert_eq!(error_code(&ended), pu_core::protocol::CANCELLED);
+    assert!(!tmp.path().join("slow").exists());
+    assert!(engine.registered_projects().is_empty());
+    // Idempotent: again, and for an ID never seen.
+    for id in ["c7", "never-started"] {
+        let again = engine
+            .handle_request(Request::CancelClone {
+                request_id: id.into(),
+            })
+            .await;
+        assert!(matches!(again, Response::Ok), "{again:?}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn given_a_finished_clone_a_late_cancel_is_ok_and_the_result_stands() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (_, url) = source_repo(tmp.path());
+
+    let done = engine
+        .handle_request(clone_request("c8", &url, &tmp.path().join("done")))
+        .await;
+    let cancel = engine
+        .handle_request(Request::CancelClone {
+            request_id: "c8".into(),
+        })
+        .await;
+
+    let Response::CloneProjectResult { project_root, .. } = done else {
+        panic!("{done:?}")
+    };
+    assert!(matches!(cancel, Response::Ok), "{cancel:?}");
+    assert!(engine.registered_projects().contains(&project_root));
+    assert!(Path::new(&project_root).join("README.md").exists());
+}
+
+#[tokio::test]
+async fn given_a_request_id_already_running_a_second_clone_is_refused() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (url, server) = silent_git_server().await;
+    let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let first = tokio::spawn({
+        let engine = engine.clone();
+        let dest = tmp.path().join("one");
+        let url = url.clone();
+        async move {
+            engine
+                .clone_project("same", &url, &dest.to_string_lossy(), Some(sink))
+                .await
+        }
+    });
+    assert!(updates.recv().await.is_some());
+
+    let second = engine
+        .handle_request(clone_request("same", &url, &tmp.path().join("two")))
+        .await;
+
+    assert_eq!(error_code(&second), "INVALID_ARGUMENT");
+    assert!(!tmp.path().join("two").exists());
+    engine.cancel_clone_by_id("same");
+    assert_eq!(
+        error_code(&first.await.unwrap()),
+        pu_core::protocol::CANCELLED
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn given_suggest_clone_dir_should_go_beside_the_last_registered_project_else_home() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let url = "git@github.com:owner/widgets.git";
+
+    let before = engine
+        .handle_request(Request::SuggestCloneDir {
+            remote_url: url.into(),
+        })
+        .await;
+    let (root, _) = setup(&tmp, &engine).await;
+    let after = engine
+        .handle_request(Request::SuggestCloneDir {
+            remote_url: url.into(),
+        })
+        .await;
+    let invalid = engine
+        .handle_request(Request::SuggestCloneDir {
+            remote_url: "https://github.com/".into(),
+        })
+        .await;
+
+    let home = pu_core::paths::home_dir().unwrap();
+    assert!(
+        matches!(&before, Response::SuggestedCloneDir { path } if Path::new(path) == home.join("widgets")),
+        "{before:?}"
+    );
+    let parent = Path::new(&root).parent().unwrap();
+    assert!(
+        matches!(&after, Response::SuggestedCloneDir { path } if Path::new(path) == parent.join("widgets")),
+        "{after:?}"
+    );
+    assert!(matches!(invalid, Response::Error { .. }), "{invalid:?}");
+}
+
+#[test]
+fn given_git_clone_stderr_the_parser_reports_each_phase_once_per_change() {
+    let mut parser = ProgressParser::default();
+    let stderr = b"Cloning into 'r'...\nremote: Enumerating objects: 5, done.\nReceiving objects:  10% (1/10)\rReceiving objects:  10% (1/10)\rReceiving objects: 100% (10/10), done.\nResolving deltas:  50% (1/2)\rResolving deltas: 100% (2/2), done.\nUpdating files: 100% (3/3), done.\nfatal: something broke\n";
+    let changes = parser.feed(stderr);
+    use pu_core::protocol::ClonePhase::*;
+    assert_eq!(
+        changes,
+        vec![
+            (Connecting, None),
+            (Receiving, Some(10)),
+            (Receiving, Some(100)),
+            (Resolving, Some(50)),
+            (Resolving, Some(100)),
+            (Checkout, Some(100)),
+        ]
+    );
+    assert_eq!(parser.message(), "fatal: something broke");
+}
+
+#[test]
+fn given_git_failure_messages_should_map_to_the_contract_codes() {
+    use pu_core::protocol::*;
+    for (message, code) in [
+        (
+            "fatal: Authentication failed for 'https://h/r.git/'",
+            AUTH_FAILED,
+        ),
+        ("git@h: Permission denied (publickey).", AUTH_FAILED),
+        (
+            "fatal: could not read Username for 'https://h': terminal prompts disabled",
+            AUTH_FAILED,
+        ),
+        ("Host key verification failed.", HOST_KEY),
+        ("fatal: write error: No space left on device", NO_SPACE),
+        (
+            "fatal: unable to access 'https://h/': Could not resolve host: h",
+            NETWORK,
+        ),
+        ("fatal: unable to connect to h: Connection refused", NETWORK),
+    ] {
+        assert_eq!(classify_clone_failure(message), code, "{message}");
+    }
+}

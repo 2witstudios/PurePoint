@@ -33,6 +33,7 @@ relaunch. If recovery already ran, you're done.
 ### Added
 - Each project now reports which git repository it belongs to: its remote (with any credentials removed), a project ID shared by every checkout of that repository on any computer, and its default branch, current branch and head commit. `pu projects list` shows the remote, and `pu projects list --json` and `pu status --json` include the full identity. A folder with no remote gets an ID of its own. The daemon updates the identity when the remote changes or you switch branches. Protocol 23: update the CLI, daemon and apps together.
 - `pu projects publish <remote> [--push] [--name <remote>]` publishes a project that has no remote: the daemon checks the remote with `git ls-remote` on that computer, adds it (as `origin` by default), and with `--push` pushes and tracks the current branch, using that computer's own git credentials. Errors never show credentials from the URL. Protocol 24.
+- `pu projects clone <remote> [<dir>]` (with `--machine <name>` for another computer) clones a repository with that computer's own git credentials, shows progress, registers the checkout and prints its project ID. Without a folder it goes beside the most recently added project, else in Home. Failures (sign-in, host key, disk full, folder not empty, network) say which; nothing is registered unless the clone finished, and only folders the clone created are removed. Protocol 24.
 
 ## [0.15.0] — 2026-12-07
 

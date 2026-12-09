@@ -109,6 +109,83 @@ async fn send_raw_request(socket: &Path, request: &Request) -> Result<Response, 
     }
 }
 
+/// Send a request whose daemon streams updates before its final reply
+/// (`CloneProject`): `on_update` sees every reply `is_update` accepts, and
+/// the first other reply is returned. No overall timeout: the daemon bounds
+/// the work, and closing the connection (Ctrl-C) cancels it.
+pub async fn send_streaming(
+    socket: &Path,
+    request: &Request,
+    is_update: impl Fn(&Response) -> bool,
+    mut on_update: impl FnMut(&Response),
+) -> Result<Response, CliError> {
+    let json = serde_json::to_string(request)?;
+    #[cfg(windows)]
+    if let Some(relay) = crate::machine_target::relay_for(socket) {
+        let crate::machine_target::RelayConnection {
+            reader,
+            mut writer,
+            exit,
+        } = relay.open()?;
+        let sent = async {
+            writer.write_all(json.as_bytes()).await?;
+            writer.write_all(b"\n").await?;
+            writer.flush().await
+        }
+        .await;
+        if sent.is_err() {
+            return Err(exit.failure().await);
+        }
+        return match read_until_final(BufReader::new(reader), &is_update, &mut on_update).await {
+            Ok(Some(response)) => Ok(response),
+            Ok(None) | Err(_) => Err(exit.failure().await),
+        };
+    }
+    let stream = connect(socket).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+            CliError::DaemonNotRunning
+        }
+        _ => CliError::Io(e),
+    })?;
+    let (reader, mut writer) = stream.into_split();
+    writer
+        .write_all(json.as_bytes())
+        .await
+        .map_err(CliError::Io)?;
+    writer.write_all(b"\n").await.map_err(CliError::Io)?;
+    match read_until_final(BufReader::new(reader), &is_update, &mut on_update).await? {
+        Some(response) => Ok(response),
+        None => Err(CliError::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the daemon closed the connection before its final reply",
+        ))),
+    }
+}
+
+/// Reads reply lines, handing updates to `on_update`, until the final one
+/// (`None` at end of stream).
+async fn read_until_final<R: tokio::io::AsyncBufRead + Unpin>(
+    mut reader: R,
+    is_update: &impl Fn(&Response) -> bool,
+    on_update: &mut impl FnMut(&Response),
+) -> Result<Option<Response>, CliError> {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.map_err(CliError::Io)? == 0 {
+            return Ok(None);
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response: Response = serde_json::from_str(line.trim())?;
+        if is_update(&response) {
+            on_update(&response);
+        } else {
+            return Ok(Some(response));
+        }
+    }
+}
+
 /// Send one request through a fresh relay and read its reply line. A relay
 /// that closes first is explained by its exit status (69: no daemon).
 #[cfg(windows)]

@@ -758,6 +758,17 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Clone a repository onto this machine (or --machine) with that machine's
+    /// own git credentials, register it, and print its project ID
+    Clone {
+        /// The remote's URL
+        remote: String,
+        /// Destination folder (default: beside the most recent project, else
+        /// in Home, named after the repository)
+        dir: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project from this daemon on every device; its files are kept
     Remove {
         /// Project folder (default: --project, then the current directory)
