@@ -43,26 +43,6 @@ impl IdentityView {
         })
     }
 
-    /// From the local enrolment record alone (no daemon running).
-    pub fn from_record(pu_dir: &Path) -> Self {
-        match identity::read_record(pu_dir) {
-            Ok(Some(record)) => Self {
-                machine_id: Some(record.machine_id),
-                error: None,
-                backend: Some(record.backend),
-            },
-            Ok(None) => Self::default(),
-            Err(error) => Self {
-                error: Some(error.to_string()),
-                ..Self::default()
-            },
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.machine_id.is_none() && self.error.is_none()
-    }
-
     /// Adds `machine_id`, `machine_identity_error` and `machine_key_backend`,
     /// each only when known.
     pub fn add_json_fields(&self, object: &mut Map<String, Value>) {
@@ -141,7 +121,6 @@ mod tests {
         assert_eq!(object["machine_id"], id);
         assert_eq!(object["machine_key_backend"], "file");
         assert!(!object.contains_key("machine_identity_error"));
-        assert_eq!(IdentityView::from_record(pu.path()), view);
     }
 
     #[test]
@@ -170,7 +149,6 @@ mod tests {
     #[test]
     fn given_an_older_daemon_should_show_nothing() {
         let view = IdentityView::from_health(&health(None, None), None).unwrap();
-        assert!(view.is_empty());
         assert_eq!(view.describe(), None);
     }
 }

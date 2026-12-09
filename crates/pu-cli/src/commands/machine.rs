@@ -49,7 +49,7 @@ pub enum MachineAction {
 
 pub async fn run(action: MachineAction) -> Result<(), CliError> {
     match action {
-        MachineAction::List { json } => run_list(json).await,
+        MachineAction::List { json } => run_list(json),
         MachineAction::Add {
             name,
             ssh_host,
@@ -65,37 +65,12 @@ fn machine_json(machine: &Machine) -> serde_json::Value {
     json!({ "id": machine.id, "name": machine.name, "ssh_host": machine.ssh_host })
 }
 
-/// This computer's identity: its running default daemon's health reply (C9),
-/// else its enrolment record. Never starts a daemon.
-async fn this_computer() -> Option<crate::machine_identity::IdentityView> {
-    let pu_dir = paths::global_pu_dir().ok()?;
-    let socket = paths::daemon_socket_path().ok()?;
-    let view = match crate::machine_identity::query(&socket, Some(&pu_dir)).await {
-        Some(view) if !view.is_empty() => view,
-        _ => crate::machine_identity::IdentityView::from_record(&pu_dir),
-    };
-    (!view.is_empty()).then_some(view)
-}
-
-async fn run_list(json: bool) -> Result<(), CliError> {
+fn run_list(json: bool) -> Result<(), CliError> {
     let registry = machine_target::load_registry()?;
-    let local = this_computer().await;
     if json {
-        // This computer first, marked `local` (no name or SSH host), then the
-        // registered machines as before.
-        let mut list = Vec::with_capacity(registry.machines.len() + 1);
-        if let Some(local) = &local {
-            let mut object = serde_json::Map::new();
-            object.insert("local".into(), json!(true));
-            local.add_json_fields(&mut object);
-            list.push(serde_json::Value::Object(object));
-        }
-        list.extend(registry.machines.iter().map(machine_json));
+        let list: Vec<_> = registry.machines.iter().map(machine_json).collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
         return Ok(());
-    }
-    if let Some(line) = local.as_ref().and_then(|local| local.describe()) {
-        println!("This computer: {line}");
     }
     if registry.machines.is_empty() {
         println!("No machines registered — add one with `pu machine add <name> <ssh_host>`");

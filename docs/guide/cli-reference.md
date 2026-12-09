@@ -449,7 +449,7 @@ Events: `pre-commit`, `pre-push`.
 Work with PurePoint daemons on other computers you can reach over SSH. Machines are stored in `~/.pu/machines.json`.
 
 ```sh
-pu machine list [--json]                    # this computer first (JSON: an entry with "local": true and its machine_id)
+pu machine list [--json]
 pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
 pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
