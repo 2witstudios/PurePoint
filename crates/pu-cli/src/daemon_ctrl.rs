@@ -281,6 +281,10 @@ pub const CHAT_CONTROLS_PROTOCOL: u32 = 20;
 /// `pu tab`, `pu browser show`).
 pub const WORKSPACE_PROTOCOL: u32 = 21;
 
+/// The first protocol reporting each project's git identity (MESH-PROJ.1).
+/// Nothing is refused below it: an older daemon just leaves the fields out.
+pub const PROJECT_IDENTITY_PROTOCOL: u32 = 23;
+
 /// Refuse, with the versions, a daemon too old to parse the requests behind
 /// `feature`, which first appeared in protocol `needed` (a remote daemon
 /// older than this CLI is otherwise accepted). Anything else is left to the
@@ -1218,6 +1222,27 @@ mod tests {
                 && workspace.contains("workspace commands"),
             "{workspace}"
         );
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_project_identity_should_still_serve_a_remote_machine() {
+        // given: a v22 daemon, which serves everything but reports no git
+        // identity. `pu projects list` on that machine still works, without
+        // remote keys.
+        let old = PROJECT_IDENTITY_PROTOCOL - 1;
+        assert_eq!(old, 22);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(workspace.is_ok(), "{workspace:?}");
         server.abort();
     }
 
