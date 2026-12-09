@@ -1165,7 +1165,11 @@ mod tests {
         assert_eq!(launch.var("TEMP"), Some(r"C:\t"));
         assert_eq!(launch.var("NODE_OPTIONS"), None, "never passed through");
         assert_eq!(launch.var("PI_MOBILE_HOST"), None, "the bridge discovers");
-        assert_eq!(launch.var("PI_MOBILE_LAN"), Some("off"), "tailnet-only passes through");
+        assert_eq!(
+            launch.var("PI_MOBILE_LAN"),
+            Some("off"),
+            "tailnet-only passes through"
+        );
         assert_eq!(launch.var("POINT_GUARD_SUPERVISOR"), None);
         drop(launches);
         assert!(f.host.running().is_some());
