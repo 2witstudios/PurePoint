@@ -110,6 +110,17 @@ async fn main() {
             eprintln!("failed to initialize daemon state: {e}");
             std::process::exit(1);
         });
+    // The default daemon owns this install's machine identity and enrols one if
+    // it has none; a daemon on its own socket (tests, development) only uses an
+    // existing one, unless PU_MACHINE_KEY asks for it.
+    if let Some(state_dir) = socket.parent() {
+        let enrol = global_dir.as_deref() == Some(state_dir)
+            || std::env::var_os(pu_core::identity::BACKEND_ENV).is_some();
+        match pu_core::identity::BackendChoice::from_env() {
+            Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
+            Err(error) => engine.machine_identity_failed(&error),
+        }
+    }
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

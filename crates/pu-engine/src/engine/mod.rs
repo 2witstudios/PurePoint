@@ -12,6 +12,8 @@ mod fs_ops;
 mod helpers;
 mod inventory;
 mod machine_home;
+mod machine_identity;
+pub use machine_identity::MachineIdentityState;
 mod point_guard;
 mod pty_operations;
 mod push;
@@ -104,6 +106,8 @@ type EarlyChatStartProbe = (
 pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
+    /// Opened once at startup (MESH-ID); unset when there is none.
+    machine_identity: std::sync::OnceLock<MachineIdentityState>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
@@ -293,6 +297,7 @@ impl Engine {
 
     pub fn new() -> Self {
         Self {
+            machine_identity: std::sync::OnceLock::new(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             push: Arc::new(crate::push::PushService::new(
