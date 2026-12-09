@@ -130,7 +130,6 @@ fn signal(members: &HashSet<Member>, table: &[Entry], signal: libc::c_int) {
     }
 }
 
-/// This process's own pid, group and session: never swept.
 /// The process group and session of `pid` (for the guardian: the daemon's,
 /// which are never a run's), read while it is alive.
 pub fn group_and_session_of(pid: u32) -> Vec<u32> {
@@ -147,6 +146,7 @@ pub fn group_and_session_of(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+/// This process's own pid, group and session: never swept.
 pub fn own_ids() -> Vec<u32> {
     // SAFETY: no pointer arguments.
     unsafe {

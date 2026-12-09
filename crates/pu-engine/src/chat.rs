@@ -4712,10 +4712,6 @@ pub(crate) type Containment = ();
 #[cfg(windows)]
 pub(crate) type Containment = std::os::windows::io::OwnedHandle;
 
-/// Start the agent so that nothing it starts can escape [`Containment`]. On
-/// Windows it starts suspended and runs only once it is in its job; if it
-/// cannot be put there it is not run at all.
-#[cfg(unix)]
 /// A run refused or not recorded becomes the chat's start error, keeping its
 /// code (`CAPACITY`, `GUARDIAN_DOWN`, ...).
 fn run_refused(response: pu_core::protocol::Response) -> ChatError {
@@ -4742,6 +4738,10 @@ fn join_cgroup_before_exec(command: &mut Command, procs: Arc<std::fs::File>) {
     }
 }
 
+/// Start the agent so that nothing it starts can escape [`Containment`]. On
+/// Windows it starts suspended and runs only once it is in its job; if it
+/// cannot be put there it is not run at all.
+#[cfg(unix)]
 pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
     command.process_group(0);
     Ok((command.spawn()?, ()))
