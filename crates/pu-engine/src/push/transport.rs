@@ -56,6 +56,12 @@ pub(crate) struct Relay {
 
 impl Relay {
     pub fn new() -> Self {
+        // reqwest is built without a crypto provider (`rustls-no-provider`); use ring for the
+        // whole process. rustls deprecated ring's provider only for lacking post-quantum key
+        // exchange; a relay call carries a sealed ticket and an already sealed preview.
+        // Installing fails harmlessly when a provider is already in place.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
