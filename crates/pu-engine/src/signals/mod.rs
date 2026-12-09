@@ -235,6 +235,10 @@ impl LaunchState {
     }
     /// The text of a pending request (its question or command), for push
     /// previews. Never part of the snapshot.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the push dispatcher (PUSH-3.2)")
+    )]
     pub(crate) fn preview(&self, request: &PendingAttention) -> Option<String> {
         self.previews
             .lock()
