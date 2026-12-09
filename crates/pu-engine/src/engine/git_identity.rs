@@ -121,10 +121,13 @@ fn read_identity(
                 }
                 Err(e) => Err(format!("git config could not be read: {}", e.kind())),
             };
+            // `init.defaultBranch` names a new repository's first branch; it is
+            // this repository's default only when it has that branch.
             let init_default = |config: Option<&GitConfig>| {
                 config
                     .and_then(|c| c.get("init", None, "defaultbranch"))
                     .or_else(|| global_config?.get("init", None, "defaultbranch"))
+                    .filter(|name| resolve_ref(&dirs, &format!("refs/heads/{name}"), 0).is_some())
                     .map(str::to_owned)
             };
             match config {
@@ -138,7 +141,7 @@ fn read_identity(
                         init_default(Some(&config)).or_else(|| identity.current_branch.clone());
                     let remote = gid::identifying_remote(&config, local_default.as_deref());
                     if let Some(remote) = remote {
-                        read_remote(root, remote, &config, &mut identity, &mut errors);
+                        read_remote(root, home, remote, &config, &mut identity, &mut errors);
                         identity.default_branch = remote_default_branch(&dirs, remote);
                     }
                     if identity.default_branch.is_none() {
@@ -165,6 +168,7 @@ fn read_identity(
 /// The identifying remote's key and credential-free URL.
 fn read_remote(
     root: &Path,
+    home: Option<&Path>,
     remote: &str,
     config: &GitConfig,
     identity: &mut ProjectGitIdentity,
@@ -176,9 +180,13 @@ fn read_remote(
     identity.remote_url = gid::strip_credentials(&url);
     identity.remote_key = match gid::local_remote_path(&url) {
         // A local remote keys by where it really is, so two spellings of
-        // one folder agree. Relative paths are relative to the checkout.
+        // one folder agree. Relative paths are relative to the checkout;
+        // `~/` is the home folder, as git expands it.
         Some(path) => {
-            let joined = root.join(&path);
+            let joined = match (path.strip_prefix("~/"), home) {
+                (Some(rest), Some(home)) => home.join(rest),
+                _ => root.join(&path),
+            };
             Some(match joined.canonical() {
                 Ok(canonical) => gid::local_remote_key(&canonical.to_string_lossy()),
                 Err(_) => gid::local_remote_key(&joined.to_string_lossy()),
@@ -232,16 +240,34 @@ fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Current branch (None when detached) and head commit.
 /// A remote key naming a path on this computer (`file:…`, or a helper's
 /// `<transport>::file:…`).
 fn is_local_key(key: &str) -> bool {
     key.starts_with("file:") || key.contains("::file:")
 }
 
+/// How long one root's identity read may take before inventory and the
+/// project push report it as unreadable rather than wait.
+const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The identity of a root whose read failed: the local ID, `reason`, and a
+/// watch on the root so a later change reads it again.
+fn fallback_identity(root: &str, install_id: &str, reason: &str) -> (ProjectGitIdentity, WatchSet) {
+    let identity = ProjectGitIdentity {
+        project_id: Some(gid::local_project_id(install_id, root)),
+        git_identity_error: Some(reason.to_owned()),
+        ..Default::default()
+    };
+    let watch = WatchSet {
+        dirs: vec![(PathBuf::from(root), notify::RecursiveMode::NonRecursive)],
+    };
+    (identity, watch)
+}
+
 /// Where reftable keeps `HEAD`, which `.git/HEAD` then only points at.
 const REFTABLE_PLACEHOLDER: &str = "refs/heads/.invalid";
 
+/// Current branch (None when detached) and head commit.
 fn read_head(dirs: &GitDirs, identity: &mut ProjectGitIdentity, errors: &mut Vec<String>) {
     let head = match std::fs::read_to_string(dirs.git_dir.join("HEAD")) {
         Ok(head) => head,
@@ -430,8 +456,6 @@ pub(super) fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -
     }
 }
 
-/// Whether a changed path can change the identity: HEAD, config,
-/// packed-refs, gitdir links or anything under `refs/`.
 /// Whether a change at `path` can change the identity. Judged relative to
 /// the watched directory it is in (`dirs`), so a folder named `refs` in the
 /// project's own location does not count; outside them, by its name.
@@ -494,22 +518,31 @@ impl Engine {
         })
     }
 
-    async fn read_identity_blocking(&self, root: &str) -> (ProjectGitIdentity, WatchSet) {
-        let root = PathBuf::from(root);
+    /// Reads `root` off the async workers, for at most
+    /// [`IDENTITY_READ_TIMEOUT`]. A read that fails or stalls (a sleeping
+    /// disk, a dead network mount) gives [`fallback_identity`]; `false` then
+    /// says it is not to be cached as the root's settled identity.
+    async fn read_identity_blocking(&self, root: &str) -> (ProjectGitIdentity, WatchSet, bool) {
+        let path = PathBuf::from(root);
         let install_id = self.install_id().to_owned();
         let home = self.home.clone();
-        tokio::task::spawn_blocking(move || {
+        let read = tokio::task::spawn_blocking(move || {
             let global = global_config(home.as_deref());
-            read_identity(&root, &install_id, global.as_ref(), home.as_deref())
-        })
-        .await
-        .unwrap_or_else(|_| {
-            let identity = ProjectGitIdentity {
-                git_identity_error: Some("git identity read failed".into()),
-                ..Default::default()
-            };
-            (identity, WatchSet::default())
-        })
+            read_identity(&path, &install_id, global.as_ref(), home.as_deref())
+        });
+        match tokio::time::timeout(IDENTITY_READ_TIMEOUT, read).await {
+            Ok(Ok((identity, watch))) => (identity, watch, true),
+            Ok(Err(_)) => {
+                let (identity, watch) =
+                    fallback_identity(root, self.install_id(), "git identity read failed");
+                (identity, watch, true)
+            }
+            Err(_) => {
+                let (identity, watch) =
+                    fallback_identity(root, self.install_id(), "git identity read timed out");
+                (identity, watch, false)
+            }
+        }
     }
 
     /// The cached identity of `root`, if it has been read.
@@ -534,8 +567,17 @@ impl Engine {
         if !registered {
             return self.read_identity_blocking(root).await.0;
         }
+        // Waiting on another reader of this root is bounded too.
         // Any read, even one that finished while this waited, will do.
-        self.refresh_git_identity_since(root, 0).await.1
+        match tokio::time::timeout(
+            IDENTITY_READ_TIMEOUT,
+            self.refresh_git_identity_since(root, 0),
+        )
+        .await
+        {
+            Ok((_, identity)) => identity,
+            Err(_) => fallback_identity(root, self.install_id(), "git identity read timed out").0,
+        }
     }
 
     /// The generation to pass to [`Self::refresh_git_identity_since`] for
@@ -546,8 +588,6 @@ impl Engine {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Reads `root` again, caches it and (re)starts its watch. Returns the
-    /// identity.
     /// `root`'s identity from a read that started at generation `since` or
     /// later, reading (and re-arming its watch) only when there is none.
     /// Returns the identity cached before, when this read replaced it.
@@ -574,16 +614,35 @@ impl Engine {
             .git_identities
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let (identity, watch) = self.read_identity_blocking(root).await;
+        let (identity, watch, settled) = self.read_identity_blocking(root).await;
+        // A stalled read is reported, not kept: the next caller reads again.
+        // A root unregistered while this read ran stays forgotten.
+        if !settled || !self.registered_projects().iter().any(|r| r == root) {
+            return (before, identity);
+        }
         let watcher = arm_watch(self.watch_context(), root.to_owned(), watch).map(|a| a.watcher);
-        let replaced = self.git_identities.entries.lock().unwrap().insert(
-            root.to_owned(),
-            Cached {
-                identity: identity.clone(),
-                read,
-                _watcher: watcher,
-            },
-        );
+        let (identity, replaced) = {
+            let mut entries = self.git_identities.entries.lock().unwrap();
+            // A watch read that started after this one and finished first is
+            // newer: keep its identity, and take over with this watch.
+            let identity = match entries.get(root) {
+                Some(cached) if cached.read > read => cached.identity.clone(),
+                _ => identity,
+            };
+            let read = entries
+                .get(root)
+                .map_or(read, |cached| cached.read.max(read));
+            let replaced = entries.insert(
+                root.to_owned(),
+                Cached {
+                    identity: identity.clone(),
+                    read,
+                    _watcher: watcher,
+                },
+            );
+            (identity, replaced)
+        };
+        // The old watcher is dropped outside the lock.
         drop(replaced);
         (before, identity)
     }
@@ -697,15 +756,28 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
         while rx.recv().await.is_some() {
             tokio::time::sleep(REFRESH_DEBOUNCE).await;
             while rx.try_recv().is_ok() {}
-            let Ok((identity, next_watch)) = tokio::task::spawn_blocking(context.read(&root)).await
+            // The read's place in line: a newer read (a registration's)
+            // that lands first is never overwritten by this one.
+            let Some(read) = context.identities.upgrade().map(|ids| {
+                ids.generation
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            }) else {
+                break;
+            };
+            let Ok(Ok((identity, next_watch))) = tokio::time::timeout(
+                IDENTITY_READ_TIMEOUT,
+                tokio::task::spawn_blocking(context.read(&root)),
+            )
+            .await
             else {
                 continue;
             };
             let Some(identities) = context.identities.upgrade() else {
                 break;
             };
-            let rearm = next_watch != watch;
-            let replacement = rearm
+            // A failed re-arm keeps the working watch and tries again on the
+            // next change.
+            let replacement = (next_watch != watch)
                 .then(|| arm_watch(context.clone(), root.clone(), next_watch))
                 .flatten()
                 .map(|armed| {
@@ -716,18 +788,25 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
                     }
                     armed.watcher
                 });
+            let rearm = replacement.is_some();
             let (pushed, old_watcher) = {
                 let mut entries = identities.entries.lock().unwrap();
                 let Some(cached) = entries.get_mut(&root) else {
                     break;
                 };
+                if cached.read > read {
+                    // Replaced by a newer read (and watch); this task's
+                    // watcher is gone or going.
+                    break;
+                }
+                cached.read = read;
                 // A new commit on the same branch is kept but not pushed
                 // (point guard ruling): only what groups or labels a
                 // checkout is.
                 let pushed =
                     cached.identity != identity && !same_except_head(&cached.identity, &identity);
                 cached.identity = identity;
-                let old = rearm.then(|| std::mem::replace(&mut cached._watcher, replacement));
+                let old = replacement.and_then(|new| cached._watcher.replace(new));
                 (pushed, old)
             };
             // Dropped outside the lock; dropping this task's own watcher

@@ -777,3 +777,62 @@ async fn given_a_repository_include_under_home_should_apply_its_instead_of() {
     let (identity, _) = read_identity(&dir, "install", None, Some(&home));
     assert_eq!(identity.remote_key.as_deref(), Some("github.com/o/r"));
 }
+
+#[tokio::test]
+async fn given_a_home_relative_local_remote_should_key_it_under_home_for_every_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let bare = home.join("bare.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    let home = home.canonical().unwrap();
+    let (first, second) = (repo(&tmp.path().join("a")), repo(&tmp.path().join("b")));
+    for dir in [&first, &second] {
+        git(dir, &["remote", "add", "origin", "~/bare.git"]);
+    }
+    let (a, _) = read_identity(&first, "install", None, Some(&home));
+    let (b, _) = read_identity(&second, "install", None, Some(&home));
+    let expected = pu_core::git_identity::local_remote_key(
+        &home.join("bare.git").canonical().unwrap().to_string_lossy(),
+    );
+    assert_eq!(a.remote_key.as_deref(), Some(expected.as_str()));
+    assert_eq!(a.project_id, b.project_id);
+}
+
+#[tokio::test]
+async fn given_an_init_default_branch_the_repository_lacks_should_use_the_current_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[init]\n\tdefaultBranch = master\n",
+    )
+    .unwrap();
+    let dir = repo(&tmp.path().join("repo"));
+    let global = global_config(Some(&home));
+    let (identity, _) = read_identity(&dir, "install", global.as_ref(), Some(&home));
+    assert_eq!(identity.default_branch.as_deref(), Some("main"));
+
+    // With that branch present, it is the default.
+    git(&dir, &["branch", "master"]);
+    let (identity, _) = read_identity(&dir, "install", global.as_ref(), Some(&home));
+    assert_eq!(identity.default_branch.as_deref(), Some("master"));
+}
+
+#[test]
+fn given_a_failed_read_should_still_report_a_local_id_and_watch_the_root() {
+    let (identity, watch) = fallback_identity("/work/repo", "install", "git identity read failed");
+    assert_eq!(
+        identity.project_id,
+        Some(pu_core::git_identity::local_project_id(
+            "install",
+            "/work/repo"
+        ))
+    );
+    assert_eq!(
+        identity.git_identity_error.as_deref(),
+        Some("git identity read failed")
+    );
+    assert_eq!(watch.dirs.len(), 1);
+}

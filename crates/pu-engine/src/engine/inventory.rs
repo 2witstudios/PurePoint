@@ -338,9 +338,9 @@ impl Engine {
         .map_err(std::io::Error::other)?
     }
 
-    /// Only explicit reopen may clear a tombstone, including inside the writer.
-    /// Reads the project's git identity again on every registration, pushing
-    /// the project list when it changed since it was last read.
+    /// Registers `root` (see [`Self::register_project_entry`]), then reads
+    /// its git identity again, pushing the project list when it changed
+    /// other than in `head` since it was last read.
     pub(super) async fn register_project(
         &self,
         root: &str,
@@ -366,6 +366,7 @@ impl Engine {
         Ok(())
     }
 
+    /// Only explicit reopen may clear a tombstone, including inside the writer.
     async fn register_project_entry(&self, root: &str, explicit: bool) -> Result<(), Response> {
         let root = root.to_owned();
         let home = self.home.clone();
@@ -775,13 +776,14 @@ impl Engine {
     pub async fn project_list(&self) -> Response {
         let projects = self.registered_projects();
         self.forget_unregistered_git_identities(&projects);
-        let mut identities = Vec::with_capacity(projects.len());
-        for root in &projects {
-            identities.push(ProjectIdentityEntry {
+        // In parallel, each bounded (see `scan_inventory`).
+        let identities = futures_util::future::join_all(projects.iter().map(|root| async move {
+            ProjectIdentityEntry {
                 project_root: root.clone(),
                 identity: self.git_identity(root).await,
-            });
-        }
+            }
+        }))
+        .await;
         Response::ProjectsChanged {
             projects,
             identities: Some(identities),
@@ -865,13 +867,20 @@ impl Engine {
             self.registered_projects().into_iter().collect()
         };
         if report.project_root.is_none() {
-            self.forget_unregistered_git_identities(&roots);
+            // The registry now, not as the scan began: a project registered
+            // meanwhile keeps its identity and watch.
+            self.forget_unregistered_git_identities(&self.registered_projects());
         }
-        // Cached for registered roots: no git process and no `.git` read here.
-        let mut identities = std::collections::HashMap::new();
-        for (root, _) in &manifests {
-            identities.insert(root.clone(), self.git_identity(root).await);
-        }
+        // Cached for registered roots; a miss is read in parallel, each
+        // bounded, so one stalled root cannot hold up the rest.
+        let mut identities: std::collections::HashMap<String, _> = futures_util::future::join_all(
+            manifests
+                .iter()
+                .map(|(root, _)| async move { (root.clone(), self.git_identity(root).await) }),
+        )
+        .await
+        .into_iter()
+        .collect();
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
         // Screens whose phase is read once the session lock is released, by
