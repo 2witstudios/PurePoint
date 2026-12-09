@@ -419,7 +419,7 @@ struct DaemonProjectHostRequestTests {
             return
         }
         #expect(pushed["/a"] == ProjectIdentity(projectId: "p-abcdefghijklmnop", remoteKey: "github.com/o/r", head: "0123"))
-        // The ruled shape: `entries`, full inventory entries with the identity fields flattened.
+        // The alternative `entries` spelling (full inventory entries) is tolerated when `identities` is absent.
         guard case .projectsChanged(_, let entries?) = decode(
             #"{"type":"projects_changed","projects":["/b"],"entries":[{"project_root":"/b","name":"b","available":true,"error":null,"counts":{"projects":1,"worktrees":0,"agents":0,"running":0,"suspended":0,"broken":0,"unknown":0,"running_ai_agents":0,"running_terminals":0},"project_id":"l-abcdefghijklmnop","current_branch":"main"}]}"#)
         else {
