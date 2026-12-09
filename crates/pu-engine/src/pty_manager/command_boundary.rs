@@ -170,16 +170,18 @@ impl SerializedPty {
                                 });
                             }
                         }
+                        // A fence is never withdrawn (C13): a takeover whose
+                        // barrier timed out is still acknowledged, so its fence
+                        // must still apply. Only the reply may be late.
                         Command::Fence {
                             run_id,
                             control_epoch,
                             claim,
                             reply,
                         } => {
-                            if claim.start() {
-                                current = Some((run_id, control_epoch));
-                                let _ = reply.send(Ok(()));
-                            }
+                            claim.start();
+                            current = Some((run_id, control_epoch));
+                            let _ = reply.send(Ok(()));
                         }
                         Command::Resize {
                             cols,
@@ -566,6 +568,47 @@ mod tests {
             writes,
             vec![b"slow".to_vec(), b"after".to_vec()],
             "the withdrawn chunk never landed"
+        );
+    }
+
+    /// C13 (P0 gate A1): a takeover whose barrier times out behind a
+    /// blocked write still fences: a later chunk for the old epoch is
+    /// refused `STALE_EPOCH`, never written.
+    #[test]
+    fn given_a_fence_that_times_out_should_still_refuse_a_later_old_epoch_chunk() {
+        let (recorder, pty) = boundary();
+        let old = ChunkFence {
+            run_id: "r-1".into(),
+            control_epoch: 1,
+            writer_id: "w-old".into(),
+        };
+        assert!(pty.fence("r-1", 1));
+        *recorder.delay.lock().unwrap() = Some(CHUNK_TIMEOUT + Duration::from_millis(800));
+        let blocked = {
+            let (pty, old) = (Arc::clone(&pty), old.clone());
+            std::thread::spawn(move || pty.write_fenced(b"blocked", &old))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        // The takeover's barrier times out behind the blocked write.
+        assert!(!pty.fence("r-1", 2), "the barrier timed out");
+        let _ = blocked.join().unwrap();
+        *recorder.delay.lock().unwrap() = None;
+        let error = pty.write_fenced(b"old-epoch", &old).unwrap_err();
+        let stale = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<StaleChunk>())
+            .copied()
+            .expect("a stale-chunk refusal");
+        assert_eq!(stale.code, crate::engine_state::codes::STALE_EPOCH);
+        let new = ChunkFence {
+            control_epoch: 2,
+            writer_id: "w-new".into(),
+            ..old
+        };
+        pty.write_fenced(b"new-epoch", &new).unwrap();
+        assert_eq!(
+            *recorder.writes.lock().unwrap(),
+            vec![b"blocked".to_vec(), b"new-epoch".to_vec()]
         );
     }
 
