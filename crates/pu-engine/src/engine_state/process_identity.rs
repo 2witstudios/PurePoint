@@ -144,7 +144,7 @@ mod imp {
     pub(super) fn capture(pid: u32) -> Option<ProcessIdentity> {
         Some(ProcessIdentity::Windows {
             pid,
-            creation_time: crate::win_proc::creation_filetime(pid)?,
+            creation_time: crate::win_proc::running_creation_filetime(pid)?,
         })
     }
 }
