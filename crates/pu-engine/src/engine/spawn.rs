@@ -10,10 +10,9 @@ use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, Worktree
 use pu_core::worktree_layout::WorktreeLayout;
 
 use super::SpawnParams;
-use super::session_repair::inject_initial_prompt;
 use super::worktree_ops::WorktreeBase;
 use crate::git;
-use crate::pty_manager::{NativePtyHost, SpawnConfig};
+use crate::pty_manager::SpawnConfig;
 
 use super::Engine;
 
@@ -1065,17 +1064,18 @@ impl Engine {
                 .await
                 .insert(agent_id.clone(), opening_prompt.as_bytes().to_vec());
         } else if inject_prompt_via_stdin {
-            let prompt_bytes = opening_prompt.as_bytes().to_vec();
             let pending = self.pending_initial_inputs.clone();
             pending
                 .lock()
                 .await
-                .insert(agent_id.clone(), prompt_bytes.clone());
+                .insert(agent_id.clone(), opening_prompt.as_bytes().to_vec());
 
             let output_buffer = handle.output_buffer.clone();
-            let pty = handle.pty();
             let mut exit_rx = handle.exit_rx.clone();
-            let pty_host = NativePtyHost::new();
+            // The prompt is an ordinary durable delivery under the run's
+            // epoch (C13, Rev 2.2.3): recorded, fenced and settled like a send.
+            let deliverer = self.deliverer();
+            let prompt = opening_prompt.clone();
             let aid = agent_id.clone();
 
             tokio::spawn(async move {
@@ -1105,10 +1105,18 @@ impl Engine {
                 }
 
                 // Inject the prompt
-                if inject_initial_prompt(&pty_host, &pty, &aid, &prompt_bytes).await {
-                    tracing::debug!(agent_id = %aid, "prompt injected at spawn time");
-                } else {
-                    tracing::warn!(agent_id = %aid, "failed to inject prompt at spawn time");
+                if prompt.is_empty() {
+                    pending.lock().await.remove(&aid);
+                    return;
+                }
+                match deliverer.deliver(&aid, &prompt).await {
+                    Ok(true) => tracing::debug!(agent_id = %aid, "prompt injected at spawn time"),
+                    Ok(false) => {
+                        tracing::warn!(agent_id = %aid, "agent gone before its prompt was injected")
+                    }
+                    Err(error) => {
+                        tracing::warn!(agent_id = %aid, %error, "failed to inject prompt at spawn time")
+                    }
                 }
                 pending.lock().await.remove(&aid);
             });

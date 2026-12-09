@@ -342,6 +342,74 @@ async fn given_text_delivery_should_leave_a_settled_operation_record() {
     );
 }
 
+/// Rev 2.2.3 (4): the initial prompt of an agent without a readable input
+/// box is injected in the background, but still as an ordinary durable
+/// delivery under the run's epoch, not a raw write.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_spawn_prompt_should_deliver_it_as_a_durable_operation() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::new();
+    engine
+        .init_engine_state_with(&tmp.path().join("home"), Limits::default())
+        .await
+        .unwrap();
+    let root = root.to_string_lossy().to_string();
+    engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let spawned = engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "agent": "terminal",
+                "prompt": "echo spawn-prompt-marker", "root": true,
+            }))
+            .unwrap(),
+        )
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    let records = || async {
+        engine
+            .engine_state()
+            .unwrap()
+            .call(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT state, COALESCE(result, '') FROM operations WHERE kind = 'deliver_text'",
+                )?;
+                let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<(String, String)>, _>>()?)
+            })
+            .await
+            .unwrap()
+    };
+    let settled = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let rows = records().await;
+            if rows.iter().any(|(state, _)| state != "accepted") {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the spawn prompt was never recorded as a delivery");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0].0, "completed", "{settled:?}");
+    assert!(settled[0].1.contains("\"written\""), "{settled:?}");
+    let agent = Agent {
+        run_id: engine.run_state(&agent_id).run_id.unwrap(),
+        engine,
+        agent_id,
+        _tmp: tmp,
+    };
+    assert!(occurrences(&agent, "spawn-prompt-marker", 1).await >= 1);
+}
+
 /// A terminal in front of an agent's real one that records every write and
 /// can hold the `hold_at`-th write until released.
 struct Tap {

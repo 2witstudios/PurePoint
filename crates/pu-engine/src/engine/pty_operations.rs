@@ -341,79 +341,19 @@ impl Engine {
         agent_id: &str,
         text: &str,
     ) -> Result<bool, DeliveryError> {
-        // A discrete delivery is a durable operation (C13): recorded before
-        // it is attempted, and settled as written, partial or unknown.
-        let receipt = match self.engine_state() {
-            Some(state) => state
-                .begin_delivery(agent_id, text)
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!(agent_id, %error, "could not record the delivery");
-                })
-                .ok(),
-            None => None,
-        };
-        let delivered = self.deliver_text_unrecorded(agent_id, text).await;
-        if let (Some(state), Some(op_id)) = (self.engine_state(), receipt) {
-            let (outcome, result) = delivery_outcome(&delivered);
-            if let Err(error) = state.finish_delivery(&op_id, outcome, result).await {
-                tracing::warn!(agent_id, %error, "could not settle the delivery record");
-            }
-        }
-        delivered
+        self.deliverer().deliver(agent_id, text).await
     }
 
-    async fn deliver_text_unrecorded(
-        &self,
-        agent_id: &str,
-        text: &str,
-    ) -> Result<bool, DeliveryError> {
-        let _perf = crate::perf::span("deliver_text");
-        // Serialize per agent so two senders can't interleave keystrokes.
-        let lock = {
-            let mut locks = self.delivery_locks.lock().await;
-            locks.entry(agent_id.to_string()).or_default().clone()
-        };
-        let _guard = lock.lock().await;
-
-        let (pty, output, screen_aware) = {
-            let sessions = self.sessions.lock().await;
-            match sessions.get(agent_id) {
-                Some(h) => (h.pty(), h.output_buffer.clone(), h.screen_aware),
-                None => return Ok(false),
-            }
-        };
-        // Every chunk carries the run, epoch and writer it was sent for: after
-        // a takeover the next one is refused (`STALE_EPOCH`) and the delivery
-        // ends partial, never retried (C13).
-        let view = self.control_view(agent_id);
-        let pty = match view.run_id {
-            Some(run_id) => crate::pty_manager::FencedPty::wrap(
-                pty,
-                crate::pty_manager::ChunkFence {
-                    run_id,
-                    control_epoch: view.control_epoch,
-                    writer_id: crate::engine_state::new_id("w"),
-                },
-            ),
-            None => pty,
-        };
-        if screen_aware {
-            deliver_prompt_watching(
-                &self.pty_host,
-                &pty,
-                &output,
-                text,
-                &DeliveryOptions::default(),
-                &self.other_input(agent_id),
-            )
-            .await?;
-        } else {
-            self.pty_host
-                .write_chunked_submit(&pty, text.as_bytes())
-                .await?;
+    /// The delivery path detached from `&self`, for work that outlives the
+    /// request that started it (the spawn-time prompt).
+    pub(super) fn deliverer(&self) -> Deliverer {
+        Deliverer {
+            state: self.engine_state().cloned(),
+            run_states: self.run_states.clone(),
+            sessions: self.sessions.clone(),
+            delivery_locks: self.delivery_locks.clone(),
+            other_input: self.other_input.clone(),
         }
-        Ok(true)
     }
 
     pub(crate) async fn handle_legacy_resize(
@@ -463,11 +403,7 @@ impl Engine {
     /// Writes to `agent_id` from anything but prompt delivery, so a delivery
     /// can tell an Enter that emptied the box from an edit that did.
     pub(crate) fn other_input(&self, agent_id: &str) -> Arc<OtherInput> {
-        let mut counts = self
-            .other_input
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        counts.entry(agent_id.to_string()).or_default().clone()
+        other_input_of(&self.other_input, agent_id)
     }
 
     /// Writes input from a person or client (attach streams, raw `input`) to
@@ -650,6 +586,112 @@ impl Engine {
         env.push(("COLORTERM".into(), "truecolor".into()));
 
         env
+    }
+}
+
+type OtherInputs = Arc<std::sync::Mutex<HashMap<String, Arc<OtherInput>>>>;
+
+fn other_input_of(inputs: &OtherInputs, agent_id: &str) -> Arc<OtherInput> {
+    let mut counts = inputs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    counts.entry(agent_id.to_string()).or_default().clone()
+}
+
+/// Types text into an agent as one durable, fenced delivery (C13). Every text
+/// injection (`pu send`, spawn prompts, triggers) goes through [`deliver`].
+///
+/// [`deliver`]: Deliverer::deliver
+#[derive(Clone)]
+pub(super) struct Deliverer {
+    state: Option<crate::engine_state::EngineState>,
+    run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
+    sessions: Arc<tokio::sync::Mutex<HashMap<String, crate::pty_manager::AgentHandle>>>,
+    delivery_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    other_input: OtherInputs,
+}
+
+impl Deliverer {
+    /// Type `text` into an agent and submit it as one turn.
+    ///
+    /// Agents with a readable input box (Claude) get screen-confirmed delivery
+    /// and a loud error if it fails; others get the plain chunked write.
+    /// Returns `Ok(false)` if the agent has no session.
+    pub(super) async fn deliver(&self, agent_id: &str, text: &str) -> Result<bool, DeliveryError> {
+        // A discrete delivery is a durable operation (C13): recorded before
+        // it is attempted, and settled as written, partial or unknown.
+        let receipt = match &self.state {
+            Some(state) => state
+                .begin_delivery(agent_id, text)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(agent_id, %error, "could not record the delivery");
+                })
+                .ok(),
+            None => None,
+        };
+        let delivered = self.deliver_unrecorded(agent_id, text).await;
+        if let (Some(state), Some(op_id)) = (&self.state, receipt) {
+            let (outcome, result) = delivery_outcome(&delivered);
+            if let Err(error) = state.finish_delivery(&op_id, outcome, result).await {
+                tracing::warn!(agent_id, %error, "could not settle the delivery record");
+            }
+        }
+        delivered
+    }
+
+    async fn deliver_unrecorded(&self, agent_id: &str, text: &str) -> Result<bool, DeliveryError> {
+        let _perf = crate::perf::span("deliver_text");
+        // Serialize per agent so two senders can't interleave keystrokes.
+        let lock = {
+            let mut locks = self.delivery_locks.lock().await;
+            locks.entry(agent_id.to_string()).or_default().clone()
+        };
+        let _guard = lock.lock().await;
+
+        let (pty, output, screen_aware) = {
+            let sessions = self.sessions.lock().await;
+            match sessions.get(agent_id) {
+                Some(h) => (h.pty(), h.output_buffer.clone(), h.screen_aware),
+                None => return Ok(false),
+            }
+        };
+        // Every chunk carries the run, epoch and writer it was sent for: after
+        // a takeover the next one is refused (`STALE_EPOCH`) and the delivery
+        // ends partial, never retried (C13).
+        let run = self
+            .run_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(agent_id)
+            .cloned()
+            .unwrap_or_default();
+        let pty = match run.run_id {
+            Some(run_id) => crate::pty_manager::FencedPty::wrap(
+                pty,
+                crate::pty_manager::ChunkFence {
+                    run_id,
+                    control_epoch: run.control_epoch.unwrap_or(0),
+                    writer_id: crate::engine_state::new_id("w"),
+                },
+            ),
+            None => pty,
+        };
+        let pty_host = crate::pty_manager::NativePtyHost::new();
+        if screen_aware {
+            deliver_prompt_watching(
+                &pty_host,
+                &pty,
+                &output,
+                text,
+                &DeliveryOptions::default(),
+                &other_input_of(&self.other_input, agent_id),
+            )
+            .await?;
+        } else {
+            pty_host.write_chunked_submit(&pty, text.as_bytes()).await?;
+        }
+        Ok(true)
     }
 }
 
