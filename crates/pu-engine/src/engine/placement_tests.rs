@@ -972,16 +972,25 @@ async fn given_a_url_with_a_password_or_token_publish_should_refuse_it_and_add_n
         assert!(!serde_json::to_string(&response).unwrap().contains("SECRET"));
         assert_eq!(git(Path::new(&root), &["remote"]), "", "nothing added");
     }
-    // A bare SSH login is no credential: it gets as far as git.
-    let response = engine
-        .handle_request(publish(&root, "ssh://git@127.0.0.1:9/o/r.git", false))
-        .await;
-    assert!(
-        !serde_json::to_string(&response)
-            .unwrap()
-            .contains(NO_CREDENTIALS),
-        "{response:?}"
-    );
+    // A bare SSH login is no credential, nor is codecommit's AWS profile
+    // (D-H29 exception): each gets as far as git.
+    for url in [
+        "ssh://git@127.0.0.1:9/o/r.git",
+        "codecommit://profile@MyRepo",
+        "codecommit::us-east-1://profile@MyRepo",
+    ] {
+        let response = engine.handle_request(publish(&root, url, false)).await;
+        assert!(
+            !serde_json::to_string(&response)
+                .unwrap()
+                .contains(NO_CREDENTIALS),
+            "{url}: {response:?}"
+        );
+        let _ = Command::new("git")
+            .args(["remote", "remove", "origin"])
+            .current_dir(&root)
+            .output();
+    }
 }
 
 #[tokio::test]

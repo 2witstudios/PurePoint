@@ -430,15 +430,21 @@ fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> &'a str {
 /// is not one. A remote helper's address is judged the same way.
 pub fn carries_credentials(url: &str) -> bool {
     let url = url.trim();
-    if let Some((_, address)) = split_transport(url) {
+    if let Some((transport, address)) = split_transport(url) {
+        // `codecommit::<region>://<profile>@<repo>`; an http(s) address is
+        // a URL like any other.
+        if transport.eq_ignore_ascii_case(CODECOMMIT)
+            && split_scheme(address).is_some_and(|(scheme, _)| {
+                !matches!(Scheme::parse(scheme), Scheme::Http | Scheme::Https)
+            })
+        {
+            return userinfo_carries_credentials(address, true);
+        }
         return carries_credentials(address);
     }
-    if let Some((scheme, rest)) = split_scheme(url) {
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (userinfo, _) = split_userinfo(&rest[..end]);
-        return userinfo.is_some_and(|info| {
-            !info.is_empty() && (info.contains(':') || !Scheme::parse(scheme).keeps_user())
-        });
+    if let Some((scheme, _)) = split_scheme(url) {
+        let profile = scheme.eq_ignore_ascii_case(CODECOMMIT);
+        return userinfo_carries_credentials(url, profile);
     }
     if is_windows_drive_path(url) || url.starts_with(['/', '\\', '.', '~']) {
         return false;
@@ -446,6 +452,23 @@ pub fn carries_credentials(url: &str) -> bool {
     split_scp(url)
         .and_then(|(userinfo, _, _)| userinfo)
         .is_some_and(|info| info.contains(':'))
+}
+
+/// git-remote-codecommit, whose userinfo names an AWS profile (D-H29).
+const CODECOMMIT: &str = "codecommit";
+
+/// Whether the authority of scheme URL `url` carries a password or token.
+/// A bare user is a credential unless the scheme keeps it (an SSH login) or
+/// it names a `profile` (codecommit); `user:secret` always is.
+fn userinfo_carries_credentials(url: &str, profile: bool) -> bool {
+    let Some((scheme, rest)) = split_scheme(url) else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (userinfo, _) = split_userinfo(&rest[..end]);
+    userinfo.is_some_and(|info| {
+        !info.is_empty() && (info.contains(':') || !(profile || Scheme::parse(scheme).keeps_user()))
+    })
 }
 
 /// `url` safe to store, log and send (D-H21): passwords removed from
