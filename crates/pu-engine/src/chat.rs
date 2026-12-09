@@ -333,6 +333,9 @@ pub struct Summary {
     pub outcome: Option<pu_core::conversation::TurnStatus>,
     /// Pending requests: ID and whether each is a question.
     pub requests: Vec<(String, bool)>,
+    /// Pending requests' text (ID, question or request title), for push
+    /// previews. Host-only.
+    pub previews: Vec<(String, String)>,
     pub native_session_id: Option<String>,
     pub revision: u64,
 }
@@ -355,6 +358,20 @@ impl Summary {
                         r.id.clone(),
                         r.kind == pu_core::conversation::RequestKind::Question,
                     )
+                })
+                .collect(),
+            previews: snapshot
+                .requests
+                .iter()
+                .filter_map(|r| {
+                    let text = r
+                        .questions
+                        .first()
+                        .map(|q| q.question.as_str())
+                        .filter(|q| !q.trim().is_empty())
+                        .unwrap_or(r.title.as_str());
+                    let text = crate::signals::preview_text(text);
+                    (!text.is_empty()).then(|| (r.id.clone(), text))
                 })
                 .collect(),
             native_session_id: snapshot.thread.native_session_id.clone(),

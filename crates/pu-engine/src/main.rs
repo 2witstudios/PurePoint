@@ -126,6 +126,7 @@ async fn main() {
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
+    server.engine().start_push_dispatcher();
 
     // Start background scheduler for recurring tasks
     server.engine().start_scheduler();

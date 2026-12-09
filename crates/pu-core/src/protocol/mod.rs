@@ -2,6 +2,7 @@ mod browser;
 mod encoding;
 mod inventory;
 mod payloads;
+mod push;
 mod targets;
 mod workspace;
 
@@ -12,6 +13,7 @@ pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, Channel
 pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
+pub use push::*;
 pub use targets::*;
 pub use workspace::*;
 
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -101,6 +103,20 @@ pub enum Request {
     /// roots left out follow in their current order; unknown roots are ignored.
     ReorderProjects {
         project_roots: Vec<String>,
+    },
+    /// Register (or update) an app install for push notifications.
+    PushRegister {
+        device: PushDeviceRegistration,
+    },
+    /// Stop pushing to a device.
+    PushUnregister {
+        device_id: String,
+    },
+    /// The devices this daemon pushes to.
+    PushDevices,
+    /// Send a test push to one device and report the relay's answer.
+    PushTest {
+        device_id: String,
     },
     Health,
     /// Negotiate the authenticated daemon account's durable Home workspace.
@@ -1229,6 +1245,17 @@ pub enum Response {
         stdout_base64: String,
         stderr_base64: String,
         truncated: bool,
+    },
+    /// The devices this daemon pushes to.
+    PushDevices {
+        devices: Vec<PushDeviceSummary>,
+    },
+    /// A test push's outcome: `sent`, `gone` (the device was removed),
+    /// `retry` or `failed`, with the relay's reason when it gave one.
+    PushTestResult {
+        result: String,
+        #[serde(default)]
+        reason: Option<String>,
     },
     Ok,
     ShuttingDown,

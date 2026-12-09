@@ -60,6 +60,7 @@ $SkippedRows = [ordered]@{
     'pu watch'            = 'interactive: full-screen dashboard that redraws until Ctrl-C'
     'pu phone'            = 'not on Windows yet (phone pairing/bridge is macOS/Linux only)'
     'pu machine'          = 'needs an sshd on a remote machine'
+    'pu push test'        = 'needs a device registered by the iOS app and a deployed push relay'
     'pu daemon install'   = 'writes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'pu daemon uninstall' = 'deletes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'agent login'         = 'interactive: claude /login and codex login need a browser'
@@ -353,6 +354,17 @@ function Invoke-Scenario {
         $s.daemonPid = [int]$r.pid
         [void]$TrackedPids.Add($s.daemonPid)
         Assert (Test-Alive $s.daemonPid) "daemon pid $($s.daemonPid) is not alive"
+    }
+
+    Step 'pu push devices' {
+        $r = Invoke-PuJson @('push', 'devices')
+        Assert ($r.type -eq 'push_devices') "type is $($r.type)"
+        Assert (@($r.devices).Count -eq 0) 'a fresh HOME has no push devices'
+    }
+
+    Step 'pu push remove' {
+        $r = Invoke-PuJson @('push', 'remove', 'smoke-device-1')
+        Assert ($r.type -eq 'push_devices') "type is $($r.type)"
     }
 
     Step 'pu daemon status' {
