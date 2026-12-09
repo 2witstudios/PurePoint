@@ -337,7 +337,7 @@ pub(crate) fn transition(
 }
 
 impl EngineState {
-    fn receipt_ttl_ms(&self) -> i64 {
+    pub(super) fn receipt_ttl_ms(&self) -> i64 {
         i64::try_from(self.limits.receipt_ttl.as_millis()).unwrap_or(i64::MAX)
     }
 
@@ -547,5 +547,52 @@ impl EngineState {
     /// Every agent's control row and current run, for status.
     pub async fn current_runs(&self) -> Result<Vec<CurrentRun>, StateError> {
         self.call(|conn| current_runs(conn)).await
+    }
+}
+
+/// Take control of `agent_id` (C13): the control epoch and session revision
+/// both move on, durably, before anything acknowledges the takeover. An agent
+/// with no control row yet gets one.
+pub(crate) fn take_control(
+    conn: &mut Connection,
+    agent_id: &str,
+    controller_kind: &str,
+    controller_id: Option<&str>,
+    now: i64,
+) -> Result<AgentControl, StateError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO agent_control
+             (agent_id, controller_kind, control_epoch, session_revision, lifecycle, updated_at)
+         VALUES (?1, 'none', 0, 0, 'none', ?2)",
+        params![agent_id, now],
+    )?;
+    tx.execute(
+        "UPDATE agent_control SET
+             control_epoch = control_epoch + 1,
+             session_revision = session_revision + 1,
+             controller_kind = ?2, controller_id = ?3, updated_at = ?4
+         WHERE agent_id = ?1",
+        params![agent_id, controller_kind, controller_id, now],
+    )?;
+    let control = get_control(&tx, agent_id)?.expect("the row was just written");
+    tx.commit()?;
+    Ok(control)
+}
+
+impl EngineState {
+    /// C13 takeover, committed before it is acknowledged.
+    pub async fn take_control(
+        &self,
+        agent_id: &str,
+        controller_kind: &str,
+        controller_id: Option<&str>,
+    ) -> Result<AgentControl, StateError> {
+        let (agent_id, kind) = (agent_id.to_string(), controller_kind.to_string());
+        let controller_id = controller_id.map(str::to_string);
+        self.call(move |conn| {
+            take_control(conn, &agent_id, &kind, controller_id.as_deref(), now_ms())
+        })
+        .await
     }
 }

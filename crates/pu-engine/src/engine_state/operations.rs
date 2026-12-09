@@ -217,3 +217,44 @@ pub(crate) fn compact(conn: &Connection, now: i64) -> Result<usize, StateError> 
     let windows = conn.execute("DELETE FROM op_windows WHERE closes_at <= ?1", [now])?;
     Ok(receipts + windows)
 }
+
+impl super::EngineState {
+    /// Record a local text delivery to `agent_id` before it is attempted
+    /// (C13). Returns its operation ID.
+    pub async fn begin_delivery(&self, agent_id: &str, text: &str) -> Result<String, StateError> {
+        use sha2::{Digest as _, Sha256};
+        let digest: String = Sha256::digest(format!("{agent_id}\n{text}"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let ttl = self.receipt_ttl_ms();
+        self.call(move |conn| {
+            match begin(
+                conn,
+                "local",
+                None,
+                "deliver_text",
+                &digest,
+                None,
+                super::now_ms(),
+                ttl,
+            )? {
+                OpBegin::Fresh { op_id } => Ok(op_id),
+                OpBegin::Replay(op) => Ok(op.op_id),
+            }
+        })
+        .await
+    }
+
+    /// Settle a delivery: `written`, `partial{written_bytes}`, `unknown` or
+    /// `not_delivered`. Nothing is ever replayed from this record.
+    pub async fn finish_delivery(
+        &self,
+        op_id: &str,
+        state: OpState,
+        result: Value,
+    ) -> Result<(), StateError> {
+        self.finish_operation("local", op_id, state, Some(result))
+            .await
+    }
+}

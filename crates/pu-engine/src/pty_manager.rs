@@ -37,6 +37,11 @@ pub trait PtyHandle: Send + Sync {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>>;
     /// Process id of the terminal's root process.
     fn pid(&self) -> u32;
+    /// Wait until every write and resize queued before this call has
+    /// finished (C13 takeover barrier). True when the queue drained in time.
+    fn barrier(&self) -> bool {
+        true
+    }
 }
 
 /// Shared handle to an agent's terminal, cheap to clone out of the session lock.

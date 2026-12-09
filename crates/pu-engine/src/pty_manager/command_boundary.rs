@@ -64,6 +64,10 @@ enum Command {
         claim: Arc<Claim>,
         reply: mpsc::SyncSender<io::Result<()>>,
     },
+    Barrier {
+        claim: Arc<Claim>,
+        reply: mpsc::SyncSender<io::Result<()>>,
+    },
 }
 
 /// A write that stopped part-way: `written` bytes went out first. When
@@ -126,6 +130,11 @@ impl SerializedPty {
                         } => {
                             if claim.start() {
                                 let _ = reply.send(writer.resize(cols, rows));
+                            }
+                        }
+                        Command::Barrier { claim, reply } => {
+                            if claim.start() {
+                                let _ = reply.send(Ok(()));
                             }
                         }
                     }
@@ -207,6 +216,13 @@ impl PtyHandle for SerializedPty {
 
     fn size(&self) -> Option<(u16, u16)> {
         self.inner.size()
+    }
+
+    fn barrier(&self) -> bool {
+        matches!(
+            self.run(|claim, reply| Command::Barrier { claim, reply }),
+            Ok(Ok(()))
+        )
     }
 
     fn reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
@@ -365,6 +381,20 @@ mod tests {
             vec![b"slow".to_vec(), b"after".to_vec()],
             "the withdrawn chunk never landed"
         );
+    }
+
+    #[test]
+    fn given_barrier_should_wait_for_input_queued_before_it() {
+        let (recorder, pty) = boundary();
+        *recorder.delay.lock().unwrap() = Some(Duration::from_millis(150));
+        let writer = {
+            let pty = Arc::clone(&pty);
+            std::thread::spawn(move || pty.write(b"before").unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(pty.barrier());
+        assert_eq!(recorder.writes.lock().unwrap().len(), 1, "drained first");
+        writer.join().unwrap();
     }
 
     #[test]

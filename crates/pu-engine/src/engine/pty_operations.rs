@@ -341,6 +341,33 @@ impl Engine {
         agent_id: &str,
         text: &str,
     ) -> Result<bool, DeliveryError> {
+        // A discrete delivery is a durable operation (C13): recorded before
+        // it is attempted, and settled as written, partial or unknown.
+        let receipt = match self.engine_state() {
+            Some(state) => state
+                .begin_delivery(agent_id, text)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(agent_id, %error, "could not record the delivery");
+                })
+                .ok(),
+            None => None,
+        };
+        let delivered = self.deliver_text_unrecorded(agent_id, text).await;
+        if let (Some(state), Some(op_id)) = (self.engine_state(), receipt) {
+            let (outcome, result) = delivery_outcome(&delivered);
+            if let Err(error) = state.finish_delivery(&op_id, outcome, result).await {
+                tracing::warn!(agent_id, %error, "could not settle the delivery record");
+            }
+        }
+        delivered
+    }
+
+    async fn deliver_text_unrecorded(
+        &self,
+        agent_id: &str,
+        text: &str,
+    ) -> Result<bool, DeliveryError> {
         let _perf = crate::perf::span("deliver_text");
         // Serialize per agent so two senders can't interleave keystrokes.
         let lock = {
@@ -608,6 +635,50 @@ impl Engine {
         env.push(("COLORTERM".into(), "truecolor".into()));
 
         env
+    }
+}
+
+/// How a delivery ends in its operation record (C13): `written`,
+/// `partial{written_bytes}` or `unknown`; `not_delivered` when the text
+/// provably never reached the agent.
+fn delivery_outcome(
+    delivered: &Result<bool, DeliveryError>,
+) -> (crate::engine_state::OpState, serde_json::Value) {
+    use crate::engine_state::OpState;
+    match delivered {
+        Ok(true) => (
+            OpState::Completed,
+            serde_json::json!({ "outcome": "written" }),
+        ),
+        Ok(false) => (
+            OpState::Failed,
+            serde_json::json!({ "outcome": "not_delivered", "reason": "no session" }),
+        ),
+        Err(DeliveryError::Io(error)) => match error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<crate::pty_manager::PartialWrite>())
+        {
+            Some(partial) => (
+                OpState::Unknown,
+                serde_json::json!({ "outcome": "partial", "written_bytes": partial.written }),
+            ),
+            None => (
+                OpState::Unknown,
+                serde_json::json!({ "outcome": "unknown", "reason": error.to_string() }),
+            ),
+        },
+        Err(
+            error @ (DeliveryError::Unconfirmed
+            | DeliveryError::Unobserved
+            | DeliveryError::Interfered),
+        ) => (
+            OpState::Unknown,
+            serde_json::json!({ "outcome": "unknown", "reason": error.to_string() }),
+        ),
+        Err(error) => (
+            OpState::Failed,
+            serde_json::json!({ "outcome": "not_delivered", "reason": error.to_string() }),
+        ),
     }
 }
 

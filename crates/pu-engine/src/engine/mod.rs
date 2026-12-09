@@ -7,11 +7,13 @@ mod chat_actions;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
+mod control;
 mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
 mod launch_runs;
+pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
 pub use machine_identity::MachineIdentityState;
@@ -115,6 +117,8 @@ pub struct Engine {
     /// Each agent's current run as status reports it, kept in step with
     /// `engine_state` so status never waits on the database.
     run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
+    /// Per-agent control locks and active writers (C13).
+    controls: control::Controls,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
@@ -307,6 +311,7 @@ impl Engine {
             machine_identity: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
+            controls: Default::default(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             push: Arc::new(crate::push::PushService::new(

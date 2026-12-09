@@ -708,3 +708,36 @@ fn given_c15_codes_should_be_the_contract_strings() {
         ]
     );
 }
+
+#[tokio::test]
+async fn given_takeover_should_durably_advance_epoch_and_revision() {
+    let home = tempfile::tempdir().unwrap();
+    let state = open(home.path());
+    new_run(&state, "ag-1").await;
+    let first = state
+        .take_control("ag-1", "host", Some("m-peer"))
+        .await
+        .unwrap();
+    assert_eq!((first.control_epoch, first.session_revision), (1, 1));
+    assert_eq!(first.controller_kind, "host");
+    assert_eq!(first.controller_id.as_deref(), Some("m-peer"));
+    assert_eq!(
+        first.lifecycle, "accepted",
+        "a takeover leaves the run alone"
+    );
+    let second = state.take_control("ag-1", "local", None).await.unwrap();
+    assert_eq!((second.control_epoch, second.session_revision), (2, 2));
+    drop(state);
+    let reopened = open(home.path());
+    let control = reopened.agent_control("ag-1").await.unwrap().unwrap();
+    assert_eq!(
+        (control.control_epoch, control.controller_kind.as_str()),
+        (2, "local")
+    );
+    // An agent with no run yet still gets a control row.
+    let chat = reopened
+        .take_control("ag-chat", "local", None)
+        .await
+        .unwrap();
+    assert_eq!((chat.control_epoch, chat.run_id), (1, None));
+}
