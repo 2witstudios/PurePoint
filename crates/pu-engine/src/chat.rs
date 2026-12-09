@@ -4553,8 +4553,10 @@ fn process_scope() -> String {
 }
 
 /// Whether the agent's process has any process of its own still running: a
-/// background shell command, a watch, a server it started. When the process
-/// table cannot be read the answer is yes, so nothing is stopped on a guess.
+/// background shell command, a watch, a server it started. A child that has
+/// exited but not been collected yet (a zombie) runs nothing and does not
+/// count. When the process table cannot be read the answer is yes, so
+/// nothing is stopped on a guess.
 fn has_running_descendants(pid: u32) -> bool {
     let Ok(root) = i32::try_from(pid) else {
         return true;
@@ -4562,7 +4564,8 @@ fn has_running_descendants(pid: u32) -> bool {
     let Some(tree) = crate::os::proc_process_tree() else {
         return true;
     };
-    tree.get(&root).is_some_and(|children| !children.is_empty())
+    tree.get(&root)
+        .is_some_and(|children| children.iter().any(|child| !crate::os::is_zombie(*child)))
 }
 
 /// Signal the agent's process group without waiting, for an agent that has
@@ -5443,9 +5446,13 @@ while IFS= read -r frame; do
 done
 "#;
 
+    /// Whether `pid` still runs. A killed child the fake agent's shell has
+    /// not collected yet stays a zombie (dash, `/bin/sh` on Linux, does not
+    /// collect while it waits in `read`), which `kill(pid, 0)` still finds.
     #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+            && !crate::os::is_zombie(pid)
     }
 
     #[cfg(unix)]
