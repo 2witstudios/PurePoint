@@ -15,6 +15,10 @@ nonisolated struct PiEnrollmentCode: Codable, Equatable, Sendable {
     let certificateSHA256: String
     let enrollmentToken: String
     let expiresAt: Int64
+    /// Every address of this Mac, ordered `.local` name, LAN IPs, then tailnet (LANP-3). Older
+    /// codes carry only `endpoint`; `endpoint` is always one of these when both are present.
+    var endpoints: [String]? = nil
+    var allEndpoints: [String] { endpoints ?? [endpoint] }
 
     static func parse(_ text: String, now: Date = Date()) -> PiEnrollmentCode? {
         let milliseconds = Int64(now.timeIntervalSince1970 * 1000)
@@ -22,6 +26,7 @@ nonisolated struct PiEnrollmentCode: Codable, Equatable, Sendable {
             let code = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
             code.type == "pi-mobile-pairing", code.version == 1,
             PiConnectionAddress.url(code.endpoint)?.scheme == "wss", UUID(uuidString: code.hostId) != nil,
+            PiConnectionAddress.validEndpoints(code.allEndpoints, including: code.endpoint),
             code.expiresAt > milliseconds, code.expiresAt <= milliseconds + 300000,
             PiPairedMacs.isPin(code.certificateSHA256), PiPairedMacs.isToken(code.enrollmentToken)
         else { return nil }
@@ -40,8 +45,14 @@ nonisolated struct PiEnrollmentCode: Codable, Equatable, Sendable {
 /// Saved Macs carry no credential, pin or device principal; those stay in the Keychain record.
 nonisolated struct PiPairedMac: Codable, Identifiable, Equatable, Sendable {
     var id: String  // the bridge's verified hostId
+    /// The address the Mac was paired at; also the Keychain account of its trust record.
     var endpoint: String
     var name: String
+    /// Every address of this Mac (LANP-4), for reconnecting and for showing its routes. Saved
+    /// lists from before LAN pairing decode as `[endpoint]`, so `version` stays 1.
+    var endpoints: [String] = []
+    var allEndpoints: [String] { endpoints.isEmpty ? [endpoint] : endpoints }
+    private enum CodingKeys: String, CodingKey { case id, endpoint, name, endpoints }
 
     static func normalizedName(_ name: String) -> String {
         String(
@@ -49,6 +60,17 @@ nonisolated struct PiPairedMac: Codable, Identifiable, Equatable, Sendable {
                 !$0.isNewline && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
             }
             .trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+    }
+}
+
+extension PiPairedMac {
+    // In an extension so the memberwise initializer stays available.
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let endpoint = try c.decode(String.self, forKey: .endpoint)
+        self.init(
+            id: try c.decode(String.self, forKey: .id), endpoint: endpoint, name: try c.decode(String.self, forKey: .name),
+            endpoints: try c.decodeIfPresent([String].self, forKey: .endpoints) ?? [endpoint])
     }
 }
 
@@ -62,6 +84,7 @@ nonisolated struct PiPairedMacs: Codable, Equatable, Sendable {
         version == 1 && Set(machines.map(\.id)).count == machines.count
             && machines.allSatisfy {
                 UUID(uuidString: $0.id) != nil && PiConnectionAddress.url($0.endpoint)?.scheme == "wss"
+                    && PiConnectionAddress.validEndpoints($0.allEndpoints, including: $0.endpoint)
                     && !$0.name.isEmpty && $0.name.count <= 60
             }
             && (selectedId == nil || machines.contains { $0.id == selectedId })
@@ -71,10 +94,13 @@ nonisolated struct PiPairedMacs: Codable, Equatable, Sendable {
         String((URL(string: endpoint)?.host ?? "Mac").prefix(60))
     }
 
-    /// A re-pair keeps the Mac's name; a Mac that moved address replaces its old entry.
-    mutating func remember(hostId: String, endpoint: String) -> PiPairedMac {
+    /// Merges by hostId: a re-pair keeps the Mac's name and takes the new code's addresses; a Mac
+    /// that moved address replaces its old entry.
+    mutating func remember(hostId: String, endpoint: String, endpoints: [String]? = nil) -> PiPairedMac {
         let existing = machines.first { $0.id == hostId }
-        let machine = PiPairedMac(id: hostId, endpoint: endpoint, name: existing?.name ?? Self.defaultName(endpoint))
+        let machine = PiPairedMac(
+            id: hostId, endpoint: endpoint, name: existing?.name ?? Self.defaultName(endpoint),
+            endpoints: endpoints ?? [endpoint])
         machines.removeAll { $0.id == hostId || $0.endpoint == endpoint }
         machines.append(machine)
         selectedId = machine.id
@@ -147,6 +173,11 @@ nonisolated enum PiBridgeTrust {
     struct EnrolledDevice: Decodable { let version: Int; let hostId: String; let deviceId: String; let clientId: String; let credential: String }
     struct VerifiedDevice: Decodable { let version: Int; let hostId: String; let deviceId: String; let clientId: String }
 
+    /// Classifies one address's failure for `EndpointRace`: a pin mismatch, lost trust, or unreachable.
+    static func failure(_ error: Error, endpoint: String, pin: PinnedHostSession) -> EndpointFailure {
+        EndpointFailure.classify(error, endpoint: endpoint, identityRejected: pin.identityRejected)
+    }
+
     /// Turns an enrollment response into the trust record, refusing anything not bound to the QR.
     static func trust(enrolled data: Data, status: Int?, code: PiEnrollmentCode) throws -> TrustedHost {
         guard status == 200 else { throw TrustFailure("Enrollment expired, used or revoked. Create a new Mac QR code.") }
@@ -156,7 +187,8 @@ nonisolated enum PiBridgeTrust {
         }
         let saved = TrustedHost(
             version: 1, endpoint: code.endpoint, hostId: code.hostId, certificateSHA256: code.certificateSHA256,
-            deviceId: device.deviceId, clientId: device.clientId, credential: device.credential)
+            deviceId: device.deviceId, clientId: device.clientId, credential: device.credential,
+            endpoints: code.allEndpoints)
         guard saved.valid else { throw TrustFailure("The Mac returned mismatched device trust. Scan a new QR code.") }
         return saved
     }
@@ -175,14 +207,24 @@ nonisolated enum PiBridgeTrust {
     }
 }
 
-/// Network seam for pairing, so the model's re-pair transitions are testable without a Mac.
+/// Network seam for pairing, so the model's re-pair transitions are testable without a Mac. Each
+/// call names the one address of the Mac it uses; the session is pinned to that address.
 nonisolated struct PiBridgeClient: Sendable {
-    var enroll: @Sendable (PiEnrollmentCode, URLSession) async throws -> TrustedHost
-    var verify: @Sendable (TrustedHost, URLSession) async throws -> Void
+    var enroll: @Sendable (PiEnrollmentCode, String, URLSession) async throws -> TrustedHost
+    var verify: @Sendable (TrustedHost, String, URLSession) async throws -> Void
+    /// Any HTTP answer proves the pinned handshake (the session cancels every other certificate
+    /// before a request is sent). Carries no token or credential.
+    var probe: @Sendable (String, URLSession) async throws -> Void = { endpoint, session in
+        guard let url = PiBridgeTrust.httpURL(endpoint, path: "/pair/verify") else {
+            throw TrustFailure("This QR has an invalid Mac address. Create a new code on your Mac.")
+        }
+        let (_, response) = try await session.data(for: URLRequest(url: url))
+        guard response is HTTPURLResponse else { throw MobileError("The Mac did not answer.") }
+    }
 
     static let live = PiBridgeClient(
-        enroll: { code, session in
-            guard let url = PiBridgeTrust.httpURL(code.endpoint, path: "/pair/enroll") else {
+        enroll: { code, endpoint, session in
+            guard let url = PiBridgeTrust.httpURL(endpoint, path: "/pair/enroll") else {
                 throw TrustFailure("This QR has an invalid Mac address. Create a new code on your Mac.")
             }
             var request = URLRequest(url: url)
@@ -193,8 +235,8 @@ nonisolated struct PiBridgeClient: Sendable {
             let (data, response) = try await session.data(for: request)
             return try PiBridgeTrust.trust(enrolled: data, status: (response as? HTTPURLResponse)?.statusCode, code: code)
         },
-        verify: { saved, session in
-            guard let url = PiBridgeTrust.httpURL(saved.endpoint, path: "/pair/verify") else {
+        verify: { saved, endpoint, session in
+            guard let url = PiBridgeTrust.httpURL(endpoint, path: "/pair/verify") else {
                 throw TrustFailure("Saved Mac trust is invalid. Scan a new QR code deliberately.")
             }
             var request = URLRequest(url: url)

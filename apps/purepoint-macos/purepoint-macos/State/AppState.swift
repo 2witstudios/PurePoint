@@ -86,6 +86,8 @@ final class AppState {
     /// Everything else that fails is only logged (`reportBackground`).
     private(set) var toast: ToastMessage?
     var showSettings = false
+    /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
+    var requestedSettingsSection: SettingsSection?
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     var pendingSelectAgentId: String?
     var pendingSelectWorktree: SidebarSelection?
@@ -732,6 +734,12 @@ final class AppState {
         machines.append(state)
         state.connect()
         return state
+    }
+
+    /// Show Settings at `section` (Point Guard and the pane link to Devices this way).
+    func openSettings(_ section: SettingsSection) {
+        requestedSettingsSection = section
+        showSettings = true
     }
 
     /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,

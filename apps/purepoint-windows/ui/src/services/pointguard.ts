@@ -26,6 +26,10 @@ export interface PointGuardSnapshot {
   layout: PointGuardLayout | null;
   /** Automatic restarts since the last stable run. */
   restarts: number;
+  /** "Allow phones on this network" as saved (LANP-7); each launch reads it. */
+  allowsLan: boolean;
+  /** The value the owned child was launched with; null while there is none. */
+  launchedAllowsLan: boolean | null;
 }
 
 /**
@@ -50,6 +54,8 @@ export interface PointGuardBackend {
   request(operation: string, fields?: JsonObject): Promise<JsonValue>;
   chatConnection(): Promise<PointGuardChatConnection>;
   validateFolder(path: string): Promise<string>;
+  /** Saves "Allow phones on this network"; the next launch passes it to the bridge. */
+  setAllowsLAN(allowed: boolean): Promise<void>;
   onState(handler: (snapshot: PointGuardSnapshot) => void): Promise<UnlistenFn>;
 }
 
@@ -68,6 +74,9 @@ export const pointGuardBackend: PointGuardBackend = {
     invoke<JsonValue>('pointguard_request', { operation, fields }),
   chatConnection: () => invoke<PointGuardChatConnection>('pointguard_chat_connection'),
   validateFolder: (path) => invoke<string>('pointguard_validate_folder', { path }),
+  setAllowsLAN: async (allowed) => {
+    await invoke('pointguard_set_allows_lan', { allowed });
+  },
   onState: (handler) =>
     listen<PointGuardSnapshot>(POINTGUARD_STATE_EVENT, (event) => {
       handler(event.payload);

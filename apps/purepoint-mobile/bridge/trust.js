@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { ensureHostTLS, privateEntry, privateDirectory } from "./trust-tls.js";
-import { pairingEndpoint } from "./endpoints.js";
+import { pairingEndpoint, pairingEndpoints } from "./endpoints.js";
 import { acquirePrivateLock } from "./lock-helper.js";
 const opaque = () => randomBytes(32).toString("base64url");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -189,9 +189,11 @@ export async function openTrustStore({
       hostId: state.hostId,
       certificateSHA256: tls.certificateSHA256,
       tls: { cert: tls.cert, key: tls.key },
-      createEnrollment({ endpoint, ttlSeconds = 120 }) {
+      createEnrollment({ endpoint, endpoints = [endpoint], ttlSeconds = 120 }) {
         active();
         const url = pairingEndpoint(endpoint);
+        // LANP-3: every route to this host, ordered; `endpoint` stays for installed apps.
+        const routes = pairingEndpoints(endpoints, endpoint);
         // Endpoint validation is shared with the pairing encoder; caller adapter binds actual configured endpoint.
         if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 300)
           throw new Error(
@@ -216,6 +218,7 @@ export async function openTrustStore({
             type: "pi-mobile-pairing",
             version: 1,
             endpoint: url.href,
+            endpoints: routes,
             hostId: state.hostId,
             certificateSHA256: state.certificateSHA256,
             enrollmentToken: token,

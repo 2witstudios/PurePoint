@@ -8,15 +8,16 @@ struct SettingsPointGuardView: View {
             Text("Point Guard")
                 .font(.system(size: 18, weight: .semibold))
 
+            // Agent options only; devices and their access are in Settings › Devices (LANP-12/13).
             #if os(macOS)
             PointGuardBackendSettings(service: appState.pointGuardService)
             PointGuardSetupView(
                 service: appState.pointGuardService, chat: appState.pointGuardChat,
-                homeMachines: appState.machines.map { ($0.id.uuidString.lowercased(), $0.machine.name) }
+                onOpenDevices: { appState.openSettings(.devices) }
             )
             #else
-            // The iPad pairs with a Mac's Point Guard instead of hosting one (IPAD-011).
-            PointGuardSetupView(chat: appState.pointGuardChat)
+            // The iPad uses a Mac's Point Guard instead of hosting one (IPAD-011).
+            PointGuardSetupView(chat: appState.pointGuardChat, onOpenDevices: { appState.openSettings(.devices) })
             #endif
 
         }

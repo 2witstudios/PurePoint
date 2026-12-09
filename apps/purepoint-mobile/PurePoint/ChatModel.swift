@@ -357,41 +357,92 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         pairingTask?.cancel(); pairingGeneration += 1; trustWriter.advance(to: pairingGeneration); let attempt = pairingGeneration
         pairing = true; pairingError = nil
         pairingTask = Task { [weak self] in
-            let pin = PinnedHostSession(endpoint: code.endpoint, certificateSHA256: code.certificateSHA256)
-            let session = pin.makeSession(); defer { session.invalidateAndCancel() }
+            var session: URLSession?
             do {
                 let saved: TrustedHost
                 if let enrollment = self?.enrollment { saved = try await enrollment(code) }
                 else {
-                var request = URLRequest(url: Self.httpURL(code.endpoint, path: "/pair/enroll"))
-                request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["version": 1, "enrollmentToken": code.enrollmentToken, "name": "iPhone"])
-                let (data, response) = try await session.data(for: request)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TrustFailure("Enrollment expired, used or revoked.") }
-                let device = try JSONDecoder().decode(EnrolledDevice.self, from: data)
-                guard device.version == 1, device.hostId == code.hostId else { throw TrustFailure("Computer identity changed.") }
-                saved = TrustedHost(version: 1, endpoint: code.endpoint, hostId: code.hostId, certificateSHA256: code.certificateSHA256, deviceId: device.deviceId, clientId: device.clientId, credential: device.credential)
+                // Find an address that completes the pinned handshake before the one-time token is
+                // sent, then enroll only there: the token never reaches more than one address.
+                let route = try await EndpointRace.first(of: code.allEndpoints, attempt: { candidate in
+                    try await Self.probe(candidate, certificateSHA256: code.certificateSHA256)
+                }, discard: { $0.session.invalidateAndCancel() })
+                session = route.value.session
+                // A pairing cancelled during the race must not spend the one-time token.
+                guard !Task.isCancelled, attempt == self?.pairingGeneration else { session?.invalidateAndCancel(); return }
+                do {
+                    var request = URLRequest(url: Self.httpURL(route.endpoint, path: "/pair/enroll"))
+                    request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = try JSONSerialization.data(withJSONObject: ["version": 1, "enrollmentToken": code.enrollmentToken, "name": "iPhone"])
+                    let (data, response) = try await route.value.session.data(for: request)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TrustFailure("Enrollment expired, used or revoked.") }
+                    let device = try JSONDecoder().decode(EnrolledDevice.self, from: data)
+                    guard device.version == 1, device.hostId == code.hostId else { throw TrustFailure("Computer identity changed.") }
+                    saved = TrustedHost(version: 1, endpoint: code.endpoint, hostId: code.hostId, certificateSHA256: code.certificateSHA256, deviceId: device.deviceId, clientId: device.clientId, credential: device.credential, endpoints: code.allEndpoints)
+                } catch { throw EndpointFailure.classify(error, endpoint: route.endpoint, identityRejected: route.value.pin.identityRejected) }
                 }
-                guard saved.valid, saved.endpoint == code.endpoint, saved.hostId == code.hostId, saved.certificateSHA256 == code.certificateSHA256 else { throw TrustFailure("The computer returned mismatched device trust.") }
+                session?.invalidateAndCancel()
+                guard saved.valid, saved.endpoint == code.endpoint, saved.allEndpoints == code.allEndpoints, saved.hostId == code.hostId, saved.certificateSHA256 == code.certificateSHA256 else { throw TrustFailure("The computer returned mismatched device trust.") }
                 guard let self, !Task.isCancelled, attempt == self.pairingGeneration else { return }
                 try await self.trustWriter.commit(saved, generation: attempt)
                 guard !Task.isCancelled, attempt == self.pairingGeneration, self.trustWriter.accept(generation: attempt) else { return }
                 self.activatePairedHost(saved)
                 self.pairing = false; self.pairingTask = nil
             } catch {
+                session?.invalidateAndCancel()
                 guard let self, attempt == self.pairingGeneration else { return }
                 self.pairing = false; self.pairingTask = nil
-                self.pairingError = pin.identityRejected ? "The computer's certificate does not match this pairing code. Create a new code deliberately." : "Pairing failed. " + error.localizedDescription + " Create a new pairing code; enrollment is never replayed."
+                switch (error as? EndpointFailure)?.kind {
+                case .pinMismatch?: self.pairingError = "The computer's certificate does not match this pairing code. Create a new code deliberately."
+                case .unreachable?: self.pairingError = "Pairing failed. " + error.localizedDescription + " Keep this iPhone on the same Wi-Fi or Tailscale network as the computer, then create a new pairing code."
+                default: self.pairingError = "Pairing failed. " + error.localizedDescription + " Create a new pairing code; enrollment is never replayed."
+                }
             }
         }
     }
+    /// One address of a paired host that completed the pinned TLS handshake.
+    private struct PinnedRoute: Sendable { let session: URLSession; let pin: PinnedHostSession; var verified = Data() }
+    /// Any HTTP answer proves the pinned handshake: the session cancels every other certificate
+    /// before a request is sent. Carries no token or credential.
+    nonisolated private static func probe(_ endpoint: String, certificateSHA256: String) async throws -> PinnedRoute {
+        let pin = PinnedHostSession(endpoint: endpoint, certificateSHA256: certificateSHA256)
+        let session = pin.makeSession()
+        do {
+            let (_, response) = try await session.data(for: URLRequest(url: httpURL(endpoint, path: "/pair/verify")))
+            guard response is HTTPURLResponse else { throw MobileError("The computer did not answer.") }
+            return PinnedRoute(session: session, pin: pin)
+        } catch {
+            session.invalidateAndCancel()
+            throw EndpointFailure.classify(error, endpoint: endpoint, identityRejected: pin.identityRejected)
+        }
+    }
+    /// Verifies this device's saved trust at one address of the host: pinned certificate, then
+    /// `/pair/verify` with the expected hostId, deviceId and clientId.
+    nonisolated private static func verifyRoute(_ endpoint: String, saved: TrustedHost) async throws -> PinnedRoute {
+        let pin = PinnedHostSession(endpoint: endpoint, certificateSHA256: saved.certificateSHA256)
+        let session = pin.makeSession()
+        do {
+            var verify = URLRequest(url: httpURL(endpoint, path: "/pair/verify"))
+            verify.setValue("Bearer " + saved.credential, forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: verify)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 401 || status == 403 { throw TrustFailure("This phone’s trust was revoked or lost.") }
+            guard status == 200 else { throw MobileError("Trust verification is unavailable on this computer.") }
+            let verified = try JSONDecoder().decode(VerifiedDevice.self, from: data)
+            guard verified.version == 1, verified.hostId == saved.hostId, verified.deviceId == saved.deviceId, verified.clientId == saved.clientId else { throw TrustFailure("Saved computer identity changed.") }
+            return PinnedRoute(session: session, pin: pin, verified: data)
+        } catch {
+            session.invalidateAndCancel()
+            throw EndpointFailure.classify(error, endpoint: endpoint, identityRejected: pin.identityRejected)
+        }
+    }
     private struct PairingWire: Encodable {
-        let type: String; let version: Int; let endpoint: String; let hostId: String; let certificateSHA256: String; let enrollmentToken: String; let expiresAt: Int64
-        init(_ code: PairingCode) { type = code.type; version = code.version; endpoint = code.endpoint; hostId = code.hostId; certificateSHA256 = code.certificateSHA256; enrollmentToken = code.enrollmentToken; expiresAt = code.expiresAt }
+        let type: String; let version: Int; let endpoint: String; let hostId: String; let certificateSHA256: String; let enrollmentToken: String; let expiresAt: Int64; let endpoints: [String]?
+        init(_ code: PairingCode) { type = code.type; version = code.version; endpoint = code.endpoint; hostId = code.hostId; certificateSHA256 = code.certificateSHA256; enrollmentToken = code.enrollmentToken; expiresAt = code.expiresAt; endpoints = code.endpoints }
     }
     private struct EnrolledDevice: Decodable { let version: Int; let hostId: String; let deviceId: String; let clientId: String; let credential: String }
     private struct VerifiedDevice: Decodable { let version: Int; let hostId: String; let deviceId: String; let clientId: String }
-    private static func httpURL(_ endpoint: String, path: String) -> URL {
+    nonisolated private static func httpURL(_ endpoint: String, path: String) -> URL {
         var components = URLComponents(string: endpoint)!
         components.scheme = "https"; components.path = path
         return components.url!
@@ -399,7 +450,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     func connect(resetRetryBudget: Bool = true) {
         guard !registryUnavailable else { return }
         guard !demo, foreground, socket == nil, connectionTask == nil else { return }
-        guard let url = ConnectionAddress.url(endpoint), url.scheme == "wss" else {
+        guard ConnectionAddress.url(endpoint)?.scheme == "wss" else {
             if !endpoint.isEmpty { requirePairing("Legacy or invalid saved trust.") }
             return
         }
@@ -410,36 +461,36 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         connectionTask = Task { [weak self] in
             await self?.recoveryTask?.value
             await self?.trustWriter.drain()
-            var session: URLSession?; var pin: PinnedHostSession?
+            var session: URLSession?
             do {
                 guard let saved = try await Task.detached(priority: .userInitiated, operation: { try loadTrust(address) }).value else { throw TrustFailure("No saved device trust.") }
                 guard let self, !Task.isCancelled, current == self.generation else { return }
                 guard saved.valid, saved.endpoint == address else { throw TrustFailure("Saved trust for this computer is invalid.") }
                 if let selected = self.selectedMachine, !selected.id.hasPrefix("legacy:"), selected.id != saved.hostId { throw TrustFailure("Selected computer identity changed.") }
-                let delegate = PinnedHostSession(endpoint: address, certificateSHA256: saved.certificateSHA256)
-                let connection = delegate.makeSession(); session = connection; pin = delegate
-                var verify = URLRequest(url: Self.httpURL(address, path: "/pair/verify"))
-                verify.setValue("Bearer " + saved.credential, forHTTPHeaderField: "Authorization")
-                let (data, response) = try await connection.data(for: verify)
-                let status = (response as? HTTPURLResponse)?.statusCode
-                if status == 401 || status == 403 { throw TrustFailure("This phone’s trust was revoked or lost.") }
-                guard status == 200 else { throw MobileError("Trust verification is unavailable on this computer.") }
-                let verified = try JSONDecoder().decode(VerifiedDevice.self, from: data)
-                guard verified.version == 1, verified.hostId == saved.hostId, verified.deviceId == saved.deviceId, verified.clientId == saved.clientId else { throw TrustFailure("Saved computer identity changed.") }
-                let host = HostIdentity.fromVerify(data)
+                // Every saved address races; the first to pass the pin and verify this device wins.
+                let route = try await EndpointRace.first(of: saved.allEndpoints, pairedAt: saved.endpoint, attempt: { candidate in
+                    try await Self.verifyRoute(candidate, saved: saved)
+                }, discard: { $0.session.invalidateAndCancel() })
+                let connection = route.value.session; session = connection
+                guard let socketURL = ConnectionAddress.url(route.endpoint) else { throw TrustFailure("Saved trust for this computer is invalid.") }
+                let host = HostIdentity.fromVerify(route.value.verified)
                 guard !Task.isCancelled, current == self.generation, self.foreground, self.wantsConnection, self.endpoint == address else { connection.invalidateAndCancel(); return }
                 try self.bindVerifiedHost(saved)
                 if self.registry.describe(hostId: saved.hostId, as: host) { self.persistRegistry() }
                 self.adoptPrincipal(saved.clientId, machine: self.machineKey)
                 self.submissions = self.machineSubmissions[self.machineKey] ?? self.submissions
-                self.connectionTask = nil; self.clientId = saved.clientId; self.hostSession = connection; self.hostPin = delegate
-                self.startConnection(url: url, credential: saved.credential, session: connection)
+                self.connectionTask = nil; self.clientId = saved.clientId; self.hostSession = connection; self.hostPin = route.value.pin
+                self.startConnection(url: socketURL, credential: saved.credential, session: connection)
             } catch {
                 session?.invalidateAndCancel()
                 guard let self, !Task.isCancelled, current == self.generation else { return }
                 self.connectionTask = nil
-                if pin?.identityRejected == true || error is TrustFailure { self.requirePairing(pin?.identityRejected == true ? "The computer's certificate changed." : error.localizedDescription) }
-                else { self.connectionLost(error.localizedDescription) }
+                switch (error as? EndpointFailure)?.kind {
+                case .pinMismatch?: self.requirePairing("The computer's certificate changed.")
+                case .trust?: self.requirePairing(error.localizedDescription)
+                default:
+                    if error is TrustFailure { self.requirePairing(error.localizedDescription) } else { self.connectionLost(error.localizedDescription) }
+                }
             }
         }
     }
@@ -519,7 +570,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         wantsConnection = false; retryTask?.cancel(); detach(); connectionStatus = "Re-pair needed"; error = reason + " " + repairHint
     }
     private func connectionLost(_ reason: String) {
-        retryTask?.cancel(); detach(); connectionStatus = "Connection lost · Point Guard continues on your computer"; error = reason + " Check PurePoint on the computer and Tailscale."
+        retryTask?.cancel(); detach(); connectionStatus = "Connection lost · Point Guard continues on your computer"; error = reason + " Check that PurePoint is running on the computer and that this phone is on the same Wi-Fi or Tailscale network."
         guard foreground, wantsConnection else { return }
         guard let delay = retryBudget.nextDelay() else { connectionStatus = "Reconnect paused · Check the computer and network"; return }
         let token = selectionGeneration

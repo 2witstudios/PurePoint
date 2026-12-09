@@ -44,7 +44,7 @@ async function main() {
 }
 main().catch(() => {
   console.error(
-    "Could not create enrollment QR. Open PurePoint, connect Tailscale, and use Connect phone. Legacy shared-token QR is no longer supported.",
+    "Could not create enrollment QR. Open PurePoint and use Devices › Add device, with this computer on Wi-Fi or Tailscale. Legacy shared-token QR is no longer supported.",
   );
   process.exitCode = 1;
 });
