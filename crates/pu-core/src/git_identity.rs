@@ -304,9 +304,12 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
 /// and `file:///C:/r` give `/srv/r`, `/srv/r` and `C:/r`.
 fn file_url_path(rest: &str) -> String {
     let rest = without_query(rest);
-    let rest = if rest.len() >= "localhost/".len()
-        && rest[.."localhost".len()].eq_ignore_ascii_case("localhost")
-        && rest.as_bytes()["localhost".len()] == b'/'
+    // By bytes: the path may hold non-ASCII text, where a str slice at a
+    // fixed index would split a character.
+    let rest = if rest
+        .as_bytes()
+        .get(.."localhost/".len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"localhost/"))
     {
         &rest["localhost".len()..]
     } else {

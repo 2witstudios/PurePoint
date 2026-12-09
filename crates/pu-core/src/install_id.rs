@@ -18,7 +18,10 @@ pub fn generate() -> String {
 }
 
 /// The ID stored at `path`, creating it on first use. Concurrent first calls
-/// agree: only one creates the file and the other reads it.
+/// agree: the ID is written to a private temporary file, synced, and then
+/// linked into place, which fails if another process got there first, so the
+/// file is never seen half-written. An empty file (left by an older
+/// version's crash between create and write) is replaced.
 pub fn load_or_create(path: &Path) -> io::Result<String> {
     if let Some(id) = read(path)? {
         return Ok(id);
@@ -26,27 +29,43 @@ pub fn load_or_create(path: &Path) -> io::Result<String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let id = generate();
-    match crate::private_fs::create_new_private_file(path) {
-        Ok(mut file) => {
-            file.write_all(format!("{id}\n").as_bytes())?;
-            file.sync_all()?;
-            Ok(id)
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            // Another process won the race; it may still be writing.
-            for _ in 0..50 {
+    for _ in 0..2 {
+        match publish(path) {
+            Ok(id) => return Ok(id),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if let Some(id) = read(path)? {
                     return Ok(id);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                // Present but empty: abandoned. Remove it and publish again.
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
             }
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "install id file is empty",
-            ))
+            Err(e) => return Err(e),
         }
-        Err(e) => Err(e),
+    }
+    read(path)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "install id file is empty"))
+}
+
+/// Writes a new ID beside `path` and links it to `path` (never replacing).
+fn publish(path: &Path) -> io::Result<String> {
+    let id = generate();
+    let temporary = path.with_extension(format!("tmp-{}", generate()));
+    let write = |at: &Path| -> io::Result<()> {
+        let mut file = crate::private_fs::create_new_private_file(at)?;
+        file.write_all(format!("{id}\n").as_bytes())?;
+        file.sync_all()
+    };
+    let linked = write(&temporary).and_then(|()| std::fs::hard_link(&temporary, path));
+    let _ = std::fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(id),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // No hard links here (FAT, some network mounts): create in place.
+        Err(_) => write(path).map(|()| id),
     }
 }
 
@@ -78,6 +97,18 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_an_empty_install_id_file_should_replace_it_once_and_keep_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install_id_path(dir.path());
+        std::fs::write(&path, b"").unwrap();
+        let id = load_or_create(&path).unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(load_or_create(&path).unwrap(), id);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(leftovers.len(), 1, "no temporary file is left behind");
+    }
 
     #[test]
     fn given_no_file_should_create_an_id_once_and_keep_it() {

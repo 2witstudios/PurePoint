@@ -87,6 +87,8 @@ const KEY_CASES: &[(&str, Option<&str>)] = &[
     ("/srv/git/repo.git", Some("file:/srv/git/repo.git")),
     ("/srv/git/repo/", Some("file:/srv/git/repo")),
     ("file:///srv/git/repo", Some("file:/srv/git/repo")),
+    ("file:///Users/日本/repo", Some("file:/Users/日本/repo")),
+    ("file://localhost/日本語/r", Some("file:/日本語/r")),
     ("file://localhost/srv/git/repo", Some("file:/srv/git/repo")),
     ("../upstream", Some("file:../upstream")),
     ("upstream-dir", Some("file:upstream-dir")),
