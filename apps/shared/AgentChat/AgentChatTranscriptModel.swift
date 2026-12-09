@@ -407,6 +407,8 @@ nonisolated final class AgentChatTranscriptWindow {
     private(set) var generation = 0
     /// Rows older than the first drawn one, as of the last draw.
     @ObservationIgnored private(set) var hiddenRows = 0
+    /// The last draw reached past the newest page (older pages were revealed).
+    @ObservationIgnored private(set) var drawsOlderPages = false
     @ObservationIgnored private var firstRowId: String?
     @ObservationIgnored private var revealedPages = 0
 
@@ -424,6 +426,7 @@ nonisolated final class AgentChatTranscriptWindow {
             firstRowId = nil
             hiddenRows = 0
             revealedPages = 0
+            drawsOlderPages = false
             return rows[...]
         }
         var start = firstRowId.flatMap { id in rows.firstIndex { $0.id == id } }
@@ -434,7 +437,15 @@ nonisolated final class AgentChatTranscriptWindow {
         }
         firstRowId = rows[start].id
         hiddenRows = start
+        drawsOlderPages = start < Self.start(of: pageSize, endingAt: rows.count, in: rows)
         return rows[start...]
+    }
+
+    /// The reader is back at the latest: draw only the newest page again, so pages revealed while
+    /// reading back stop being laid out each time streamed output grows a reply (PERF-NAV-7).
+    func returnToNewestPage() {
+        guard drawsOlderPages else { return }
+        reset()
     }
 
     /// Draws one more page of older rows. Without `force`, only when loaded rows are hidden;
@@ -452,6 +463,7 @@ nonisolated final class AgentChatTranscriptWindow {
         firstRowId = nil
         hiddenRows = 0
         revealedPages = 0
+        drawsOlderPages = false
         generation += 1
     }
 

@@ -242,6 +242,32 @@ final class AgentChatTranscriptWindowTests: XCTestCase {
         XCTAssertEqual(window.visible(older).map(\.id), older.suffix(2).map(\.id))
     }
 
+    func testReturningToTheLatestDropsRevealedPagesOnly() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        _ = window.visible(all)
+        XCTAssertFalse(window.drawsOlderPages)
+        let generation = window.generation
+        window.returnToNewestPage()
+        XCTAssertEqual(window.generation, generation, "Nothing revealed: no redraw")
+        window.revealOlder()
+        _ = window.visible(all)
+        XCTAssertTrue(window.drawsOlderPages)
+        window.returnToNewestPage()
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(10)))
+        XCTAssertFalse(window.drawsOlderPages)
+    }
+
+    func testRowsStreamedInDoNotCountAsRevealedPages() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        _ = window.visible(rows(20))
+        // The anchored first row now starts more than a page from the end.
+        _ = window.visible(rows(30))
+        XCTAssertTrue(window.drawsOlderPages)
+        window.returnToNewestPage()
+        XCTAssertEqual(window.visible(rows(30)).count, 10)
+    }
+
     func testAReplacedTranscriptFallsBackToItsNewestPage() {
         let window = AgentChatTranscriptWindow(pageSize: 10)
         _ = window.visible(rows(20))

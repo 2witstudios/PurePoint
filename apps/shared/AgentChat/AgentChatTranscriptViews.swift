@@ -336,7 +336,13 @@ struct AgentChatTranscript<Content: View>: View {
                 historyTask = nil
                 historyPaging = AgentChatHistoryPaging()
             }
+            .onChange(of: follow.isFollowing) { _, following in
+                // Back at the latest: older pages revealed while reading back stop being drawn.
+                if following { window?.returnToNewestPage() }
+            }
             .onChange(of: followKey) { _, _ in
+                // Following new output: rows it adds do not widen the window either.
+                if follow.shouldFollowNewOutput { window?.returnToNewestPage() }
                 scroller.outputChanged()
                 requestScroll(proxy)
             }
