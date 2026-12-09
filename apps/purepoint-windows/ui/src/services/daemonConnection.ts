@@ -539,6 +539,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   fs_event: passthrough(),
   attach_file_result: passthrough(),
   git_exec_result: passthrough(),
+  recover_run_result: passthrough(),
   ok: () => ({ type: 'ok' }),
   shutting_down: () => ({ type: 'shutting_down' }),
   error: (o) => ({
