@@ -967,7 +967,7 @@ nonisolated struct AgentChatGeneratedImage: Equatable, Sendable {
 
     /// The picture: the daemon's stored copy of the item's attachment 0, which the hosts read
     /// with `conversation_attachment_read`; nil when it cannot be read or is not an image.
-    func picture(_ fetch: (String, Int) async -> Data?) async -> CGImage? {
+    @MainActor func picture(_ fetch: (String, Int) async -> Data?) async -> CGImage? {
         guard let data = await fetch(itemId, 0), let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
