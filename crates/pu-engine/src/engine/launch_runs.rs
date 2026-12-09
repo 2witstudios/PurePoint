@@ -147,9 +147,48 @@ impl Engine {
         kind: &str,
         source_commit: Option<String>,
     ) -> Result<Option<RunGuard>, Response> {
-        let Some(state) = self.engine_state.get() else {
-            return Ok(None);
-        };
+        match self.run_launcher() {
+            Some(launcher) => launcher
+                .accept(agent_id, kind, source_commit)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// What a launch outside the engine (a chat's host process) needs to
+    /// become a run; `None` when the daemon keeps no durable state.
+    pub(crate) fn run_launcher(&self) -> Option<RunLauncher> {
+        Some(RunLauncher {
+            state: self.engine_state.get()?.clone(),
+            run_states: Arc::clone(&self.run_states),
+            guardian: Arc::clone(&self.guardian),
+            shutdown_killed: Arc::clone(&self.shutdown_killed),
+        })
+    }
+}
+
+/// Accepts runs (C12) for one daemon incarnation, for the engine's PTY agents
+/// and for chats' host processes alike.
+#[derive(Clone)]
+pub(crate) struct RunLauncher {
+    state: EngineState,
+    run_states: RunStates,
+    guardian: Arc<super::guardian_link::GuardianLink>,
+    shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+}
+
+impl RunLauncher {
+    /// C12 step 1: reserve capacity and record the run as accepted.
+    /// `CAPACITY` when `max_runs` runs are live, `GUARDIAN_DOWN` while the
+    /// guardian is down.
+    pub(crate) async fn accept(
+        &self,
+        agent_id: &str,
+        kind: &str,
+        source_commit: Option<String>,
+    ) -> Result<RunGuard, Response> {
+        let state = &self.state;
         if self.guardian.is_down() {
             return Err(Response::Error {
                 code: crate::engine_state::codes::GUARDIAN_DOWN.into(),
@@ -208,17 +247,23 @@ impl Engine {
             None => {}
         }
         guard.mirror("accepted", true);
-        Ok(Some(guard))
+        Ok(guard)
+    }
+
+    /// The set a process's pid goes into when the daemon stops it on its way
+    /// down, so its run is recorded `interrupted` rather than `exited`.
+    pub(crate) fn shutdown_killed(&self) -> Arc<std::sync::Mutex<HashSet<u32>>> {
+        Arc::clone(&self.shutdown_killed)
     }
 }
 
-/// The run's process identity once the PTY child has made itself a session
-/// leader: until it calls `setsid` it still shows the daemon's process group
-/// and session, which must never be recorded as the run's.
+/// The run's process identity once its root leads its own process group (a
+/// PTY child calls `setsid`, a chat's host process is spawned into a new
+/// group): until then it shows the daemon's process group and session.
 async fn capture_identity(pid: u32) -> Option<ProcessIdentity> {
     for _ in 0..100 {
         match ProcessIdentity::capture(pid) {
-            Some(ProcessIdentity::Unix { sid, .. }) if sid != pid => {
+            Some(ProcessIdentity::Unix { pgid, .. }) if pgid != pid => {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
             identity => return identity,
@@ -233,7 +278,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// One launch's run, from acceptance until it is running (then its exit is
 /// watched) or it is dropped unsettled (then it is recorded `failed`).
-pub(super) struct RunGuard {
+pub(crate) struct RunGuard {
     state: EngineState,
     run_states: RunStates,
     agent_id: String,
@@ -245,9 +290,13 @@ pub(super) struct RunGuard {
 }
 
 impl RunGuard {
+    pub(crate) fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     /// The run's `cgroup.procs` for the child to join before exec, if the run
     /// has a cgroup leaf (C14).
-    pub(super) fn cgroup_procs(&self) -> Option<Arc<std::fs::File>> {
+    pub(crate) fn cgroup_procs(&self) -> Option<Arc<std::fs::File>> {
         #[cfg(unix)]
         {
             self.leaf.as_ref().map(|(_, procs)| Arc::clone(procs))
@@ -269,7 +318,7 @@ impl RunGuard {
     }
 
     /// Give the launched process its `PU_RUN_ID`.
-    pub(super) fn set_env(&self, env: &mut Vec<(String, String)>) {
+    pub(crate) fn set_env(&self, env: &mut Vec<(String, String)>) {
         env.retain(|(key, _)| key != RUN_ID_ENV);
         env.push((RUN_ID_ENV.into(), self.run_id.clone()));
     }
@@ -293,7 +342,7 @@ impl RunGuard {
     }
 
     /// C12 step 3: before the process is created.
-    pub(super) async fn starting(&self) -> Result<(), Response> {
+    pub(crate) async fn starting(&self) -> Result<(), Response> {
         self.state
             .mark_starting(&self.run_id)
             .await
@@ -304,7 +353,7 @@ impl RunGuard {
 
     /// C12 step 4: the process exists. Records its identity, then watches for
     /// its exit (step 6). A process that is already gone is recorded as exited.
-    pub(super) async fn running(
+    pub(crate) async fn running(
         mut self,
         pid: u32,
         exit_rx: tokio::sync::watch::Receiver<Option<i32>>,

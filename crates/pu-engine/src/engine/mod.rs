@@ -22,6 +22,7 @@ mod point_guard;
 mod pty_operations;
 mod push;
 pub(crate) mod workspace_context;
+pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
 mod scheduler;

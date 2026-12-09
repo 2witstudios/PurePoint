@@ -139,6 +139,9 @@ pub enum ChatError {
     TriggerNotIdle,
     #[error("could not start the agent: {0}")]
     Spawn(String),
+    /// The host process could not become a run (C12, C14).
+    #[error("could not start the agent: {message}")]
+    Run { code: String, message: String },
     #[error(transparent)]
     Driver(#[from] DriverError),
     #[error("no turn is running")]
@@ -262,6 +265,34 @@ struct Process {
 
 /// How to stop the running process, kept outside the session lock so a stop
 /// never waits behind anything else.
+/// How `supervise` reports the end of a host process: `done` for the
+/// session, and the exit for the process's run (C12). A run whose sender is
+/// dropped without an exit is recorded as exited with no code.
+struct Done {
+    done: watch::Sender<bool>,
+    exit: watch::Sender<Option<i32>>,
+    shutdown_killed: Option<Arc<StdMutex<std::collections::HashSet<u32>>>>,
+}
+
+impl Done {
+    fn send(&self, value: bool) -> Result<(), watch::error::SendError<bool>> {
+        self.done.send(value)
+    }
+
+    /// Record how the process ended; one the daemon stopped on its way down
+    /// is `interrupted`.
+    fn exited(&self, pid: u32, code: Option<i32>, shutting_down: bool) {
+        if shutting_down && let Some(killed) = &self.shutdown_killed {
+            killed.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
+        }
+        // With no code (killed by a signal) nothing is sent: the run is
+        // recorded with no code once `Done` is dropped.
+        if let Some(code) = code {
+            let _ = self.exit.send(Some(code));
+        }
+    }
+}
+
 struct Control {
     /// The process generation this controls.
     generation: u64,
@@ -651,6 +682,9 @@ pub struct ChatSession {
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
     pub(crate) signal_launch_id: String,
+    /// Makes each host process a durable run (C12, C14), when the daemon
+    /// keeps state. Set once by the engine when it opens the chat.
+    pub(crate) runs: std::sync::OnceLock<crate::engine::RunLauncher>,
 }
 
 impl ChatSession {
@@ -950,6 +984,7 @@ impl ChatSession {
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
             signal_launch_id: pu_core::id::session_id(),
+            runs: std::sync::OnceLock::new(),
         })
     }
 
@@ -3357,6 +3392,26 @@ impl ChatSession {
         for key in &self.launch.env_remove {
             command.env_remove(key);
         }
+        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
+        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
+        let run = match self.runs.get() {
+            Some(launcher) => Some((
+                launcher
+                    .accept(&self.agent_id, "chat", None)
+                    .await
+                    .map_err(run_refused)?,
+                launcher.shutdown_killed(),
+            )),
+            None => None,
+        };
+        if let Some((run, _)) = &run {
+            command.env(crate::engine_state::RUN_ID_ENV, run.run_id());
+            #[cfg(target_os = "linux")]
+            if let Some(procs) = run.cgroup_procs() {
+                join_cgroup_before_exec(&mut command, procs);
+            }
+            run.starting().await.map_err(run_refused)?;
+        }
         let (mut child, containment) = spawn_contained(&mut command)
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         if start == Start::Explicit {
@@ -3376,9 +3431,27 @@ impl ChatSession {
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
         let pid = child.id().unwrap_or(0);
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let shutdown_killed = match run {
+            Some((run, shutdown_killed)) => {
+                if let Err(error) = run
+                    .running(pid, exit_rx, Arc::clone(&shutdown_killed))
+                    .await
+                {
+                    tracing::warn!(agent = %self.agent_id, ?error, "could not record the chat's run as running");
+                }
+                Some(shutdown_killed)
+            }
+            None => None,
+        };
 
         let (stop_tx, stop_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
+        let done_tx = Done {
+            done: done_tx,
+            exit: exit_tx,
+            shutdown_killed,
+        };
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_stdin(stdin, stdin_rx));
         inner.generation += 1;
@@ -4108,7 +4181,7 @@ impl ChatSession {
         mut child: Child,
         mut stdout: BufReader<tokio::process::ChildStdout>,
         mut stop: oneshot::Receiver<()>,
-        done: watch::Sender<bool>,
+        done: Done,
         mut stderr: StderrTail,
     ) {
         // Read before anything waits on the child: once it is reaped
@@ -4282,6 +4355,8 @@ impl ChatSession {
         // The agent is gone, whether its exit or the end of its output was
         // seen first: nothing it started may keep running in the workspace.
         kill_group(pid);
+        let shutting_down = self.inner.lock().await.shutting_down;
+        done.exited(pid, code, shutting_down);
         // What the agent wrote just before it exited may not be read yet.
         // Bounded: a command it left behind can hold stderr open.
         let _ = tokio::time::timeout(EXIT_DRAIN, &mut stderr.reader).await;
@@ -4641,6 +4716,32 @@ pub(crate) type Containment = std::os::windows::io::OwnedHandle;
 /// Windows it starts suspended and runs only once it is in its job; if it
 /// cannot be put there it is not run at all.
 #[cfg(unix)]
+/// A run refused or not recorded becomes the chat's start error, keeping its
+/// code (`CAPACITY`, `GUARDIAN_DOWN`, ...).
+fn run_refused(response: pu_core::protocol::Response) -> ChatError {
+    match response {
+        pu_core::protocol::Response::Error { code, message } => ChatError::Run { code, message },
+        other => ChatError::Spawn(format!("{other:?}")),
+    }
+}
+
+/// The host process joins its run's cgroup leaf between fork and exec (C14).
+#[cfg(target_os = "linux")]
+fn join_cgroup_before_exec(command: &mut Command, procs: Arc<std::fs::File>) {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: the closure only calls write(2), which is async-signal-safe,
+    // on a descriptor `procs` keeps open; "0" moves the writer itself.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::write(procs.as_raw_fd(), b"0".as_ptr().cast(), 1) == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
 pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
     command.process_group(0);
     Ok((command.spawn()?, ()))
