@@ -33,8 +33,11 @@ enum SidebarSelection: Hashable {
     case channel(String)  // ProjectKey.id
     /// A checkout's row: its main checkout, by `ProjectKey.id` (the root path for local ones).
     case project(String)
-    /// A project's row, by project ID — or the legacy `ProjectKey.id` from an older daemon.
-    case projectGroup(String)
+    /// A project's row, by project ID — or the legacy `ProjectKey.id` from an older daemon —
+    /// with the checkout it acts on, pinned when it was selected (its `ProjectKey.id`). The
+    /// footer, detail and spawn use that checkout and never re-resolve the project's primary,
+    /// so a regroup or a computer going offline cannot move an action to another computer.
+    case projectGroup(String, checkout: String)
 }
 
 // MARK: - SidebarNode (NSOutlineView reference-type wrapper)

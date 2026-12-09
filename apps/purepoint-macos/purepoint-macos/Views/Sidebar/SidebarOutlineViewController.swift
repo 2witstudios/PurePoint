@@ -144,7 +144,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Computers section (D-H18).
     func rebuildNodes(
         projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil,
-        order: [String] = [], filter: SidebarLocationFilter = .all
+        order: [String] = [], filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online
     ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
         // `lastRenderState` is untouched, so the next update after the edit rebuilds.
@@ -152,14 +152,15 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            localName: localName, localHome: localHome, order: order, filter: filter, now: now)
+            localName: localName, localHome: localHome, order: order, filter: filter, localHealth: localHealth,
+            now: now)
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
         isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
 
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName,
-            localHome: localHome, order: order, filter: filter, now: now)
+            localHome: localHome, order: order, filter: filter, localHealth: localHealth, now: now)
         // Rows the machine-first tree saved closed stay closed under their new keys.
         expansionStore.migrate(SidebarTree.migrationRows(nextNodes))
         let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)

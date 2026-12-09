@@ -17,6 +17,8 @@ struct SidebarRenderState: Equatable {
     /// Project order by project ID, and the location filter: both reshape the tree.
     var order: [String] = []
     var filter: SidebarLocationFilter = .all
+    /// This computer's daemon, which greys the Local checkouts when it is stopped.
+    var localHealth: CheckoutLocation.Health = .online
 
     struct MachineRenderState: Equatable {
         let id: UUID
@@ -29,6 +31,7 @@ struct SidebarRenderState: Equatable {
         let projects: [ProjectRenderState]
         let home: ProjectRenderState?
         let hasLoadedProjects: Bool
+        let showsSnapshot: Bool
     }
 
     struct ProjectRenderState: Equatable {
@@ -83,7 +86,7 @@ extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, now: Date = Date()
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -94,12 +97,12 @@ extension SidebarRenderState {
                 statusText: machine.statusText, actionError: machine.actionError,
                 isStartingDaemon: machine.isStartingDaemon, hiddenRevision: machine.hiddenCountRevision,
                 projects: machine.projects.map(render), home: machine.homeWorkspace.map(render),
-                hasLoadedProjects: machine.hasLoadedProjects)
+                hasLoadedProjects: machine.hasLoadedProjects, showsSnapshot: machine.showsSnapshot)
         }
         return SidebarRenderState(
             projects: projects.map(render),
             localName: localName, localHome: localHome.map(render), machines: machineStates,
-            order: order, filter: filter)
+            order: order, filter: filter, localHealth: localHealth)
     }
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
@@ -187,9 +190,10 @@ enum SidebarTree {
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, now: Date = Date()
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> [SidebarNode] {
-        let local = CheckoutLocation.local(name: localName ?? "This computer")
+        var local = CheckoutLocation.local(name: localName ?? "This computer")
+        local.health = localHealth
         let checkouts = projects.map { ProjectCheckout(project: $0, location: local) }
             + machines.flatMap { machine in
                 let location = CheckoutLocation.machine(machine)
@@ -393,7 +397,10 @@ enum SidebarTree {
     /// What selecting a row tells the rest of the app; `nil` for rows that report nothing.
     static func selection(for node: SidebarNode) -> SidebarSelection? {
         switch node.kind {
-        case .projectGroup(let group): return .projectGroup(group.id)
+        case .projectGroup(let group):
+            // Pinned now: the row acts on this checkout until it is selected again.
+            guard let checkout = group.primary?.projectId else { return nil }
+            return .projectGroup(group.id, checkout: checkout)
         case .project(let p): return .project(p.projectId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
@@ -408,7 +415,7 @@ enum SidebarTree {
         switch selection {
         case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
         case .environment(let id): return SidebarNode.machineID(id)
-        case .projectGroup(let id): return SidebarNode.projectGroupID(id)
+        case .projectGroup(let id, _): return SidebarNode.projectGroupID(id)
         case .nav, nil: return nil
         }
     }

@@ -212,13 +212,6 @@ struct SidebarConfirmation: Equatable {
 
 @MainActor
 extension SidebarConfirmation {
-    static func disconnect(_ machine: MachineState, unsaved: [String]) -> SidebarConfirmation {
-        SidebarConfirmation(
-            title: "Disconnect \(machine.machine.name)?",
-            message: "Its projects close in PurePoint until you connect again." + unsavedWarning(unsaved),
-            confirmTitle: "Disconnect")
-    }
-
     static func removeMachine(_ machine: MachineState) -> SidebarConfirmation {
         SidebarConfirmation(
             title: "Remove \(machine.machine.name)?",

@@ -2,8 +2,10 @@ import Foundation
 
 /// What a computer last reported, kept so its checkouts are shown (greyed, "Not connected yet")
 /// from launch until it answers, rather than missing (MESH-TREE.1: offline is never hidden).
-/// Only the tree's shape is kept: each checkout's root, git identity and worktrees. Agents and
-/// terminals are not: they appear when the computer reconnects (D-H23).
+/// Only the tree's shape is kept: each checkout's root, the identity fields the rows need
+/// (project ID, remote key, branch, head; never the remote URL) and its worktrees. Agents and
+/// terminals are not: they appear when the computer reconnects (D-H23). It is bounded:
+/// `maxCheckouts` per computer and `maxWorktrees` per checkout.
 nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
     struct Worktree: Codable, Equatable, Sendable {
         let id: String
@@ -19,11 +21,50 @@ nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
 
     struct Checkout: Codable, Equatable, Sendable {
         let root: String
-        let identity: ProjectIdentity?
+        let projectId: String?
+        let remoteKey: String?
+        let currentBranch: String?
+        let head: String?
         let worktrees: [Worktree]
+
+        enum CodingKeys: String, CodingKey {
+            case root, head, worktrees
+            case projectId = "project_id"
+            case remoteKey = "remote_key"
+            case currentBranch = "current_branch"
+        }
+
+        init(root: String, identity: ProjectIdentity?, worktrees: [Worktree]) {
+            self.root = root
+            projectId = identity?.projectId
+            remoteKey = identity?.remoteKey
+            currentBranch = identity?.currentBranch
+            head = identity?.head
+            self.worktrees = worktrees
+        }
+
+        /// What the seeded row groups and titles by; nil when the daemon reported none.
+        var identity: ProjectIdentity? {
+            let identity = ProjectIdentity(projectId: projectId, remoteKey: remoteKey, currentBranch: currentBranch, head: head)
+            return identity.isReported ? identity : nil
+        }
     }
 
+    nonisolated static let maxCheckouts = 500
+    nonisolated static let maxWorktrees = 200
+
     var checkouts: [Checkout]
+
+    /// A computer's report, bounded: the first `maxCheckouts` checkouts in the order it reported
+    /// them (all seen in this report), each with its first `maxWorktrees` worktrees.
+    init(checkouts: [Checkout]) {
+        self.checkouts = checkouts.prefix(Self.maxCheckouts).map { checkout in
+            guard checkout.worktrees.count > Self.maxWorktrees else { return checkout }
+            return Checkout(
+                root: checkout.root, identity: checkout.identity,
+                worktrees: Array(checkout.worktrees.prefix(Self.maxWorktrees)))
+        }
+    }
 }
 
 extension MachineCheckoutSnapshot.Worktree {
@@ -40,7 +81,8 @@ extension MachineCheckoutSnapshot.Worktree {
 }
 
 /// Every computer's last snapshot, in one versioned UserDefaults entry. A version this build does
-/// not know (a newer app wrote it) reads as empty and is left untouched until the next write.
+/// not know (a newer app wrote it) reads as absent and is never overwritten, so a downgrade
+/// loses nothing.
 @MainActor
 final class MachineCheckoutSnapshotStore {
     static let shared = MachineCheckoutSnapshotStore()
@@ -58,11 +100,22 @@ final class MachineCheckoutSnapshotStore {
     private let defaults: UserDefaults?
     private let key: String
     private var machines: [String: MachineCheckoutSnapshot]
+    /// A newer build wrote the stored entry: this one reads nothing from it and writes nothing.
+    private let isNewerOnDisk: Bool
 
     init(defaults: UserDefaults? = .standard, key: String = MachineCheckoutSnapshotStore.storageKey) {
         self.defaults = defaults
         self.key = key
-        machines = Self.migrate(defaults?.data(forKey: key))?.machines ?? [:]
+        let data = defaults?.data(forKey: key)
+        machines = Self.migrate(data)?.machines ?? [:]
+        isNewerOnDisk = Self.storedVersion(data).map { $0 > Self.currentVersion } ?? false
+    }
+
+    /// The version a stored entry declares, read even when the rest is a format this build
+    /// does not know.
+    nonisolated static func storedVersion(_ data: Data?) -> Int? {
+        struct Version: Decodable { let version: Int }
+        return data.flatMap { try? JSONDecoder().decode(Version.self, from: $0).version }
     }
 
     /// The stored envelope brought to `currentVersion`, or nil when there is none, it cannot be
@@ -85,6 +138,14 @@ final class MachineCheckoutSnapshotStore {
         write()
     }
 
+    /// Forgets the computers no longer registered (removed here, by the CLI or elsewhere).
+    func retain(machineIds: Set<UUID>) {
+        let kept = Set(machineIds.map(Self.id))
+        let before = machines.count
+        machines = machines.filter { kept.contains($0.key) }
+        if machines.count != before { write() }
+    }
+
     /// Remove Computer forgets what it last reported.
     func remove(_ machineId: UUID) {
         guard machines.removeValue(forKey: Self.id(machineId)) != nil else { return }
@@ -92,6 +153,7 @@ final class MachineCheckoutSnapshotStore {
     }
 
     private func write() {
+        guard !isNewerOnDisk else { return }
         let envelope = Envelope(version: Self.currentVersion, machines: machines)
         guard let defaults, let data = try? JSONEncoder().encode(envelope) else { return }
         defaults.set(data, forKey: key)

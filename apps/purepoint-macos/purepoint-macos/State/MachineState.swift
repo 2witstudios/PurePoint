@@ -54,6 +54,8 @@ final class MachineState: Identifiable {
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
     @ObservationIgnored private var isUserDisconnecting = false
     @ObservationIgnored private let snapshots: MachineCheckoutSnapshotStore
+    /// Set by Remove Machine: nothing this computer still reports may write its snapshot back.
+    @ObservationIgnored private var isForgotten = false
 
     /// How often the project list is re-read while the daemon is up, in case a pushed
     /// change was missed.
@@ -94,7 +96,7 @@ final class MachineState: Identifiable {
     /// Records what this computer reports now, for the next launch. Only a live report is
     /// written; agents and terminals are not kept (D-H23).
     func saveCheckoutSnapshot() {
-        guard hasLoadedProjects, !showsSnapshot else { return }
+        guard hasLoadedProjects, !showsSnapshot, !isForgotten else { return }
         let checkouts = projects.map { project in
             MachineCheckoutSnapshot.Checkout(
                 root: project.projectRoot, identity: project.identity,
@@ -196,6 +198,7 @@ final class MachineState: Identifiable {
         stopRefreshing()
         let savers: [RemoteLayoutSaver]
         if forgetting {
+            isForgotten = true
             savers = removeAllProjects(keepingUnsaved: keepUnsaved)
             snapshots.remove(machineId)
             showsSnapshot = false
@@ -414,6 +417,7 @@ final class MachineState: Identifiable {
                 } else {
                     Task { [weak self] in await self?.refreshIdentities() }
                 }
+                self.saveCheckoutSnapshot()
             }
         }
         refreshTask = Task { [weak self] in
@@ -462,8 +466,6 @@ final class MachineState: Identifiable {
             let roots = report.projects.map(\.projectRoot)
             setProjects(roots: roots, complete: report.complete)
             applyIdentities(report.identitiesByRoot)
-            // Live now: the snapshot seeded at launch is replaced, and this report saved.
-            showsSnapshot = false
             saveCheckoutSnapshot()
         case .error(_, let message):
             actionError = "Could not list projects on \(machine.name): \(message)"
@@ -479,6 +481,7 @@ final class MachineState: Identifiable {
             report.projectRoot == nil, state.isDaemonRunning
         else { return }
         applyIdentities(report.identitiesByRoot)
+        saveCheckoutSnapshot()
     }
 
     /// Gives each project the identity its daemon reported. A root the report leaves out keeps
@@ -507,7 +510,9 @@ final class MachineState: Identifiable {
         let observed = Set(visible)
         if !complete {
             // The registry stream confirms removals independently of manifest availability.
-            let existing = projects.map(\.projectRoot)
+            // Rows seeded from the last snapshot are not carried through: this computer may
+            // have unregistered them while the app was closed.
+            let existing = showsSnapshot ? [] : projects.map(\.projectRoot)
             let existingRoots = Set(existing)
             visible = existing + visible.filter { !existingRoots.contains($0) }
         }
@@ -538,6 +543,8 @@ final class MachineState: Identifiable {
         let restored = next.filter { $0.isUnavailable && observed.contains($0.projectRoot) }
         if next.map(\.projectRoot) != projects.map(\.projectRoot) { projects = next }
         hasLoadedProjects = true
+        // Live now, from the inventory or the push: the launch snapshot is replaced.
+        showsSnapshot = false
         for project in added { project.startWatching() }
         for project in restored {
             project.isUnavailable = false

@@ -93,15 +93,10 @@ extension SidebarOutlineViewController {
         if machine.isConnectedOrConnecting { confirmDisconnect(machine) } else { machine.connect() }
     }
 
+    /// Nothing is discarded any more (checkouts and their tabs stay, greyed), so a disconnect
+    /// needs no confirmation.
     func confirmDisconnect(_ machine: MachineState) {
-        let unsaved = machine.unsavedFileNames
-        guard !unsaved.isEmpty else {
-            machine.disconnect(remember: true)
-            return
-        }
-        showConfirmation(.disconnect(machine, unsaved: unsaved)) {
-            machine.disconnect(remember: true)
-        }
+        machine.disconnect(remember: true)
     }
 
     func confirmRemove(_ machine: MachineState) {

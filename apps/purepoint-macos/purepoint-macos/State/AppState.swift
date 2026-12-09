@@ -156,6 +156,9 @@ final class AppState {
     /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
     /// observable to the sidebar.
     @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
+    /// This computer's daemon as the Local checkouts show it: online once it answers, "Daemon
+    /// stopped" when it could not be started. The iPad has no Local and leaves it online.
+    private(set) var localDaemonHealth: CheckoutLocation.Health = .online
     private(set) var projectGroupOrderRevision = 0
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
@@ -466,7 +469,12 @@ final class AppState {
         let ready = Task { try await DaemonLifecycle.ensureDaemon() }
         localDaemonReady = ready
         Task { [weak self] in
-            _ = try? await ready.value
+            do {
+                try await ready.value
+            } catch {
+                // The Local checkouts grey with the reason until the daemon answers (MESH-TREE.1).
+                self?.localDaemonHealth = .unavailable("Daemon stopped")
+            }
             // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
             Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
             await subscription.start { [weak self] roots, identities in self?.applyLocalProjects(roots, identities: identities) }
@@ -553,6 +561,8 @@ final class AppState {
     /// Match the sidebar to the owning daemon's authoritative registry.
     func applyLocalProjects(_ roots: [String], identities: [String: ProjectIdentity]? = nil) {
         #if os(macOS)
+        // The daemon answered: the Local checkouts are reachable.
+        if localDaemonHealth != .online { localDaemonHealth = .online }
         let registered = Set(roots)
         for project in projects {
             if registered.contains(canonicalRoot(of: project.projectRoot)) {
@@ -733,6 +743,8 @@ final class AppState {
         // Remove machines no longer in the registry (CLI remove or another instance).
         // KeepUnsaved preserves projects with unsaved tabs as unavailable.
         let registeredIds = Set(registered.map(\.id))
+        // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
+        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds)
         let removed = machines.filter { !registeredIds.contains($0.machine.id) }
         for state in removed {
             state.disconnect(keepUnsaved: true, forgetting: true)
@@ -836,11 +848,9 @@ final class AppState {
         case .project(let root), .channel(let root):
             if activeProjectRoot != root { activeProjectRoot = root }
             return
-        case .projectGroup(let groupId):
-            // A project row speaks through its primary checkout, Local first.
-            if let root = projectGroup(id: groupId)?.primary?.projectId, activeProjectRoot != root {
-                activeProjectRoot = root
-            }
+        case .projectGroup(_, let checkout):
+            // A project row speaks through the checkout pinned when it was selected.
+            if activeProjectRoot != checkout { activeProjectRoot = checkout }
             return
         case .environment(let machineId):
             let home = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
@@ -984,6 +994,21 @@ final class AppState {
     }
 
     func projectState(forRoot root: String) -> ProjectState? { projectState(forId: root) }
+
+    /// Why the checkout a project row was pinned to cannot take an action now, or nil when it
+    /// can: it left the project's computers, or its computer cannot answer.
+    func pinnedCheckoutUnavailableReason(_ checkout: String) -> String? {
+        guard let project = projectState(forId: checkout) else {
+            return "The checkout this project row acted on is gone. Select the project again."
+        }
+        if let machineId = ProjectKey(id: checkout).machineId,
+            let machine = machines.first(where: { $0.machine.id == machineId }),
+            let reason = CheckoutLocation.machine(machine).unreachableReason
+        {
+            return reason
+        }
+        return project.isUnavailable ? "\(project.projectName) is unavailable." : nil
+    }
 
     func projectState(forWorkspace workspaceId: String, registry: WorkspaceRegistry) -> ProjectState? {
         registry.projectRoot(forWorkspace: workspaceId).flatMap { projectState(forId: $0) }

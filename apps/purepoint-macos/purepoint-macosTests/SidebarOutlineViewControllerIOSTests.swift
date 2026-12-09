@@ -301,7 +301,7 @@ struct SidebarOutlineViewControllerIOSTests {
         let projectKey = key(controller.projectNodes[0])
 
         #expect(controller.handleArrowKey(.down))
-        #expect(reported == [.projectGroup(project.groupKey)])
+        #expect(reported == [.projectGroup(project.groupKey, checkout: project.projectId)])
 
         #expect(controller.handleArrowKey(.left))
         #expect(!controller.isExpanded(projectKey))
@@ -314,7 +314,7 @@ struct SidebarOutlineViewControllerIOSTests {
         // climbs straight to its parent.
         #expect(controller.projectNodes[0].children[0].children.isEmpty)
         #expect(controller.handleArrowKey(.left))
-        #expect(reported.last == .projectGroup(project.groupKey))
+        #expect(reported.last == .projectGroup(project.groupKey, checkout: project.projectId))
 
         // Down passes the main checkout and the worktree, then skips the COMPUTERS title to
         // reach the machine row.
@@ -332,7 +332,7 @@ struct SidebarOutlineViewControllerIOSTests {
         let (controller, _) = try makeController()
         let project = makeProject(root: "/tmp/ios-return-\(UUID().uuidString)", worktreeCount: 0)
         controller.rebuildNodes(projects: [project])
-        controller.selectNode(for: .projectGroup(project.groupKey))
+        controller.selectNode(for: .projectGroup(project.groupKey, checkout: project.projectId))
         #expect(!controller.toggleSelectedMachineConnection())
     }
 

@@ -219,6 +219,13 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-054: Given a relay that exits 69, should show the machine as daemon-stopped and offer Start daemon. Given exit 127 or 9009 (`pu` not found), should report that PurePoint must be installed on that machine. It should never start a daemon automatically (MACH-003).
 - REQ-WINAPP-053a: Given a machine whose `pu` supports `--mux`, the app should carry every daemon connection to it as a channel of one `ssh.exe` running the multiplexed relay (`machines.md`, Multiplexed relay), and fall back to REQ-WINAPP-053 otherwise.
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should use the same relay, with no forward socket, `forward.lock` or stale-forward sweep compiled in.
+- REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:
+  - projects merge by `project_id` only when a daemon reported one; otherwise each checkout groups by its own `ProjectKey`;
+  - checkout rows carry location badges, and a Computers section and a location filter follow the projects;
+  - a computer that is offline, stopped, outdated, disconnected or not yet connected keeps its checkouts greyed with the reason, never hidden;
+  - each computer's last report is kept in localStorage (`purepoint.machineCheckouts`, versioned and bounded, without the remote URL) to seed those rows at launch;
+  - a project-row selection is pinned to the checkout it acts on.
+  The Windows app has one main window, so the location filter is stored once (`purepoint.sidebarLocationFilter.v1`).
 - REQ-WINAPP-056: Given the machine registry, should read and write `%USERPROFILE%\.pu\machines.json` with the `machines.md` schema, shared by the app and the CLI. Writes are private atomic replaces under an `fs4` lock on `machines.json.lock`.
 
 ### App architecture

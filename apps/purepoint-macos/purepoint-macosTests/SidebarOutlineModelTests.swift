@@ -126,9 +126,9 @@ struct SidebarOutlineModelTests {
         let checkout = nodes[0].children[0]
         let worktree = nodes[0].children[1]
 
-        #expect(SidebarTree.selection(for: nodes[0]) == .projectGroup(project.groupKey))
-        #expect(SidebarTree.matches(nodes[0], selection: .projectGroup(project.groupKey)))
-        #expect(!SidebarTree.matches(checkout, selection: .projectGroup(project.groupKey)))
+        #expect(SidebarTree.selection(for: nodes[0]) == .projectGroup(project.groupKey, checkout: project.projectId))
+        #expect(SidebarTree.matches(nodes[0], selection: .projectGroup(project.groupKey, checkout: project.projectId)))
+        #expect(!SidebarTree.matches(checkout, selection: .projectGroup(project.groupKey, checkout: project.projectId)))
         #expect(SidebarTree.selection(for: checkout) == .project(project.projectId))
         #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0", projectId: project.projectId))
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))

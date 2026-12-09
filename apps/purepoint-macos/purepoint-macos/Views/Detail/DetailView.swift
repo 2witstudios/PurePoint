@@ -94,12 +94,15 @@ struct DetailView: View {
             } else {
                 placeholderView(icon: "folder.fill", title: "Project")
             }
-        case .projectGroup(let groupId):
-            // A project shows its primary checkout, Local first (RF-6).
-            if let project = appState.projectGroup(id: groupId)?.primary {
+        case .projectGroup(_, let checkout):
+            // A project shows the checkout pinned when it was selected (RF-6), never whichever
+            // is primary now; one that left the project says so.
+            if let project = appState.projectState(forId: checkout) {
                 ProjectDetailView(project: project, selection: $selection)
             } else {
-                placeholderView(icon: "folder.fill", title: "Project")
+                placeholderView(
+                    icon: "folder.fill",
+                    title: appState.pinnedCheckoutUnavailableReason(checkout) ?? "Project")
             }
         }
     }

@@ -135,14 +135,14 @@ extension CheckoutLocation {
     /// A machine's checkouts as its connection stands now.
     static func machine(_ machine: MachineState) -> CheckoutLocation {
         let health: Health
+        // Each state its own reason. Rows seeded from the last snapshot read "Not connected yet"
+        // until the computer's first live inventory, whatever the link is doing meanwhile.
         switch machine.state {
-        case .connected(.running) where machine.showsSnapshot: health = .unavailable("Not connected yet")
-        case .connected(.running): health = .online
         case .connected(.stopped): health = .unavailable("Daemon stopped")
         case .connected(.incompatible): health = .unavailable("Needs update")
         case .disconnected: health = .disconnected
-        case .connecting, .waitingForNetwork, .offline where machine.showsSnapshot:
-            health = .unavailable("Not connected yet")
+        case _ where machine.showsSnapshot: health = .unavailable("Not connected yet")
+        case .connected(.running): health = .online
         case .connecting, .waitingForNetwork: health = .connecting
         case .offline: health = .offline(machine.state.offlineDescription)
         }

@@ -33,6 +33,15 @@ private func checkout(
     return project
 }
 
+/// A computer seeded from its last snapshot, as at launch before it answers.
+@MainActor
+private func snapshotMachine(_ name: String) throws -> MachineState {
+    let store = MachineCheckoutSnapshotStore(defaults: nil)
+    let id = UUID()
+    store.save(MachineCheckoutSnapshot(checkouts: [.init(root: "/srv/pp", identity: repo, worktrees: [])]), for: id)
+    return MachineState(machine: Machine(id: id, name: name, sshHost: name), appState: nil, registry: nil, snapshots: store)
+}
+
 @MainActor
 private func machine(_ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState])
     -> MachineState
@@ -322,7 +331,9 @@ struct ProjectGroupTests {
             machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil,
             snapshots: relaunchedStore)
         #expect(relaunched.projects.map(\.projectRoot) == ["/srv/pp"])
-        #expect(relaunched.projects.first?.identity == repo)
+        // Only what the rows need is kept: never the remote URL.
+        #expect(relaunched.projects.first?.identity == ProjectIdentity(
+            projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: repo.currentBranch, head: repo.head))
         #expect(relaunched.projects.first?.worktrees.map(\.branch) == ["feature/ios"])
         #expect(relaunched.projects.first?.worktrees.first?.agents.isEmpty == true)
         // Remove Computer forgets it.
@@ -343,6 +354,115 @@ struct ProjectGroupTests {
         let worktree = MachineCheckoutSnapshot.Worktree(id: "wt-1", branch: "b", parentWorktreeId: "wt-0", path: "/p")
         let json = try #require(String(data: try JSONEncoder().encode(worktree), encoding: .utf8))
         #expect(json.contains("\"parent_worktree_id\":\"wt-0\""))
+    }
+
+    // MARK: - Architecture review fixes (#449)
+
+    @Test func givenEachConnectionStateShouldGiveItsOwnReasonWithAndWithoutASnapshot() throws {
+        let states: [(MachineConnectionState, live: String?, seeded: String)] = [
+            (.connecting, "studio is connecting", "studio: Not connected yet"),
+            (.waitingForNetwork, "studio is connecting", "studio: Not connected yet"),
+            (.offline("Connection refused"), "studio is offline: Connection refused", "studio: Not connected yet"),
+            (.connected(.running), nil, "studio: Not connected yet"),
+            (.connected(.stopped), "studio: Daemon stopped", "studio: Daemon stopped"),
+            (.connected(.incompatible(1)), "studio: Needs update", "studio: Needs update"),
+            (.disconnected, "studio: Disconnected", "studio: Disconnected"),
+        ]
+        for (state, live, seeded) in states {
+            let liveMachine = machine("studio", state: state, projects: [checkout("/srv/pp", machine: UUID())])
+            #expect(CheckoutLocation.machine(liveMachine).unreachableReason == live, "live \(state)")
+            let seededMachine = try snapshotMachine("studio")
+            seededMachine.setStateForTesting(state)
+            #expect(seededMachine.showsSnapshot)
+            #expect(CheckoutLocation.machine(seededMachine).unreachableReason == seeded, "seeded \(state)")
+        }
+    }
+
+    @Test func givenAProjectRowSelectionShouldKeepItsCheckoutThroughOfflineAndRegroupOnIPad() throws {
+        // No Local (the iPad): alpha sorts first, so it is the primary when the row is selected.
+        let app = AppState(service: GroupTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        let alphaId = UUID()
+        let zetaId = UUID()
+        let alphaCheckout = checkout("/srv/pp", machine: alphaId)
+        let zetaCheckout = checkout("/home/pp", machine: zetaId)
+        let alpha = MachineState(
+            machine: Machine(id: alphaId, name: "alpha", sshHost: "a"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        alpha.replaceProjectsForTesting([alphaCheckout])
+        alpha.setStateForTesting(.connected(.running))
+        let zeta = MachineState(
+            machine: Machine(id: zetaId, name: "zeta", sshHost: "z"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        zeta.replaceProjectsForTesting([zetaCheckout])
+        zeta.setStateForTesting(.connected(.running))
+        app.machines = [alpha, zeta]
+
+        let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
+        let selection = try #require(SidebarTree.selection(for: try #require(nodes.first)))
+        #expect(selection == .projectGroup(repo.projectId!, checkout: alphaCheckout.projectId))
+        app.updateActiveProject(for: selection)
+        #expect(app.activeProjectRoot == alphaCheckout.projectId)
+        #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId) == nil)
+
+        // alpha goes offline: the project's primary moves to zeta, the selection does not, and
+        // the action says why it cannot run.
+        alpha.setStateForTesting(.offline("Connection refused"))
+        #expect(app.projectGroup(id: repo.projectId!)?.primary === zetaCheckout)
+        #expect(app.projectState(forId: alphaCheckout.projectId) === alphaCheckout)
+        #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId) == "alpha is offline: Connection refused")
+
+        // alpha comes back with a new origin, so its checkout leaves the project: still the target.
+        alpha.setStateForTesting(.connected(.running))
+        alphaCheckout.applyIdentity(ProjectIdentity(projectId: "p-forkforkforkfork", remoteKey: "github.com/me/fork"))
+        #expect(app.projectState(forId: alphaCheckout.projectId) === alphaCheckout)
+        #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId) == nil)
+
+        // The checkout is gone: the action is disabled with the reason, never retargeted.
+        alpha.replaceProjectsForTesting([])
+        #expect(app.projectState(forId: alphaCheckout.projectId) == nil)
+        #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)?.contains("gone") == true)
+    }
+
+    @Test func givenAHugeReportShouldKeepABoundedSnapshotWithoutTheRemoteURL() throws {
+        let worktrees = (0..<250).map {
+            MachineCheckoutSnapshot.Worktree(id: "wt-\($0)", branch: "b\($0)", parentWorktreeId: nil, path: "/w/\($0)")
+        }
+        let checkouts = (0..<600).map { MachineCheckoutSnapshot.Checkout(root: "/r/\($0)", identity: repo, worktrees: worktrees) }
+        let snapshot = MachineCheckoutSnapshot(checkouts: checkouts)
+        #expect(snapshot.checkouts.count == MachineCheckoutSnapshot.maxCheckouts)
+        #expect(snapshot.checkouts.first?.root == "/r/0")
+        #expect(snapshot.checkouts.last?.root == "/r/499")
+        #expect(snapshot.checkouts.allSatisfy { $0.worktrees.count == MachineCheckoutSnapshot.maxWorktrees })
+        let json = try #require(String(data: try JSONEncoder().encode(snapshot.checkouts[0]), encoding: .utf8))
+        #expect(!json.contains("remote_url") && !json.contains("https://"))
+        #expect(!json.contains("default_branch") && !json.contains("git_identity_error"))
+        #expect(json.contains("\"project_id\""))
+    }
+
+    @Test func givenANewerStoredSnapshotShouldReadItAsAbsentAndNeverOverwriteIt() throws {
+        let suite = "pp-machine-downgrade-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let newer = Data(#"{"version":2,"machines":{"x":{"checkouts":[],"future":true}}}"#.utf8)
+        defaults.set(newer, forKey: MachineCheckoutSnapshotStore.storageKey)
+        let store = MachineCheckoutSnapshotStore(defaults: defaults)
+        let id = UUID()
+        #expect(store.snapshot(for: id) == nil)
+        store.save(MachineCheckoutSnapshot(checkouts: [.init(root: "/a", identity: nil, worktrees: [])]), for: id)
+        store.remove(id)
+        #expect(defaults.data(forKey: MachineCheckoutSnapshotStore.storageKey) == newer)
+    }
+
+    @Test func givenComputersNoLongerRegisteredShouldForgetTheirSnapshots() {
+        let store = MachineCheckoutSnapshotStore(defaults: nil)
+        let kept = UUID()
+        let gone = UUID()
+        let snapshot = MachineCheckoutSnapshot(checkouts: [.init(root: "/a", identity: nil, worktrees: [])])
+        store.save(snapshot, for: kept)
+        store.save(snapshot, for: gone)
+        store.retain(machineIds: [kept])
+        #expect(store.snapshot(for: kept) == snapshot)
+        #expect(store.snapshot(for: gone) == nil)
     }
 
     // MARK: - Tree (MESH-TREE.1)
