@@ -928,10 +928,10 @@ final class ProjectState: Identifiable {
         }
     }
 
-    /// A new worktree here with no picker: its base is fetched when the project has a remote,
-    /// and a fetch failure opens the New worktree sheet with its message (MESH-PROJ.5).
+    /// A new worktree here with no picker: its base is fetched when the project has a remote and
+    /// its daemon speaks protocol 24, and a fetch failure opens the New worktree sheet with its message (MESH-PROJ.5).
     private func defaultWorktreeFetch(kind: NewWorktreeKind) -> WorktreeFetch? {
-        guard WorktreeLocationPicker.fetchesBase(identity) else { return nil }
+        guard appState?.fetchesBase(at: self) == true else { return nil }
         return WorktreeFetch(fetchBase: true, allowLocalBase: false) { [weak self] result in
             guard let self, case .fetchFailed(let failure) = result else { return }
             self.appState?.showWorktreeFetchFailure(failure, from: self, kind: kind)

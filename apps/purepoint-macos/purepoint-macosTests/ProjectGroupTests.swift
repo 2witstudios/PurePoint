@@ -83,6 +83,31 @@ struct ProjectGroupTests {
         #expect(identity.branchTitle == "feature/acp")
     }
 
+    @Test func givenARepoNameShouldTitleTheProjectInItsOriginalCase() throws {
+        // C1 Rev 2.1.2: `repo_name` keeps the remote path's case; `remote_key` is lowercased.
+        guard case .projectsChanged(_, let identities?) = DaemonClient.parse(Data(
+            #"{"type":"projects_changed","projects":["/src/pp"],"identities":[{"project_root":"/src/pp","project_id":"p-purepointabcdefgh","remote_key":"github.com/2witstudios/purepoint","repo_name":"PurePoint","current_branch":"main"}]}"#
+                .utf8))
+        else {
+            Issue.record("projects_changed did not decode")
+            return
+        }
+        let identity = try #require(identities["/src/pp"])
+        #expect(identity.repoName == "PurePoint")
+        #expect(identity.repositoryName == "PurePoint")
+        let nodes = SidebarTree.build(
+            projects: [checkout("/src/pp", identity: identity)], machines: [], workspacesByProject: [:])
+        #expect(try #require(nodes.first).presentation(isExpanded: true).title == "PurePoint")
+        // An older daemon sends no repo_name: the remote key's tail, as before.
+        #expect(ProjectIdentity(remoteKey: "github.com/2witstudios/purepoint").repositoryName == "purepoint")
+        #expect(ProjectIdentity(remoteKey: "github.com/o/r", repoName: "").repositoryName == "r")
+        // A computer's snapshot keeps it, so a seeded row is titled the same.
+        let seeded = MachineCheckoutSnapshot.Checkout(root: "/srv/pp", identity: identity, worktrees: [])
+        let decoded = try JSONDecoder().decode(
+            MachineCheckoutSnapshot.Checkout.self, from: JSONEncoder().encode(seeded))
+        #expect(decoded.identity?.repositoryName == "PurePoint")
+    }
+
     @Test func givenAnOlderDaemonWithoutIdentityShouldDecodeNoneAndKeepTheLegacyKey() {
         let json = """
             {"type":"inventory","project_root":null,"complete":true,

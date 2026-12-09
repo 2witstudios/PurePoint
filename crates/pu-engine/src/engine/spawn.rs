@@ -764,6 +764,13 @@ impl Engine {
 
         // C6: only a new worktree fetches its base.
         let fetch_base = fetch_base && !root && worktree.is_none();
+        let (base, start) = match self
+            .prefetch_worktree_base(&project_root, base, fetch_base)
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(error) => return error,
+        };
         let WorktreeBase {
             branch: base_branch,
             start,
@@ -771,7 +778,7 @@ impl Engine {
             parent_worktree_id,
             _parent_activity,
         } = match self
-            .resolve_worktree_base(&project_root, base, parent_worktree_id, fetch_base)
+            .resolve_worktree_base(&project_root, base, parent_worktree_id, start)
             .await
         {
             Ok(base) => base,

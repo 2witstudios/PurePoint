@@ -18,7 +18,7 @@ struct NewWorktreeSheet: View {
                     set: { model.choose($0) })
                 ) {
                     ForEach(model.options) { option in
-                        Text(option.unavailableReason.map { "\(option.name) — \($0)" } ?? option.name)
+                        Text(option.label)
                             .tag(option.id)
                             .selectionDisabled(!option.isEnabled)
                     }

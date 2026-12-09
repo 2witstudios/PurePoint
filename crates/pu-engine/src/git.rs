@@ -231,7 +231,11 @@ pub async fn create_worktree(
     base: &str,
 ) -> Result<(), std::io::Error> {
     let wt_str = worktree_path.to_string_lossy();
-    let add = ["worktree", "add", "-b", branch, &wt_str, base];
+    // A managed branch never tracks its base: from a remote-tracking start
+    // point (C6 fetch-first) git's default `branch.autoSetupMerge` would make
+    // `origin/main` its upstream, and `git push`/`pull`/`gh pr create` would
+    // then aim at the base branch.
+    let add = ["worktree", "add", "--no-track", "-b", branch, &wt_str, base];
     if run_git(&add, repo_root).await.is_ok() {
         return Ok(());
     }

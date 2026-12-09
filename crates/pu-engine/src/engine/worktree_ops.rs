@@ -78,12 +78,37 @@ impl Engine {
         })
     }
 
+    /// C6 fetch-first, before any project lock is taken (a fetch can take up
+    /// to the git timeout): the base branch (resolved from HEAD when not
+    /// given) and the remote-tracking ref fetched for it. Without
+    /// `fetch_base`, `base` as given and no start.
+    pub(super) async fn prefetch_worktree_base(
+        &self,
+        project_root: &str,
+        base: Option<String>,
+        fetch_base: bool,
+    ) -> Result<(Option<String>, Option<String>), Response> {
+        if !fetch_base {
+            return Ok((base, None));
+        }
+        let branch = match base {
+            Some(b) => b,
+            None => git::resolve_base_ref(Path::new(project_root), "HEAD")
+                .await
+                .unwrap_or_else(|_| "HEAD".into()),
+        };
+        let start = self.fetch_worktree_base(project_root, &branch).await?;
+        Ok((Some(branch), Some(start)))
+    }
+
+    /// `start`: the ref [`Self::prefetch_worktree_base`] fetched, for a
+    /// top-level worktree; a nested one never fetches and ignores it.
     pub(super) async fn resolve_worktree_base(
         &self,
         project_root: &str,
         base: Option<String>,
         parent_worktree_id: Option<String>,
-        fetch_base: bool,
+        start: Option<String>,
     ) -> Result<WorktreeBase, Response> {
         let root_path = Path::new(project_root);
         let Some(parent_id) = parent_worktree_id else {
@@ -92,12 +117,6 @@ impl Engine {
                 None => git::resolve_base_ref(root_path, "HEAD")
                     .await
                     .unwrap_or_else(|_| "HEAD".into()),
-            };
-            // C6: a nested worktree never fetches; this is a top-level one.
-            let start = if fetch_base {
-                Some(self.fetch_worktree_base(project_root, &branch).await?)
-            } else {
-                None
             };
             return Ok(WorktreeBase {
                 branch,
@@ -177,6 +196,18 @@ impl Engine {
         parent_worktree_id: Option<String>,
         fetch_base: bool,
     ) -> Response {
+        if let Some(error) = self.project_removed(project_root) {
+            return error;
+        }
+        // The network first, without the project lock: a slow or offline
+        // fetch must not hold up removal or other creates (gate review #5).
+        let (base, start) = match self
+            .prefetch_worktree_base(project_root, base, fetch_base)
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(error) => return error,
+        };
         let _activity = self.lock_project(project_root).await;
         if let Some(error) = self.project_removed(project_root) {
             return error;
@@ -220,7 +251,7 @@ impl Engine {
             parent_worktree_id,
             _parent_activity,
         } = match self
-            .resolve_worktree_base(project_root, base, parent_worktree_id, fetch_base)
+            .resolve_worktree_base(project_root, base, parent_worktree_id, start)
             .await
         {
             Ok(base) => base,

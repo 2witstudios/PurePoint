@@ -909,7 +909,10 @@ pub(super) async fn handle_clone_stream(
     tokio::pin!(clone);
     let mut connected = true;
     let mut cancelled = false;
-    let mut watching = true;
+    // The connection is the clone's alone: a request sent on it is dropped,
+    // and the connection closes after the final reply. Reading goes on, so
+    // a hang-up still cancels the clone (gate review #8).
+    let mut sent_request = false;
     let result = loop {
         tokio::select! {
             biased;
@@ -920,9 +923,9 @@ pub(super) async fn handle_clone_stream(
             }
             result = &mut clone => break result,
             // Only a hang-up is acted on while the clone runs.
-            frame = read_frame(reader, partial), if watching && connected && !cancelled => {
+            frame = read_frame(reader, partial), if connected && !cancelled => {
                 match frame {
-                    Ok(Frame::Line(_)) => watching = false,
+                    Ok(Frame::Line(_)) => sent_request = true,
                     Ok(Frame::Eof) | Err(_) => connected = false,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;
@@ -942,7 +945,7 @@ pub(super) async fn handle_clone_stream(
             connected = false;
         }
     }
-    connected && write_response(writer, &result).await.is_ok() && watching
+    connected && write_response(writer, &result).await.is_ok() && !sent_request
 }
 
 #[cfg(test)]

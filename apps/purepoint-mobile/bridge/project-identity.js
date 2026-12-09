@@ -19,6 +19,8 @@ const text = (value) =>
 const fields = [
   ["project_id", "projectId", (v) => typeof v === "string" && projectIdPattern.test(v)],
   ["remote_key", "remoteKey", text],
+  // The repository name in its original case (C1 Rev 2.1.2), for project titles.
+  ["repo_name", "repoName", (v) => text(v) && !/[\/\\]/.test(/** @type {string} */ (v)) && Buffer.byteLength(/** @type {string} */ (v)) <= 255],
   // The daemon strips credentials before it sends a URL (D-H21); the bridge forwards it as is.
   ["remote_url", "remoteUrl", text],
   ["default_branch", "defaultBranch", text],

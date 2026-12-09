@@ -27,11 +27,13 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     var gitIdentityError: String?
     /// The branch against its upstream (C16); nil with no upstream or from an older daemon.
     var upstream: UpstreamStatus?
+    /// The repository's name in its original case, from the remote's path (C1 Rev 2.1.2).
+    var repoName: String?
 
     init(
         projectId: String? = nil, remoteKey: String? = nil, remoteURL: String? = nil, defaultBranch: String? = nil,
         currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
-        upstream: UpstreamStatus? = nil
+        upstream: UpstreamStatus? = nil, repoName: String? = nil
     ) {
         self.projectId = projectId
         self.remoteKey = remoteKey
@@ -41,6 +43,7 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.head = head
         self.gitIdentityError = gitIdentityError
         self.upstream = upstream
+        self.repoName = repoName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -51,6 +54,7 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         case defaultBranch = "default_branch"
         case currentBranch = "current_branch"
         case gitIdentityError = "git_identity_error"
+        case repoName = "repo_name"
     }
 
     /// Lenient, like Swift's `try?` per field: a field of the wrong type reads as absent, so
@@ -62,7 +66,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
             projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
             defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
             gitIdentityError: field(.gitIdentityError),
-            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil)
+            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil,
+            repoName: field(.repoName))
     }
 
     /// A repository the daemon identified that has no identifying remote yet: it can be
@@ -72,8 +77,11 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     /// Whether the daemon reported anything at all — false from a daemon older than MESH-PROJ.1.
     var isReported: Bool { self != ProjectIdentity() }
 
-    /// The repository's name: the remote key's last path component (D-H15).
+    /// The repository's name, what a project row is titled: the daemon's `repo_name` in its
+    /// original case (C1 Rev 2.1.2), else the (lowercased) remote key's last path component
+    /// (D-H15), as an older daemon reports it.
     var repositoryName: String? {
+        if let repoName, !repoName.isEmpty { return repoName }
         guard let remoteKey else { return nil }
         let name = remoteKey.split(separator: "/").last.map(String.init)
         return name?.isEmpty == false ? name : nil

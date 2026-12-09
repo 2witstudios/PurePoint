@@ -51,6 +51,7 @@ import {
 import {
   startProjectSubscriptions,
   stopProjectSubscriptions,
+  type FetchFirstFlags,
   type SubscriptionStateEvent,
   type WorktreeFetchFailed,
 } from '../services/subscriptions';
@@ -142,6 +143,11 @@ export interface ProjectStateOwner {
    * and the project spawns here, fetching the base first.
    */
   beginNewWorktreeSpawn?(projectId: string, spawn: NewWorktreeSpawnRequest): boolean;
+  /**
+   * Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). Fetch-first
+   * flags go only to one that does; without an owner none are sent.
+   */
+  speaksProjectPlacement?(machineId: string | null): boolean;
   /**
    * A spawn into a new worktree whose base could not be fetched (C6): nothing was created, and
    * `retry` sends it again, with the local tip when `allowLocalBase`.
@@ -807,10 +813,7 @@ export class ProjectState {
     request: Extract<Request, { type: 'spawn' }>,
     allowLocalBase: boolean,
   ): Promise<NewWorktreeOutcome> {
-    const flagged = withFetchFirstFlags(
-      request,
-      fetchFirstFlags(this.identity?.remoteKey ?? null, allowLocalBase),
-    );
+    const flagged = withFetchFirstFlags(request, this.fetchFlags(allowLocalBase));
     let response: Response;
     try {
       response = await this.send(flagged);
@@ -953,6 +956,15 @@ export class ProjectState {
         };
   }
 
+  /** The C6 flags for a new top-level worktree here, gated on this checkout's daemon (C7). */
+  private fetchFlags(allowLocalBase: boolean): FetchFirstFlags {
+    return fetchFirstFlags(
+      this.identity?.remoteKey ?? null,
+      this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
+      allowLocalBase,
+    );
+  }
+
   /**
    * New worktree at the project level with fetch-first (MESH-PROJ.5, contract C6): the daemon
    * fetches the base from the identifying remote and creates the worktree from it. A checkout with
@@ -965,7 +977,7 @@ export class ProjectState {
   ): Promise<NewWorktreeOutcome> {
     const request = withFetchFirstFlags(
       { type: 'create_worktree', project_root: this.projectRoot, name } as const,
-      fetchFirstFlags(this.identity?.remoteKey ?? null, allowLocalBase),
+      this.fetchFlags(allowLocalBase),
     );
     let response: Response;
     try {

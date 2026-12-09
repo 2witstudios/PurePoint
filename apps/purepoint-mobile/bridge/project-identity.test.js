@@ -103,3 +103,10 @@ test("given a malformed upstream, the whole status is dropped and the identity k
   }
   assert.equal(upstreamStatus({ upstream_ref: "origin/main", ahead: 0, behind: 0, fetched_at_ms: "x" }).fetchedAtMs, null);
 });
+
+test("given repo_name (C1 Rev 2.1.2), it passes through in its original case", () => {
+  assert.equal(projectIdentity({ ...reported, repo_name: "PurePoint" }).repoName, "PurePoint");
+  assert.equal(projectIdentity({ ...reported, repo_name: "a/b" }).repoName, undefined);
+  assert.equal(projectIdentity({ ...reported, repo_name: "" }).repoName, undefined);
+  assert.equal("repoName" in projectIdentity(reported), false);
+});

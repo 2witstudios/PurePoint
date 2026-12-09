@@ -129,7 +129,7 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"push_devices","devices":[{"device_id":"device-0001","label":"iPad","relay":"https://relay.example","kinds":{"question":true,"permission":true,"finished":false,"error":false},"previews":true,"registered_at_ms":1,"last_result":"sent"}]}"#.into(),
         r#"{"type":"push_test_result","result":"gone","reason":"Unregistered"}"#.into(),
         r#"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-1","status":"running"}"#.into(),
-        r#"{"type":"publish_project_result","project_root":"/test","identity":{"project_id":"p-abcdefghijklmnop","remote_key":"github.com/owner/repo","remote_url":"https://github.com/owner/repo.git","default_branch":"main","current_branch":"main","head":"0123456789abcdef0123456789abcdef01234567"},"pushed_branch":"main"}"#.into(),
+        r#"{"type":"publish_project_result","project_root":"/test","identity":{"project_id":"p-abcdefghijklmnop","remote_key":"github.com/owner/repo","remote_url":"https://github.com/owner/Repo.git","repo_name":"Repo","default_branch":"main","current_branch":"main","head":"0123456789abcdef0123456789abcdef01234567"},"pushed_branch":"main"}"#.into(),
         r#"{"type":"suggested_clone_dir","path":"/home/u/code/repo"}"#.into(),
         r#"{"type":"clone_progress","request_id":"clone-1","phase":"receiving","percent":42}"#.into(),
         r#"{"type":"clone_progress","request_id":"clone-1","phase":"connecting","percent":null}"#.into(),

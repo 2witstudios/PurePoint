@@ -10,24 +10,33 @@ import { NewWorktreeLocationDialog } from './NewWorktreeLocationDialog.tsx';
 
 const LOCAL: LocationOption = {
   key: 'local',
+  locationKey: 'local',
+  root: null,
   label: 'Windows',
   checkoutId: '/Users/me/notes',
   isEnabled: true,
   reason: null,
+  baseIsLocal: false,
 };
 const STUDIO: LocationOption = {
   key: 's1',
+  locationKey: 's1',
+  root: null,
   label: 'studio',
   checkoutId: 's1:/srv/notes',
   isEnabled: true,
   reason: null,
+  baseIsLocal: false,
 };
 const ATTIC: LocationOption = {
   key: 'a1',
+  locationKey: 'a1',
+  root: null,
   label: 'attic',
   checkoutId: 'a1:/srv/notes',
   isEnabled: false,
   reason: 'attic is offline: Connection refused',
+  baseIsLocal: false,
 };
 
 const FAILURE: WorktreeFetchFailed = {
@@ -70,6 +79,12 @@ describe('NewWorktreeLocationDialog', () => {
     expect(screen.getByRole('radio', { name: 'Windows' })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /attic/ })).toBeDisabled();
     expect(screen.getByText(/attic is offline: Connection refused/)).toBeInTheDocument();
+  });
+
+  it('should label a location below protocol 24 as base is local', () => {
+    show([], { options: [LOCAL, { ...STUDIO, baseIsLocal: true }] });
+    expect(screen.getByRole('radio', { name: /^studio ?\(base is local\)$/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Windows' })).toBeInTheDocument();
   });
 
   it('should create at the chosen location and close', async () => {
