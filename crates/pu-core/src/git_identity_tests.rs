@@ -463,6 +463,33 @@ fn given_equal_instead_of_prefixes_should_apply_the_first_read() {
 }
 
 #[test]
+fn given_a_scheme_naming_a_repository_by_host_should_key_it() {
+    // MESH-ISSUE.2: git-remote-codecommit's own scheme, region from the AWS
+    // profile, names the repository by its "host" alone.
+    for (url, key) in [
+        ("codecommit://MyRepo", Some("codecommit/myrepo")),
+        ("codecommit://MyRepo/", Some("codecommit/myrepo")),
+        ("codecommit://profile@MyRepo", Some("codecommit/myrepo")),
+        ("CodeCommit://MyRepo", Some("codecommit/myrepo")),
+        ("codecommit://", None),
+        // Well-known schemes still need a path to name a repository.
+        ("https://host.example", None),
+        ("ssh://host.example/", None),
+    ] {
+        assert_eq!(remote_key(url).as_deref(), key, "{url}");
+    }
+    assert_ne!(
+        remote_key("codecommit://MyRepo"),
+        remote_key("codecommit::us-east-1://MyRepo"),
+        "a region the profile picks is not a region the URL names"
+    );
+    assert_ne!(
+        remote_key("codecommit://MyRepo"),
+        remote_key("https://myrepo"),
+    );
+}
+
+#[test]
 fn given_a_helper_naming_a_repository_by_host_should_key_it() {
     assert_eq!(
         remote_key("codecommit::us-east-1://MyRepo").as_deref(),

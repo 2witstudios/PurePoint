@@ -355,20 +355,32 @@ pub fn remote_key(url: &str) -> Option<String> {
         // A helper may name a repository by its "host" alone, under a
         // scheme of its own (`codecommit::us-east-1://Repo`): key it by both,
         // so one name in two regions stays two repositories.
-        let key = address_key(address).or_else(|| match remote {
-            Remote::Network { host, port, .. } => {
-                let (scheme, _) = split_scheme(address)?;
-                let host = match port {
-                    Some(port) => format!("{host}:{port}"),
-                    None => host,
-                };
-                Some(format!("{}/{host}", scheme.to_ascii_lowercase()))
-            }
-            Remote::Local(_) => None,
-        })?;
+        let key = address_key(address).or_else(|| host_named_key(address, remote))?;
         return Some(format!("{}::{key}", transport.to_ascii_lowercase()));
     }
-    address_key(url)
+    address_key(url).or_else(|| match parse_remote(url)? {
+        // A scheme of a helper's own (`codecommit://Repo`, region from the
+        // AWS profile) may name the repository by its "host" alone
+        // (MESH-ISSUE.2). A well-known scheme still needs a path.
+        remote @ Remote::Network {
+            scheme: Scheme::Other,
+            ..
+        } => host_named_key(url, remote),
+        _ => None,
+    })
+}
+
+/// `scheme/host[:port]`, the key of a repository named by its "host" alone.
+fn host_named_key(url: &str, remote: Remote<'_>) -> Option<String> {
+    let Remote::Network { host, port, .. } = remote else {
+        return None;
+    };
+    let (scheme, _) = split_scheme(url)?;
+    let host = match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    Some(format!("{}/{host}", scheme.to_ascii_lowercase()))
 }
 
 /// [`remote_key`] of a URL that is not a remote helper's.

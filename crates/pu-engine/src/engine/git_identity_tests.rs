@@ -839,3 +839,26 @@ fn given_a_failed_read_should_still_report_a_local_id_and_watch_the_root() {
     );
     assert_eq!(watch.dirs.len(), 1);
 }
+
+#[tokio::test]
+async fn given_a_plain_codecommit_remote_should_report_a_project_id() {
+    // MESH-ISSUE.2: the region comes from the AWS profile, not the URL.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let checkout = repo(&tmp.path().join("app"));
+    git(
+        &checkout,
+        &["remote", "add", "origin", "codecommit://MyRepo"],
+    );
+    let root = register(&engine, &checkout).await;
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let identity = &project(&report, &root).identity;
+    assert_eq!(identity.remote_key.as_deref(), Some("codecommit/myrepo"));
+    assert_eq!(identity.remote_url.as_deref(), Some("codecommit://MyRepo"));
+    assert_eq!(
+        identity.project_id,
+        Some(pu_core::git_identity::project_id("codecommit/myrepo"))
+    );
+    assert_eq!(identity.git_identity_error, None);
+}
