@@ -228,11 +228,20 @@ final class PerfFixtureProbe {
     var scriptSteps = 0
     var scriptMisses = 0
     var scriptDone = false
+    /// Each miss as `step:awaited:first responder`, so a failing test says where it stopped.
+    private var missed: [String] = []
+
+    func noteMiss(step: Int, awaiting name: String) {
+        scriptMisses += 1
+        let responder = NSApp.keyWindow?.firstResponder ?? NSApp.windows.first?.firstResponder
+        missed.append("\(step):\(name):\(responder.map { String(describing: type(of: $0)) } ?? "none")")
+    }
 
     /// `|name=count|…|`, so a test can wait for a count, plus the script's progress.
     var counts: String {
         let names = durations.keys.sorted().map { "\($0)=\(durations[$0]?.count ?? 0)" }
-        let script = ["script.steps=\(scriptSteps)", "script.misses=\(scriptMisses)", "script.done=\(scriptDone ? 1 : 0)"]
+        let script = ["script.steps=\(scriptSteps)", "script.misses=\(scriptMisses)", "script.done=\(scriptDone ? 1 : 0)",
+                      "script.missed=\(missed.joined(separator: "+"))"]
         return "|" + (names + script).joined(separator: "|") + "|"
     }
 
@@ -292,10 +301,10 @@ enum PerfScript {
             if select(rowEndingWith: step.rowSuffix) {
                 for (name, count) in targets {
                     let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(15))
-                    if !arrived { probe.scriptMisses += 1 }
+                    if !arrived { probe.noteMiss(step: index, awaiting: name) }
                 }
             } else {
-                probe.scriptMisses += 1
+                probe.noteMiss(step: index, awaiting: "row")
             }
             // Idle between navigations, as a person would be, while the streaming agents keep streaming.
             try? await Task.sleep(for: .milliseconds(400))

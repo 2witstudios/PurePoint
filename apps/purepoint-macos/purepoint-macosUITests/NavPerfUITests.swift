@@ -117,9 +117,11 @@ final class NavPerfUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 8 + Double(steps.count))
         waitForCount(app, "script.done", timeout: 240)
 
-        let counts = PerfUITests.counts(PerfUITests.text(of: app.staticTexts["perf-probe-counts"]))
+        let label = PerfUITests.text(of: app.staticTexts["perf-probe-counts"])
+        let counts = PerfUITests.counts(label)
         XCTAssertEqual(counts["script.steps"], steps.count)
-        XCTAssertEqual(counts["script.misses"], 0, "A scripted navigation did not land")
+        let missed = label.split(separator: "|").first { $0.hasPrefix("script.missed=") } ?? ""
+        XCTAssertEqual(counts["script.misses"], 0, "A scripted navigation did not land (step:awaited:first responder) \(missed)")
         let report = PerfUITests.text(of: app.staticTexts["perf-probe-report"])
         return ScriptRun(values: PerfUITests.values(report), load: Self.load(report))
     }
