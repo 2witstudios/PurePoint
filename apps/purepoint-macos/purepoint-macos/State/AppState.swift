@@ -791,6 +791,15 @@ final class AppState {
         return computers.filter(\.isReachable)
     }
 
+    /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
+    /// daemon speaks protocol 24 (C6, C7).
+    func fetchesBase(at checkout: ProjectState) -> Bool {
+        let location = projectGroup(containing: checkout)?.checkouts.first { $0.project === checkout }?.location
+        let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId
+        return WorktreeLocationPicker.fetchesBase(
+            checkout.identity, speaksProjectPlacement: speaksProjectPlacement(machineId))
+    }
+
     /// Whether the daemon that clones onto `machineId` (nil: Local) speaks project placement:
     /// `suggest_clone_dir`, `clone_project` and `cancel_clone` go only to one that does.
     func speaksProjectPlacement(_ machineId: UUID?) -> Bool {
@@ -950,7 +959,7 @@ final class AppState {
         guard let group = projectGroup(containing: checkout), WorktreeLocationPicker.showsPicker(for: group) else {
             return false
         }
-        let options = WorktreeLocationPicker.options(for: group)
+        let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: speaksProjectPlacement)
         let choice = WorktreeLocationPicker.defaultOption(
             options, stored: lastLocations.location(projectId: group.id), pinnedCheckout: checkout.projectId)
         newWorktree = NewWorktreeModel(
@@ -987,7 +996,7 @@ final class AppState {
         lastLocations.save(option.id, projectId: model.projectId)
         model.beginCreate()
         let fetch = WorktreeFetch(
-            fetchBase: !allowLocalBase && WorktreeLocationPicker.fetchesBase(checkout.identity),
+            fetchBase: !allowLocalBase && fetchesBase(at: checkout),
             allowLocalBase: allowLocalBase
         ) { [weak self, weak model] result in
             guard let self, let model else { return }

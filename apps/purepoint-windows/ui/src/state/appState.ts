@@ -555,7 +555,7 @@ export class AppState implements ProjectStateOwner {
   beginNewWorktree(projectId: string, name: string | null): boolean {
     const group = this.groupContaining(projectId);
     if (group === undefined) return false;
-    const options = locationOptions(group);
+    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
     const submit = (option: LocationOption, allowLocalBase: boolean) =>
       this.createWorktreeAt(group.id, option, (project) =>
         project.createWorktreeFetchFirst(name, allowLocalBase),
@@ -587,7 +587,7 @@ export class AppState implements ProjectStateOwner {
   beginNewWorktreeSpawn(projectId: string, spawn: NewWorktreeSpawnRequest): boolean {
     const group = this.groupContaining(projectId);
     if (group === undefined || !showsLocationPicker(group)) return false;
-    const options = locationOptions(group);
+    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
     this.showLocationPicker(group, projectId, options, (option, allowLocalBase) =>
       this.createWorktreeAt(group.id, option, (project) =>
         project.spawnNewWorktree(spawn, allowLocalBase),
@@ -642,6 +642,8 @@ export class AppState implements ProjectStateOwner {
       checkoutId: projectId,
       isEnabled: true,
       reason: null,
+      // Only a protocol 24 daemon reports a failed fetch.
+      baseIsLocal: false,
     };
     this.showNewWorktreeDialog({
       projectName: project.projectName,
@@ -1271,6 +1273,11 @@ export class AppState implements ProjectStateOwner {
   }
 
   /** The protocol that computer's daemon reported; null while unknown or for a gone machine. */
+  /** Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). */
+  speaksProjectPlacement(machineId: string | null): boolean {
+    return speaksProjectPlacement(this.computerProtocol(machineId));
+  }
+
   private computerProtocol(machineId: string | null): number | null {
     if (machineId === null) return this.s.localDaemonProtocol;
     const machine = this.machines.find((candidate) => candidate.machine.id === machineId);

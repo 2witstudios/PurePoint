@@ -55,8 +55,18 @@ struct WorktreeLocationOption: Identifiable, Equatable {
     let checkoutId: String
     /// Why this location cannot be chosen now, or nil when it can.
     let unavailableReason: String?
+    /// The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch
+    /// first: the worktree starts from its local base, and the picker says so.
+    var baseIsLocal = false
 
     var isEnabled: Bool { unavailableReason == nil }
+
+    /// The picker's row: the location, then "base is local" below protocol 24, then why it
+    /// cannot be chosen.
+    var label: String {
+        ([name + (baseIsLocal ? " (base is local)" : "")] + [unavailableReason].compactMap { $0 })
+            .joined(separator: " — ")
+    }
 }
 
 /// The per-client "last location chosen" in each project (C6): `lastLocation.<project_id>` =
@@ -96,13 +106,19 @@ enum WorktreeLocationPicker {
 
     /// One option per checkout, in the project's location order (Local first, then by
     /// computer name); a location that cannot be reached is shown, disabled, with its reason.
-    static func options(for group: ProjectGroup) -> [WorktreeLocationOption] {
+    /// `speaksProjectPlacement` says whether a location's daemon (nil: Local) is protocol 24 or
+    /// later; below that a checkout with a remote is labelled "base is local".
+    static func options(
+        for group: ProjectGroup, speaksProjectPlacement: (UUID?) -> Bool
+    ) -> [WorktreeLocationOption] {
         group.checkouts.map { checkout in
             let reason = checkout.location.unreachableReason
                 ?? (checkout.project.isProvisional ? "\(checkout.location.name) is still loading" : nil)
             return WorktreeLocationOption(
                 id: locationId(checkout.location), name: checkout.location.name,
-                checkoutId: checkout.project.projectId, unavailableReason: reason)
+                checkoutId: checkout.project.projectId, unavailableReason: reason,
+                baseIsLocal: checkout.project.identity?.remoteKey != nil
+                    && !speaksProjectPlacement(checkout.location.machineId))
         }
     }
 
@@ -121,9 +137,13 @@ enum WorktreeLocationPicker {
         return options.first(where: \.isEnabled)
     }
 
-    /// Fetch the base first only for a project with an identifying remote (C6); a project
-    /// without one creates its worktrees from the local base as before.
-    static func fetchesBase(_ identity: ProjectIdentity?) -> Bool { identity?.remoteKey != nil }
+    /// Fetch the base first only for a project with an identifying remote (C6), on a daemon that
+    /// speaks protocol 24 (C7): an older one ignores `fetch_base` and creates from its local base,
+    /// so nothing is sent and the picker says the base is local. Otherwise the worktree is created
+    /// from the local base as before.
+    static func fetchesBase(_ identity: ProjectIdentity?, speaksProjectPlacement: Bool) -> Bool {
+        identity?.remoteKey != nil && speaksProjectPlacement
+    }
 }
 
 /// What New worktree creates once a location is chosen.

@@ -46,13 +46,15 @@ private func checkout(_ root: String, machine: UUID? = nil, identity: ProjectIde
 
 @MainActor
 private func machine(
-    _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState]
+    _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState],
+    protocol version: Int? = DaemonProtocol.projectPlacementProtocol
 ) -> MachineState {
     let machine = MachineState(
         machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
+    machine.setDaemonProtocolForTesting(version)
     return machine
 }
 
@@ -74,7 +76,8 @@ struct LocationPickerTests {
     /// An app with `projects` as its Local checkouts and `machines`, whose last locations are
     /// kept in memory, never in the real defaults.
     private func app(
-        _ projects: [ProjectState], machines: [MachineState] = [], lastLocations: LastLocationStore? = nil
+        _ projects: [ProjectState], machines: [MachineState] = [], lastLocations: LastLocationStore? = nil,
+        localProtocol: Int? = DaemonProtocol.projectPlacementProtocol
     ) -> AppState {
         // The order is not under test; it gets its own emptied suite.
         let suite = "PurePoint.LocationPickerTests"
@@ -90,6 +93,7 @@ struct LocationPickerTests {
         }
         app.projects = projects
         app.machines = machines
+        app.noteLocalDaemonProtocol(localProtocol)
         return app
     }
 
@@ -140,10 +144,39 @@ struct LocationPickerTests {
         #expect(spawn["allow_local_base"] == nil)
     }
 
-    @Test func givenAProjectShouldFetchItsBaseOnlyWithARemote() {
-        #expect(WorktreeLocationPicker.fetchesBase(notes))
-        #expect(!WorktreeLocationPicker.fetchesBase(ProjectIdentity(projectId: "l-qrstuvwxyzabcdef")))
-        #expect(!WorktreeLocationPicker.fetchesBase(nil))
+    @Test func givenAProjectShouldFetchItsBaseOnlyWithARemoteOnAProtocol24Daemon() {
+        #expect(WorktreeLocationPicker.fetchesBase(notes, speaksProjectPlacement: true))
+        #expect(!WorktreeLocationPicker.fetchesBase(notes, speaksProjectPlacement: false))
+        #expect(
+            !WorktreeLocationPicker.fetchesBase(
+                ProjectIdentity(projectId: "l-qrstuvwxyzabcdef"), speaksProjectPlacement: true))
+        #expect(!WorktreeLocationPicker.fetchesBase(nil, speaksProjectPlacement: true))
+    }
+
+    @Test func givenADaemonBelowProtocol24ShouldCreateFromTheLocalBaseAndLabelThePicker() throws {
+        // studio is on protocol 23: it would parse `fetch_base` and ignore it, so none is sent.
+        let local = checkout("/Users/me/notes", identity: notes)
+        let studio = machine(
+            "studio", projects: [checkout("/srv/notes", machine: UUID(), identity: notes)],
+            protocol: DaemonProtocol.projectPlacementProtocol - 1)
+        let app = app([local], machines: [studio])
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        #expect(model.options.map(\.baseIsLocal) == [false, true])
+        #expect(model.options[1].label == "studio (base is local)")
+        #expect(model.options[0].label == app.localMachineName)
+
+        model.choose(studio.machine.id.uuidString)
+        var fetches: [WorktreeFetch] = []
+        app.confirmNewWorktree(model) { _, _, fetch in fetches.append(fetch) }
+        #expect(fetches.first?.fetchBase == false)
+        #expect(fetches.first?.allowLocalBase == false)
+
+        // An unknown protocol (not reported yet) is treated the same way; Local on 24 fetches.
+        #expect(!app.fetchesBase(at: try #require(studio.projects.first)))
+        #expect(app.fetchesBase(at: local))
+        app.noteLocalDaemonProtocol(nil)
+        #expect(!app.fetchesBase(at: local))
     }
 
     // MARK: - Options
@@ -151,7 +184,7 @@ struct LocationPickerTests {
     @Test func givenCheckoutsAtSeveralLocationsShouldOfferEachInLocationOrderWithUnreachableDisabled() throws {
         let (app, local, studio, attic) = threeLocations()
         let group = try #require(app.projectGroup(containing: local))
-        let options = WorktreeLocationPicker.options(for: group)
+        let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: app.speaksProjectPlacement)
         #expect(options.map(\.name) == [app.localMachineName, "attic", "studio"])
         #expect(options.map(\.id) == ["local", attic.machine.id.uuidString, studio.machine.id.uuidString])
         #expect(options[0].isEnabled)
@@ -174,7 +207,8 @@ struct LocationPickerTests {
 
     @Test func givenAStoredLocationShouldDefaultToItThenThePinnedCheckoutThenTheFirstReachable() throws {
         let (app, local, studio, attic) = threeLocations()
-        let options = WorktreeLocationPicker.options(for: try #require(app.projectGroup(containing: local)))
+        let options = WorktreeLocationPicker.options(
+            for: try #require(app.projectGroup(containing: local)), speaksProjectPlacement: app.speaksProjectPlacement)
         let studioCheckout = try #require(studio.projects.first)
 
         // The stored location wins while it has a reachable checkout.

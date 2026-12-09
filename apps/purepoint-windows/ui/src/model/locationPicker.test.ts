@@ -58,10 +58,10 @@ const ATTIC = checkout(
 
 describe('C6 wire fixtures', () => {
   it('should encode create_worktree with fetch_base, and the Use local retry with allow_local_base alone', () => {
-    expect(withFetchFirstFlags(CREATE, fetchFirstFlags('github.com/me/notes', false))).toEqual(
-      JSON.parse(CREATE_FIXTURE),
-    );
-    expect(withFetchFirstFlags(CREATE, fetchFirstFlags('github.com/me/notes', true))).toEqual(
+    expect(
+      withFetchFirstFlags(CREATE, fetchFirstFlags('github.com/me/notes', true, false)),
+    ).toEqual(JSON.parse(CREATE_FIXTURE));
+    expect(withFetchFirstFlags(CREATE, fetchFirstFlags('github.com/me/notes', true, true))).toEqual(
       JSON.parse(CREATE_LOCAL_FIXTURE),
     );
   });
@@ -73,12 +73,17 @@ describe('C6 wire fixtures', () => {
     expect(Object.keys(request)).not.toContain('allow_local_base');
   });
 
+  it('should send neither flag to a daemon below protocol 24, which would ignore fetch_base', () => {
+    expect(fetchFirstFlags('github.com/me/notes', false, false)).toEqual({});
+    expect(fetchFirstFlags('github.com/me/notes', false, true)).toEqual({});
+  });
+
   it('should fetch the base only for a checkout with an identifying remote', () => {
-    expect(fetchFirstFlags(null, false)).toEqual({});
-    expect(fetchFirstFlags(null, true)).toEqual({});
-    expect(fetchFirstFlags('github.com/me/notes', false)).toEqual({ fetch_base: true });
+    expect(fetchFirstFlags(null, true, false)).toEqual({});
+    expect(fetchFirstFlags(null, true, true)).toEqual({});
+    expect(fetchFirstFlags('github.com/me/notes', true, false)).toEqual({ fetch_base: true });
     // Rev 2.1: the local tip overrides the fetch, so the retry leaves fetch_base out.
-    expect(fetchFirstFlags('github.com/me/notes', true)).toEqual({ allow_local_base: true });
+    expect(fetchFirstFlags('github.com/me/notes', true, true)).toEqual({ allow_local_base: true });
   });
 
   it('should decode worktree_fetch_failed with and without the local tip', () => {
@@ -96,19 +101,38 @@ describe('C6 wire fixtures', () => {
   });
 });
 
+const SPEAKS_24 = () => true;
+
 describe('location options', () => {
   it('should offer one location per checkout, Local first, then computers by name', () => {
-    const options = locationOptions(group([STUDIO, ATTIC, LOCAL]));
+    const options = locationOptions(group([STUDIO, ATTIC, LOCAL]), SPEAKS_24);
     expect(options.map((option) => option.label)).toEqual(['Windows', 'attic', 'studio']);
     expect(options.map((option) => option.key)).toEqual(['local', 'a1', 's1']);
   });
 
   it('should show an unreachable location disabled, with its reason', () => {
-    const attic = locationOptions(group([LOCAL, ATTIC])).find((option) => option.key === 'a1');
+    const attic = locationOptions(group([LOCAL, ATTIC]), SPEAKS_24).find(
+      (option) => option.key === 'a1',
+    );
     expect(attic).toMatchObject({
       isEnabled: false,
       reason: 'attic is offline: Connection refused',
     });
+  });
+
+  it('should label a location below protocol 24 with a remote as base is local', () => {
+    const withRemote = (at: ProjectCheckout): ProjectCheckout => ({
+      ...at,
+      project: { ...at.project, identity: { remoteKey: 'github.com/me/notes' } } as ProjectSnapshot,
+    });
+    const speaks = (machineId: string | null) => machineId === null;
+    const options = locationOptions(group([withRemote(LOCAL), withRemote(STUDIO)]), speaks);
+    expect(options.map((option) => [option.key, option.baseIsLocal])).toEqual([
+      ['local', false],
+      ['s1', true],
+    ]);
+    // Without a remote nothing would be fetched anyway, so the label stays off.
+    expect(locationOptions(group([LOCAL, STUDIO]), speaks).some((o) => o.baseIsLocal)).toBe(false);
   });
 
   it('should show the picker only when the project has more than one checkout', () => {
@@ -118,7 +142,7 @@ describe('location options', () => {
 });
 
 describe('the picker default', () => {
-  const options = locationOptions(group([LOCAL, STUDIO, ATTIC]));
+  const options = locationOptions(group([LOCAL, STUDIO, ATTIC]), SPEAKS_24);
 
   it('should start on the location last chosen in the project', () => {
     expect(defaultLocation(options, 's1', LOCAL.project.projectId)?.key).toBe('s1');
@@ -135,7 +159,7 @@ describe('the picker default', () => {
   });
 
   it('should have no default when no location is reachable', () => {
-    expect(defaultLocation(locationOptions(group([ATTIC])), null, null)).toBeNull();
+    expect(defaultLocation(locationOptions(group([ATTIC]), SPEAKS_24), null, null)).toBeNull();
   });
 
   it('should keep the choice per project ID under lastLocation.<project_id>', () => {

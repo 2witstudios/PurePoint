@@ -37,9 +37,20 @@ export interface LocationOption {
   readonly isEnabled: boolean;
   /** Why the location is disabled; null when it is enabled. */
   readonly reason: string | null;
+  /**
+   * The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch first:
+   * the worktree starts from its local base, and the picker says so.
+   */
+  readonly baseIsLocal: boolean;
 }
 
-function option(checkout: ProjectCheckout): LocationOption {
+/**
+ * Whether the daemon at a location (its machine ID, or null for this computer) speaks protocol 24
+ * or later (C7); an unknown protocol does not.
+ */
+export type SpeaksProjectPlacement = (machineId: string | null) => boolean;
+
+function option(checkout: ProjectCheckout, speaks: SpeaksProjectPlacement): LocationOption {
   const reason = unreachableReason(checkout.location);
   return {
     key: locationKey(checkout.location),
@@ -47,12 +58,20 @@ function option(checkout: ProjectCheckout): LocationOption {
     checkoutId: checkout.project.projectId,
     isEnabled: isReachable(checkout.location),
     reason,
+    baseIsLocal:
+      (checkout.project.identity?.remoteKey ?? null) !== null &&
+      !speaks(checkout.location.machineId),
   };
 }
 
 /** One option per checkout of `group`, Local first, then by computer name (D-H19). */
-export function locationOptions(group: ProjectGroup): LocationOption[] {
-  return [...group.checkouts].sort((a, b) => compareLocations(a.location, b.location)).map(option);
+export function locationOptions(
+  group: ProjectGroup,
+  speaksProjectPlacement: SpeaksProjectPlacement,
+): LocationOption[] {
+  return [...group.checkouts]
+    .sort((a, b) => compareLocations(a.location, b.location))
+    .map((checkout) => option(checkout, speaksProjectPlacement));
 }
 
 /** The picker shows only when the project has more than one checkout to choose between. */
@@ -82,16 +101,19 @@ export function defaultLocation(
 }
 
 /**
- * The C6 flags for a worktree in a checkout (Rev 2.1). With an identifying remote the daemon
- * fetches the base first; a project without one creates worktrees as before. The explicit "Use
- * local <base>" choice sends `allow_local_base` alone: it means "create from the local tip, do
- * not fetch" and overrides `fetch_base`, which is left out. Flags that are false are left out.
+ * The C6 flags for a worktree in a checkout (Rev 2.1). With an identifying remote, on a daemon
+ * that speaks protocol 24 (C7), the daemon fetches the base first. A project without a remote, or
+ * a daemon below 24 (which would parse `fetch_base` and ignore it), creates worktrees as before,
+ * from the local base, and the picker says so. The explicit "Use local <base>" choice sends
+ * `allow_local_base` alone: it means "create from the local tip, do not fetch" and overrides
+ * `fetch_base`, which is left out. Flags that are false are left out.
  */
 export function fetchFirstFlags(
   remoteKey: string | null,
+  speaksProjectPlacement: boolean,
   allowLocalBase: boolean,
 ): FetchFirstFlags {
-  if (remoteKey === null) return {};
+  if (remoteKey === null || !speaksProjectPlacement) return {};
   return allowLocalBase ? { allow_local_base: true } : { fetch_base: true };
 }
 
