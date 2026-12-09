@@ -71,11 +71,42 @@ impl Scheme {
         }
     }
 
-    /// Schemes whose userinfo is a credential (a token or user:password),
-    /// never part of the address.
-    fn userinfo_is_secret(self) -> bool {
-        matches!(self, Self::Http | Self::Https | Self::Ftp | Self::Ftps)
+    /// Whether a user name in this scheme's userinfo is part of the address
+    /// (an SSH login). Every other scheme, unknown ones included, treats all
+    /// userinfo as a credential (fail closed, D-H21).
+    fn keeps_user(self) -> bool {
+        matches!(self, Self::Ssh | Self::Git)
     }
+}
+
+/// git's `<transport>::<address>` form (remote helpers such as `hg::`,
+/// `gcrypt::`, `codecommit::`): the transport and the address it is given.
+fn split_transport(url: &str) -> Option<(&str, &str)> {
+    let (transport, address) = url.split_once("::")?;
+    let valid = transport
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && transport
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | '_'));
+    valid.then_some((transport, address))
+}
+
+/// `::` outside `[…]` (IPv6 literals hold their own).
+fn has_unbracketed_double_colon(url: &str) -> bool {
+    let mut depth = 0usize;
+    let mut previous = '\0';
+    for c in url.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 && previous == ':' => return true,
+            _ => {}
+        }
+        previous = c;
+    }
+    false
 }
 
 /// `scheme://rest` when `scheme` is a URL scheme.
@@ -187,6 +218,19 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
     if url.is_empty() {
         return None;
     }
+    // A remote helper names the repository by its address.
+    if let Some((_, address)) = split_transport(url) {
+        // One helper only: `a::b::c` is no address git would accept.
+        if has_unbracketed_double_colon(address) {
+            return None;
+        }
+        return parse_remote(address);
+    }
+    // Any other `::` is no form git knows: refuse it rather than guess
+    // where a credential might be.
+    if has_unbracketed_double_colon(url) {
+        return None;
+    }
     if let Some((scheme, rest)) = split_scheme(url) {
         if scheme.eq_ignore_ascii_case("file") {
             return Some(Remote::Local(file_url_path(rest)));
@@ -243,6 +287,10 @@ fn file_url_path(rest: &str) -> String {
 /// relative to the repository), so the engine can canonicalize it before
 /// keying it with [`local_remote_key`]. `None` for network remotes.
 pub fn local_remote_path(url: &str) -> Option<String> {
+    if split_transport(url.trim()).is_some() {
+        // A helper's address is the helper's to interpret: key it as written.
+        return None;
+    }
     match parse_remote(url)? {
         Remote::Local(path) => Some(path),
         Remote::Network { .. } => None,
@@ -264,8 +312,24 @@ pub fn local_remote_key(path: &str) -> String {
 /// lowercased, and the path lowercased on hosts whose paths ignore case.
 /// SSH, scp-like and HTTPS spellings of one repository give one key. Local
 /// paths and `file://` URLs key as `file:<path>` (see [`local_remote_key`]).
-/// `None` when `url` names no repository.
+/// A remote helper's URL (`hg::https://host/r`) keys as its lowercased
+/// transport, `::` and its address's key (`hg::host/r`), so it never merges
+/// with the plain address. `None` when `url` names no repository.
 pub fn remote_key(url: &str) -> Option<String> {
+    let url = url.trim();
+    if let Some((transport, address)) = split_transport(url) {
+        parse_remote(url)?;
+        return Some(format!(
+            "{}::{}",
+            transport.to_ascii_lowercase(),
+            address_key(address)?
+        ));
+    }
+    address_key(url)
+}
+
+/// [`remote_key`] of a URL that is not a remote helper's.
+fn address_key(url: &str) -> Option<String> {
     match parse_remote(url)? {
         Remote::Local(path) => Some(local_remote_key(&path)),
         Remote::Network {
@@ -305,12 +369,17 @@ fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> &'a str {
 }
 
 /// `url` safe to store, log and send (D-H21): passwords removed from
-/// userinfo, all userinfo removed on HTTP(S)/FTP(S) (where a "user" is
-/// usually a token), queries and fragments removed. Local paths are
-/// returned as written. `None` when `url` cannot be parsed, so a mangled URL
-/// is never shown at all.
+/// userinfo, all userinfo removed on every scheme but SSH and git (where a
+/// "user" may be a token), queries and fragments removed; a remote helper's
+/// address (`hg::…`) is stripped the same way. Local paths are returned as
+/// written. `None` when `url` cannot be parsed, so a mangled URL is never
+/// shown at all.
 pub fn strip_credentials(url: &str) -> Option<String> {
     let url = url.trim();
+    if let Some((transport, address)) = split_transport(url) {
+        parse_remote(url)?;
+        return Some(format!("{transport}::{}", strip_credentials(address)?));
+    }
     let remote = parse_remote(url)?;
     if let Remote::Local(path) = remote {
         return Some(if split_scheme(url).is_some() {
@@ -332,7 +401,7 @@ pub fn strip_credentials(url: &str) -> Option<String> {
         let (authority, path) = rest.split_at(end);
         let (userinfo, host_port) = split_userinfo(authority);
         let user = userinfo
-            .filter(|_| !kind.userinfo_is_secret())
+            .filter(|_| kind.keeps_user())
             .map(|info| info.split_once(':').map_or(info, |(user, _)| user))
             .filter(|user| !user.is_empty());
         let user = user.map(|user| format!("{user}@")).unwrap_or_default();

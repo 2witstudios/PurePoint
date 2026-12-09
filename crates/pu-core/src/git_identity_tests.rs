@@ -95,7 +95,30 @@ const KEY_CASES: &[(&str, Option<&str>)] = &[
     ("C:/repos/project/", Some("file:C:/repos/project")),
     ("file:///C:/repos/project", Some("file:C:/repos/project")),
     (r"\\server\share\repo", Some("file://server/share/repo")),
+    // Remote helpers (`<transport>::<address>`) key by their address.
+    (
+        "hg::https://user:SECRET@hg.example.com/repo",
+        Some("hg::hg.example.com/repo"),
+    ),
+    (
+        "gcrypt::https://user:SECRET@github.com/O/R.git",
+        Some("gcrypt::github.com/o/r"),
+    ),
+    (
+        "GCrypt::rsync://user:SECRET@example.com/r.git",
+        Some("gcrypt::example.com/r"),
+    ),
+    ("hg::/srv/hg/repo", Some("hg::file:/srv/hg/repo")),
+    ("codecommit::us-east-1://my-repo", None),
+    ("hg::https://user:pa/ss@host/repo", None),
+    // Unknown schemes: userinfo never reaches the key.
+    (
+        "foo+https://ghp_SECRET@github.com/o/r",
+        Some("github.com/o/r"),
+    ),
     // Not a repository.
+    ("a::b::c", None),
+    ("x y::https://SECRET@github.com/o/r", None),
     ("", None),
     ("   ", None),
     ("https://github.com", None),
@@ -110,6 +133,43 @@ fn given_remote_urls_should_give_one_key_per_repository() {
     assert!(KEY_CASES.len() >= 25);
     for (url, expected) in KEY_CASES {
         assert_eq!(remote_key(url).as_deref(), *expected, "remote_key({url:?})");
+    }
+}
+
+/// Property: whatever the input, neither the key nor the shown URL holds
+/// the input's userinfo.
+#[test]
+fn given_userinfo_in_any_form_should_never_reach_key_or_shown_url() {
+    let forms = [
+        "https://{u}@github.com/o/r",
+        "http://{u}@example.com:8080/o/r",
+        "ftp://{u}@example.com/r",
+        "foo+https://{u}@github.com/o/r",
+        "persistent-https://{u}@host.example/o/r",
+        "hg::https://{u}@hg.example.com/r",
+        "gcrypt::rsync://{u}@example.com/r",
+        "ssh://git:{p}@example.com/r",
+        "git://git:{p}@example.com/r",
+        "git:{p}@github.com:o/r",
+        "hg::git:{p}@host:repo",
+    ];
+    for form in forms {
+        let url = form.replace("{u}", "tok:SECRET").replace("{p}", "SECRET");
+        for out in [remote_key(&url), strip_credentials(&url)]
+            .into_iter()
+            .flatten()
+        {
+            assert!(!out.contains("SECRET"), "{url:?} gave {out:?}");
+        }
+        let url = form.replace("{u}", "SECRETTOKEN").replace("{p}", "SECRET");
+        if let Some(key) = remote_key(&url) {
+            assert!(!key.contains("SECRET"), "{url:?} keyed {key:?}");
+        }
+        if form.contains("{u}")
+            && let Some(shown) = strip_credentials(&url)
+        {
+            assert!(!shown.contains("SECRET"), "{url:?} showed {shown:?}");
+        }
     }
 }
 
@@ -157,13 +217,48 @@ fn given_urls_should_strip_credentials_for_display() {
         ("file:///srv/git/repo", Some("file:///srv/git/repo")),
         ("https://user:pa/ss@example.com/o/r", None),
         ("", None),
+        // Remote helpers and unknown schemes fail closed.
+        (
+            "hg::https://user:SECRET@hg.example.com/repo",
+            Some("hg::https://hg.example.com/repo"),
+        ),
+        (
+            "foo+https://ghp_SECRET@github.com/o/r",
+            Some("foo+https://github.com/o/r"),
+        ),
+        (
+            "persistent-https://ghp_SECRET@host.example/o/r",
+            Some("persistent-https://host.example/o/r"),
+        ),
+        (
+            "gcrypt::https://user:SECRET@github.com/o/r",
+            Some("gcrypt::https://github.com/o/r"),
+        ),
+        (
+            "svn+custom://u:SECRET@example.com/r",
+            Some("svn+custom://example.com/r"),
+        ),
+        (
+            "git://u:SECRET@example.com/r",
+            Some("git://u@example.com/r"),
+        ),
+        ("hg::user:SECRET@host:repo", Some("hg::user@host:repo")),
     ];
     for (url, expected) in cases {
+        if let Some(shown) = strip_credentials(url) {
+            assert!(!shown.contains("SECRET"), "{url:?} showed {shown:?}");
+        }
         assert_eq!(
             strip_credentials(url).as_deref(),
             expected,
             "strip_credentials({url:?})"
         );
+    }
+    // Every table URL, stripped, keeps no secret.
+    for (url, _) in KEY_CASES {
+        if let Some(shown) = strip_credentials(url) {
+            assert!(!shown.contains("SECRET"), "{url:?} showed {shown:?}");
+        }
     }
 }
 
