@@ -525,13 +525,15 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                 do { try await self.syncState() } catch where current == self.generation && !self.chatGrant.canRead {}
                 guard current == self.generation else { return }
                 let transport = self.generation
-                self.agentControl.transport(host: self.machineKey, connected: true) { [weak self] op, fields in
+                let request: AgentControlModel.Request = { [weak self] op, fields in
                     guard let self, self.generation == transport, self.socket != nil else { throw MobileError("Agent connection changed. Reopen the agent before continuing.") }
                     let id = UUID().uuidString
                     self.agentRequests[id] = transport
                     defer { self.agentRequests.removeValue(forKey: id) }
                     return try await self.call(op, fields: fields, id: id)
                 }
+                self.agentControl.transport(host: self.machineKey, connected: true, request: request)
+                if !self.demo { PhonePush.shared.connected(computerID: self.selectedMachine?.id, request: request) }
                 // Terminal discovery and remote fleet health never gate Pi chat.
                 self.connected = true; self.connectionStatus = "Connected to your computer"; self.retryBudget.reset()
             } catch { if current == self.generation { self.connectionLost(error.localizedDescription) } }

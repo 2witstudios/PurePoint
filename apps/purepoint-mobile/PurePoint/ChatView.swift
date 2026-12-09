@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import PhotosUI
@@ -69,6 +70,10 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
+        .onReceive(model.agentControl.$pushOpenRevision.dropFirst()) { _ in
+            showConnection = false
+            if path.last != .agent { path = [.agent] }
+        }
         .onReceive(model.agentControl.$selected) { selected in
             if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
         }
@@ -86,7 +91,10 @@ struct ChatView: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        .onAppear { LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility() }
+        .onAppear {
+            LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
+            if !model.demo { PhonePush.shared.model = model; PhonePush.shared.start() }
+        }
         .task { guard !model.demo else { return }; if model.endpoint.isEmpty { showConnection = true } else { model.connect() } }
     }
 
