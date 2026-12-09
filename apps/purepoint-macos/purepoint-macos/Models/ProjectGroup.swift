@@ -11,7 +11,7 @@ import Foundation
 /// A checkout's git identity as its daemon reports it (MESH-PROJ.1). Every field is optional:
 /// a daemon older than the identity fields reports none, and the checkout then groups by its
 /// legacy `ProjectKey`.
-nonisolated struct ProjectIdentity: Equatable, Sendable, Decodable {
+nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     /// `p-…` from the remote key, or `l-…` for a repository with no identifying remote.
     var projectId: String?
     /// The normalized remote, e.g. `github.com/2witstudios/purepoint`.
@@ -87,6 +87,11 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
         case connecting
         case offline(String?)
         case needsAttention(String)
+        /// The user disconnected it: its last-known checkouts stay, greyed, with a Connect action.
+        case disconnected
+        /// Reachable over SSH but not answering for its checkouts: "Daemon stopped", "Needs
+        /// update", or "Not connected yet" (shown from its last snapshot since launch).
+        case unavailable(String)
     }
 
     /// Nil for this computer.
@@ -111,6 +116,8 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
         case .connecting: return "\(name) is connecting"
         case .offline(let detail): return "\(name) is offline" + (detail.map { ": " + $0 } ?? "")
         case .needsAttention(let detail): return "\(name) needs attention: " + detail
+        case .disconnected: return "\(name): Disconnected"
+        case .unavailable(let reason): return "\(name): " + reason
         }
     }
 
@@ -129,10 +136,14 @@ extension CheckoutLocation {
     static func machine(_ machine: MachineState) -> CheckoutLocation {
         let health: Health
         switch machine.state {
+        case .connected(.running) where machine.showsSnapshot: health = .unavailable("Not connected yet")
         case .connected(.running): health = .online
+        case .connected(.stopped): health = .unavailable("Daemon stopped")
+        case .connected(.incompatible): health = .unavailable("Needs update")
+        case .disconnected: health = .disconnected
+        case .connecting, .waitingForNetwork, .offline where machine.showsSnapshot:
+            health = .unavailable("Not connected yet")
         case .connecting, .waitingForNetwork: health = .connecting
-        case .connected: health = .needsAttention(machine.statusText)
-        case .disconnected: health = .offline(nil)
         case .offline: health = .offline(machine.state.offlineDescription)
         }
         return CheckoutLocation(machineId: machine.machine.id, name: machine.machine.name, health: health)

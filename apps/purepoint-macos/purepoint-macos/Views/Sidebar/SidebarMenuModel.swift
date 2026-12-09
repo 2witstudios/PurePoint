@@ -61,7 +61,12 @@ enum SidebarMenus {
         case .machine(let machine): return machineMenu(machine)
         case .sectionHeader, .localMachine, .addProjectPrompt: return []
         }
-        if let reason = node.location?.unreachableReason { return unreachable(entries, reason: reason) }
+        if let location = node.location, let reason = location.unreachableReason {
+            let unreachableEntries = unreachable(entries, reason: reason)
+            // A computer the user disconnected is one click from back (MESH-TREE.1).
+            guard location.health == .disconnected else { return unreachableEntries }
+            return [.action("Connect \(location.name)", .connectMachine)] + unreachableEntries
+        }
         return node.owner?.isProvisional == true ? awaitingDaemon(entries) : entries
     }
 

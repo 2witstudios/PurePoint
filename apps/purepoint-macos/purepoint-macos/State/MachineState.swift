@@ -24,6 +24,9 @@ final class MachineState: Identifiable {
     /// anything that has to tell the two apart — the sidebar replaying which rows are closed
     /// — reads this instead.
     private(set) var hasLoadedProjects = false
+    /// Whether `projects` are this computer's last snapshot, seeded at launch, rather than what
+    /// it reports now. They are shown greyed ("Not connected yet") until its first inventory.
+    private(set) var showsSnapshot = false
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -50,6 +53,7 @@ final class MachineState: Identifiable {
     /// Closing the forward after pending layout saves were flushed; a reconnect waits for it.
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
     @ObservationIgnored private var isUserDisconnecting = false
+    @ObservationIgnored private let snapshots: MachineCheckoutSnapshotStore
 
     /// How often the project list is re-read while the daemon is up, in case a pushed
     /// change was missed.
@@ -59,13 +63,44 @@ final class MachineState: Identifiable {
     var endpoint: DaemonEndpoint { .machine(machine.id) }
     var isConnectedOrConnecting: Bool { state != .disconnected }
 
-    init(machine: Machine, appState: AppState?, registry: WorkspaceRegistry?) {
+    init(
+        machine: Machine, appState: AppState?, registry: WorkspaceRegistry?,
+        snapshots: MachineCheckoutSnapshotStore = .shared
+    ) {
         self.machine = machine
         self.machineId = machine.id
         self.appState = appState
         self.registry = registry
+        self.snapshots = snapshots
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
+        seedFromSnapshot()
+    }
+
+    /// Shows the checkouts this computer last reported, greyed, until it answers (MESH-TREE.1).
+    /// Nothing is watched: the first live inventory restores the ones still registered.
+    private func seedFromSnapshot() {
+        guard let snapshot = snapshots.snapshot(for: machineId), !snapshot.checkouts.isEmpty else { return }
+        projects = snapshot.checkouts.filter { !hiddenRoots.contains($0.root) }.map { checkout in
+            let project = makeProject(root: checkout.root)
+            project.applyIdentity(checkout.identity)
+            project.worktrees = checkout.worktrees.map(\.model)
+            project.isUnavailable = true
+            return project
+        }
+        showsSnapshot = !projects.isEmpty
+    }
+
+    /// Records what this computer reports now, for the next launch. Only a live report is
+    /// written; agents and terminals are not kept (D-H23).
+    func saveCheckoutSnapshot() {
+        guard hasLoadedProjects, !showsSnapshot else { return }
+        let checkouts = projects.map { project in
+            MachineCheckoutSnapshot.Checkout(
+                root: project.projectRoot, identity: project.identity,
+                worktrees: project.worktrees.map(MachineCheckoutSnapshot.Worktree.init))
+        }
+        snapshots.save(MachineCheckoutSnapshot(checkouts: checkouts), for: machineId)
     }
 
     /// Update from a fresh registry read: refresh the name, and when the SSH host changed,
@@ -152,11 +187,21 @@ final class MachineState: Identifiable {
     /// closing it cannot cut off the last save. Callers confirm discarding unsaved file tabs
     /// (`unsavedFileNames`) before an explicit disconnect. With `keepUnsaved`, projects with
     /// open edits are retained as unavailable instead of dropped.
-    func disconnect(remember: Bool = false, keepUnsaved: Bool = false) {
+    /// Disconnecting stops talking to the computer; it does not forget its work: its checkouts
+    /// stay, greyed ("Disconnected"). Only `forgetting` (Remove Computer) drops them and their
+    /// snapshot.
+    func disconnect(remember: Bool = false, keepUnsaved: Bool = false, forgetting: Bool = false) {
         if remember { Self.setUserDisconnected(machine.id, true) }
         isUserDisconnecting = true
         stopRefreshing()
-        let savers = removeAllProjects(keepingUnsaved: keepUnsaved)
+        let savers: [RemoteLayoutSaver]
+        if forgetting {
+            savers = removeAllProjects(keepingUnsaved: keepUnsaved)
+            snapshots.remove(machineId)
+            showsSnapshot = false
+        } else {
+            savers = retainAllProjects()
+        }
         setState(.disconnected)
         let connection = self.connection!
         let previous = disconnectTask
@@ -173,6 +218,7 @@ final class MachineState: Identifiable {
     /// Quit: write pending layout saves synchronously (bounded), then close the forward.
     func disconnectForTermination(deadline: DispatchTime) {
         isUserDisconnecting = true
+        saveCheckoutSnapshot()
         stopRefreshing()
         for saver in removeAllProjects(keepingUnsaved: false) { saver.flush(until: deadline) }
         setState(.disconnected)
@@ -327,11 +373,11 @@ final class MachineState: Identifiable {
         } else {
             stopRefreshing()
             // An incompatible daemon gets no further requests; a stopped one (after several
-            // failed probes) has nothing to stream. Projects come back with the daemon. While
-            // only the SSH link is down (connecting/offline) they stay, as do projects with
-            // unsaved file tabs, which are shown as unavailable instead.
-            if case .connected = newState { removeAllProjects(keepingUnsaved: true) }
-            if newState == .disconnected { removeAllProjects(keepingUnsaved: true) }
+            // failed probes) has nothing to stream; a disconnected computer is not asked. Its
+            // checkouts stay, greyed with the reason, until it answers again (MESH-TREE.1: never
+            // hidden). While only the SSH link is down (connecting/offline) they stay as they are.
+            if case .connected = newState { retainAllProjects() }
+            if newState == .disconnected { retainAllProjects() }
         }
     }
 
@@ -346,6 +392,11 @@ final class MachineState: Identifiable {
     /// Sets the connection state without connecting, for the sidebar fixture.
     func setStateForTesting(_ state: MachineConnectionState) {
         self.state = state
+    }
+
+    /// Runs a connection-state report as the connection would deliver it.
+    func applyForTesting(_ state: MachineConnectionState) {
+        apply(state)
     }
 
     private func startRefreshing() {
@@ -411,6 +462,9 @@ final class MachineState: Identifiable {
             let roots = report.projects.map(\.projectRoot)
             setProjects(roots: roots, complete: report.complete)
             applyIdentities(report.identitiesByRoot)
+            // Live now: the snapshot seeded at launch is replaced, and this report saved.
+            showsSnapshot = false
+            saveCheckoutSnapshot()
         case .error(_, let message):
             actionError = "Could not list projects on \(machine.name): \(message)"
         default:
@@ -546,6 +600,16 @@ final class MachineState: Identifiable {
         guard hiddenRoots.remove(root) != nil else { return }
         hiddenCountRevision += 1
         UserDefaults.standard.set(Array(hiddenRoots), forKey: Self.hiddenKey(machine.id))
+    }
+
+    /// Keep every project, unwatched and shown as unavailable, saving what it last reported
+    /// first. Returns the savers whose queued layout writes should be flushed.
+    @discardableResult
+    func retainAllProjects() -> [RemoteLayoutSaver] {
+        saveCheckoutSnapshot()
+        if let home = homeWorkspace { markUnavailable(home) }
+        for project in projects { markUnavailable(project) }
+        return projects.compactMap(\.remoteLayoutSaver)
     }
 
     /// Drop every project, returning the savers whose queued layout writes should be flushed

@@ -37,7 +37,9 @@ private func checkout(
 private func machine(_ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState])
     -> MachineState
 {
-    let machine = MachineState(machine: Machine(name: name, sshHost: name), appState: nil, registry: nil)
+    let machine = MachineState(
+        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
     return machine
@@ -235,6 +237,112 @@ struct ProjectGroupTests {
         // A project saved under a legacy key takes that slot; one never saved goes last.
         #expect(ProjectGroupOrderStore.merged(["p-b", "p-a", "p-new"], into: ["/a", "p-offline", "p-b"], groups: groups)
             == ["p-b", "p-offline", "p-a", "p-new"])
+    }
+
+    // MARK: - Offline is never hidden (MESH-TREE.1, #449 ruling)
+
+    @Test func givenAStoppedOrOutdatedDaemonShouldKeepItsCheckoutsGreyedWithTheReason() throws {
+        for (state, reason) in [
+            (MachineConnectionState.connected(.stopped), "Daemon stopped"),
+            (.connected(.incompatible(1)), "Needs update"),
+        ] {
+            let remote = checkout("/srv/pp", machine: UUID())
+            let studio = machine("studio", projects: [remote])
+            studio.applyForTesting(state)
+            #expect(studio.projects.map(\.projectRoot) == ["/srv/pp"])
+            #expect(remote.isUnavailable)
+            let nodes = SidebarTree.build(
+                projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
+            let row = try #require(nodes.first?.children.dropFirst().first)
+            let shown = row.presentation(isExpanded: true)
+            #expect(shown.isDimmed)
+            #expect(shown.accessibilityLabel.contains("studio: \(reason)"))
+        }
+    }
+
+    @Test func givenAComputerTheUserDisconnectedShouldKeepItsCheckoutsGreyedWithAConnectAction() throws {
+        let remote = checkout("/srv/pp", machine: UUID())
+        let studio = machine("studio", projects: [remote])
+        studio.applyForTesting(.disconnected)
+        #expect(studio.projects.map(\.projectRoot) == ["/srv/pp"])
+        let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:], localName: "Mac")
+        let row = try #require(nodes.first?.children.first)
+        let shown = row.presentation(isExpanded: true)
+        #expect(shown.isDimmed)
+        #expect(shown.accessibilityLabel.contains("studio: Disconnected"))
+        let menu = SidebarMenus.contextMenu(for: row)
+        #expect(menu.first == .action("Connect studio", .connectMachine))
+        #expect(menu.dropFirst().first == .action("studio: Disconnected", .showConnectionLog, isEnabled: false))
+    }
+
+    @Test func givenAComputerUnreachableAtLaunchShouldSeedItsLastSnapshotGreyed() throws {
+        let suite = "pp-machine-snapshot-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MachineCheckoutSnapshotStore(defaults: defaults)
+        let studioId = UUID()
+        store.save(MachineCheckoutSnapshot(checkouts: [
+            .init(root: "/srv/pp", identity: repo, worktrees: [
+                .init(id: "wt-1", branch: "feature/ios", parentWorktreeId: nil, path: "/srv/pp/.wt/wt-1"),
+            ]),
+        ]), for: studioId)
+
+        let studio = MachineState(
+            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil, snapshots: store)
+        studio.setStateForTesting(.offline("Connection refused"))
+        #expect(studio.showsSnapshot)
+        #expect(studio.projects.map(\.projectRoot) == ["/srv/pp"])
+        #expect(studio.projects.first?.isUnavailable == true)
+        // It joins the local checkout's project, greyed, with its worktree; no agents are kept.
+        let nodes = SidebarTree.build(
+            projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
+        #expect(nodes.filter { if case .projectGroup = $0.kind { true } else { false } }.count == 1)
+        let project = try #require(nodes.first)
+        #expect(project.children.map(\.id).suffix(2) == [studio.projects[0].projectId, "wt-1"])
+        let row = project.children[1].presentation(isExpanded: true)
+        #expect(row.isDimmed)
+        #expect(row.accessibilityLabel.contains("studio: Not connected yet"))
+    }
+
+    @Test func givenARelaunchShouldShowWhatTheComputerLastReportedAndForgetItOnRemove() throws {
+        let suite = "pp-machine-relaunch-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studioId = UUID()
+        let first = MachineState(
+            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: defaults))
+        let live = checkout("/srv/pp", machine: studioId, worktrees: [("wt-1", "feature/ios")])
+        first.replaceProjectsForTesting([live])
+        first.saveCheckoutSnapshot()
+
+        // Relaunch: a new store reads what was written.
+        let relaunchedStore = MachineCheckoutSnapshotStore(defaults: defaults)
+        let relaunched = MachineState(
+            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil,
+            snapshots: relaunchedStore)
+        #expect(relaunched.projects.map(\.projectRoot) == ["/srv/pp"])
+        #expect(relaunched.projects.first?.identity == repo)
+        #expect(relaunched.projects.first?.worktrees.map(\.branch) == ["feature/ios"])
+        #expect(relaunched.projects.first?.worktrees.first?.agents.isEmpty == true)
+        // Remove Computer forgets it.
+        relaunchedStore.remove(studioId)
+        #expect(MachineCheckoutSnapshotStore(defaults: defaults).snapshot(for: studioId) == nil)
+    }
+
+    @Test func givenAStoredSnapshotShouldReadItsVersionAndIgnoreOneItDoesNotKnow() throws {
+        let snapshot = MachineCheckoutSnapshot(checkouts: [.init(root: "/srv/pp", identity: nil, worktrees: [])])
+        let current = MachineCheckoutSnapshotStore.Envelope(version: 1, machines: ["m": snapshot])
+        #expect(MachineCheckoutSnapshotStore.migrate(try JSONEncoder().encode(current)) == current)
+        // A newer build's format, a missing entry and unreadable data all read as nothing.
+        let newer = MachineCheckoutSnapshotStore.Envelope(version: 2, machines: ["m": snapshot])
+        #expect(MachineCheckoutSnapshotStore.migrate(try JSONEncoder().encode(newer)) == nil)
+        #expect(MachineCheckoutSnapshotStore.migrate(nil) == nil)
+        #expect(MachineCheckoutSnapshotStore.migrate(Data("not json".utf8)) == nil)
+        // The stored worktree keys are the daemon's.
+        let worktree = MachineCheckoutSnapshot.Worktree(id: "wt-1", branch: "b", parentWorktreeId: "wt-0", path: "/p")
+        let json = try #require(String(data: try JSONEncoder().encode(worktree), encoding: .utf8))
+        #expect(json.contains("\"parent_worktree_id\":\"wt-0\""))
     }
 
     // MARK: - Tree (MESH-TREE.1)

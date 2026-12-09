@@ -32,6 +32,12 @@ extension SidebarOutlineViewController {
         switch (action, node.kind) {
         case (.connectMachine, .machine(let machine)):
             machine.connect()
+        case (.connectMachine, _):
+            // From a disconnected computer's checkout, agent or terminal row.
+            guard let id = node.location?.machineId,
+                let machine = node.owner?.appState?.machines.first(where: { $0.machine.id == id })
+            else { return }
+            machine.connect()
         case (.disconnectMachine, .machine(let machine)):
             confirmDisconnect(machine)
         case (.startDaemon, .machine(let machine)):

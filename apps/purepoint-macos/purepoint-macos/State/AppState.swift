@@ -735,7 +735,7 @@ final class AppState {
         let registeredIds = Set(registered.map(\.id))
         let removed = machines.filter { !registeredIds.contains($0.machine.id) }
         for state in removed {
-            state.disconnect(keepUnsaved: true)
+            state.disconnect(keepUnsaved: true, forgetting: true)
             machines.removeAll { $0 === state }
             if let active = activeProjectRoot, ProjectKey(id: active).machineId == state.machine.id {
                 activeProjectRoot = projects.first?.projectRoot
@@ -793,7 +793,7 @@ final class AppState {
     /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
     /// projects and agents on the machine are untouched.
     func removeMachine(_ state: MachineState) {
-        state.disconnect()
+        state.disconnect(forgetting: true)
         machines.removeAll { $0 === state }
         let id = state.machine.id
         let name = state.machine.name
