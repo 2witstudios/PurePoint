@@ -36,6 +36,11 @@ handoff, run `pu worktree-base --verify-pr <number>` from the child checkout.
 A changed receiver or head requires explicit resolution before delivery.
 See [Nested worktrees and pull requests](docs/guide/workflows/nested-worktrees.md).
 
+## Merging and Cleanup
+
+- **Merge fast.** Once a change's core logic is right and the tests you touched pass locally, merge the PR to main (`gh pr merge --admin --merge`). Don't wait for full CI or repeat review rounds; fix any CI failure on main afterwards.
+- **Clean up after merging.** When a worktree's PR is merged and no more work is planned in it, the governing agent (or the agent's parent) runs `pu clean --worktree <id>` without being asked. Check `git status` and `git rev-list origin/main..HEAD` first: never clean a worktree with uncommitted changes or unmerged commits.
+
 ## Reading Protocol
 
 All specs live in `docs/` as markdown. Read what you need for the task at hand:
