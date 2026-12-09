@@ -6,6 +6,7 @@
 // checkout-level UI state (layouts, workspaces, drafts, selection) is saved under. Only
 // project-level state (order, the project row's expansion) moves to the project ID.
 
+import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
 import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
@@ -30,6 +31,11 @@ export interface ProjectIdentity {
   readonly head: string | null;
   /** Why the identity could not be read; the checkout stays available. */
   readonly gitIdentityError: string | null;
+  /**
+   * The branch against its upstream (C16). Absent with no upstream or from an older daemon; only
+   * set when reported, so an identity without it compares equal to one from before C16.
+   */
+  readonly upstream?: UpstreamStatus;
 }
 
 /** The identity fields as they arrive on a `ProjectInventoryEntry` (all optional-nullable). */
@@ -41,6 +47,8 @@ export interface ProjectIdentityWire {
   readonly current_branch?: string | null;
   readonly head?: string | null;
   readonly git_identity_error?: string | null;
+  /** C16: `{ upstream_ref, ahead, behind, fetched_at_ms? }`, read leniently. */
+  readonly upstream?: unknown;
 }
 
 function text(value: unknown): string | null {
@@ -58,7 +66,9 @@ export function identityFromWire(entry: ProjectIdentityWire): ProjectIdentity | 
     head: text(entry.head),
     gitIdentityError: text(entry.git_identity_error),
   };
-  return Object.values(identity).some((value) => value !== null) ? identity : null;
+  if (!Object.values(identity).some((value) => value !== null)) return null;
+  const upstream = upstreamFromWire(entry.upstream);
+  return upstream === null ? identity : { ...identity, upstream };
 }
 
 /** Each reported root's identity, from an inventory report's project entries. */

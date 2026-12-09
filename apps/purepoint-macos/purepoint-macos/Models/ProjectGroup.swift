@@ -25,10 +25,13 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     var head: String?
     /// Why the identity could not be read; the checkout stays available.
     var gitIdentityError: String?
+    /// The branch against its upstream (C16); nil with no upstream or from an older daemon.
+    var upstream: UpstreamStatus?
 
     init(
         projectId: String? = nil, remoteKey: String? = nil, remoteURL: String? = nil, defaultBranch: String? = nil,
-        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil
+        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
+        upstream: UpstreamStatus? = nil
     ) {
         self.projectId = projectId
         self.remoteKey = remoteKey
@@ -37,10 +40,11 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.currentBranch = currentBranch
         self.head = head
         self.gitIdentityError = gitIdentityError
+        self.upstream = upstream
     }
 
     enum CodingKeys: String, CodingKey {
-        case head
+        case head, upstream
         case projectId = "project_id"
         case remoteKey = "remote_key"
         case remoteURL = "remote_url"
@@ -57,7 +61,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.init(
             projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
             defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
-            gitIdentityError: field(.gitIdentityError))
+            gitIdentityError: field(.gitIdentityError),
+            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
     /// A repository the daemon identified that has no identifying remote yet: it can be
