@@ -1428,9 +1428,10 @@ nonisolated enum DaemonProtocol {
         (17...Self.version).contains(version)
     }
 
-    /// Daemons from v22 take push device registrations (PUSH-3.1).
+    /// Daemons from v22 take push device registrations (PUSH-3.1), newer ones included: the
+    /// request is unchanged, and whether this app may talk to the daemon at all is `supportsRemote`'s call.
     static func supportsPush(_ version: Int) -> Bool {
-        (22...Self.version).contains(version)
+        version >= 22
     }
 }
 

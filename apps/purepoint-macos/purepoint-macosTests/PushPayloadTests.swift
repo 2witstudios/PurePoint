@@ -68,6 +68,12 @@ struct PushPayloadTests {
         #expect(unregister?["device_id"] as? String == "dev-12345")
     }
 
+    @Test func givenADaemonFromV22OnShouldTakePush() {
+        #expect(!DaemonProtocol.supportsPush(21))
+        #expect(DaemonProtocol.supportsPush(22))
+        #expect(DaemonProtocol.supportsPush(23))
+    }
+
     @Test func givenNoChoicesYetShouldPushQuestionsAndPermissionsOnly() throws {
         let defaults = try #require(UserDefaults(suiteName: "PushPayloadTests-\(UUID().uuidString)"))
         let settings = PushSettings.load(defaults)
