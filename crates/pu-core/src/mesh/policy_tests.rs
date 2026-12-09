@@ -197,3 +197,29 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
         Decision::NotGranted
     );
 }
+
+/// C19 Rev 2.4.1: a float anywhere in the policy, or an integer above
+/// 2^53 − 1, makes it malformed, signed or not.
+#[test]
+fn given_a_float_or_an_unsafe_integer_in_the_policy_should_refuse_it_as_malformed() {
+    let root = MeshRoot::generate().unwrap();
+    let mut policy = policy();
+    policy.mesh_id = root.mesh_id().into();
+    let envelope = policy.sign(&root).unwrap();
+    for (field, value) in [
+        ("issued_at", serde_json::json!(100.0)),
+        ("version", serde_json::json!(1.5)),
+        (
+            "version",
+            serde_json::json!(crate::mesh::jcs::MAX_SAFE_INTEGER + 1),
+        ),
+    ] {
+        let mut bad = envelope.clone();
+        bad.policy[field] = value;
+        let error = bad.verify(root.spki(), root.mesh_id()).unwrap_err();
+        assert!(error.to_string().contains("canonical"), "{field}: {error}");
+    }
+    let mut unsafe_version = policy.clone();
+    unsafe_version.version = crate::mesh::jcs::MAX_SAFE_INTEGER + 1;
+    assert!(unsafe_version.sign(&root).is_err(), "never signed");
+}
