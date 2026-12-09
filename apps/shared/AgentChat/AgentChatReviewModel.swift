@@ -30,6 +30,17 @@ nonisolated struct AgentChatReviewSource: Equatable, Sendable {
     var uncommitted: Changes?
 
     static let empty = AgentChatReviewSource()
+
+    /// Review…'s targets: the daemon's list (`conversation_review_sources`) when it answers, else
+    /// the host's own (git on the Mac; none on the iPhone). Lives here, beside its types, so the
+    /// iPhone's standalone typechecks need only this file.
+    @MainActor
+    static func resolve(
+        nowMs: Int64, daemon: () async -> AgentChatReviewSourcesReply?, fallback: () async -> AgentChatReviewSource?
+    ) async -> AgentChatReviewSource? {
+        if let reply = await daemon() { return reply.source(nowMs: nowMs) }
+        return await fallback()
+    }
 }
 
 /// The daemon's `conversation_review_sources` reply (protocol 20), for hosts without git in the
@@ -335,5 +346,98 @@ nonisolated struct AgentChatReviewResult: Equatable, Sendable {
     /// The line for a review request.
     static func startLine(_ item: ConversationItem) -> String {
         item.review.map(startLine) ?? "Reviewing"
+    }
+}
+
+// MARK: - Formatting
+
+// Shared by the header, Sessions… and Review…; kept here so the iPhone's standalone typechecks
+// (which compile this file but not AgentChatHeaderModel.swift) see it.
+nonisolated enum AgentChatFormat {
+    /// "0:48", "12:05", "1:02:03".
+    static func clock(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        let hours = s / 3600, minutes = (s % 3600) / 60, rest = s % 60
+        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, rest) }
+        return String(format: "%d:%02d", minutes, rest)
+    }
+
+    /// Token counts: exact below 1000, then "48.2k", "200k", "1.2M".
+    static func tokens(_ count: Int) -> String {
+        let n = max(0, count)
+        if n < 1000 { return "\(n)" }
+        if n < 100_000 { return trimmed(Double(n) / 1000) + "k" }
+        let thousands = Int((Double(n) / 1000).rounded())
+        if thousands < 1000 { return "\(thousands)k" }
+        return trimmed(Double(n) / 1_000_000) + "M"
+    }
+
+    /// One decimal, without a trailing ".0".
+    private static func trimmed(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded)
+    }
+
+    /// "Resets 4:00 PM" today, "Resets Thu 9:00 AM" within the week, else "Resets Dec 10, 10:46 PM";
+    /// nil once passed.
+    static func resets(
+        atMs resetsAtMs: Int64?, nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current
+    ) -> String? {
+        guard let resetsAtMs, resetsAtMs > nowMs else { return nil }
+        let reset = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
+        let now = Date(timeIntervalSince1970: Double(nowMs) / 1000)
+        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
+        let time = reset.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: timeZone))
+        guard !calendar.isDate(reset, inSameDayAs: now) else { return "Resets \(time)" }
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: reset)).day ?? 0
+        let day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
+        // "Thu 9:00 AM" within the week, else "Dec 10, 10:46 PM".
+        if days < 7 { return "Resets \(reset.formatted(day.weekday(.abbreviated))) \(time)" }
+        return "Resets \(reset.formatted(day.month(.abbreviated).day())), \(time)"
+    }
+
+    /// A session's age: "now", "40 min ago", "2 h ago", "Yesterday", "3 days ago", "Dec 4".
+    static func age(ms: Int64?, nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let ms else { return nil }
+        let seconds = max(0, (nowMs - ms) / 1000)
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(seconds / 60) min ago" }
+        // Elapsed hours and days, as Windows counts them (not calendar days).
+        let hours = seconds / 3600
+        if hours < 24 { return "\(hours) h ago" }
+        let days = hours / 24
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return "\(days) days ago" }
+        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        return date.formatted(
+            Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day())
+    }
+
+    /// How long ago, coarsely: "12 min", "2 h", "3 days"; "now" under a minute.
+    static func duration(sinceMs: Int64?, nowMs: Int64) -> String? {
+        guard let sinceMs else { return nil }
+        let seconds = max(0, (nowMs - sinceMs) / 1000)
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(seconds / 60) min" }
+        if seconds < 86_400 { return "\(seconds / 3600) h" }
+        return "\(seconds / 86_400) days"
+    }
+
+    private static func calendar(locale: Locale, timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        calendar.locale = locale
+        return calendar
+    }
+
+    /// "$0.42", "<$0.01" below a cent; other currencies as "0.42 EUR".
+    static func cost(_ cost: ConversationCost) -> String {
+        let isDollars = cost.currency.uppercased() == "USD"
+        if cost.amount > 0, cost.amount < 0.01 { return isDollars ? "<$0.01" : "<0.01 \(cost.currency)" }
+        let amount = String(format: "%.2f", max(0, cost.amount))
+        return isDollars ? "$\(amount)" : "\(amount) \(cost.currency)"
     }
 }
