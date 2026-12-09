@@ -41,6 +41,8 @@ let package = Package(
     shutil.copyfile(
         app.parent / "shared/AgentChat/AgentConversationControls.swift", sources / "AgentConversationControls.swift"
     )
+    # DaemonProtocol's push requests carry the shared push registration.
+    shutil.copyfile(app.parent / "shared/Notifications/PushDevice.swift", sources / "PushDevice.swift")
 
     shutil.copyfile(app / "verification/PointGuardRoutingStubs.swift", sources / "RoutingStubs.swift")
     project = (source / "State/ProjectState.swift").read_text()

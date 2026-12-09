@@ -33,6 +33,49 @@ const PAGE: &str = r#"<!doctype html>
 // fixtures so a small CI runner can start them within the production timeout.
 static BROWSER_TEST_SLOTS: Semaphore = Semaphore::const_new(2);
 
+/// Set once Chromium has started and answered on this machine.
+static BROWSER_WARM: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// How long the first start may take, across retries. A freshly provisioned CI
+/// runner has been seen to take longer than one DevTools call allows (30 s) for
+/// its first few Chromium starts: the browser's files are not cached yet and are
+/// scanned as they load. After one start completes, later ones take seconds.
+const WARM_UP_BUDGET: Duration = Duration::from_secs(240);
+
+/// Starts Chromium once, alone, until it answers, so its one-time cold start is
+/// not charged to whichever tests happen to run first. Each attempt runs under
+/// the production timeouts, on a fresh profile; nothing here changes them.
+async fn warm_up_browser() {
+    use pu_engine::browser::{BrowserManager, Caller};
+    let deadline = tokio::time::Instant::now() + WARM_UP_BUDGET;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let tmp = TempDir::new().unwrap();
+        let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+        let opened = manager
+            .handle(
+                "/warm-up",
+                BrowserOp::Open {
+                    url: Some("about:blank".into()),
+                    opener: None,
+                },
+                Caller::Agent,
+            )
+            .await;
+        manager.shutdown().await;
+        match opened {
+            Response::BrowserTab { .. } => return,
+            other if tokio::time::Instant::now() < deadline => {
+                eprintln!("browser warm-up attempt {attempt} did not start: {other:?}");
+            }
+            other => panic!(
+                "Chromium did not start within {WARM_UP_BUDGET:?} ({attempt} attempts): {other:?}"
+            ),
+        }
+    }
+}
+
 async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
     let path = std::env::var_os("PATH");
     let explicit = std::env::var_os("PU_BROWSER");
@@ -45,6 +88,7 @@ async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
     if !found {
         return None;
     }
+    BROWSER_WARM.get_or_init(warm_up_browser).await;
     Some(
         BROWSER_TEST_SLOTS
             .acquire()
@@ -156,6 +200,24 @@ async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
         Response::BrowserTabs { tabs } => tabs[0].driver,
         other => panic!("list: {other:?}"),
     }
+}
+
+/// Opens `url` as an agent, failing with the reply when no tab comes back.
+async fn open(manager: &pu_engine::browser::BrowserManager, url: &str) {
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            pu_engine::browser::Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(opened, Response::BrowserTab { .. }),
+        "open: {opened:?}"
+    );
 }
 
 async fn snapshot_tree(manager: &pu_engine::browser::BrowserManager) -> String {
@@ -897,19 +959,7 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let page = "data:text/html,<input aria-label=First id=a autofocus><input aria-label=Locked id=b disabled>";
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some(page.into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, page).await;
     let eval = |expression: &str| BrowserOp::Eval {
         tab_id: None,
         expression: expression.into(),
@@ -988,19 +1038,7 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let page = "data:text/html,<button>One</button><button>Two</button>";
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some(page.into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, page).await;
     let first = snapshot_tree(&manager).await;
     assert!(first.contains("[ref=e1]"), "{first}");
     let second = snapshot_tree(&manager).await;
@@ -1032,19 +1070,7 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some("about:blank".into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, "about:blank").await;
     // Nobody could hand it back: agents would be locked out.
     let refused = manager
         .handle(
@@ -1176,19 +1202,7 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
         Response::BrowserTabs { tabs } => (tabs[0].width, tabs[0].height),
         other => panic!("list: {other:?}"),
     };
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some("about:blank".into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, "about:blank").await;
     let resize = |width| BrowserOp::Resize {
         tab_id: None,
         width,
@@ -1345,4 +1359,104 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
     );
     drop(first);
     second.shutdown().await;
+}
+
+/// A stand-in browser: a shell script run in place of Chromium.
+#[cfg(unix)]
+fn wrapper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("browser-wrapper");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn installed_browser() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH");
+    let explicit = std::env::var_os("PU_BROWSER");
+    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .expect("a browser, since the permit found one")
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_slower_to_start_than_a_command_timeout_should_still_open_first_time() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a cold machine, where Chromium answers only after 35 s, longer
+    // than the 30 s an ordinary DevTools command may take
+    let tmp = TempDir::new().unwrap();
+    let browser = installed_browser();
+    let slow = wrapper(
+        tmp.path(),
+        &format!("sleep 35\nexec '{}' \"$@\"", browser.display()),
+    );
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(slow);
+
+    // when: an agent opens its first page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: the first open waits for the browser and succeeds
+    assert!(
+        matches!(opened, Response::BrowserTab { .. }),
+        "open after {:?}: {opened:?}",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(35));
+    manager.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_exits_while_starting_should_fail_the_open_at_once() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a browser that crashes at startup, leaving behind a process
+    // that still holds its DevTools pipe open
+    let tmp = TempDir::new().unwrap();
+    let crashing = wrapper(tmp.path(), "sleep 300 >/dev/null 2>&1 &\nexit 1");
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(crashing);
+
+    // when: an agent opens a page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: it fails as soon as the browser exits, not after the startup budget
+    assert!(
+        matches!(&opened, Response::Error { code, message }
+            if code == "BROWSER_LAUNCH_FAILED" && message.contains("exited while starting")),
+        "{opened:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+    manager.shutdown().await;
 }

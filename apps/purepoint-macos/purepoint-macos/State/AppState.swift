@@ -317,6 +317,14 @@ final class AppState {
             }
         }
         signalIdentities = identities
+        #if os(iOS)
+        signalNotifications.pushCovers = { [weak self] agent in
+            guard let projectID = agent.destination?.projectID,
+                let machineID = self?.managedProjects.first(where: { $0.projectId == projectID })?.endpoint.machineId
+            else { return false }
+            return PushRegistrar.shared.covers(machineID: machineID)
+        }
+        #endif
         signalNotifications.open = { [weak self] notification in
             guard let self, let destination = notification.destination,
                 let project = self.managedProjects.first(where: { $0.projectId == destination.projectID }),
