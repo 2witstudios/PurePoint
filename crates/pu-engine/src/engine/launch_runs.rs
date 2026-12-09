@@ -19,8 +19,7 @@ use crate::engine_state::{
     RunSweeper, StateError, SweepOutcome, WorktreeOutcome,
 };
 
-/// Every process of a run inherits its run ID (C14).
-pub(crate) const RUN_ID_ENV: &str = "PU_RUN_ID";
+use crate::engine_state::RUN_ID_ENV;
 
 type RunStates = Arc<std::sync::Mutex<HashMap<String, AgentRunState>>>;
 
@@ -46,12 +45,45 @@ impl Engine {
         self.init_engine_state_with(home, Limits::default()).await
     }
 
+    /// The default daemon's start: like [`Engine::init_engine_state`], and on
+    /// Unix every run is guarded by `pu-engine guardian` (`engine_exe`),
+    /// started before any launch is admitted (C14, mechanism `tree-sweep`).
+    pub async fn init_engine_state_guarded(
+        &self,
+        home: &Path,
+        engine_exe: std::path::PathBuf,
+    ) -> Result<ReconcileReport, StateError> {
+        #[cfg(unix)]
+        {
+            let report = self
+                .open_engine_state(home, Limits::default(), "tree-sweep")
+                .await?;
+            self.start_guardian(engine_exe).await;
+            Ok(report)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = engine_exe;
+            self.init_engine_state(home).await
+        }
+    }
+
     pub(crate) async fn init_engine_state_with(
         &self,
         home: &Path,
         limits: Limits,
     ) -> Result<ReconcileReport, StateError> {
-        let state = EngineState::open(home, lifetime_mechanism(), None, limits)?;
+        self.open_engine_state(home, limits, lifetime_mechanism())
+            .await
+    }
+
+    async fn open_engine_state(
+        &self,
+        home: &Path,
+        limits: Limits,
+        mechanism: &str,
+    ) -> Result<ReconcileReport, StateError> {
+        let state = EngineState::open(home, mechanism, None, limits)?;
         let report = state.reconcile(Arc::new(LocalSweeper)).await?;
         let current = state.current_runs().await?;
         {
@@ -98,6 +130,14 @@ impl Engine {
         let Some(state) = self.engine_state.get() else {
             return Ok(None);
         };
+        if self.guardian.is_down() {
+            return Err(Response::Error {
+                code: crate::engine_state::codes::GUARDIAN_DOWN.into(),
+                message: "the run guardian is not running, so a new run could outlive \
+                          the daemon; existing runs keep running"
+                    .into(),
+            });
+        }
         let digest = hex(&Sha256::digest(format!("{kind}\n{agent_id}")));
         let accepted = state
             .accept_launch(Launch {
@@ -289,19 +329,16 @@ async fn watch_exit(
     }
 }
 
-/// Reconciliation before MESH-RUN's guardian (C14). It confirms a run gone
-/// only when its recorded process is gone and, on Unix, its process group is
-/// empty; a live process of the run is killed with its group first. A run with
-/// no recorded process is never confirmed. Descendants that left the group are
-/// MESH-RUN's to find (by `PU_RUN_ID`).
+/// Restart reconciliation's sweep (C14): the same sweep the guardian runs
+/// when the daemon dies. On Unix it kills the run's tree, session, process
+/// group and (where the platform shows other processes' environments) every
+/// process carrying its `PU_RUN_ID`, then confirms none is left. On Windows the
+/// dead daemon's kill-on-close job already ended the run.
 struct LocalSweeper;
 
 impl RunSweeper for LocalSweeper {
     fn sweep(&self, run: &RunRecord) -> SweepOutcome {
-        let Some(identity) = &run.process_identity else {
-            return SweepOutcome::Uncertain("no process was recorded for the run".into());
-        };
-        sweep_identity(identity)
+        sweep_run(run)
     }
 
     fn remove_worktree_if_pristine(&self, run: &RunRecord) -> WorktreeOutcome {
@@ -313,45 +350,54 @@ impl RunSweeper for LocalSweeper {
 }
 
 #[cfg(unix)]
-fn sweep_identity(identity: &ProcessIdentity) -> SweepOutcome {
-    let ProcessIdentity::Unix { pid, pgid, .. } = identity else {
-        return SweepOutcome::Uncertain("the run was recorded on another platform".into());
-    };
-    let own_group = nix::unistd::getpgrp().as_raw() as u32;
-    let group = (*pgid > 1 && *pgid != own_group).then_some(*pgid);
-    if identity.is_alive() {
-        if let Some(group) = group {
-            // SAFETY: killpg has no pointer arguments.
-            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+fn sweep_run(run: &RunRecord) -> SweepOutcome {
+    use crate::guardian::{sweep, table};
+
+    let mut tree = sweep::RunTree::new(run.run_id.clone());
+    match &run.process_identity {
+        Some(ProcessIdentity::Unix {
+            pid,
+            start_time,
+            pgid,
+            sid,
+            ..
+        }) => {
+            tree.root = Some((*pid, *start_time));
+            tree.pgid = Some(*pgid);
+            tree.sid = Some(*sid);
         }
-        // SAFETY: as above; the pid was matched with its start time.
-        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+        Some(ProcessIdentity::Windows { .. }) => {
+            return SweepOutcome::Uncertain("the run was recorded on another platform".into());
+        }
+        // Started but never identified: only its marker can find it.
+        None if !table::ENVIRONMENT_READABLE => {
+            return SweepOutcome::Uncertain(
+                "no process was recorded for the run, and this platform cannot \
+                 search other processes' environments for it"
+                    .into(),
+            );
+        }
+        None => {}
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        let root_gone = !identity.is_alive();
-        let group_empty = group.is_none_or(|group| {
-            // SAFETY: signal 0 only checks for members.
-            let probe = unsafe { libc::killpg(group as i32, 0) };
-            probe == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        });
-        if root_gone && group_empty {
-            return SweepOutcome::Confirmed;
-        }
-        if std::time::Instant::now() >= deadline {
-            return SweepOutcome::Uncertain(if root_gone {
-                format!("process group {pgid} still has members")
-            } else {
-                format!("process {pid} is still running")
-            });
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let left = sweep::kill(
+        &[tree],
+        sweep::current_uid(),
+        &sweep::own_ids(),
+        crate::guardian::SWEEP_DEADLINE,
+    );
+    if left.is_empty() {
+        SweepOutcome::Confirmed
+    } else {
+        SweepOutcome::Uncertain(format!("{} of its processes are still running", left.len()))
     }
 }
 
 #[cfg(windows)]
-fn sweep_identity(identity: &ProcessIdentity) -> SweepOutcome {
+fn sweep_run(run: &RunRecord) -> SweepOutcome {
     // The run's job object is kill-on-close, and only the dead daemon held it.
+    let Some(identity) = &run.process_identity else {
+        return SweepOutcome::Confirmed;
+    };
     if identity.is_alive() {
         SweepOutcome::Uncertain(format!("process {} is still running", identity.pid()))
     } else {

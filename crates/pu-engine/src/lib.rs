@@ -13,6 +13,8 @@ pub mod engine;
 pub mod engine_state;
 pub mod gate;
 pub mod git;
+#[cfg(unix)]
+pub mod guardian;
 pub mod ipc_server;
 pub mod opencode_route;
 pub mod opencode_sidecar;

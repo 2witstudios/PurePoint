@@ -10,6 +10,7 @@ mod conpty_tests;
 mod control;
 mod definitions;
 mod fs_ops;
+mod guardian_link;
 mod helpers;
 mod inventory;
 mod launch_runs;
@@ -119,6 +120,8 @@ pub struct Engine {
     run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
     /// Per-agent control locks and active writers (C13).
     controls: control::Controls,
+    /// The run guardian's state (C14).
+    guardian: Arc<guardian_link::GuardianLink>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
@@ -312,6 +315,7 @@ impl Engine {
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
+            guardian: Arc::default(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             push: Arc::new(crate::push::PushService::new(

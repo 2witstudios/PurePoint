@@ -211,6 +211,42 @@ async fn given_max_runs_live_should_refuse_a_spawn_with_capacity() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn given_guardian_down_should_refuse_a_spawn_and_launch_nothing() {
+    let project = project(Some(Limits::default())).await;
+    project.engine.guardian.set_for_test(true, true);
+
+    let refused = project
+        .engine
+        .handle_request(spawn_command(
+            &project.root,
+            crate::test_helpers::ECHO_COMMAND,
+        ))
+        .await;
+    let Response::Error { code, .. } = &refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(code, crate::engine_state::codes::GUARDIAN_DOWN);
+    let agents = pu_core::manifest::read_manifest(Path::new(&project.root))
+        .unwrap()
+        .all_agents()
+        .len();
+    assert_eq!(agents, 0, "nothing was launched while the guardian is down");
+
+    project.engine.guardian.set_for_test(true, false);
+    let accepted = project
+        .engine
+        .handle_request(spawn_command(
+            &project.root,
+            crate::test_helpers::ECHO_COMMAND,
+        ))
+        .await;
+    assert!(
+        matches!(accepted, Response::SpawnResult { .. }),
+        "{accepted:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn given_no_engine_state_should_spawn_as_before_without_run_fields() {
     let project = project(None).await;
     let spawned = project
@@ -293,7 +329,7 @@ async fn given_restart_after_a_crash_should_kill_the_left_run_and_mark_it_interr
 }
 
 #[test]
-fn given_run_with_no_recorded_process_should_not_be_confirmed() {
+fn given_run_with_no_recorded_process_should_be_confirmed_only_where_its_marker_is_searchable() {
     let run = RunRecord {
         run_id: "r-x".into(),
         agent_id: "ag-x".into(),
@@ -310,10 +346,10 @@ fn given_run_with_no_recorded_process_should_not_be_confirmed() {
         created_at: 0,
         updated_at: 0,
     };
-    assert!(matches!(
-        LocalSweeper.sweep(&run),
-        SweepOutcome::Uncertain(_)
-    ));
+    // Linux searches environments for PU_RUN_ID and finds nothing; Windows'
+    // job ended the run; macOS cannot search, so it cannot confirm.
+    let confirmed = LocalSweeper.sweep(&run) == SweepOutcome::Confirmed;
+    assert_eq!(confirmed, !cfg!(target_os = "macos"));
 }
 
 // --- Pristine worktree removal ---

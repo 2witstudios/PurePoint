@@ -31,6 +31,9 @@ pub use process_identity::ProcessIdentity;
 pub use reconcile::{ReconcileReport, RunSweeper, SweepOutcome, WorktreeOutcome};
 pub use runs::{AgentControl, CurrentRun, Launch, LaunchAccepted, RunRecord, RunStage};
 
+/// Every process of a run inherits its run ID (C14).
+pub const RUN_ID_ENV: &str = "PU_RUN_ID";
+
 /// `Error` codes for the new failure modes (C15). Strings, no protocol bump.
 pub mod codes {
     pub const CAPACITY: &str = "CAPACITY";
@@ -204,6 +207,19 @@ impl EngineState {
             limits,
             path: std::sync::Arc::new(path),
         })
+    }
+
+    /// Record the guardian watching this incarnation (C14).
+    pub async fn set_guardian_pid(&self, pid: u32) -> Result<(), StateError> {
+        let incarnation_id = self.incarnation.incarnation_id.clone();
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE incarnations SET guardian_pid = ?2 WHERE incarnation_id = ?1",
+                rusqlite::params![incarnation_id, pid],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     pub fn incarnation(&self) -> &Incarnation {

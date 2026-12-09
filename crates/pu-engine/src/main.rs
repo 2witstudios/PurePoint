@@ -16,6 +16,16 @@ use pu_engine::ipc_server::IpcServer;
 async fn main() {
     // Parse args
     let args: Vec<String> = std::env::args().collect();
+    // `pu-engine guardian ...`: the run guardian (C14), started by the daemon.
+    #[cfg(unix)]
+    if args.get(1).map(String::as_str) == Some("guardian") {
+        let Some(guardian) = pu_engine::guardian::Args::parse(&args[1..]) else {
+            eprintln!("usage: pu-engine guardian --daemon-pid N --database PATH --incarnation ID");
+            std::process::exit(2);
+        };
+        pu_engine::guardian::run(&guardian);
+        std::process::exit(0);
+    }
     let managed = args.contains(&"--managed".to_string());
     let socket_path = args
         .windows(2)
@@ -124,7 +134,8 @@ async fn main() {
     // Durable runs and operations (MESH-STATE). Runs an earlier daemon left
     // behind are settled before this one admits any request (C12).
     if let Some(state_dir) = socket.parent() {
-        match engine.init_engine_state(state_dir).await {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        match engine.init_engine_state_guarded(state_dir, exe).await {
             Ok(report) if report.is_empty() => {}
             Ok(report) => tracing::info!(?report, "reconciled runs left by an earlier daemon"),
             Err(e) => {
