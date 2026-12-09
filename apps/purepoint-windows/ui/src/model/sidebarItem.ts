@@ -248,6 +248,11 @@ export interface MachineSnapshot {
   readonly hiddenCountRevision: number;
   /** Whether the machine has reported its project list at least once. */
   readonly hasLoadedProjects: boolean;
+  /**
+   * Whether `projects` are this computer's last snapshot, seeded at launch, rather than what it
+   * reports now. They are shown greyed ("Not connected yet") until its first inventory.
+   */
+  readonly showsSnapshot?: boolean;
   readonly projects: readonly ProjectSnapshot[];
 }
 

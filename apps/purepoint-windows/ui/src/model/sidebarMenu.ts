@@ -134,9 +134,17 @@ export function contextMenu(
     case 'addProjectPrompt':
       return [];
   }
-  const reason = unreachableReason(node.location);
-  const machineId = node.location?.machineId ?? null;
-  return reason === null || machineId === null ? entries : unreachable(entries, reason, machineId);
+  const location = node.location ?? null;
+  const reason = unreachableReason(location);
+  const machineId = location?.machineId ?? null;
+  if (location === null || reason === null || machineId === null) return entries;
+  const unreachableEntries = unreachable(entries, reason, machineId);
+  // A computer the user disconnected is one click from back (MESH-TREE.1).
+  if (location.health.kind !== 'disconnected') return unreachableEntries;
+  return [
+    item(`Connect ${location.name}`, { kind: 'connectMachine', machineId }),
+    ...unreachableEntries,
+  ];
 }
 
 /**

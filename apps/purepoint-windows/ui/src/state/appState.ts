@@ -114,7 +114,12 @@ export interface MachineState {
   update(from: Machine): void;
   connect(): void;
   /** `remember`: stay disconnected at the next launch (an explicit Disconnect). */
-  disconnect(options?: { readonly keepUnsaved?: boolean; readonly remember?: boolean }): void;
+  /** `forgetting`: drop its checkouts and their snapshot too (Remove Machine). */
+  disconnect(options?: {
+    readonly keepUnsaved?: boolean;
+    readonly remember?: boolean;
+    readonly forgetting?: boolean;
+  }): void;
   startDaemon(): void;
   showHiddenProjects(): void;
   dismissError(): void;
@@ -1007,7 +1012,7 @@ export class AppState implements ProjectStateOwner {
     // Remove machines no longer in the registry; unsaved tabs keep their projects unavailable.
     const ids = new Set(registered.map((machine) => machine.id));
     for (const state of machines.filter((candidate) => !ids.has(candidate.machine.id))) {
-      state.disconnect({ keepUnsaved: true });
+      state.disconnect({ keepUnsaved: true, forgetting: true });
       machines = machines.filter((candidate) => candidate !== state);
       const active = this.activeProjectRoot;
       if (active !== null && parseProjectKey(active).machineId === state.machine.id) {
@@ -1036,7 +1041,7 @@ export class AppState implements ProjectStateOwner {
 
   /** Forget a machine: its forward closes and it leaves the registry; its daemon is untouched. */
   removeMachine(state: MachineState): void {
-    state.disconnect();
+    state.disconnect({ forgetting: true });
     this.store.setState({ machines: this.machines.filter((candidate) => candidate !== state) });
     const { id, name } = state.machine;
     const directory = this.machineDirectory;

@@ -42,6 +42,12 @@ import {
   sidebarRowPresentation,
 } from './sidebarOutline.ts';
 import { contextMenu } from './sidebarMenu.ts';
+import {
+  MachineCheckoutSnapshotStore,
+  migrateMachineCheckouts,
+  type MachineCheckoutEnvelope,
+} from '../state/machineCheckoutSnapshotStore.ts';
+import { MemoryStorage } from './sidebarFixtures.ts';
 
 const RUNNING = { kind: 'connected', daemon: { kind: 'running' } } as const;
 
@@ -323,8 +329,8 @@ describe('ProjectGroupTests', () => {
       statusText: 'Daemon stopped',
     });
     expect(machineLocation(stopped).health).toEqual({
-      kind: 'needsAttention',
-      detail: 'Daemon stopped',
+      kind: 'unavailable',
+      reason: 'Daemon stopped',
     });
   });
 });
@@ -480,5 +486,96 @@ describe('Review fixes (#449)', () => {
   it('given no other computer, should ignore a stored Local filter', () => {
     expect(resolvedLocationFilter({ kind: 'local' }, [])).toEqual(ALL_LOCATIONS);
     expect(resolvedLocationFilter({ kind: 'local' }, ['m-1'])).toEqual({ kind: 'local' });
+  });
+});
+
+describe('Offline is never hidden (#449 ruling)', () => {
+  function remoteRow(machine: MachineSnapshot) {
+    const [group] = groupRows(
+      buildSidebarTree([local('/repo', identity('p-repo'))], [machine], {}),
+    );
+    const row = group?.children[1];
+    if (row === undefined) throw new Error('missing remote checkout');
+    return row;
+  }
+
+  it('given a stopped or outdated daemon, should keep its checkouts greyed with the reason', () => {
+    for (const [daemon, reason] of [
+      [{ kind: 'stopped' }, 'Daemon stopped'],
+      [{ kind: 'incompatible', version: 1 }, 'Needs update'],
+    ] as const) {
+      const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
+        state: { kind: 'connected', daemon },
+      });
+      const shown = sidebarRowPresentation(remoteRow(studio), true);
+      expect(shown.isDimmed).toBe(true);
+      expect(shown.accessibilityLabel).toContain(`studio: ${reason}`);
+    }
+  });
+
+  it('given a computer the user disconnected, should keep its checkouts greyed with a Connect action', () => {
+    const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
+      state: { kind: 'disconnected' },
+      statusText: 'Disconnected',
+    });
+    const row = remoteRow(studio);
+    const shown = sidebarRowPresentation(row, true);
+    expect(shown.isDimmed).toBe(true);
+    expect(shown.accessibilityLabel).toContain('studio: Disconnected');
+    const [connect, reason] = contextMenu(row, {});
+    expect(connect).toMatchObject({
+      type: 'action',
+      title: 'Connect studio',
+      action: { kind: 'connectMachine', machineId: studio.id },
+    });
+    expect(reason).toMatchObject({
+      type: 'action',
+      title: 'studio: Disconnected',
+      isEnabled: false,
+    });
+  });
+
+  it('given a computer seeded from its snapshot at launch, should show it greyed as not connected yet', () => {
+    for (const state of [
+      { kind: 'connecting' },
+      { kind: 'offline', reason: 'timed out' },
+      { kind: 'connected', daemon: { kind: 'running' } },
+    ] as const) {
+      const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
+        state,
+        showsSnapshot: true,
+      });
+      const shown = sidebarRowPresentation(remoteRow(studio), true);
+      expect(shown.isDimmed).toBe(true);
+      expect(shown.accessibilityLabel).toContain('studio: Not connected yet');
+    }
+  });
+
+  it('given a stored snapshot, should read its version and ignore one it does not know', () => {
+    const current: MachineCheckoutEnvelope = {
+      version: 1,
+      machines: { m: { checkouts: [{ root: '/srv/repo', identity: null, worktrees: [] }] } },
+    };
+    expect(migrateMachineCheckouts(JSON.stringify(current))).toEqual(current);
+    expect(migrateMachineCheckouts(JSON.stringify({ ...current, version: 2 }))).toBeNull();
+    expect(migrateMachineCheckouts(null)).toBeNull();
+    expect(migrateMachineCheckouts('not json')).toBeNull();
+
+    // A store over the same storage reads back what was saved; remove forgets it.
+    const storage = new MemoryStorage();
+    const store = new MachineCheckoutSnapshotStore(storage);
+    store.save('M-1', {
+      checkouts: [
+        {
+          root: '/srv/repo',
+          identity: { project_id: 'p-repo' },
+          worktrees: [{ id: 'wt-1', branch: 'b', parent_worktree_id: 'wt-0', path: '/p' }],
+        },
+      ],
+    });
+    const relaunched = new MachineCheckoutSnapshotStore(storage);
+    expect(relaunched.snapshot('m-1')?.checkouts[0]?.worktrees[0]?.parent_worktree_id).toBe('wt-0');
+    relaunched.remove('m-1');
+    expect(new MachineCheckoutSnapshotStore(storage).snapshot('m-1')).toBeNull();
   });
 });

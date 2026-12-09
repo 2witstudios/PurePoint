@@ -8,6 +8,7 @@ import { MachineConnection, WAITING_FOR_NETWORK, type MachineBackend } from '../
 import type { NetworkEvent } from '../model/machineConnectionPolicy';
 import type { NetworkMonitor } from '../services/networkMonitor';
 import { MemoryStorage } from '../model/sidebarFixtures';
+import { MachineCheckoutSnapshotStore } from './machineCheckoutSnapshotStore';
 import {
   LiveMachineState,
   type MachineConnectionLike,
@@ -222,7 +223,7 @@ describe('LiveMachineState', () => {
     ]);
   });
 
-  it('given a stopped daemon, should drop its projects; offline keeps them', async () => {
+  it('given a stopped daemon, should keep its projects greyed; offline keeps them too', async () => {
     const t = setup();
     live.push(t.machine);
     t.daemon.roots = ['/srv/app'];
@@ -233,9 +234,98 @@ describe('LiveMachineState', () => {
     expect(t.machine.projects).toHaveLength(1);
     expect(t.machine.snapshot().statusText).toBe('Offline');
     t.connection.onState(STOPPED);
-    expect(t.machine.projects).toHaveLength(0);
-    expect(t.appState.followed.size).toBe(0);
+    // MESH-TREE.1: never hidden. Kept, unwatched and unavailable, until the daemon is back.
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(t.machine.projects[0]?.isUnavailable).toBe(true);
     expect(t.machine.statusText).toBe('Daemon stopped');
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.projects[0]?.isUnavailable).toBe(false);
+  });
+
+  it('given a user disconnect, should keep its projects greyed; Remove Machine forgets them', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ remember: true });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(t.machine.projects[0]?.isUnavailable).toBe(true);
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')?.checkouts).toHaveLength(1);
+    t.machine.disconnect({ forgetting: true });
+    expect(t.machine.projects).toHaveLength(0);
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')).toBeNull();
+  });
+
+  it('given a relaunch, should seed the last report greyed until live inventory replaces it', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app', '/srv/gone'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    const app = t.machine.projects[0];
+    app?.applyIdentity({
+      projectId: 'p-app',
+      remoteKey: 'github.com/o/app',
+      remoteUrl: null,
+      defaultBranch: 'main',
+      currentBranch: 'main',
+      head: null,
+      gitIdentityError: null,
+    });
+    app?.restoreWorktrees([
+      {
+        id: 'wt-1',
+        name: 'wt-1',
+        path: '/srv/app/.wt/wt-1',
+        branch: 'feature/ios',
+        status: 'active',
+        agents: [],
+        baseBranch: null,
+        parentWorktreeId: null,
+      },
+    ]);
+    t.machine.saveCheckoutSnapshot();
+
+    // Relaunch over the same storage, unreachable.
+    const relaunched = new LiveMachineState({
+      machine: MACHINE,
+      owner: owner(),
+      storage: t.storage,
+      makeClient: () => ({ send: t.daemon.send }),
+      makeConnection: (_machine, onState) => {
+        t.connection.onState = onState;
+        return t.connection;
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 0,
+    });
+    live.push(relaunched);
+    expect(relaunched.showsSnapshot).toBe(true);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app', '/srv/gone']);
+    expect(relaunched.projects.every((p) => p.isUnavailable)).toBe(true);
+    const seeded = relaunched.projects[0];
+    expect(seeded?.identity?.projectId).toBe('p-app');
+    expect(seeded?.worktrees.map((w) => [w.id, w.branch])).toEqual([['wt-1', 'feature/ios']]);
+    expect(seeded?.worktrees[0]?.agents).toEqual([]);
+    expect(relaunched.snapshot().showsSnapshot).toBe(true);
+
+    // Live inventory replaces it: still-registered roots come back, gone ones go.
+    t.daemon.roots = ['/srv/app'];
+    relaunched.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(relaunched.showsSnapshot).toBe(false);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(relaunched.projects[0]?.isUnavailable).toBe(false);
   });
 
   it('given open project, should register the folder and list it under the machine', async () => {

@@ -60,6 +60,15 @@ import type { RemoteLayoutSaver } from './remoteLayoutSaver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+import {
+  type MachineCheckoutSnapshot,
+  MachineCheckoutSnapshotStore,
+  sharedMachineCheckoutSnapshots,
+  identityToWire,
+  snapshotIdentity,
+  snapshotWorktree,
+  snapshotWorktreeModel,
+} from './machineCheckoutSnapshotStore.ts';
 
 /** What a machine reaches in AppState (Swift's `weak var appState`). */
 export interface MachineStateOwner extends ProjectStateOwner {
@@ -95,6 +104,11 @@ export interface MachineStateFields {
    * before the first inventory reply and for a machine with nothing registered.
    */
   readonly hasLoadedProjects: boolean;
+  /**
+   * Whether `projects` are this computer's last snapshot, seeded at launch, rather than what it
+   * reports now. They are shown greyed ("Not connected yet") until its first inventory.
+   */
+  readonly showsSnapshot: boolean;
   /** The last drops and recoveries, oldest first (MACH-018). */
   readonly connectionLog: readonly ConnectionLogEntry[];
 }
@@ -108,6 +122,11 @@ export interface LiveMachineStateOptions {
   ) => MachineConnectionLike;
   readonly makeClient?: (machineId: string) => DaemonRequester;
   readonly storage?: AppStorage | null;
+  /**
+   * Each computer's last report (default: the app's store, or one over `storage` when that is
+   * given, so a test's storage keeps its snapshots too).
+   */
+  readonly snapshots?: MachineCheckoutSnapshotStore;
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** How often the project list is re-read while the daemon is up. */
   readonly refreshIntervalMs?: number;
@@ -183,6 +202,7 @@ export class LiveMachineState implements MachineState {
   private readonly makeConnection: NonNullable<LiveMachineStateOptions['makeConnection']>;
   private readonly makeClient: (machineId: string) => DaemonRequester;
   private readonly storage: AppStorage | null;
+  private readonly snapshots: MachineCheckoutSnapshotStore;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
   private readonly refreshIntervalMs: number;
   private connection: MachineConnectionLike;
@@ -199,6 +219,11 @@ export class LiveMachineState implements MachineState {
   constructor(options: LiveMachineStateOptions) {
     this.owner = options.owner;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
+    this.snapshots =
+      options.snapshots ??
+      (options.storage === undefined
+        ? sharedMachineCheckoutSnapshots()
+        : new MachineCheckoutSnapshotStore(options.storage));
     this.makeClient = options.makeClient ?? machineDaemonClient;
     this.makeConnection =
       options.makeConnection ?? ((machine, onState) => new MachineConnection(machine, onState));
@@ -216,9 +241,51 @@ export class LiveMachineState implements MachineState {
       isStartingDaemon: false,
       hiddenCountRevision: 0,
       hasLoadedProjects: false,
+      showsSnapshot: false,
       connectionLog: [],
     }));
     this.connection = this.newConnection();
+    this.seedFromSnapshot();
+  }
+
+  /**
+   * Shows the checkouts this computer last reported, greyed, until it answers (MESH-TREE.1).
+   * Nothing is watched: the first live inventory restores the ones still registered.
+   */
+  private seedFromSnapshot(): void {
+    const snapshot = this.snapshots.snapshot(this.id);
+    if (snapshot === null) return;
+    const projects = snapshot.checkouts
+      .filter((checkout) => !this.hiddenRoots.has(checkout.root))
+      .map((checkout) => {
+        const project = this.makeProject(checkout.root);
+        project.applyIdentity(snapshotIdentity(checkout));
+        project.restoreWorktrees(checkout.worktrees.map(snapshotWorktreeModel));
+        project.isUnavailable = true;
+        return project;
+      });
+    if (projects.length === 0) return;
+    this.store.setState({ projects, showsSnapshot: true });
+  }
+
+  /**
+   * Records what this computer reports now, for the next launch. Only a live report is written;
+   * agents and terminals are not kept (D-H23).
+   */
+  saveCheckoutSnapshot(): void {
+    if (!this.s.hasLoadedProjects || this.s.showsSnapshot) return;
+    const snapshot: MachineCheckoutSnapshot = {
+      checkouts: this.projects.map((project) => ({
+        root: project.projectRoot,
+        identity: identityToWire(project.identity),
+        worktrees: project.worktrees.map(snapshotWorktree),
+      })),
+    };
+    this.snapshots.save(this.id, snapshot);
+  }
+
+  get showsSnapshot(): boolean {
+    return this.s.showsSnapshot;
   }
 
   // MARK: Observable accessors
@@ -300,6 +367,7 @@ export class LiveMachineState implements MachineState {
       hiddenProjectCount: this.hiddenProjectCount,
       hiddenCountRevision: s.hiddenCountRevision,
       hasLoadedProjects: s.hasLoadedProjects,
+      showsSnapshot: s.showsSnapshot,
       projects: s.projects.map((project) => project.snapshot()),
       home: this.homeWorkspace?.snapshot() ?? null,
     };
@@ -346,13 +414,28 @@ export class LiveMachineState implements MachineState {
    * Layout changes still pending are written first (bounded). Callers confirm discarding unsaved
    * file tabs before an explicit disconnect. With `keepUnsaved`, projects with open edits are
    * retained as unavailable instead of dropped; with `remember`, the machine stays disconnected
-   * at the next launch.
+   * at the next launch. Disconnecting stops talking to the computer; it does not forget its work:
+   * its checkouts stay, greyed ("Disconnected"). Only `forgetting` (Remove Machine) drops them and
+   * their snapshot.
    */
-  disconnect(options: { readonly keepUnsaved?: boolean; readonly remember?: boolean } = {}): void {
+  disconnect(
+    options: {
+      readonly keepUnsaved?: boolean;
+      readonly remember?: boolean;
+      readonly forgetting?: boolean;
+    } = {},
+  ): void {
     if (options.remember === true) setUserDisconnected(this.id, true, this.storage);
     this.isUserDisconnecting = true;
     this.stopRefreshing();
-    const savers = this.removeAllProjects(options.keepUnsaved ?? false);
+    let savers: RemoteLayoutSaver[];
+    if (options.forgetting === true) {
+      savers = this.removeAllProjects(options.keepUnsaved ?? false);
+      this.snapshots.remove(this.id);
+      if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
+    } else {
+      savers = this.retainAllProjects();
+    }
     this.set({ state: { kind: 'disconnected' } });
     const previous = this.pendingDisconnect;
     this.pendingDisconnect = previous.then(() => LiveMachineState.flush(savers));
@@ -404,10 +487,11 @@ export class LiveMachineState implements MachineState {
       return;
     }
     this.stopRefreshing();
-    // An incompatible daemon gets no further requests; a stopped one has nothing to stream.
-    // Projects come back with the daemon. While only the SSH link is down (connecting/offline)
-    // they stay, as do projects with unsaved file tabs, which are shown as unavailable instead.
-    if (next.kind === 'connected' || next.kind === 'disconnected') this.removeAllProjects(true);
+    // An incompatible daemon gets no further requests; a stopped one has nothing to stream; a
+    // disconnected computer is not asked. Its checkouts stay, greyed with the reason, until it
+    // answers again (MESH-TREE.1: never hidden). While only the SSH link is down
+    // (connecting/offline) they stay as they are.
+    if (next.kind === 'connected' || next.kind === 'disconnected') this.retainAllProjects();
   }
 
   // MARK: Projects
@@ -451,6 +535,7 @@ export class LiveMachineState implements MachineState {
         if (response.complete) {
           this.setProjects(roots);
           this.applyIdentities(identities);
+          this.liveReportApplied();
           return;
         }
         // Registry membership is independent of whether a manifest was readable.
@@ -463,12 +548,19 @@ export class LiveMachineState implements MachineState {
           this.setProjects(roots, false);
         }
         this.applyIdentities(identities);
+        this.liveReportApplied();
       }
     } catch (error) {
       if (current()) {
         this.actionError = `Could not list projects on ${this.machine.name}: ${errorMessage(error)}`;
       }
     }
+  }
+
+  /** Live now: the snapshot seeded at launch is replaced, and this report saved. */
+  private liveReportApplied(): void {
+    if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
+    this.saveCheckoutSnapshot();
   }
 
   /**
@@ -621,6 +713,20 @@ export class LiveMachineState implements MachineState {
   /** The owner, for the open-project helpers. */
   get appState(): MachineStateOwner {
     return this.owner;
+  }
+
+  /**
+   * Keep every project, unwatched and shown as unavailable, saving what it last reported first.
+   * Returns the savers whose queued layout writes should be flushed.
+   */
+  retainAllProjects(): RemoteLayoutSaver[] {
+    this.saveCheckoutSnapshot();
+    if (this.homeWorkspace !== null) this.markUnavailable(this.homeWorkspace);
+    for (const project of this.projects) this.markUnavailable(project);
+    this.owner.machineChanged();
+    return this.projects.flatMap((project) =>
+      project.remoteLayoutSaver === null ? [] : [project.remoteLayoutSaver],
+    );
   }
 
   /**

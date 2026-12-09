@@ -1046,6 +1046,14 @@ export class ProjectState {
     this.reconcile();
   }
 
+  /**
+   * Shows the worktrees a computer last reported until it answers (its snapshot, MESH-TREE.1);
+   * the next status replaces them.
+   */
+  restoreWorktrees(worktrees: readonly WorktreeModel[]): void {
+    this.store.setState({ worktrees });
+  }
+
   /** Replace only what changed, so unchanged lists keep their identity for subscribers. */
   private merge(rootAgents: readonly AgentModel[], worktrees: readonly WorktreeModel[]): void {
     const s = this.store.getState();

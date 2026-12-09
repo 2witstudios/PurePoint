@@ -93,7 +93,14 @@ export type CheckoutHealth =
   | { readonly kind: 'online' }
   | { readonly kind: 'connecting' }
   | { readonly kind: 'offline'; readonly detail: string | null }
-  | { readonly kind: 'needsAttention'; readonly detail: string };
+  | { readonly kind: 'needsAttention'; readonly detail: string }
+  /** The user disconnected it: its last-known checkouts stay, greyed, with a Connect action. */
+  | { readonly kind: 'disconnected' }
+  /**
+   * Reachable over SSH but not answering for its checkouts: "Daemon stopped", "Needs update", or
+   * "Not connected yet" (shown from its last snapshot since launch).
+   */
+  | { readonly kind: 'unavailable'; readonly reason: string };
 
 /** Where a checkout lives and runs. "Local" is the computer you are looking from (D-H12). */
 export interface CheckoutLocation {
@@ -134,6 +141,10 @@ export function unreachableReason(location: CheckoutLocation | null | undefined)
       return `${name} is offline` + (health.detail === null ? '' : ': ' + health.detail);
     case 'needsAttention':
       return `${name} needs attention: ${health.detail}`;
+    case 'disconnected':
+      return `${name}: Disconnected`;
+    case 'unavailable':
+      return `${name}: ${health.reason}`;
   }
 }
 
@@ -157,23 +168,33 @@ export function compareLocations(a: CheckoutLocation, b: CheckoutLocation): numb
 export function machineLocation(machine: MachineSnapshot): CheckoutLocation {
   if (machine.isLocal === true) return localLocation(machine.name);
   const { state } = machine;
+  const notYet: CheckoutHealth = { kind: 'unavailable', reason: 'Not connected yet' };
+  const snapshot = machine.showsSnapshot === true;
   let health: CheckoutHealth;
   switch (state.kind) {
     case 'connected':
-      health =
-        state.daemon.kind === 'running'
-          ? { kind: 'online' }
-          : { kind: 'needsAttention', detail: machine.statusText };
+      switch (state.daemon.kind) {
+        case 'running':
+          health = snapshot ? notYet : { kind: 'online' };
+          break;
+        case 'stopped':
+          health = { kind: 'unavailable', reason: 'Daemon stopped' };
+          break;
+        case 'incompatible':
+          health = { kind: 'unavailable', reason: 'Needs update' };
+          break;
+      }
       break;
     case 'connecting':
-      health = { kind: 'connecting' };
+      health = snapshot ? notYet : { kind: 'connecting' };
       break;
     case 'disconnected':
-      health = { kind: 'offline', detail: null };
+      health = { kind: 'disconnected' };
       break;
     case 'offline':
-      health =
-        state.waitingForNetwork === true
+      health = snapshot
+        ? notYet
+        : state.waitingForNetwork === true
           ? { kind: 'connecting' }
           : { kind: 'offline', detail: state.summary ?? state.reason };
       break;
