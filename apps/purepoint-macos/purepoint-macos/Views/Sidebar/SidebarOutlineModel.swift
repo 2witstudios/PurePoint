@@ -199,6 +199,8 @@ enum SidebarTree {
         let shown = ProjectGrouping.filtered(allGroups, by: filter.resolved(machineIds: machines.map(\.machine.id)))
 
         var nodes = shown.map { projectGroupNode($0, workspacesByProject: workspacesByProject, now: now) }
+        let shownIds = shown.map(\.id)
+        for node in nodes { node.shownGroupIds = shownIds }
         if allGroups.isEmpty {
             nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
         }
@@ -666,6 +668,8 @@ extension SidebarNode {
             let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: hasContent, unread: unread)
             row = SidebarRowPresentation(
                 title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
+                // Open, each checkout row shows its own count; collapsed, the project row sums them.
+                unreadCount: isExpanded ? 0 : unread,
                 tooltip: group.remoteKey ?? "No remote", accessibilityLabel: group.name + ", project")
             if group.remoteKey == nil, group.checkouts.contains(where: { $0.project.identity?.projectId != nil }) {
                 // A repository with no identifying remote (D-H16); a Publish action comes later.

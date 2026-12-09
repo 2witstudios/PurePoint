@@ -180,6 +180,18 @@ struct ProjectGroupTests {
         #expect(project.groupKey == repo.projectId)
     }
 
+    @Test func givenALocationFilterShouldMoveUpAndDownPastTheShownNeighbourOnly() {
+        // Full order a, hidden, b, c; the filter shows a, b, c.
+        let all = ["p-a", "p-hidden", "p-b", "p-c"]
+        let shown = ["p-a", "p-b", "p-c"]
+        typealias P = ProjectGrouping.Placement
+        #expect(ProjectGrouping.stepTarget("p-b", step: -1, shown: shown, all: all) == P(before: "p-a"))
+        #expect(ProjectGrouping.stepTarget("p-a", step: 1, shown: shown, all: all) == P(before: "p-c"))
+        #expect(ProjectGrouping.stepTarget("p-b", step: 1, shown: shown, all: all) == P(before: nil))
+        #expect(ProjectGrouping.stepTarget("p-a", step: -1, shown: shown, all: all) == nil)
+        #expect(ProjectGrouping.stepTarget("p-c", step: 1, shown: shown, all: all) == nil)
+    }
+
     // MARK: - Tree (MESH-TREE.1)
 
     @Test func givenTheMockShouldShowProjectThenBranchRowsWithLocationBadges() throws {

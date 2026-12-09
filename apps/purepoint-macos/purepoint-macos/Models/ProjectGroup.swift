@@ -210,6 +210,23 @@ enum ProjectGrouping {
         return key.id
     }
 
+    /// A project's new place: just before `before`, or at the end when nil.
+    struct Placement: Equatable { let before: String? }
+
+    /// Where a one-place move of `groupId` among the projects `shown` lands, as the project it
+    /// goes just before in the full order `all` (nil: the end). Nil when there is no neighbour
+    /// that way. Projects `shown` leaves out keep their places.
+    nonisolated static func stepTarget(_ groupId: String, step: Int, shown: [String], all: [String])
+        -> Placement?
+    {
+        guard let index = shown.firstIndex(of: groupId), shown.indices.contains(index + step) else { return nil }
+        let neighbour = shown[index + step]
+        if step < 0 { return Placement(before: neighbour) }
+        let others = all.filter { $0 != groupId }
+        guard let at = others.firstIndex(of: neighbour) else { return nil }
+        return Placement(before: others.indices.contains(at + 1) ? others[at + 1] : nil)
+    }
+
     /// Every checkout grouped into projects. Groups are in `order` (project IDs, or legacy
     /// keys saved before the migration); groups `order` does not list follow in the order
     /// their first checkout was given. Checkouts are Local first, then by computer name.

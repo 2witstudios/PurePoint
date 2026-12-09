@@ -150,12 +150,11 @@ final class AppState {
     @ObservationIgnored private var localDaemonReady: Task<Void, Error>?
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
-    /// The local daemon's project order as last reported.
+    #endif
     /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
     /// observable to the sidebar.
     @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
     private(set) var projectGroupOrderRevision = 0
-    #endif
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
@@ -641,6 +640,14 @@ final class AppState {
     func moveProjectGroup(_ groupId: String, before target: String?) {
         let others = projectGroups.map(\.id).filter { $0 != groupId }
         moveProjectGroup(groupId, to: target.flatMap { others.firstIndex(of: $0) } ?? others.count)
+    }
+
+    /// Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`,
+    /// past the neighbour there; projects the location filter hides keep their places.
+    func moveProjectGroup(_ groupId: String, step: Int, among shown: [String]) {
+        guard let target = ProjectGrouping.stepTarget(groupId, step: step, shown: shown, all: projectGroups.map(\.id))
+        else { return }
+        moveProjectGroup(groupId, before: target.before)
     }
 
     #if os(macOS)

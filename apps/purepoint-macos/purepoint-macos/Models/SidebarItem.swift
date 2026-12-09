@@ -74,6 +74,9 @@ class SidebarNode {
     let legacyRowKeys: [String]
     /// Where a checkout row, and every row under it, lives. Nil for project and computer rows.
     private(set) var location: CheckoutLocation?
+    /// For a project row: the project rows shown beside it, in order, so Move Up and Move
+    /// Down step past the projects the location filter shows rather than hidden ones.
+    var shownGroupIds: [String] = []
 
     init(
         kind: Kind, rowKey: String, children: [SidebarNode] = [],
@@ -101,6 +104,7 @@ class SidebarNode {
         projectId = newer.projectId
         owner = newer.owner
         location = newer.location
+        shownGroupIds = newer.shownGroupIds
         for (child, newerChild) in zip(children, newer.children) {
             child.adopt(newerChild)
         }

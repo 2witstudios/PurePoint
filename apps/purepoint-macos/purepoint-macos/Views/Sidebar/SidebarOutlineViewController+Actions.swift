@@ -74,10 +74,9 @@ extension SidebarOutlineViewController {
             }
         case (.moveProjectUp, .projectGroup(let group)), (.moveProjectDown, .projectGroup(let group)):
             // Projects move whole, by project ID; this client keeps the order (D-H18).
-            guard let appState = group.primary?.appState,
-                let index = appState.projectGroups.firstIndex(where: { $0.id == group.id })
-            else { return }
-            appState.moveProjectGroup(group.id, to: index + (action == .moveProjectUp ? -1 : 1))
+            guard let appState = group.primary?.appState else { return }
+            let shown = node.shownGroupIds.isEmpty ? appState.projectGroups.map(\.id) : node.shownGroupIds
+            appState.moveProjectGroup(group.id, step: action == .moveProjectUp ? -1 : 1, among: shown)
         default:
             break
         }

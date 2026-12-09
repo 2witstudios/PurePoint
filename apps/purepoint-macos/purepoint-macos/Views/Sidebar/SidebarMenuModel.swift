@@ -57,7 +57,7 @@ enum SidebarMenus {
         case .workspace(let workspace): entries = workspaceMenu(workspace)
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .project(let project): entries = projectMenu(project)
-        case .projectGroup(let group): return projectGroupMenu(group)
+        case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
         case .machine(let machine): return machineMenu(machine)
         case .sectionHeader, .localMachine, .addProjectPrompt: return []
         }
@@ -72,9 +72,10 @@ enum SidebarMenus {
     }
 
     /// A project row's menu: moving the whole project among the others (by project ID).
-    private static func projectGroupMenu(_ group: ProjectGroup) -> [SidebarMenuEntry] {
-        guard let groups = group.primary?.appState?.projectGroups, groups.count > 1,
-            let index = groups.firstIndex(where: { $0.id == group.id }),
+    /// Moves step among the projects `shown` (the location filter may hide others).
+    private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
+        guard let groups = shown.isEmpty ? group.primary?.appState?.projectGroups.map(\.id) : shown,
+            groups.count > 1, let index = groups.firstIndex(of: group.id),
             !group.checkouts.allSatisfy(\.project.isProvisional)
         else { return [] }
         return [

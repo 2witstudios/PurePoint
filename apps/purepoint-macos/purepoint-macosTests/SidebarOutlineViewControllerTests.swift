@@ -168,12 +168,13 @@ struct SidebarOutlineViewControllerTests {
         let project = ProjectState(
             projectRoot: root, service: SidebarTestWorkspaceService(), registry: nil, channel: channel)
         controller.rebuildNodes(projects: [project])
-        let initialNode = try #require(controller.projectNodes.first)
+        // The badge sits on the checkout row inside the project row.
+        let initialNode = try #require(controller.projectNodes.first?.children.first)
 
         await channel.refresh()
         #expect(channel.unreadCount == 1)
         controller.rebuildNodes(projects: [project])
-        let unreadNode = try #require(controller.projectNodes.first)
+        let unreadNode = try #require(controller.projectNodes.first?.children.first)
         // Only the row's content changed, so the row keeps its node (and its place on screen).
         #expect(unreadNode === initialNode)
         #expect(unreadNode.children.isEmpty)
@@ -185,7 +186,7 @@ struct SidebarOutlineViewControllerTests {
 
         channel.markRead()
         controller.rebuildNodes(projects: [project])
-        let readNode = try #require(controller.projectNodes.first)
+        let readNode = try #require(controller.projectNodes.first?.children.first)
         #expect(readNode === unreadNode)
         let readCell = try #require(controller.outlineView(controller.outlineView, viewFor: nil, item: readNode))
         #expect(!readCell.subviews.flatMap { $0.subviews }.contains { $0.identifier?.rawValue == "channelUnreadCount" })
