@@ -1,0 +1,344 @@
+//! `~/.pu/push/devices.json`: the app installs this daemon pushes to. Private
+//! (0600): it holds relay tickets.
+use pu_core::protocol::{PushDeviceRegistration, PushDeviceSummary};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// More than anyone pairs; a bound on what a client can make the daemon store.
+const MAX_DEVICES: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Device {
+    #[serde(flatten)]
+    pub registration: PushDeviceRegistration,
+    pub registered_at_ms: i64,
+    #[serde(default)]
+    pub last_result: Option<String>,
+}
+
+impl Device {
+    pub fn summary(&self) -> PushDeviceSummary {
+        let r = &self.registration;
+        PushDeviceSummary {
+            device_id: r.device_id.clone(),
+            label: r.label.clone(),
+            relay: r.relay.clone(),
+            kinds: r.kinds,
+            previews: r.previews,
+            registered_at_ms: self.registered_at_ms,
+            last_result: self.last_result.clone(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Stored {
+    version: u32,
+    devices: Vec<Device>,
+}
+
+pub(crate) struct Registry {
+    path: PathBuf,
+    devices: Vec<Device>,
+}
+
+impl Registry {
+    /// The devices saved at `path`; none when the file is missing or unreadable.
+    pub fn load(path: PathBuf) -> Self {
+        let devices = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .map(|stored| stored.devices)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| validate(&d.registration).is_ok())
+            .take(MAX_DEVICES)
+            .collect();
+        Self { path, devices }
+    }
+
+    pub fn devices(&self) -> &[Device] {
+        &self.devices
+    }
+
+    pub fn get(&self, device_id: &str) -> Option<&Device> {
+        self.devices
+            .iter()
+            .find(|d| d.registration.device_id == device_id)
+    }
+
+    /// Add or replace a device (same id), keeping its last result.
+    pub fn upsert(
+        &mut self,
+        registration: PushDeviceRegistration,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        validate(&registration)?;
+        let registration = PushDeviceRegistration {
+            label: registration.label.trim().to_owned(),
+            ..registration
+        };
+        if let Some(existing) = self
+            .devices
+            .iter_mut()
+            .find(|d| d.registration.device_id == registration.device_id)
+        {
+            existing.registration = registration;
+            existing.registered_at_ms = now_ms;
+        } else {
+            if self.devices.len() >= MAX_DEVICES {
+                return Err(format!("at most {MAX_DEVICES} push devices"));
+            }
+            self.devices.push(Device {
+                registration,
+                registered_at_ms: now_ms,
+                last_result: None,
+            });
+        }
+        self.save()
+    }
+
+    /// Remove a device. Whether it was registered.
+    pub fn remove(&mut self, device_id: &str) -> Result<bool, String> {
+        let before = self.devices.len();
+        self.devices
+            .retain(|d| d.registration.device_id != device_id);
+        if self.devices.len() == before {
+            return Ok(false);
+        }
+        self.save().map(|()| true)
+    }
+
+    pub fn set_result(&mut self, device_id: &str, result: &str) {
+        let Some(device) = self
+            .devices
+            .iter_mut()
+            .find(|d| d.registration.device_id == device_id)
+        else {
+            return;
+        };
+        if device.last_result.as_deref() != Some(result) {
+            device.last_result = Some(result.to_owned());
+            let _ = self.save();
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let stored = Stored {
+            version: 1,
+            devices: self.devices.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?;
+        write_private(&self.path, &bytes)
+    }
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        pu_core::private_fs::create_private_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    pu_core::private_fs::write_private_file(path, bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Why a registration is refused, if it is.
+pub(crate) fn validate(r: &PushDeviceRegistration) -> Result<(), String> {
+    let id_ok = (8..=64).contains(&r.device_id.len())
+        && r.device_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id_ok {
+        return Err("device_id must be 8-64 of A-Z a-z 0-9 - _".into());
+    }
+    let label = r.label.trim();
+    if label.is_empty() || label.chars().count() > 64 || label.chars().any(char::is_control) {
+        return Err("label must be 1-64 printable characters".into());
+    }
+    if !relay_ok(&r.relay) {
+        return Err("relay must be an https:// URL (http:// only for loopback)".into());
+    }
+    if r.ticket.is_empty() || r.ticket.len() > 1024 || !r.ticket.is_ascii() {
+        return Err("ticket must be 1-1024 ASCII characters".into());
+    }
+    if super::seal::device_key(&r.preview_key).is_none() {
+        return Err("preview_key must be a base64 X25519 public key".into());
+    }
+    if r.host_tag.chars().count() > 128 || r.host_tag.chars().any(char::is_control) {
+        return Err("host_tag must be at most 128 printable characters".into());
+    }
+    Ok(())
+}
+
+fn relay_ok(relay: &str) -> bool {
+    if relay.len() > 512 || relay.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((scheme, rest)) = relay.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let name = if host.starts_with('[') {
+        host.split(']').next().map(|h| &h[1..]).unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    match scheme {
+        "https" => !name.is_empty(),
+        "http" => matches!(name, "127.0.0.1" | "localhost" | "::1"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    pub(crate) fn registration(id: &str) -> PushDeviceRegistration {
+        let key = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([7u8; 32]));
+        PushDeviceRegistration {
+            device_id: id.into(),
+            label: " Jono's iPad ".into(),
+            relay: "https://push.example.dev".into(),
+            ticket: "pt1.ticket".into(),
+            preview_key: base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
+            host_tag: "machine-1".into(),
+            kinds: Default::default(),
+            previews: true,
+        }
+    }
+
+    #[test]
+    fn given_devices_should_save_them_privately_and_load_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("push/devices.json");
+        let mut registry = Registry::load(path.clone());
+        assert!(registry.devices().is_empty());
+        registry.upsert(registration("device-0001"), 10).unwrap();
+        registry.upsert(registration("device-0002"), 11).unwrap();
+        registry.set_result("device-0001", "sent");
+        let mut changed = registration("device-0001");
+        changed.kinds.finished = true;
+        registry.upsert(changed, 12).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let loaded = Registry::load(path.clone());
+        assert_eq!(loaded.devices().len(), 2);
+        let first = loaded.get("device-0001").unwrap();
+        assert_eq!(first.registration.label, "Jono's iPad");
+        assert!(first.registration.kinds.finished);
+        assert_eq!(first.registered_at_ms, 12);
+        assert_eq!(first.last_result.as_deref(), Some("sent"));
+        let summary = first.summary();
+        assert_eq!(summary.device_id, "device-0001");
+        assert!(
+            !serde_json::to_string(&summary)
+                .unwrap()
+                .contains("pt1.ticket")
+        );
+        let mut registry = loaded;
+        assert!(registry.remove("device-0002").unwrap());
+        assert!(!registry.remove("device-0002").unwrap());
+        assert_eq!(Registry::load(path).devices().len(), 1);
+    }
+
+    #[test]
+    fn given_bad_registrations_should_refuse_them() {
+        let ok = registration("device-0001");
+        assert_eq!(validate(&ok), Ok(()));
+        let cases: Vec<(&str, PushDeviceRegistration)> = vec![
+            (
+                "short id",
+                PushDeviceRegistration {
+                    device_id: "abc".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "id chars",
+                PushDeviceRegistration {
+                    device_id: "device/../x".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "empty label",
+                PushDeviceRegistration {
+                    label: "  ".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "http relay",
+                PushDeviceRegistration {
+                    relay: "http://push.example.dev".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "relay scheme",
+                PushDeviceRegistration {
+                    relay: "file:///etc/passwd".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "userinfo trick",
+                PushDeviceRegistration {
+                    relay: "http://localhost@evil.dev".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "no ticket",
+                PushDeviceRegistration {
+                    ticket: String::new(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "bad key",
+                PushDeviceRegistration {
+                    preview_key: "AAAA".into(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "tag control",
+                PushDeviceRegistration {
+                    host_tag: "a\nb".into(),
+                    ..ok.clone()
+                },
+            ),
+        ];
+        for (name, bad) in cases {
+            assert!(validate(&bad).is_err(), "{name}");
+        }
+        for relay in [
+            "http://127.0.0.1:4000",
+            "http://localhost:3000/",
+            "http://[::1]:8080",
+            "https://a.b/c",
+        ] {
+            assert!(relay_ok(relay), "{relay}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = Registry::load(dir.path().join("devices.json"));
+        for n in 0..MAX_DEVICES {
+            registry
+                .upsert(registration(&format!("device-{n:04}")), 0)
+                .unwrap();
+        }
+        assert!(registry.upsert(registration("device-9999"), 0).is_err());
+        assert!(
+            registry.upsert(registration("device-0000"), 1).is_ok(),
+            "an update still fits"
+        );
+    }
+}

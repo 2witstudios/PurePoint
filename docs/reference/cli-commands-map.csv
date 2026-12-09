@@ -37,3 +37,6 @@ pu cron list,CronList,1,
 pu cron add,CronAdd,1,
 pu cron remove,CronRemove,1,
 pu health,Health,1,Daemon version; uptime; counts
+pu push devices,PushDevices,1,Devices that get push notifications (apps register themselves)
+pu push remove,PushUnregister,1,Stop pushing to a device
+pu push test,PushTest,1,Send a test push through the relay

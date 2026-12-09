@@ -25,6 +25,11 @@ pub(crate) type SignalSocket = tokio::net::UnixDatagram;
 #[cfg(windows)]
 pub(crate) type SignalSocket = pu_transport::signal::SignalListener;
 
+/// Text cleaned and bounded like a captured preview.
+pub(crate) fn preview_text(text: &str) -> String {
+    preview::bounded(text)
+}
+
 pub(crate) type SignalStates = Arc<Mutex<HashMap<String, Arc<LaunchState>>>>;
 
 /// One launch as Codex discovery sees it: its pid and cwd, and on Windows the
@@ -235,10 +240,6 @@ impl LaunchState {
     }
     /// The text of a pending request (its question or command), for push
     /// previews. Never part of the snapshot.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the push dispatcher (PUSH-3.2)")
-    )]
     pub(crate) fn preview(&self, request: &PendingAttention) -> Option<String> {
         self.previews
             .lock()
