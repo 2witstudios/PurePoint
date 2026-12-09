@@ -19,7 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
-| `Models/DeviceCatalog.swift` | 167 | — | — | excluded | Windows has no Settings › Devices yet (LANP follow-up F2); its Point Guard setup keeps the device list with Devices naming (LANP-15). |
+| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts`, `ui/src/model/piChatDomain.ts` (`hostClass`, the shared address rule) (LANP-15; no paired-computer kind: that is the iPad's) | WIN-9.5 | ported | — |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
@@ -135,7 +135,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/PiPairedMac+iOS.swift` | 225 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/PiPairingSecret.swift` | 41 | `src-tauri/src/secrets/pairing.rs` (Credential Manager via `keyring`), `ui/src/services/pairingSecret.ts` | WIN-9.7 | ported | — |
 | `Services/PointGuardApplicationDelegate.swift` | 51 | `src-tauri/src/pointguard/lifecycle.rs` (main window `CloseRequested`) | WIN-9.3 | ported | — |
-| `Services/PointGuardPhoneNetwork.swift` | 56 | — | — | excluded | macOS bridge listener environment and the Allow phones on this network setting (LANP-7). Windows passes the tailnet host in `src-tauri/src/pointguard/service.rs`; the bridge binds LAN addresses itself; the toggle is LANP follow-up F2. |
+| `Services/PointGuardPhoneNetwork.swift` | 56 | `src-tauri/src/pointguard/phone_network.rs` (the setting in the app data directory, this PC's DNS host name), `src-tauri/src/pointguard/service.rs` (`bridge_environment`), `ui/src/state/pointGuardService.ts` (`setAllowsLAN`, `lanNeedsRestart`, `phoneReachabilityMessage`) (LANP-7, LANP-15) | WIN-9.3 | ported | — |
 | `Services/PointGuardTailnet.swift` | 81 | `src-tauri/src/pointguard/tailnet.rs` | WIN-9.3 | ported | — |
 | `Services/ProjectHost.swift` | 719 | `src-tauri/src/git/host.rs` (`GitExec` daemon client wired by WIN-5.3; directory watchers live with `watchers/` and `subscriptions/`) | WIN-8.1 | ported | — |
 | `Services/SSH/CitadelSSH.swift` | 257 | — | — | excluded | Whole-file `#if os(iOS)`; Citadel SSH, replaced by system `ssh.exe` (DEC-5, DEC-11) |
@@ -224,7 +224,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Chat/PointGuardPaneControls.swift` | 86 | `ui/src/views/chat/PointGuardPaneControls.tsx` | WIN-8.13 | ported | — |
 | `Views/Chat/PointGuardSetupView+iOS.swift` | 152 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Chat/PointGuardSetupView+iOSScanner.swift` | 110 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Chat/PointGuardSetupView.swift` | 240 | `ui/src/views/chat/PointGuardSetupView.tsx` (the pairing code shows as text with Copy; no QR encoder) | WIN-9.5 | ported | — |
+| `Views/Chat/PointGuardSetupView.swift` | 240 | `ui/src/views/chat/PointGuardSetupView.tsx` (agent options and Allow phones on this network; pairing and devices are in Settings › Devices) | WIN-9.5 | ported | — |
 | `Views/Chat/PointGuardView.swift` | 84 | `ui/src/views/chat/PointGuardView.tsx` | WIN-8.13 | ported | — |
 | `Views/CommandPalette/CommandPalettePanel+iOS.swift` | 195 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel+iOSContent.swift` | 809 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -287,12 +287,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Schedule/TimeGridView.swift` | 177 | `ui/src/views/schedule/TimeGridView.tsx` | WIN-8.8 | ported | — |
 | `Views/Schedule/WeekCalendarView.swift` | 55 | `ui/src/views/schedule/WeekCalendarView.tsx` | WIN-8.8 | ported | — |
 | `Views/Settings/AddDeviceSheet+iOS.swift` | 150 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Settings/AddDeviceSheet.swift` | 123 | `ui/src/views/chat/PointGuardSetupView.tsx` (Add device sheet: one-time pairing code) | — | excluded | Windows has no Settings › Devices yet (LANP follow-up F2); its Point Guard setup keeps the device list with Devices naming (LANP-15). |
-| `Views/Settings/DeviceRows.swift` | 64 | — | — | excluded | Windows has no Settings › Devices yet (LANP follow-up F2); its Point Guard setup keeps the device list with Devices naming (LANP-15). |
+| `Views/Settings/AddDeviceSheet.swift` | 123 | `ui/src/views/settings/AddDeviceSheet.tsx` (QR drawn as SVG with `uqr`; Computer over SSH is `AddMachineForm` from `ui/src/views/sidebar/AddMachineSheet.tsx`; a stopped Point Guard is offered Start / Retry, never started) (LANP-15) | WIN-9.5 | ported | — |
+| `Views/Settings/DeviceRows.swift` | 64 | `ui/src/views/settings/DeviceRows.tsx` (LANP-15) | WIN-9.5 | ported | — |
 | `Views/Settings/SettingsAboutView.swift` | 74 | `ui/src/views/settings/SettingsAboutView.tsx` (Build is the commit, `__PUREPOINT_BUILD__`) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsAgentsView.swift` | 296 | `ui/src/views/settings/SettingsAgentsView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsDevicesView+iOS.swift` | 159 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Settings/SettingsDevicesView.swift` | 164 | — | — | excluded | Windows has no Settings › Devices yet (LANP follow-up F2); its Point Guard setup keeps the device list with Devices naming (LANP-15). |
+| `Views/Settings/SettingsDevicesView.swift` | 164 | `ui/src/views/settings/SettingsDevicesView.tsx`, `ui/src/views/settings/settings.css` (Allow phones on this network and the Windows Firewall note are here too; Start / Retry instead of starting Point Guard) (LANP-15) | WIN-9.5 | ported | — |
 | `Views/Settings/SettingsDisplayView.swift` | 49 | `ui/src/views/settings/SettingsDisplayView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsGeneralView.swift` | 128 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsHotkeysView+iOS.swift` | 106 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -357,7 +357,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ConversationBatchApplyTests.swift` | all | — | — | excluded | Tests batched `apply(events:)` with delta-run joining against sequential apply (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `ConversationEventCoalescerTests.swift` | all | — | — | excluded | Tests `ConversationEventCoalescer` (excluded). Not a parity gap: Windows polls `conversation_poll`, whose replies are already batches, so it renders once per batch without a coalescer. |
 | `ConversationItemIndexTests.swift` | all | — | — | excluded | Tests the snapshot item id index (chat-lag Fix 3). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
-| `DevicesTests.swift` | all | — | — | excluded | Tests `Models/DeviceCatalog.swift` and `Services/PointGuardPhoneNetwork.swift`, which are excluded (LANP follow-up F2) |
+| `DevicesTests.swift` | all | `ui/src/state/deviceCatalog.test.ts`, `ui/src/state/pointGuardService.test.ts`, `ui/src/views/settings/SettingsDevicesView.test.tsx`, `src-tauri/src/pointguard/service.rs` and `src-tauri/src/pointguard/phone_network.rs` (#[cfg(test)]) | WIN-9.5 | ported | The iPad paired-computer case has no Windows counterpart. |
 | `LaunchSnapshotTests.swift` | all | — | — | excluded | Tests `Services/LaunchSnapshot.swift` (PERF-LAUNCH-1, macOS-only launch perf path) |
 | `ProjectLaunchTests.swift` | all | — | — | excluded | PERF-LAUNCH-1 macOS-only launch perf: drawing the last session provisionally, the single first status and the sidebar menu awaiting the daemon |
 | `apps/shared/AgentChat/AgentChatControlsTests.swift` | all | `ui/src/model/agentChatComposer.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows chat control and composer behavior. |
