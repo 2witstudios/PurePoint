@@ -10,8 +10,11 @@ on:
     paths: *relay-paths
 
 concurrency:
+  # Pull requests cancel their superseded run. Pushes to main never cancel the running
+  # build: it finishes, and only the newest pending run is kept (it covers every merge
+  # since it was queued), so main gets a completed proof without a run per merge.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

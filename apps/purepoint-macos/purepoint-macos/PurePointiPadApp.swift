@@ -12,6 +12,7 @@ struct PurePointiPadApp: App {
     @State private var keyBindingState = KeyBindingState()
     @State private var hotkeyMonitor = HotkeyMonitor()
     @Environment(\.scenePhase) private var scenePhase
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
 
     init() {
         SSHMachineSupport.launch()
@@ -71,6 +72,8 @@ struct PurePointiPadApp: App {
                     appState.restoreSidebarSelection()
                     appState.loadMachines()
                     SSHMachineSupport.machinesLoaded(appState: appState)
+                    PushRegistrar.shared.appState = appState
+                    PushRegistrar.shared.refresh()
                 }
         }
         .onChange(of: scenePhase) { _, phase in

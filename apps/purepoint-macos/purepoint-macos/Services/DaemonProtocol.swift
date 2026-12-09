@@ -159,7 +159,8 @@ nonisolated extension DaemonRequest {
     /// deletes.
     var isIdempotent: Bool {
         switch self {
-        case .health, .openMachineHome, .spawnMachineHome, .status, .rename, .kill(_, .agent): true
+        case .health, .openMachineHome, .spawnMachineHome, .status, .rename, .kill(_, .agent), .pushRegister,
+            .pushUnregister: true
         default: false
         }
     }
@@ -303,6 +304,9 @@ nonisolated enum DaemonRequest: Encodable {
         projectRoot: String, agentName: String, launchArgs: String?, command: String? = nil,
         remove: Bool = false)
     case shutdown
+    /// Ask this daemon to push to the device (protocol 22+). Re-registering replaces.
+    case pushRegister(device: PushDeviceRegistration)
+    case pushUnregister(deviceId: String)
     /// The daemon's registered projects; no project root means all of them.
     case inventory(kind: String, projectRoot: String? = nil)
     /// Save the order of the daemon's registered projects, which every client shows (protocol 14).
@@ -696,6 +700,12 @@ nonisolated enum DaemonRequest: Encodable {
             if remove { try container.encode(true, forKey: .key("remove")) }
         case .shutdown:
             try container.encode("shutdown", forKey: .key("type"))
+        case .pushRegister(let device):
+            try container.encode("push_register", forKey: .key("type"))
+            try container.encode(device, forKey: .key("device"))
+        case .pushUnregister(let deviceId):
+            try container.encode("push_unregister", forKey: .key("type"))
+            try container.encode(deviceId, forKey: .key("device_id"))
         case .inventory(let kind, let projectRoot):
             try container.encode("inventory", forKey: .key("type"))
             try container.encode(kind, forKey: .key("kind"))
@@ -1416,6 +1426,12 @@ nonisolated enum DaemonProtocol {
     // still open projects via Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
+    }
+
+    /// Daemons from v22 take push device registrations (PUSH-3.1), newer ones included: the
+    /// request is unchanged, and whether this app may talk to the daemon at all is `supportsRemote`'s call.
+    static func supportsPush(_ version: Int) -> Bool {
+        version >= 22
     }
 }
 
