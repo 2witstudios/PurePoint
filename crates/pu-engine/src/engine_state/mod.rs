@@ -192,7 +192,18 @@ pub struct EngineState {
     limits: Limits,
     path: std::sync::Arc<PathBuf>,
     /// The exclusive lock on `engine.db.lock`, released with the last handle.
-    _lock: std::sync::Arc<std::fs::File>,
+    _lock: std::sync::Arc<StateLock>,
+}
+
+/// The held `engine.db.lock`. Dropping it unlocks explicitly: a child forked
+/// elsewhere in the process and not yet exec'd shares the open file, and
+/// closing our descriptor alone would leave the lock held through it.
+struct StateLock(std::fs::File);
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = fs4::FileExt::unlock(&self.0);
+    }
 }
 
 impl std::fmt::Debug for EngineState {
@@ -399,7 +410,7 @@ fn compact_logged(conn: &Connection) {
     }
 }
 
-fn open_connection(path: &Path) -> Result<(Connection, std::fs::File), StateError> {
+fn open_connection(path: &Path) -> Result<(Connection, StateLock), StateError> {
     let dir = path.parent().expect("database path has a parent");
     pu_core::private_fs::create_private_dir(dir)?;
     // Refuses a directory another user owns or can reach.
@@ -421,11 +432,11 @@ fn open_connection(path: &Path) -> Result<(Connection, std::fs::File), StateErro
         _ => pu_core::private_fs::open_private_file(&lock_path)?,
     };
     pu_core::private_fs::check_private_file(&lock, &lock_path)?;
-    match fs4::FileExt::try_lock(&lock) {
-        Ok(()) => {}
+    let lock = match fs4::FileExt::try_lock(&lock) {
+        Ok(()) => StateLock(lock),
         Err(fs4::TryLockError::WouldBlock) => return Err(StateError::Locked(path.clone())),
         Err(fs4::TryLockError::Error(error)) => return Err(error.into()),
-    }
+    };
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {}
         Ok(_) => {
