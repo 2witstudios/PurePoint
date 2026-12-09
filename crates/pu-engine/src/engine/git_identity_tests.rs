@@ -505,3 +505,109 @@ async fn given_an_identity_change_should_push_identities_but_not_for_a_new_commi
     );
     assert_eq!(pushed[0].identity.head.as_deref(), Some(head.as_str()));
 }
+
+#[tokio::test]
+async fn given_a_global_instead_of_rule_should_key_the_remote_by_its_expansion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[url \"https://github.com/\"]\n\tinsteadOf = gh:\n",
+    )
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.home = Some(home);
+    let dir = repo(&tmp.path().join("repo"));
+    git(&dir, &["remote", "add", "origin", "gh:o/r"]);
+    let root = register(&engine, &dir).await;
+
+    let identity = engine.git_identity(&root).await;
+    assert_eq!(identity.remote_key.as_deref(), Some("github.com/o/r"));
+    assert_eq!(
+        identity.remote_url.as_deref(),
+        Some("https://github.com/o/r")
+    );
+    assert_eq!(
+        identity.project_id,
+        Some(pu_core::git_identity::project_id("github.com/o/r"))
+    );
+}
+
+#[tokio::test]
+async fn given_a_folder_that_becomes_a_repository_should_rearm_its_watch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = tmp.path().join("later");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonical().unwrap();
+    let mut pushes = engine.subscribe_projects();
+    let root = register(&engine, &dir).await;
+    assert_eq!(
+        engine
+            .git_identity(&root)
+            .await
+            .git_identity_error
+            .as_deref(),
+        Some("not a git repository")
+    );
+
+    // `git init` is seen through the root's own watch...
+    git(&dir, &["init", "-q", "-b", "main"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.git_identity_error.is_none() && i.current_branch.as_deref() == Some("main")
+    })
+    .await;
+    // ...and the re-armed watch then sees inside `.git`.
+    git(&dir, &["checkout", "-q", "-b", "topic"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.current_branch.as_deref() == Some("topic")
+    })
+    .await;
+    git(&dir, &["remote", "add", "origin", "https://github.com/o/r"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.remote_key.as_deref() == Some("github.com/o/r")
+    })
+    .await;
+}
+
+#[test]
+fn given_a_ref_outside_the_git_directory_should_not_resolve_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(&tmp.path().join("repo"));
+    let dirs = git_dirs(&dir).unwrap();
+    assert!(resolve_ref(&dirs, "refs/heads/main", 0).is_some());
+    let outside = tmp.path().join("outside");
+    std::fs::write(&outside, format!("{}\n", "a".repeat(40))).unwrap();
+    for refname in [
+        outside.to_string_lossy().into_owned(),
+        "../outside".to_owned(),
+        "refs\\heads\\main".to_owned(),
+        "C:refs/heads/main".to_owned(),
+        "refs//heads/main".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(resolve_ref(&dirs, &refname, 0), None, "{refname:?}");
+    }
+}
+
+#[test]
+fn given_only_the_head_moving_should_not_count_as_an_identity_change() {
+    let on = |branch: Option<&str>, head: &str| ProjectGitIdentity {
+        project_id: Some("p-x".into()),
+        current_branch: branch.map(str::to_owned),
+        head: Some(head.into()),
+        ..ProjectGitIdentity::default()
+    };
+    assert!(same_except_head(
+        &on(Some("main"), "a"),
+        &on(Some("main"), "b")
+    ));
+    // A rebase step while detached.
+    assert!(same_except_head(&on(None, "a"), &on(None, "b")));
+    assert!(!same_except_head(&on(Some("main"), "a"), &on(None, "a")));
+    assert!(!same_except_head(
+        &on(Some("main"), "a"),
+        &on(Some("topic"), "a")
+    ));
+}

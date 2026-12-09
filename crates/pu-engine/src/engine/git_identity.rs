@@ -49,7 +49,7 @@ struct GitDirs {
 }
 
 /// What the identity was read from, to watch.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct WatchSet {
     dirs: Vec<(PathBuf, notify::RecursiveMode)>,
 }
@@ -64,7 +64,10 @@ fn read_identity(
 ) -> (ProjectGitIdentity, WatchSet) {
     let canonical_root = root.to_string_lossy().into_owned();
     let mut identity = ProjectGitIdentity::default();
-    let mut watch = WatchSet::default();
+    // The root itself, so a `.git` that appears (git init) or changes is seen.
+    let mut watch = WatchSet {
+        dirs: vec![(root.to_path_buf(), notify::RecursiveMode::NonRecursive)],
+    };
     let mut errors: Vec<String> = Vec::new();
     match git_dirs(root) {
         Err(error) => errors.push(error),
@@ -84,8 +87,17 @@ fn read_identity(
                 }
             }
             read_head(&dirs, &mut identity, &mut errors);
+            // Global entries first, then the repository's, as git reads them:
+            // an `insteadOf` shorthand in ~/.gitconfig must key a remote the
+            // same way on every computer (D-H15).
             let config = match std::fs::read_to_string(dirs.common_dir.join("config")) {
-                Ok(text) => GitConfig::parse(&text).map_err(|e| e.to_string()),
+                Ok(text) => GitConfig::parse(&text)
+                    .map(|repository| {
+                        let mut merged = global_config.cloned().unwrap_or_default();
+                        merged.entries.extend(repository.entries);
+                        merged
+                    })
+                    .map_err(|e| e.to_string()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     Err("git config is missing".to_owned())
                 }
@@ -222,7 +234,16 @@ fn read_head(dirs: &GitDirs, identity: &mut ProjectGitIdentity, errors: &mut Vec
 
 /// The commit `refname` points at: a loose ref, else `packed-refs`.
 fn resolve_ref(dirs: &GitDirs, refname: &str, depth: usize) -> Option<String> {
-    if depth > MAX_SYMREF_DEPTH || refname.split('/').any(|part| part == "..") {
+    // A ref is a relative name inside the git directory: never `..`, an
+    // absolute path, a drive or a backslash.
+    if depth > MAX_SYMREF_DEPTH
+        || refname.is_empty()
+        || refname.starts_with('/')
+        || refname.contains(['\\', ':'])
+        || refname
+            .split('/')
+            .any(|part| part == ".." || part.is_empty())
+    {
         return None;
     }
     // Per-checkout refs (HEAD-like) live in git_dir, shared refs in common_dir.
@@ -293,16 +314,16 @@ fn global_config(home: Option<&Path>) -> Option<GitConfig> {
     Some(merged)
 }
 
-/// Whether two identities differ only in `head` while on the same branch.
+/// Whether two identities differ only in `head`: a commit on the same
+/// branch, or a move while detached (a rebase step). Neither is pushed.
 fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
-    a.current_branch.is_some()
-        && ProjectGitIdentity {
-            head: None,
-            ..a.clone()
-        } == ProjectGitIdentity {
-            head: None,
-            ..b.clone()
-        }
+    ProjectGitIdentity {
+        head: None,
+        ..a.clone()
+    } == ProjectGitIdentity {
+        head: None,
+        ..b.clone()
+    }
 }
 
 /// Whether a changed path can change the identity: HEAD, config,
@@ -315,7 +336,7 @@ fn is_identity_path(path: &Path) -> bool {
             let name = name.strip_suffix(".lock").unwrap_or(name);
             matches!(
                 name,
-                "HEAD" | "config" | "packed-refs" | "commondir" | "gitdir"
+                "HEAD" | "config" | "packed-refs" | "commondir" | "gitdir" | ".git"
             )
         });
     relevant_name || path.components().any(|c| c.as_os_str() == "refs")
@@ -385,7 +406,7 @@ impl Engine {
     /// identity.
     pub(super) async fn refresh_git_identity(&self, root: &str) -> ProjectGitIdentity {
         let (identity, watch) = self.read_identity_blocking(root).await;
-        let watcher = self.watch_git_identity(root, watch);
+        let watcher = arm_watch(self.watch_context(), root.to_owned(), watch);
         self.git_identities.entries.lock().unwrap().insert(
             root.to_owned(),
             Cached {
@@ -406,88 +427,135 @@ impl Engine {
             .retain(|root, _| registered.contains(root));
     }
 
-    /// Watches what `root`'s identity was read from; a relevant change
-    /// re-reads it after `REFRESH_DEBOUNCE` and, if it changed, pushes the
-    /// project list. `None` when nothing could be watched.
-    fn watch_git_identity(
-        &self,
-        root: &str,
-        watch: WatchSet,
-    ) -> Option<Box<dyn notify::Watcher + Send>> {
-        use notify::Watcher;
-        if watch.dirs.is_empty() {
+    /// Drops the cached identities (and watches) of `roots`.
+    pub(super) fn forget_git_identities(&self, roots: &[String]) {
+        let dropped: Vec<_> = {
+            let mut entries = self.git_identities.entries.lock().unwrap();
+            roots
+                .iter()
+                .filter_map(|root| entries.remove(root))
+                .collect()
+        };
+        drop(dropped);
+    }
+
+    fn watch_context(&self) -> WatchContext {
+        WatchContext {
+            identities: Arc::downgrade(&self.git_identities),
+            changed: self.projects_changed.clone(),
+            install_id: self.install_id().to_owned(),
+            home: self.home.clone(),
+        }
+    }
+}
+
+/// What a watch needs to refresh and push without the engine.
+#[derive(Clone)]
+struct WatchContext {
+    identities: std::sync::Weak<GitIdentities>,
+    changed: tokio::sync::broadcast::Sender<()>,
+    install_id: String,
+    home: Option<PathBuf>,
+}
+
+impl WatchContext {
+    fn read(&self, root: &str) -> impl FnOnce() -> (ProjectGitIdentity, WatchSet) + Send + 'static {
+        let (install_id, home, path) = (
+            self.install_id.clone(),
+            self.home.clone(),
+            PathBuf::from(root),
+        );
+        move || {
+            let global = global_config(home.as_deref());
+            read_identity(&path, &install_id, global.as_ref())
+        }
+    }
+}
+
+/// Watches what `root`'s identity was read from (`watch`). A relevant change
+/// re-reads it after `REFRESH_DEBOUNCE` and, if it changed other than in
+/// `head` alone, pushes the project list. When the re-read finds new places
+/// to watch (`git init`, a first fetch creating `refs/remotes`), the watch is
+/// re-armed. `None` when nothing could be watched.
+fn arm_watch(
+    context: WatchContext,
+    root: String,
+    watch: WatchSet,
+) -> Option<Box<dyn notify::Watcher + Send>> {
+    use notify::Watcher;
+    if watch.dirs.is_empty() {
+        return None;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    let handler = move |event: notify::Result<notify::Event>| {
+        let relevant = match &event {
+            Ok(event) => {
+                !matches!(event.kind, notify::EventKind::Access(_))
+                    && (event.need_rescan() || event.paths.iter().any(|p| is_identity_path(p)))
+            }
+            Err(_) => true,
+        };
+        if relevant {
+            // Full means a refresh is already queued.
+            let _ = tx.try_send(());
+        }
+    };
+    let config = notify::Config::default().with_follow_symlinks(false);
+    let mut watcher = match notify::RecommendedWatcher::new(handler, config) {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            tracing::warn!(root, %error, "git identity watch failed; identity refreshes on registration only");
             return None;
         }
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-        let handler = move |event: notify::Result<notify::Event>| {
-            let relevant = match &event {
-                Ok(event) => {
-                    !matches!(event.kind, notify::EventKind::Access(_))
-                        && (event.need_rescan() || event.paths.iter().any(|p| is_identity_path(p)))
-                }
-                Err(_) => true,
-            };
-            if relevant {
-                // Full means a refresh is already queued.
-                let _ = tx.try_send(());
-            }
-        };
-        let config = notify::Config::default().with_follow_symlinks(false);
-        let mut watcher = match notify::RecommendedWatcher::new(handler, config) {
-            Ok(watcher) => watcher,
-            Err(error) => {
-                tracing::warn!(root, %error, "git identity watch failed; identity refreshes on registration only");
-                return None;
-            }
-        };
-        for (dir, mode) in &watch.dirs {
-            if let Err(error) = watcher.watch(dir, *mode) {
-                tracing::debug!(root, dir = %dir.display(), %error, "git identity watch skipped a directory");
-            }
+    };
+    for (dir, mode) in &watch.dirs {
+        if let Err(error) = watcher.watch(dir, *mode) {
+            tracing::debug!(root, dir = %dir.display(), %error, "git identity watch skipped a directory");
         }
-        let identities = Arc::downgrade(&self.git_identities);
-        let changed_tx = self.projects_changed.clone();
-        let install_id = self.install_id().to_owned();
-        let home = self.home.clone();
-        let root = root.to_owned();
-        tokio::spawn(async move {
-            // Ends when the watcher (and with it `tx`) is dropped.
-            while rx.recv().await.is_some() {
-                tokio::time::sleep(REFRESH_DEBOUNCE).await;
-                while rx.try_recv().is_ok() {}
-                let (install_id, home, path) =
-                    (install_id.clone(), home.clone(), PathBuf::from(&root));
-                let Ok((identity, _)) = tokio::task::spawn_blocking(move || {
-                    let global = global_config(home.as_deref());
-                    read_identity(&path, &install_id, global.as_ref())
-                })
-                .await
-                else {
-                    continue;
-                };
-                let Some(identities) = identities.upgrade() else {
+    }
+    tokio::spawn(async move {
+        // Ends when the watcher (and with it `tx`) is dropped or replaced.
+        while rx.recv().await.is_some() {
+            tokio::time::sleep(REFRESH_DEBOUNCE).await;
+            while rx.try_recv().is_ok() {}
+            let Ok((identity, next_watch)) = tokio::task::spawn_blocking(context.read(&root)).await
+            else {
+                continue;
+            };
+            let Some(identities) = context.identities.upgrade() else {
+                break;
+            };
+            let rearm = next_watch != watch;
+            let replacement = rearm
+                .then(|| arm_watch(context.clone(), root.clone(), next_watch))
+                .flatten();
+            let (pushed, old_watcher) = {
+                let mut entries = identities.entries.lock().unwrap();
+                let Some(cached) = entries.get_mut(&root) else {
                     break;
                 };
-                let changed = match identities.entries.lock().unwrap().get_mut(&root) {
-                    Some(cached) if cached.identity != identity => {
-                        // A new commit on the same branch is kept but not
-                        // pushed (point guard ruling): only what groups or
-                        // labels a checkout is.
-                        let pushed = !same_except_head(&cached.identity, &identity);
-                        cached.identity = identity;
-                        pushed
-                    }
-                    Some(_) => false,
-                    None => break,
-                };
-                if changed {
-                    tracing::debug!(root, "git identity changed");
-                    let _ = changed_tx.send(());
-                }
+                // A new commit on the same branch is kept but not pushed
+                // (point guard ruling): only what groups or labels a
+                // checkout is.
+                let pushed =
+                    cached.identity != identity && !same_except_head(&cached.identity, &identity);
+                cached.identity = identity;
+                let old = rearm.then(|| std::mem::replace(&mut cached._watcher, replacement));
+                (pushed, old)
+            };
+            // Dropped outside the lock; dropping this task's own watcher
+            // ends this loop, and the new watch carries on.
+            drop(old_watcher);
+            if pushed {
+                tracing::debug!(root, "git identity changed");
+                let _ = context.changed.send(());
             }
-        });
-        Some(Box::new(watcher))
-    }
+            if rearm {
+                break;
+            }
+        }
+    });
+    Some(Box::new(watcher))
 }
 
 #[cfg(test)]

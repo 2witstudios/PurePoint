@@ -145,6 +145,8 @@ impl Engine {
         // The default daemon's registry sits in `~/.pu/`, so its install ID
         // does too.
         engine.install_id_path = path.parent().map(pu_core::install_id::install_id_path);
+        // Read (or create) it now, at startup, never on an async worker.
+        engine.install_id();
         engine.project_registry_path = Some(path);
         // Only legacy clients represented removal by deleting a manifest.
         engine.registry_scan_done.send_replace(!needs_prune);
@@ -463,6 +465,17 @@ impl Engine {
     }
 
     async fn unregister_projects(
+        &self,
+        roots: Vec<String>,
+        mode: Unregister,
+    ) -> std::io::Result<Vec<String>> {
+        let removed = self.unregister_project_entries(roots, mode).await?;
+        // A removed root's identity and watch go with it, on every removal path.
+        self.forget_git_identities(&removed);
+        Ok(removed)
+    }
+
+    async fn unregister_project_entries(
         &self,
         roots: Vec<String>,
         mode: Unregister,
@@ -1657,6 +1670,8 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let parent = tmp.path().join("blocked");
         let engine = Engine::with_project_registry(parent.join("registry.json")).unwrap();
+        // Loading created the folder for the install ID; replace it with a file.
+        let _ = std::fs::remove_dir_all(&parent);
         std::fs::write(&parent, b"not a directory").unwrap();
         let response = engine
             .handle_request(Request::Init {
