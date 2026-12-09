@@ -255,7 +255,13 @@ describe('Open at dialog', () => {
       'studio is out of disk space. full',
     );
     expect(cloneErrorMessage('NETWORK', 'timed out', 'studio')).toBe(
-      "studio couldn't reach the remote. timed out",
+      "studio couldn't reach the remote, or it isn't a git repository. timed out",
+    );
+    expect(cloneErrorMessage('INVALID_REMOTE', 'unsupported URL', 'studio')).toBe(
+      "studio can't clone that remote URL. unsupported URL",
+    );
+    expect(cloneErrorMessage('INVALID_ARGUMENT', 'dest_dir must be absolute', 'studio')).toBe(
+      "studio couldn't start the clone. Check the folder. dest_dir must be absolute",
     );
     expect(cloneErrorMessage('CANCELLED', 'cancelled', 'studio')).toBeNull();
     expect(

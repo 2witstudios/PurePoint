@@ -148,7 +148,12 @@ export function cloneErrorMessage(code: string, message: string, computer: strin
     case 'NO_SPACE':
       return `${computer} is out of disk space. ${message}`;
     case 'NETWORK':
-      return `${computer} couldn't reach the remote. ${message}`;
+      // Also a remote that answers but is not a git repository (C5).
+      return `${computer} couldn't reach the remote, or it isn't a git repository. ${message}`;
+    case 'INVALID_REMOTE':
+      return `${computer} can't clone that remote URL. ${message}`;
+    case 'INVALID_ARGUMENT':
+      return `${computer} couldn't start the clone. Check the folder. ${message}`;
     case 'CANCELLED':
       return null;
     default:
