@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+- Each project now reports which git repository it belongs to: its remote (with any credentials removed), a project ID shared by every checkout of that repository on any computer, and its default branch, current branch and head commit. `pu projects list` shows the remote, and `pu projects list --json` and `pu status --json` include the full identity. A folder with no remote gets an ID of its own. The daemon updates the identity when the remote changes or you switch branches. Protocol 23: update the CLI, daemon and apps together.
+
 ## [0.15.0] — 2026-12-07
 
 ### Added

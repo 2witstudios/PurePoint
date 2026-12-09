@@ -95,8 +95,8 @@ const itemStringBytes = 64 * 1024;
 const queuePreviewBytes = 256 * 1024;
 const queuePreviewRows = 64;
 const queueTextBytes = 512;
-export const conversationProtocolVersion = 22;
-const conversationCompatibleVersions = new Set([17, 18, 19, 20, 21, conversationProtocolVersion]);
+export const conversationProtocolVersion = 23;
+const conversationCompatibleVersions = new Set([17, 18, 19, 20, 21, 22, conversationProtocolVersion]);
 /** Requests a daemon before protocol 20 cannot parse. */
 const chatControlOperations = new Set([
   "conversation_set_effort", "conversation_set_setting", "conversation_action",

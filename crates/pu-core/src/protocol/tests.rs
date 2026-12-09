@@ -43,6 +43,7 @@ fn given_remove_project_wire_form_should_default_to_refusing_live_agents() {
 fn given_project_list_change_should_serialize_with_its_roots() {
     let json = serde_json::to_value(Response::ProjectsChanged {
         projects: vec!["/a".into()],
+        identities: None,
     })
     .unwrap();
     assert_eq!(
@@ -51,6 +52,150 @@ fn given_project_list_change_should_serialize_with_its_roots() {
     );
     let req: Request = serde_json::from_str(r#"{"type":"subscribe_projects"}"#).unwrap();
     assert!(matches!(req, Request::SubscribeProjects));
+}
+
+// --- Git identity (MESH-PROJ.1) ---
+
+fn identity() -> ProjectGitIdentity {
+    ProjectGitIdentity {
+        project_id: Some("p-abcdefghijklmnop".into()),
+        remote_key: Some("github.com/o/r".into()),
+        remote_url: Some("https://github.com/o/r.git".into()),
+        default_branch: Some("main".into()),
+        current_branch: None,
+        head: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        git_identity_error: None,
+    }
+}
+
+fn identity_entry() -> ProjectIdentityEntry {
+    ProjectIdentityEntry {
+        project_root: "/a".into(),
+        identity: identity(),
+    }
+}
+
+fn inventory_entry() -> ProjectInventoryEntry {
+    ProjectInventoryEntry {
+        project_root: "/a".into(),
+        name: "a".into(),
+        available: true,
+        error: None,
+        counts: InventoryCounts {
+            projects: 1,
+            ..Default::default()
+        },
+        identity: identity(),
+    }
+}
+
+#[test]
+fn given_project_list_with_identities_should_round_trip_flat_fields() {
+    let response = Response::ProjectsChanged {
+        projects: vec!["/a".into()],
+        identities: Some(vec![identity_entry()]),
+    };
+    let json = serde_json::to_value(&response).unwrap();
+    let entry = &json["identities"][0];
+    assert_eq!(
+        entry.as_object().unwrap().len(),
+        6,
+        "only set fields: {entry}"
+    );
+    assert_eq!(entry["project_root"], "/a");
+    assert_eq!(entry["project_id"], "p-abcdefghijklmnop");
+    assert_eq!(entry["remote_key"], "github.com/o/r");
+    assert_eq!(entry["remote_url"], "https://github.com/o/r.git");
+    assert_eq!(entry["default_branch"], "main");
+    assert_eq!(entry["head"], "0123456789abcdef0123456789abcdef01234567");
+    assert!(
+        entry.get("current_branch").is_none(),
+        "None fields are left out"
+    );
+    assert!(entry.get("git_identity_error").is_none());
+    match serde_json::from_value::<Response>(json).unwrap() {
+        Response::ProjectsChanged {
+            projects,
+            identities,
+        } => {
+            assert_eq!(projects, vec!["/a".to_string()]);
+            assert_eq!(identities.unwrap(), vec![identity_entry()]);
+        }
+        other => panic!("expected ProjectsChanged, got {other:?}"),
+    }
+}
+
+#[test]
+fn given_an_older_daemons_project_list_should_read_no_identities() {
+    let old: Response =
+        serde_json::from_str(r#"{"type":"projects_changed","projects":["/a"]}"#).unwrap();
+    assert!(matches!(
+        old,
+        Response::ProjectsChanged { identities: None, ref projects } if projects == &vec!["/a".to_string()]
+    ));
+}
+
+/// An older client reads a v23 push as it always did: it knows only
+/// `projects` and ignores `identities` and the identity fields.
+#[test]
+fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OldResponse {
+        ProjectsChanged { projects: Vec<String> },
+    }
+    #[derive(serde::Deserialize)]
+    struct OldProjectEntry {
+        project_root: String,
+        available: bool,
+    }
+    let json = serde_json::to_string(&Response::ProjectsChanged {
+        projects: vec!["/a".into()],
+        identities: Some(vec![identity_entry()]),
+    })
+    .unwrap();
+    let OldResponse::ProjectsChanged { projects } = serde_json::from_str(&json).unwrap();
+    assert_eq!(projects, vec!["/a".to_string()]);
+    let entry: OldProjectEntry =
+        serde_json::from_value(serde_json::to_value(inventory_entry()).unwrap()).unwrap();
+    assert_eq!(entry.project_root, "/a");
+    assert!(entry.available);
+}
+
+#[test]
+fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
+    let entry = ProjectInventoryEntry {
+        project_root: "/a".into(),
+        name: "a".into(),
+        available: true,
+        error: None,
+        counts: InventoryCounts::default(),
+        identity: identity(),
+    };
+    let json = serde_json::to_value(&entry).unwrap();
+    assert_eq!(json["project_id"], "p-abcdefghijklmnop");
+    assert_eq!(json["remote_key"], "github.com/o/r");
+    assert!(json.get("current_branch").is_none());
+    assert!(json.get("identity").is_none(), "flattened");
+    let back: ProjectInventoryEntry = serde_json::from_value(json).unwrap();
+    assert_eq!(back.identity, identity());
+
+    // An older daemon's entry has none of the fields.
+    let old: ProjectInventoryEntry = serde_json::from_str(
+        r#"{"project_root":"/a","name":"a","available":true,"error":null,"counts":{"projects":1,"worktrees":0,"agents":0,"running":0,"suspended":0,"broken":0,"unknown":0,"running_ai_agents":0,"running_terminals":0}}"#,
+    )
+    .unwrap();
+    assert_eq!(old.identity, ProjectGitIdentity::default());
+
+    let worktree: WorktreeInventoryEntry = serde_json::from_str(
+        r#"{"project_root":"/a","id":"wt-1","name":"w","path":"/a/w","branch":"pu/w","status":"active","agent_ids":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(worktree.project_id, None);
+    let mut worktree = worktree;
+    worktree.project_id = Some("p-abcdefghijklmnop".into());
+    let json = serde_json::to_value(&worktree).unwrap();
+    assert_eq!(json["project_id"], "p-abcdefghijklmnop");
 }
 
 #[test]
@@ -592,7 +737,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 23);
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn response_inputs() -> Vec<String> {
     vec![
         r#"{"type":"ok"}"#.into(),
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
-        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":22,"projects":["/a"],"agent_count":2}"#.into(),
+        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":23,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
         r#"{"type":"push_devices","devices":[{"device_id":"device-0001","label":"iPad","relay":"https://relay.example","kinds":{"question":true,"permission":true,"finished":false,"error":false},"previews":true,"registered_at_ms":1,"last_result":"sent"}]}"#.into(),
         r#"{"type":"push_test_result","result":"gone","reason":"Unregistered"}"#.into(),

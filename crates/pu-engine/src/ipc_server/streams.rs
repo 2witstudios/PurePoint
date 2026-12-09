@@ -363,8 +363,7 @@ pub(super) async fn handle_conversation_stream(
 }
 
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
-    let projects = engine.registered_projects();
-    write_response(writer, &Response::ProjectsChanged { projects })
+    write_response(writer, &engine.project_list().await)
         .await
         .is_ok()
 }

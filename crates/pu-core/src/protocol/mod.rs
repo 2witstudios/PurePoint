@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -917,6 +917,13 @@ pub enum Response {
     ProjectsSubscribed,
     ProjectsChanged {
         projects: Vec<String>,
+        /// Each root's git identity, in `projects` order (protocol 23). Sent
+        /// again whenever an identity changes, even when the roots do not.
+        /// Older daemons leave it out; clients then read
+        /// `inventory(kind: projects)` after each change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        identities: Option<Vec<ProjectIdentityEntry>>,
     },
     SpawnResult {
         worktree_id: Option<String>,

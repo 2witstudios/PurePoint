@@ -153,14 +153,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 c.unknown
             );
             for p in &report.projects {
-                if let Some(error) = &p.error {
-                    println!("{}: unavailable ({error})", p.project_root);
-                } else {
-                    println!(
-                        "{}: {} running, {} suspended, {} worktrees",
-                        p.project_root, p.counts.running, p.counts.suspended, p.counts.worktrees
-                    );
-                }
+                println!("{}", system::project_line(p));
             }
             for a in &report.agents {
                 println!(
@@ -231,7 +224,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ProjectsSubscribed => {
             println!("Projects subscription active");
         }
-        Response::ProjectsChanged { projects } => {
+        Response::ProjectsChanged { projects, .. } => {
             for root in projects {
                 println!("{root}");
             }

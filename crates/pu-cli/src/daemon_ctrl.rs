@@ -284,6 +284,10 @@ pub const WORKSPACE_PROTOCOL: u32 = 21;
 /// The first protocol with push notification devices (`pu push`).
 pub const PUSH_PROTOCOL: u32 = 22;
 
+/// The first protocol reporting each project's git identity (MESH-PROJ.1).
+/// Nothing is refused below it: an older daemon just leaves the fields out.
+pub const PROJECT_IDENTITY_PROTOCOL: u32 = 23;
+
 /// Refuse, with the versions, a daemon too old to parse the requests behind
 /// `feature`, which first appeared in protocol `needed` (a remote daemon
 /// older than this CLI is otherwise accepted). Anything else is left to the
@@ -318,11 +322,12 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
-        // A v19 to v21 daemon serves all but the requests added since, which
-        // `ensure_protocol` checks for.
+        // A v19 to v22 daemon serves all but the requests added since, which
+        // `ensure_protocol` checks for (v23 only adds git identity fields,
+        // which an older daemon leaves out).
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 19..=21,
+            protocol_version: 19..PROJECT_IDENTITY_PROTOCOL,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
@@ -1246,6 +1251,29 @@ mod tests {
         assert!(remote.is_ok(), "{remote:?}");
         assert!(workspace.is_ok(), "{workspace:?}");
         assert!(push.contains("v21") && push.contains("v22"), "{push}");
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_project_identity_should_still_serve_a_remote_machine() {
+        // given: a v22 daemon, which serves everything, push included, but
+        // reports no git identity. `pu projects list` on that machine still
+        // works, without remote keys.
+        let old = PROJECT_IDENTITY_PROTOCOL - 1;
+        assert_eq!(old, PUSH_PROTOCOL);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
+        let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices").await;
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(workspace.is_ok(), "{workspace:?}");
+        assert!(push.is_ok(), "{push:?}");
         server.abort();
     }
 
