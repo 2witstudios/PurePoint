@@ -119,7 +119,9 @@ describe('SidebarOutlineModelTests', () => {
     const workspaceRow = worktree.children[0];
     if (workspaceRow === undefined) throw new Error('no workspace row');
 
-    expect(selectionFor(groupRow)).toEqual(selection.projectGroup(project.projectId));
+    expect(selectionFor(groupRow)).toEqual(
+      selection.projectGroup(project.projectId, project.projectId),
+    );
     expect(selectionFor(checkout)).toEqual(selection.project(project.projectId));
     expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0', project.projectId));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
@@ -129,7 +131,7 @@ describe('SidebarOutlineModelTests', () => {
     expect(isSelectable(machineRow)).toBe(true);
     expect(targetId(selection.nav('agents'))).toBeNull();
     expect(targetId(selection.channel(project.projectId))).toBe(project.projectId);
-    expect(targetId(selection.projectGroup(project.projectId))).toBe(
+    expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(
       projectGroupNodeId(project.projectId),
     );
     expect(

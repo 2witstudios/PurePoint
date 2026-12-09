@@ -5,7 +5,6 @@
 // WIN-8.2 fills the project, worktree and workspace files screens; WIN-8.13 the Point Guard one.
 import { useStore } from 'zustand';
 import { isPointGuard } from '../../model/workspace.ts';
-import { groupPrimary } from '../../model/projectGroup.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { useAppState } from '../shell/appContext.ts';
@@ -112,12 +111,14 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
       );
     }
     case 'projectGroup': {
-      // A project row shows its primary checkout (the first reachable one).
-      const group = app.projectGroups.find((candidate) => candidate.id === selection.id);
-      const primary = group === undefined ? null : groupPrimary(group);
-      const project = primary === null ? null : app.projectState(primary.projectId);
+      // A project shows the checkout pinned when it was selected (RF-6), never whichever is
+      // primary now; one that left the project says so.
+      const project = app.projectState(selection.checkout);
       return project === null ? (
-        <ScreenPlaceholder icon="folder.fill" title="Project" />
+        <ScreenPlaceholder
+          icon="folder.fill"
+          title={app.pinnedCheckoutUnavailableReason(selection.checkout) ?? 'Project'}
+        />
       ) : (
         <ProjectDetailView
           project={project}

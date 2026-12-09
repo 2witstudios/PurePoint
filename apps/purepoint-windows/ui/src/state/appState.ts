@@ -43,14 +43,20 @@ import type { AgentSignalNotifications } from '../services/agentSignalNotificati
 import { parseProjectKey, projectKey, projectKeyId } from '../model/projectKey';
 import { sortedByProjectOrder } from '../model/projectOrder';
 import {
+  type CheckoutHealth,
   type ProjectGroup,
   type ProjectIdentity,
+  ONLINE,
   groupIndexBefore,
   identitiesByRoot,
+  localLocation,
+  machineLocation,
   movingGroup,
+  nextLocalDaemonHealth,
   stepTarget,
+  unreachableReason,
 } from '../model/projectGroup';
-import { sidebarProjectGroups } from '../model/sidebarOutline';
+import { LOCAL_COMPUTER_NAME, sidebarProjectGroups } from '../model/sidebarOutline';
 import type {
   MachineSnapshot,
   ProjectSnapshot,
@@ -145,6 +151,8 @@ export interface MachineDirectory {
   makeState(machine: Machine, appState: AppState): MachineState;
   /** Watch the registry file; returns the stop function. */
   watch?(onChange: () => void): () => void;
+  /** Forget the checkout snapshots of every computer not in `ids` (Swift `retain(machineIds:)`). */
+  retainSnapshots?(ids: ReadonlySet<string>): void;
 }
 
 // MARK: - Observable state
@@ -164,6 +172,12 @@ export interface AppStateFields {
   readonly toast: string | null;
   /** The local daemon connection (the backend's `daemon-state`). */
   readonly daemonConnection: DaemonConnectionState;
+  /**
+   * This computer's daemon as the Local checkouts show it, from the live connection to it:
+   * online while connected, "Daemon stopped" when it could not be started or is lost
+   * mid-session until it is back (MESH-TREE.1).
+   */
+  readonly localDaemonHealth: CheckoutHealth;
   readonly showSettings: boolean;
   /** A Settings section to show, asked for by a link such as Point Guard's Open Devices. */
   readonly requestedSettingsSection: SettingsSection | null;
@@ -349,6 +363,7 @@ export class AppState implements ProjectStateOwner {
       daemonError: null,
       toast: null,
       daemonConnection: { state: 'idle' },
+      localDaemonHealth: ONLINE,
       showSettings: false,
       requestedSettingsSection: null,
       pendingSelectAgentId: null,
@@ -619,7 +634,8 @@ export class AppState implements ProjectStateOwner {
   }
 
   handleDaemonState(state: DaemonConnectionState): void {
-    this.store.setState({ daemonConnection: state });
+    const localDaemonHealth = nextLocalDaemonHealth(this.s.localDaemonHealth, state);
+    this.store.setState({ daemonConnection: state, localDaemonHealth });
     const banner = daemonBannerMessage(state);
     if (banner !== null) {
       this.setDaemonError(banner);
@@ -823,6 +839,7 @@ export class AppState implements ProjectStateOwner {
       this.projectSnapshots(),
       this.machineSnapshots(),
       this.s.projectGroupOrder,
+      this.s.localDaemonHealth,
     );
   }
 
@@ -1011,6 +1028,8 @@ export class AppState implements ProjectStateOwner {
     }
     // Remove machines no longer in the registry; unsaved tabs keep their projects unavailable.
     const ids = new Set(registered.map((machine) => machine.id));
+    // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
+    directory.retainSnapshots?.(ids);
     for (const state of machines.filter((candidate) => !ids.has(candidate.machine.id))) {
       state.disconnect({ keepUnsaved: true, forgetting: true });
       machines = machines.filter((candidate) => candidate !== state);
@@ -1075,7 +1094,6 @@ export class AppState implements ProjectStateOwner {
       {
         projects: this.managedProjects.map((project) => project.snapshot()),
         workspacesByProject: this.registry?.workspacesByProject ?? {},
-        groups: this.projectGroups,
       },
     );
     this.store.setState(next);
@@ -1171,6 +1189,35 @@ export class AppState implements ProjectStateOwner {
   /** The project with this key (`ProjectKey` id; a local project's id is its root). */
   projectState(id: string): ProjectState | null {
     return this.managedProjects.find((project) => project.projectId === id) ?? null;
+  }
+
+  /** This computer's daemon as the Local checkouts show it. */
+  get localDaemonHealth(): CheckoutHealth {
+    return this.s.localDaemonHealth;
+  }
+
+  /**
+   * Why the checkout a project row was pinned to cannot take an action now, or null when it can:
+   * it left the project's computers, or its computer (this one included) cannot answer.
+   */
+  pinnedCheckoutUnavailableReason(checkout: string): string | null {
+    const project = this.projectState(checkout);
+    if (project === null) {
+      return 'The checkout this project row acted on is gone. Select the project again.';
+    }
+    const machineId = project.machineId?.toLowerCase() ?? null;
+    let reason: string | null;
+    if (machineId === null) {
+      reason = unreachableReason(localLocation(LOCAL_COMPUTER_NAME, this.s.localDaemonHealth));
+    } else {
+      const machine = this.machines.find(
+        (candidate) => candidate.machine.id.toLowerCase() === machineId,
+      );
+      reason =
+        machine === undefined ? null : unreachableReason(machineLocation(machine.snapshot()));
+    }
+    if (reason !== null) return reason;
+    return project.isUnavailable ? `${project.projectName} is unavailable.` : null;
   }
 
   projectStateForWorkspace(workspaceId: string): ProjectState | null {

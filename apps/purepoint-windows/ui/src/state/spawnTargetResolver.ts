@@ -16,7 +16,7 @@ export type SpawnSelection =
   | { readonly kind: 'worktree'; readonly id: string }
   | { readonly kind: 'channel'; readonly id: string }
   | { readonly kind: 'project'; readonly id: string }
-  | { readonly kind: 'projectGroup'; readonly id: string };
+  | { readonly kind: 'projectGroup'; readonly id: string; readonly checkout: string };
 
 export interface SpawnTargetInput {
   /** The palette item creates a new worktree. */

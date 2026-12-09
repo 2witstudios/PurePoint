@@ -61,10 +61,10 @@ import type { WorkspaceRegistry } from './workspaceRegistry';
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
 import {
-  type MachineCheckoutSnapshot,
-  MachineCheckoutSnapshotStore,
+  type MachineCheckoutSnapshotStore,
+  machineCheckoutSnapshot,
   sharedMachineCheckoutSnapshots,
-  identityToWire,
+  snapshotCheckout,
   snapshotIdentity,
   snapshotWorktree,
   snapshotWorktreeModel,
@@ -213,17 +213,16 @@ export class LiveMachineState implements MachineState {
   private readonly resumeDelay: () => number;
   private readonly now: () => number;
   private isUserDisconnecting = false;
+  /** Set by Remove Machine: nothing this computer still reports may write its snapshot back. */
+  private isForgotten = false;
   private projectListRevision = 0;
   private pendingDisconnect: Promise<void> = Promise.resolve();
 
   constructor(options: LiveMachineStateOptions) {
     this.owner = options.owner;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
-    this.snapshots =
-      options.snapshots ??
-      (options.storage === undefined
-        ? sharedMachineCheckoutSnapshots()
-        : new MachineCheckoutSnapshotStore(options.storage));
+    // One store for the app; a test injects its own.
+    this.snapshots = options.snapshots ?? sharedMachineCheckoutSnapshots();
     this.makeClient = options.makeClient ?? machineDaemonClient;
     this.makeConnection =
       options.makeConnection ?? ((machine, onState) => new MachineConnection(machine, onState));
@@ -273,14 +272,16 @@ export class LiveMachineState implements MachineState {
    * agents and terminals are not kept (D-H23).
    */
   saveCheckoutSnapshot(): void {
-    if (!this.s.hasLoadedProjects || this.s.showsSnapshot) return;
-    const snapshot: MachineCheckoutSnapshot = {
-      checkouts: this.projects.map((project) => ({
-        root: project.projectRoot,
-        identity: identityToWire(project.identity),
-        worktrees: project.worktrees.map(snapshotWorktree),
-      })),
-    };
+    if (!this.s.hasLoadedProjects || this.s.showsSnapshot || this.isForgotten) return;
+    const snapshot = machineCheckoutSnapshot(
+      this.projects.map((project) =>
+        snapshotCheckout(
+          project.projectRoot,
+          project.identity,
+          project.worktrees.map(snapshotWorktree),
+        ),
+      ),
+    );
     this.snapshots.save(this.id, snapshot);
   }
 
@@ -430,6 +431,7 @@ export class LiveMachineState implements MachineState {
     this.stopRefreshing();
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
+      this.isForgotten = true;
       savers = this.removeAllProjects(options.keepUnsaved ?? false);
       this.snapshots.remove(this.id);
       if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
@@ -557,9 +559,8 @@ export class LiveMachineState implements MachineState {
     }
   }
 
-  /** Live now: the snapshot seeded at launch is replaced, and this report saved. */
+  /** Live now (`setProjects` replaced the launch snapshot): save this report. */
   private liveReportApplied(): void {
-    if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
     this.saveCheckoutSnapshot();
   }
 
@@ -593,10 +594,11 @@ export class LiveMachineState implements MachineState {
     let visible = roots.filter((root) => !this.hiddenRoots.has(root));
     const observed = new Set(visible);
     if (!complete) {
-      visible = [
-        ...current.map((project) => project.projectRoot),
-        ...visible.filter((root) => !current.some((project) => project.projectRoot === root)),
-      ];
+      // The registry stream confirms removals independently of manifest availability. Rows
+      // seeded from the last snapshot are not carried through: this computer may have
+      // unregistered them while the app was closed.
+      const existing = this.s.showsSnapshot ? [] : current.map((project) => project.projectRoot);
+      visible = [...existing, ...visible.filter((root) => !existing.includes(root))];
     }
     const wanted = new Set(visible);
     const kept: ProjectState[] = [];
@@ -625,7 +627,12 @@ export class LiveMachineState implements MachineState {
     );
     const changed =
       next.length !== current.length || next.some((project, index) => project !== current[index]);
-    this.set({ ...(changed ? { projects: next } : {}), hasLoadedProjects: true });
+    // Live now, from any report: the launch snapshot is replaced.
+    this.set({
+      ...(changed ? { projects: next } : {}),
+      hasLoadedProjects: true,
+      showsSnapshot: false,
+    });
     for (const project of added) project.startWatching();
     for (const project of restored) {
       project.isUnavailable = false;
@@ -834,6 +841,10 @@ export class TauriMachineDirectory implements MachineDirectory {
         ? {}
         : { projectEnvironment: this.projectEnvironment }),
     });
+  }
+
+  retainSnapshots(ids: ReadonlySet<string>): void {
+    sharedMachineCheckoutSnapshots().retain(ids);
   }
 
   watch(onChange: () => void): () => void {

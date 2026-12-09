@@ -163,6 +163,7 @@ function setup() {
     machine: MACHINE,
     owner: appState,
     storage,
+    snapshots: new MachineCheckoutSnapshotStore(storage),
     makeClient: () => ({ send: daemon.send }),
     makeConnection: (_machine, onState) => {
       connection.onState = onState;
@@ -295,6 +296,7 @@ describe('LiveMachineState', () => {
       machine: MACHINE,
       owner: owner(),
       storage: t.storage,
+      snapshots: new MachineCheckoutSnapshotStore(t.storage),
       makeClient: () => ({ send: t.daemon.send }),
       makeConnection: (_machine, onState) => {
         t.connection.onState = onState;
@@ -326,6 +328,69 @@ describe('LiveMachineState', () => {
     expect(relaunched.showsSnapshot).toBe(false);
     expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
     expect(relaunched.projects[0]?.isUnavailable).toBe(false);
+  });
+
+  function relaunch(t: ReturnType<typeof setup>) {
+    const machine = new LiveMachineState({
+      machine: MACHINE,
+      owner: owner(),
+      storage: t.storage,
+      snapshots: new MachineCheckoutSnapshotStore(t.storage),
+      makeClient: () => ({ send: t.daemon.send }),
+      makeConnection: (_machine, onState) => {
+        t.connection.onState = onState;
+        return t.connection;
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 0,
+    });
+    live.push(machine);
+    return machine;
+  }
+
+  it('given an incomplete first report, should replace the snapshot without carrying seeded rows', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app', '/srv/gone'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect();
+
+    // Relaunch: the computer answers with a partial report and no membership check.
+    const relaunched = relaunch(t);
+    expect(relaunched.showsSnapshot).toBe(true);
+    t.daemon.roots = ['/srv/app'];
+    t.daemon.partialInventory = ['/srv/app'];
+    t.daemon.healthAvailable = false;
+    relaunched.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(relaunched.showsSnapshot).toBe(false);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    // And the live report is what is saved for the next launch.
+    expect(
+      new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')?.checkouts.map((c) => c.root),
+    ).toEqual(['/srv/app']);
+  });
+
+  it('given Remove Machine, should never write its snapshot back', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ forgetting: true });
+    // A report still in flight, or a later save, must not bring the forgotten computer back.
+    t.machine.saveCheckoutSnapshot();
+    t.machine.disconnect();
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')).toBeNull();
   });
 
   it('given open project, should register the folder and list it under the machine', async () => {
@@ -458,6 +523,7 @@ describe('LiveMachineState', () => {
       machine: MACHINE,
       owner: owner(),
       storage: new MemoryStorage(),
+      snapshots: MachineCheckoutSnapshotStore.inMemory(),
       makeClient: () => ({ send: daemon.send }),
       makeConnection: (_machine, report) => {
         onState = report;

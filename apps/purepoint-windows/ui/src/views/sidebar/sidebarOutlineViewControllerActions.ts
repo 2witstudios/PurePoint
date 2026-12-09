@@ -236,14 +236,10 @@ export function toggleConnection(machineId: string, context: SidebarActionContex
   else context.callbacks.onConnectMachine?.(machineId);
 }
 
-/** Swift `confirmDisconnect(_:)`: asks only when unsaved files would be dropped. */
+/**
+ * Swift `confirmDisconnect(_:)`: nothing is discarded any more (checkouts and their tabs stay,
+ * greyed), so a disconnect needs no confirmation.
+ */
 function confirmDisconnect(machineId: string, context: SidebarActionContext): void {
-  const machine = findMachine(context.nodes, machineId);
-  if (machine === null) return;
-  const unsaved = context.menuContext?.machineUnsavedFileNames?.(machine) ?? [];
-  const disconnect = () => {
-    context.callbacks.onDisconnectMachine?.(machineId);
-  };
-  if (unsaved.length === 0) disconnect();
-  else context.confirm(sidebarConfirmation.disconnect(machine, unsaved), disconnect);
+  context.callbacks.onDisconnectMachine?.(machineId);
 }

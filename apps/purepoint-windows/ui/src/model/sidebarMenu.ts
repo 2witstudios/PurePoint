@@ -106,8 +106,6 @@ export interface SidebarMenuContext {
   readonly isPointGuardFolder?: (root: string) => boolean;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
   readonly unsavedFileNames?: (project: ProjectSnapshot) => readonly string[];
-  /** `MachineState.unsavedFileNames`: unsaved files across a machine's projects. */
-  readonly machineUnsavedFileNames?: (machine: MachineSnapshot) => readonly string[];
 }
 
 /** A row's context menu, top to bottom. Empty for rows without one. */
@@ -356,14 +354,6 @@ function unsavedFileNames(
 }
 
 export const sidebarConfirmation = {
-  disconnect(machine: MachineSnapshot, unsaved: readonly string[]): SidebarConfirmation {
-    return confirmation(
-      `Disconnect ${machine.name}?`,
-      'Its projects close in PurePoint until you connect again.' + unsavedWarning(unsaved),
-      'Disconnect',
-    );
-  },
-
   /** `unsaved` is `MachineState.unsavedFileNames` across the machine's projects. */
   removeMachine(machine: MachineSnapshot, unsaved: readonly string[] = []): SidebarConfirmation {
     return confirmation(

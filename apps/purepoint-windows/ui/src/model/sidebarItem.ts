@@ -28,7 +28,12 @@ import {
 } from './workspace.ts';
 import { lastPathComponent, parseProjectKey } from './projectKey.ts';
 import type { SshFailureCause } from './machineConnectionPolicy.ts';
-import type { CheckoutLocation, ProjectGroup, ProjectIdentity } from './projectGroup.ts';
+import type {
+  CheckoutHealth,
+  CheckoutLocation,
+  ProjectGroup,
+  ProjectIdentity,
+} from './projectGroup.ts';
 
 // MARK: - Nav items
 
@@ -54,7 +59,10 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
  * There is no `agent` case: agents live in panes, and panes live in workspaces, so a pane can
  * never reappear as its own row. `channel` and `project` carry a project key id (the root path
  * for local projects): `project` is a main checkout's row. `projectGroup` is a project's row, by
- * project ID — or the legacy key from an older daemon (RF-6).
+ * project ID — or the legacy key from an older daemon (RF-6) — with the checkout it acts on,
+ * pinned when it was selected (its `ProjectKey` id). The footer, detail and spawn use that
+ * checkout and never re-resolve the project's primary, so a regroup or a computer going offline
+ * cannot move an action to another computer.
  */
 export type SidebarSelection =
   | { readonly kind: 'nav'; readonly item: SidebarNavItem }
@@ -63,7 +71,7 @@ export type SidebarSelection =
   | { readonly kind: 'worktree'; readonly id: string; readonly projectId?: string }
   | { readonly kind: 'channel'; readonly id: string }
   | { readonly kind: 'project'; readonly id: string }
-  | { readonly kind: 'projectGroup'; readonly id: string };
+  | { readonly kind: 'projectGroup'; readonly id: string; readonly checkout: string };
 
 export interface WorktreeDestination {
   readonly projectId: string;
@@ -78,7 +86,11 @@ export const selection = {
     projectId === undefined ? { kind: 'worktree', id } : { kind: 'worktree', id, projectId },
   channel: (id: string): SidebarSelection => ({ kind: 'channel', id }),
   project: (id: string): SidebarSelection => ({ kind: 'project', id }),
-  projectGroup: (id: string): SidebarSelection => ({ kind: 'projectGroup', id }),
+  projectGroup: (id: string, checkout: string): SidebarSelection => ({
+    kind: 'projectGroup',
+    id,
+    checkout,
+  }),
 };
 
 export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection | null): boolean {
@@ -90,6 +102,14 @@ export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection 
     return (
       a.id === b.id &&
       (a.projectId === undefined || b.projectId === undefined || a.projectId === b.projectId)
+    );
+  }
+  if (a.kind === 'projectGroup' || b.kind === 'projectGroup') {
+    return (
+      a.kind === 'projectGroup' &&
+      b.kind === 'projectGroup' &&
+      a.id === b.id &&
+      a.checkout === b.checkout
     );
   }
   return a.kind === b.kind && a.id === b.id;
@@ -237,6 +257,8 @@ export interface MachineSnapshot {
   readonly name: string;
   readonly sshHost: string;
   readonly isLocal?: boolean;
+  /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
+  readonly localHealth?: CheckoutHealth;
   readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;

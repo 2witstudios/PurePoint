@@ -588,7 +588,7 @@ describe('SidebarOutlineViewController', () => {
 
     fireEvent.mouseDown(requireRow(projectKey(project)), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
-      sidebarSelection.projectGroup(project.projectId),
+      sidebarSelection.projectGroup(project.projectId, project.projectId),
     );
     fireEvent.mouseDown(requireRow(checkoutKey(project)), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
@@ -667,7 +667,7 @@ describe('SidebarOutlineViewController', () => {
     view.update({ onSelectionChanged });
 
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
-    expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId));
+    expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId, project.projectId));
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     expect(selection).toEqual(sidebarSelection.project(project.projectId));
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
@@ -678,7 +678,7 @@ describe('SidebarOutlineViewController', () => {
     fireEvent.keyDown(tree(), { key: 'ArrowLeft' });
     expect(isExpanded(worktreeKey(project, 'wt-0'))).toBe(false);
     fireEvent.keyDown(tree(), { key: 'ArrowLeft' });
-    expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId));
+    expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId, project.projectId));
 
     // Right opens a closed row.
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });

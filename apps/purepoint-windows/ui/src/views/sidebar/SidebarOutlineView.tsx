@@ -10,6 +10,7 @@ import { createStore, useStore } from 'zustand';
 import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
+import { LOCAL_COMPUTER_NAME } from '../../model/sidebarOutline.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
 import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
 import { useAppState } from '../shell/appContext.ts';
@@ -46,6 +47,7 @@ export function SidebarOutlineView({
   const projects = useStore(app.store, (state) => state.projects);
   const machines = useStore(app.store, (state) => state.machines);
   const order = useStore(app.store, (state) => state.projectGroupOrder);
+  const localHealth = useStore(app.store, (state) => state.localDaemonHealth);
   const filter = useSidebarLocationFilterStore((state) => state.filter);
   // Any project's own state (agents, worktrees) or a layout error changing re-renders the rows.
   useStore(app.store, (state) => state.projectRevision);
@@ -59,9 +61,10 @@ export function SidebarOutlineView({
   const projectSnapshots = projects.map((project) => project.snapshot());
   const local: MachineSnapshot = {
     id: 'local',
-    name: 'Windows',
+    name: LOCAL_COMPUTER_NAME,
     sshHost: '',
     isLocal: true,
+    localHealth,
     state: { kind: 'connected', daemon: { kind: 'running' } },
     statusText: 'This computer',
     actionError: null,
@@ -100,8 +103,6 @@ export function SidebarOutlineView({
         const machine = machines.find((m) => m.machine.id === state?.machineId);
         return state === null ? [] : (machine?.unsavedFileNamesIn?.(state) ?? []);
       },
-      machineUnsavedFileNames: (snapshot) =>
-        machines.find((machine) => machine.machine.id === snapshot.id)?.unsavedFileNames ?? [],
     }),
     [app, machines, filter],
   );

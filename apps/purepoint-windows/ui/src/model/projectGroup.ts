@@ -111,8 +111,39 @@ export interface CheckoutLocation {
   readonly health: CheckoutHealth;
 }
 
-export function localLocation(name: string): CheckoutLocation {
-  return { machineId: null, name, health: { kind: 'online' } };
+export const ONLINE: CheckoutHealth = { kind: 'online' };
+
+/** This computer's checkouts; `health` is its daemon's, from the live connection to it. */
+export function localLocation(name: string, health: CheckoutHealth = ONLINE): CheckoutLocation {
+  return { machineId: null, name, health };
+}
+
+/** The local daemon connection's states, as the backend's `daemon-state` reports them. */
+export interface LocalDaemonConnection {
+  readonly state: 'idle' | 'starting' | 'connected' | 'incompatible' | 'failed';
+}
+
+/**
+ * This computer's daemon as the Local checkouts show it, after the connection reports `next`:
+ * online while it is connected, "Daemon stopped" when it could not be started or was lost
+ * mid-session (stopped, crashed) until it is back, "Needs update" when it is outdated. Idle and
+ * starting keep what was shown, so the launch shows online until the start fails.
+ */
+export function nextLocalDaemonHealth(
+  current: CheckoutHealth,
+  next: LocalDaemonConnection,
+): CheckoutHealth {
+  switch (next.state) {
+    case 'connected':
+      return current.kind === 'online' ? current : ONLINE;
+    case 'failed':
+      return { kind: 'unavailable', reason: 'Daemon stopped' };
+    case 'incompatible':
+      return { kind: 'unavailable', reason: 'Needs update' };
+    case 'idle':
+    case 'starting':
+      return current;
+  }
 }
 
 export function isLocalLocation(location: CheckoutLocation): boolean {
@@ -166,40 +197,35 @@ export function compareLocations(a: CheckoutLocation, b: CheckoutLocation): numb
 
 /** A machine's checkouts as its connection stands now. */
 export function machineLocation(machine: MachineSnapshot): CheckoutLocation {
-  if (machine.isLocal === true) return localLocation(machine.name);
+  if (machine.isLocal === true) return localLocation(machine.name, machine.localHealth);
+  return { machineId: machine.id, name: machine.name, health: machineHealth(machine) };
+}
+
+/**
+ * Each state its own reason. Rows seeded from the last snapshot read "Not connected yet" until
+ * the computer's first live inventory, whatever the link is doing meanwhile; a stopped or
+ * outdated daemon and a user disconnect keep their own reasons.
+ */
+function machineHealth(machine: MachineSnapshot): CheckoutHealth {
   const { state } = machine;
-  const notYet: CheckoutHealth = { kind: 'unavailable', reason: 'Not connected yet' };
-  const snapshot = machine.showsSnapshot === true;
-  let health: CheckoutHealth;
+  if (state.kind === 'connected' && state.daemon.kind === 'stopped') {
+    return { kind: 'unavailable', reason: 'Daemon stopped' };
+  }
+  if (state.kind === 'connected' && state.daemon.kind === 'incompatible') {
+    return { kind: 'unavailable', reason: 'Needs update' };
+  }
+  if (state.kind === 'disconnected') return { kind: 'disconnected' };
+  if (machine.showsSnapshot === true) return { kind: 'unavailable', reason: 'Not connected yet' };
   switch (state.kind) {
     case 'connected':
-      switch (state.daemon.kind) {
-        case 'running':
-          health = snapshot ? notYet : { kind: 'online' };
-          break;
-        case 'stopped':
-          health = { kind: 'unavailable', reason: 'Daemon stopped' };
-          break;
-        case 'incompatible':
-          health = { kind: 'unavailable', reason: 'Needs update' };
-          break;
-      }
-      break;
+      return ONLINE;
     case 'connecting':
-      health = snapshot ? notYet : { kind: 'connecting' };
-      break;
-    case 'disconnected':
-      health = { kind: 'disconnected' };
-      break;
+      return { kind: 'connecting' };
     case 'offline':
-      health = snapshot
-        ? notYet
-        : state.waitingForNetwork === true
-          ? { kind: 'connecting' }
-          : { kind: 'offline', detail: state.summary ?? state.reason };
-      break;
+      return state.waitingForNetwork === true
+        ? { kind: 'connecting' }
+        : { kind: 'offline', detail: state.summary ?? state.reason };
   }
-  return { machineId: machine.id, name: machine.name, health };
 }
 
 // MARK: - Location filter

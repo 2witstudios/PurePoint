@@ -23,6 +23,7 @@ import {
   parseLocationFilter,
   locationFilterRaw,
   resolvedLocationFilter,
+  unreachableReason,
   type ProjectIdentity,
 } from './projectGroup.ts';
 import {
@@ -43,8 +44,14 @@ import {
 } from './sidebarOutline.ts';
 import { contextMenu } from './sidebarMenu.ts';
 import {
+  MACHINE_CHECKOUTS_KEY,
+  MAX_SNAPSHOT_CHECKOUTS,
+  MAX_SNAPSHOT_WORKTREES,
   MachineCheckoutSnapshotStore,
+  machineCheckoutSnapshot,
   migrateMachineCheckouts,
+  snapshotCheckout,
+  snapshotIdentity,
   type MachineCheckoutEnvelope,
 } from '../state/machineCheckoutSnapshotStore.ts';
 import { MemoryStorage } from './sidebarFixtures.ts';
@@ -127,6 +134,14 @@ describe('ProjectIdentity', () => {
     const project = local('/repo', null);
     expect(groupKey(project)).toBe(project.projectId);
     expect(groupKey({ ...project, identity: identity('p-r') })).toBe('p-r');
+  });
+
+  it('given the same remote but no project ID, should not merge checkouts across computers', () => {
+    const noId = identity(null, { remoteKey: 'github.com/o/repo' });
+    const studio = computer('studio', [remote('x', '/srv/repo', noId)]);
+    const groups = sidebarProjectGroups([local('/repo', noId)], [studio]);
+    expect(groups.map((group) => group.checkouts.length)).toEqual([1, 1]);
+    expect(groups[0]?.id).toBe('/repo');
   });
 });
 
@@ -554,7 +569,20 @@ describe('Offline is never hidden (#449 ruling)', () => {
   it('given a stored snapshot, should read its version and ignore one it does not know', () => {
     const current: MachineCheckoutEnvelope = {
       version: 1,
-      machines: { m: { checkouts: [{ root: '/srv/repo', identity: null, worktrees: [] }] } },
+      machines: {
+        m: {
+          checkouts: [
+            {
+              root: '/srv/repo',
+              project_id: null,
+              remote_key: null,
+              current_branch: null,
+              head: null,
+              worktrees: [],
+            },
+          ],
+        },
+      },
     };
     expect(migrateMachineCheckouts(JSON.stringify(current))).toEqual(current);
     expect(migrateMachineCheckouts(JSON.stringify({ ...current, version: 2 }))).toBeNull();
@@ -564,18 +592,142 @@ describe('Offline is never hidden (#449 ruling)', () => {
     // A store over the same storage reads back what was saved; remove forgets it.
     const storage = new MemoryStorage();
     const store = new MachineCheckoutSnapshotStore(storage);
-    store.save('M-1', {
-      checkouts: [
-        {
-          root: '/srv/repo',
-          identity: { project_id: 'p-repo' },
-          worktrees: [{ id: 'wt-1', branch: 'b', parent_worktree_id: 'wt-0', path: '/p' }],
-        },
-      ],
-    });
+    store.save(
+      'M-1',
+      machineCheckoutSnapshot([
+        snapshotCheckout('/srv/repo', identity('p-repo'), [
+          { id: 'wt-1', branch: 'b', parent_worktree_id: 'wt-0', path: '/p' },
+        ]),
+      ]),
+    );
     const relaunched = new MachineCheckoutSnapshotStore(storage);
     expect(relaunched.snapshot('m-1')?.checkouts[0]?.worktrees[0]?.parent_worktree_id).toBe('wt-0');
     relaunched.remove('m-1');
     expect(new MachineCheckoutSnapshotStore(storage).snapshot('m-1')).toBeNull();
+  });
+
+  it('given each connection state, should give its own reason with and without a snapshot', () => {
+    const states: [MachineSnapshot['state'], string | null, string][] = [
+      [{ kind: 'connecting' }, 'studio is connecting', 'studio: Not connected yet'],
+      [
+        { kind: 'offline', reason: 'ssh', waitingForNetwork: true },
+        'studio is connecting',
+        'studio: Not connected yet',
+      ],
+      [
+        { kind: 'offline', reason: 'Connection refused' },
+        'studio is offline: Connection refused',
+        'studio: Not connected yet',
+      ],
+      [RUNNING, null, 'studio: Not connected yet'],
+      [
+        { kind: 'connected', daemon: { kind: 'stopped' } },
+        'studio: Daemon stopped',
+        'studio: Daemon stopped',
+      ],
+      [
+        { kind: 'connected', daemon: { kind: 'incompatible', version: 1 } },
+        'studio: Needs update',
+        'studio: Needs update',
+      ],
+      [{ kind: 'disconnected' }, 'studio: Disconnected', 'studio: Disconnected'],
+    ];
+    for (const [state, live, seeded] of states) {
+      const checkouts = [remote('x', '/srv/pp', identity('p-pp'))];
+      const liveMachine = computer('studio', checkouts, { state });
+      expect(unreachableReason(machineLocation(liveMachine)), `live ${state.kind}`).toBe(live);
+      const seededMachine = computer('studio', checkouts, { state, showsSnapshot: true });
+      expect(unreachableReason(machineLocation(seededMachine)), `seeded ${state.kind}`).toBe(
+        seeded,
+      );
+    }
+  });
+
+  it('given a huge report, should keep a bounded snapshot without the remote URL', () => {
+    const worktrees = Array.from({ length: 250 }, (_, index) => ({
+      id: `wt-${String(index)}`,
+      branch: `b${String(index)}`,
+      parent_worktree_id: null,
+      path: `/w/${String(index)}`,
+    }));
+    const repo = identity('p-repo', { remoteUrl: 'https://github.com/o/repo.git' });
+    const snapshot = machineCheckoutSnapshot(
+      Array.from({ length: 600 }, (_, index) =>
+        snapshotCheckout(`/r/${String(index)}`, repo, worktrees),
+      ),
+    );
+    expect(snapshot.checkouts).toHaveLength(MAX_SNAPSHOT_CHECKOUTS);
+    expect(snapshot.checkouts[0]?.root).toBe('/r/0');
+    expect(snapshot.checkouts.at(-1)?.root).toBe('/r/499');
+    expect(
+      snapshot.checkouts.every((checkout) => checkout.worktrees.length === MAX_SNAPSHOT_WORKTREES),
+    ).toBe(true);
+    const json = JSON.stringify(snapshot.checkouts[0]);
+    expect(json).not.toContain('remote_url');
+    expect(json).not.toContain('https://');
+    expect(json).not.toContain('default_branch');
+    expect(json).not.toContain('git_identity_error');
+    expect(json).toContain('"project_id"');
+    // Only what the rows need comes back.
+    const first = snapshot.checkouts[0];
+    if (first === undefined) throw new Error('missing checkout');
+    expect(snapshotIdentity(first)).toEqual({
+      ...identity(null),
+      projectId: 'p-repo',
+      remoteKey: 'github.com/o/repo',
+      defaultBranch: null,
+    });
+    // A store saving an unbounded report keeps it bounded too.
+    const store = MachineCheckoutSnapshotStore.inMemory();
+    store.save('m', { checkouts: Array.from({ length: 600 }, () => first) });
+    expect(store.snapshot('m')?.checkouts).toHaveLength(MAX_SNAPSHOT_CHECKOUTS);
+  });
+
+  it('given a newer stored snapshot, should read it as absent and never overwrite it', () => {
+    const storage = new MemoryStorage();
+    const newer = '{"version":2,"machines":{"x":{"checkouts":[],"future":true}}}';
+    storage.setItem(MACHINE_CHECKOUTS_KEY, newer);
+    const store = new MachineCheckoutSnapshotStore(storage);
+    expect(store.snapshot('x')).toBeNull();
+    store.save('m', machineCheckoutSnapshot([snapshotCheckout('/a', null, [])]));
+    store.remove('m');
+    store.retain([]);
+    expect(storage.getItem(MACHINE_CHECKOUTS_KEY)).toBe(newer);
+  });
+
+  it('given computers no longer registered, should forget their snapshots', () => {
+    const store = MachineCheckoutSnapshotStore.inMemory();
+    const snapshot = machineCheckoutSnapshot([snapshotCheckout('/a', null, [])]);
+    store.save('KEPT', snapshot);
+    store.save('gone', snapshot);
+    store.retain(['kept']);
+    expect(store.snapshot('kept')).toEqual(snapshot);
+    expect(store.snapshot('gone')).toBeNull();
+  });
+
+  it('given a malformed stored entry, should drop it and keep the others', () => {
+    const good = { checkouts: [{ root: '/a', project_id: 'p-a', worktrees: [] }] };
+    const envelope = migrateMachineCheckouts(
+      JSON.stringify({
+        version: 1,
+        machines: {
+          good,
+          notAnObject: 'x',
+          noCheckouts: {},
+          badCheckout: { checkouts: [{ root: 7, worktrees: [] }] },
+          badWorktree: { checkouts: [{ root: '/b', worktrees: [{ id: 'w' }] }] },
+          badIdentity: { checkouts: [{ root: '/c', head: 3, worktrees: [] }] },
+        },
+      }),
+    );
+    expect(Object.keys(envelope?.machines ?? {})).toEqual(['good']);
+    expect(envelope?.machines['good']?.checkouts[0]).toEqual({
+      root: '/a',
+      project_id: 'p-a',
+      remote_key: null,
+      current_branch: null,
+      head: null,
+      worktrees: [],
+    });
   });
 });

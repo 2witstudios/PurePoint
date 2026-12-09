@@ -252,7 +252,6 @@ describe('sidebar context menus', () => {
       machines: [machine],
       menuContext: {
         machineName: () => 'studio',
-        machineUnsavedFileNames: () => ['notes.md'],
       },
       ...callbacks,
     });
@@ -280,12 +279,11 @@ describe('sidebar context menus', () => {
     openMenu(key);
     choose('Connection Log…');
     expect(callbacks.onShowConnectionLog).toHaveBeenCalledWith(machine.id);
-    // Unsaved files make Disconnect ask first.
+    // Disconnect keeps the checkouts and their tabs, so it does not ask.
     openMenu(key);
     choose('Disconnect');
-    expect(callbacks.onDisconnectMachine).not.toHaveBeenCalled();
-    confirmDialog('Disconnect studio?', 'Disconnect');
     expect(callbacks.onDisconnectMachine).toHaveBeenCalledWith(machine.id);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     openMenu(key);
     choose('Remove Machine…');
     confirmDialog('Remove studio?', 'Remove');

@@ -31,6 +31,7 @@ import {
 } from './sidebarItem.ts';
 import {
   ALL_LOCATIONS,
+  type CheckoutHealth,
   type CheckoutLocation,
   type ExpansionMigrationRow,
   type ProjectCheckout,
@@ -95,6 +96,9 @@ export interface MachineRenderState {
   readonly hiddenRevision: number;
   readonly projects: readonly ProjectRenderState[];
   readonly hasLoadedProjects: boolean;
+  readonly showsSnapshot: boolean;
+  /** This computer's daemon, which greys the Local checkouts when it is stopped. */
+  readonly localHealth: CheckoutHealth | null;
 }
 
 /**
@@ -174,6 +178,8 @@ export function makeSidebarRenderState(
       hiddenRevision: machine.hiddenCountRevision,
       projects: machine.projects.map(render),
       hasLoadedProjects: machine.hasLoadedProjects,
+      showsSnapshot: machine.showsSnapshot === true,
+      localHealth: machine.localHealth ?? null,
     })),
   };
 }
@@ -183,13 +189,23 @@ export function makeSidebarRenderState(
 /** The name this computer goes by in the tree when no local machine snapshot names it. */
 const THIS_COMPUTER = 'This computer';
 
-/** Every checkout the sidebar shows, where it lives: local projects, then each computer's. */
+/** The name this computer's machine row and Local checkouts go by on Windows. */
+export const LOCAL_COMPUTER_NAME = 'Windows';
+
+/**
+ * Every checkout the sidebar shows, where it lives: local projects, then each computer's. The
+ * local ones take the local machine snapshot's location when there is one, else `localHealth`.
+ */
 export function projectCheckouts(
   projects: readonly ProjectSnapshot[],
   machines: readonly MachineSnapshot[],
+  localHealth?: CheckoutHealth,
 ): ProjectCheckout[] {
-  const localName = machines.find((machine) => machine.isLocal === true)?.name ?? THIS_COMPUTER;
-  const local = localLocation(localName);
+  const localMachine = machines.find((machine) => machine.isLocal === true);
+  const local =
+    localMachine === undefined
+      ? localLocation(THIS_COMPUTER, localHealth)
+      : machineLocation(localMachine);
   return [
     ...projects.map((project) => ({ project, location: local })),
     ...machines.flatMap((machine) => {
@@ -204,8 +220,9 @@ export function sidebarProjectGroups(
   projects: readonly ProjectSnapshot[],
   machines: readonly MachineSnapshot[],
   order: readonly string[] = [],
+  localHealth?: CheckoutHealth,
 ): ProjectGroup[] {
-  return groupProjects(projectCheckouts(projects, machines), order);
+  return groupProjects(projectCheckouts(projects, machines, localHealth), order);
 }
 
 /**
@@ -459,8 +476,11 @@ export function isSelectable(node: SidebarNode): boolean {
 /** What selecting a row tells the rest of the app; null for rows that report nothing. */
 export function selectionFor(node: SidebarNode): SidebarSelection | null {
   switch (node.kind) {
-    case 'projectGroup':
-      return { kind: 'projectGroup', id: node.group.id };
+    case 'projectGroup': {
+      // Pinned now: the row acts on this checkout until it is selected again.
+      const checkout = groupPrimary(node.group)?.projectId;
+      return checkout === undefined ? null : { kind: 'projectGroup', id: node.group.id, checkout };
+    }
     case 'project':
       return { kind: 'project', id: node.project.projectId };
     case 'worktree':
@@ -520,8 +540,6 @@ export interface ActiveProjectState {
 export interface ActiveProjectInputs {
   readonly projects: readonly ProjectSnapshot[];
   readonly workspacesByProject: WorkspacesByProject;
-  /** The projects by project ID, for a project row's selection. */
-  readonly groups?: readonly ProjectGroup[];
 }
 
 function projectRootForWorkspace(id: string, inputs: ActiveProjectInputs): string | null {
@@ -564,13 +582,10 @@ export function updateActiveProject(
     case 'channel':
       activeProjectRoot = selection.id;
       break;
-    case 'projectGroup': {
-      // A project row speaks through its primary checkout, Local first.
-      const group = inputs.groups?.find((candidate) => candidate.id === selection.id);
-      const primary = group === undefined ? null : groupPrimary(group);
-      if (primary !== null) activeProjectRoot = primary.projectId;
+    case 'projectGroup':
+      // A project row speaks through the checkout pinned when it was selected.
+      activeProjectRoot = selection.checkout;
       break;
-    }
     case 'environment':
       activeProjectRoot = null;
       break;
