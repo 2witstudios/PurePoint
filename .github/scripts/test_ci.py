@@ -112,11 +112,11 @@ class RoutingTests(unittest.TestCase):
                         self.assertEqual(outputs["universal"], str(full).lower())
                         self.assertEqual(len(json.loads(outputs["runtime_targets"])), 2 if full else 1)
 
-    def detect_pull_request(self, base_ref, paths):
+    def detect_pull_request(self, base_ref, paths, draft=False):
         with tempfile.TemporaryDirectory() as folder:
             event_path = os.path.join(folder, "event.json")
             with open(event_path, "w") as file:
-                json.dump({"pull_request": {"base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}}}, file)
+                json.dump({"pull_request": {"base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}}, file)
             with patch("ci.changed_paths", return_value=paths):
                 return detect("pull_request", event_path)
 
@@ -132,6 +132,19 @@ class RoutingTests(unittest.TestCase):
         # Linux jobs still run on integration pull requests.
         self.assertEqual(to_hub["mobile"], "true")
         self.assertEqual(to_hub["linux_phone"], "true")
+
+    def test_draft_pull_requests_to_main_skip_every_macos_runner_job(self):
+        paths = ["apps/purepoint-macos/x.swift", "crates/pu-core/src/lib.rs"]
+        draft = self.detect_pull_request("main", paths, draft=True)
+        ready = self.detect_pull_request("main", paths, draft=False)
+        for name in MACOS_RUNNER_COMPONENTS:
+            with self.subTest(component=name):
+                self.assertEqual(draft[name], "false")
+        self.assertEqual(ready["macos"], "true")
+        self.assertEqual(draft["mobile"], "true")
+
+    def test_leaving_draft_starts_a_run(self):
+        self.assertIn("ready_for_review", WORKFLOW.read_text().split("pull_request:", 1)[1].split("\n  schedule:", 1)[0])
 
     def test_every_job_on_a_macos_runner_is_a_macos_runner_component(self):
         workflow = WORKFLOW.read_text()

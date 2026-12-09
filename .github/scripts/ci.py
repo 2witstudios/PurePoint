@@ -124,8 +124,9 @@ CHECKS = (
 
 
 # Components whose jobs run on macOS runners. Shared macOS runners are spent
-# once per batch (AOPS-2): pull requests into an integration branch skip them,
-# and the batch gets them from its pull request to main or a manual run.
+# once per batch (AOPS-2): pull requests into an integration branch, and draft
+# pull requests (an integration branch's standing PR to main), skip them; the
+# batch gets them when its PR to main is ready for review, or by a manual run.
 MACOS_RUNNER_COMPONENTS = ("macos", "mobile_swift", "packaging", "release_archive", "universal")
 
 
@@ -134,7 +135,8 @@ def detect(event_name, event_path):
     if event_name == "pull_request":
         event = json.loads(Path(event_path).read_text())
         flags = components(changed_paths(event))
-        if event["pull_request"]["base"].get("ref", "main") != "main":
+        pr = event["pull_request"]
+        if pr["base"].get("ref", "main") != "main" or pr.get("draft", False):
             flags.update({component: False for component in MACOS_RUNNER_COMPONENTS})
     else:
         flags = components([], full=True)

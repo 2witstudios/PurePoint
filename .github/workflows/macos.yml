@@ -4,11 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review starts the full run when a draft PR leaves draft.
+    types: [opened, synchronize, reopened, ready_for_review]
   # Pull requests skip packaging proofs their changes cannot affect and the
   # Intel legs; main, the nightly run and manual runs prove everything.
-  # Pull requests into any branch other than main (integration branches) run
-  # only the Linux jobs: macOS runners are spent once per batch, on its pull
-  # request to main or a manual run (ci.py MACOS_RUNNER_COMPONENTS).
+  # Draft pull requests, and pull requests into any branch other than main
+  # (integration branches), run only the Linux jobs: macOS runners are spent
+  # once per batch, when its PR to main is ready for review or by a manual run
+  # (ci.py MACOS_RUNNER_COMPONENTS).
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
