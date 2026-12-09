@@ -377,29 +377,47 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// C14 proof on Windows: the agent's kill-on-close job dies with the daemon,
-/// taking a process the agent started on its own with it, within 2 s.
+/// taking with it, within 2 s, a process the agent started and an orphaned
+/// grandchild; the restarted daemon reports the run interrupted.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_daemon_killed_should_have_the_job_kill_the_whole_run_tree() {
     use base64::Engine as _;
+
+    fn encoded(script: &str) -> String {
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        base64::engine::general_purpose::STANDARD.encode(utf16)
+    }
+    /// Start a hidden `ping` that lasts two minutes and write its pid to `mark`.
+    fn start_ping(mark: &Path) -> String {
+        format!(
+            "$p = Start-Process -FilePath ping -ArgumentList '-n','120','127.0.0.1' \
+             -PassThru -WindowStyle Hidden; \
+             Set-Content -Encoding ascii -Path '{}' -Value $p.Id; ",
+            mark.display()
+        )
+    }
 
     let home = TempDir::new().unwrap();
     let socket = home.path().join(".pu").join("daemon.sock");
     let project = home.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let root = project.display().to_string();
-    let mark = home.path().join("child");
+    let child = home.path().join("child");
+    let orphan = home.path().join("orphan");
 
+    // A direct child, and a grandchild whose parent (a second PowerShell)
+    // exits at once, so it is in no process tree the daemon could walk.
+    let intermediate = encoded(&start_ping(&orphan));
     let script = format!(
-        "$p = Start-Process -FilePath ping -ArgumentList '-n','120','127.0.0.1' \
-         -PassThru -WindowStyle Hidden; \
-         Set-Content -Encoding ascii -Path '{}' -Value $p.Id; Start-Sleep 120",
-        mark.display()
+        "{}Start-Process -FilePath powershell -WindowStyle Hidden -ArgumentList \
+         '-NoProfile','-NonInteractive','-EncodedCommand','{intermediate}'; \
+         Start-Sleep 120",
+        start_ping(&child)
     );
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let command = format!(
         "powershell -NoProfile -NonInteractive -EncodedCommand {}",
-        base64::engine::general_purpose::STANDARD.encode(utf16)
+        encoded(&script)
     );
 
     let mut first = engine(home.path(), &socket).spawn().unwrap();
@@ -425,20 +443,22 @@ async fn given_daemon_killed_should_have_the_job_kill_the_whole_run_tree() {
     };
     let report = status(&socket, &root, &agent_id).await;
     eprintln!("run mechanism: {:?}", report.run.lifetime_mechanism);
-    let child: u32 = tokio::time::timeout(Duration::from_secs(30), async {
+    let read = |mark: &Path| {
+        std::fs::read_to_string(mark)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+    };
+    let (child, orphan) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if let Some(pid) = std::fs::read_to_string(&mark)
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-            {
-                return pid;
+            if let (Some(child), Some(orphan)) = (read(child.as_path()), read(orphan.as_path())) {
+                return (child, orphan);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("the agent's command never reported its child");
-    let pids = [report.pid.expect("the agent has a process"), child];
+    .expect("the agent's command never reported its processes");
+    let pids = [report.pid.expect("the agent has a process"), child, orphan];
     let alive = |pid: u32| ProcessIdentity::capture(pid).is_some_and(|id| id.is_alive());
     assert!(
         pids.iter().all(|pid| alive(*pid)),
@@ -457,4 +477,10 @@ async fn given_daemon_killed_should_have_the_job_kill_the_whole_run_tree() {
         "still alive after the daemon died: {left:?}"
     );
     eprintln!("tree gone {:?} after the daemon died", killed.elapsed());
+
+    // The next daemon settles the run before it serves anything.
+    let mut second = engine(home.path(), &socket).spawn().unwrap();
+    wait_healthy(&socket, &mut second).await;
+    let after = status(&socket, &root, &agent_id).await;
+    assert_eq!(after.run.lifecycle.as_deref(), Some("interrupted"));
 }
