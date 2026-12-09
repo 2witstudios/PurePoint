@@ -404,12 +404,21 @@ struct DaemonProjectHostRequestTests {
     }
 
     @Test func givenProjectRegistryRepliesShouldDecodeRootsAndRemoval() {
-        guard case .projectsChanged(let projects) = decode(#"{"type":"projects_changed","projects":["/a","/b"]}"#)
+        guard case .projectsChanged(let projects, let identities) = decode(#"{"type":"projects_changed","projects":["/a","/b"]}"#)
         else {
             Issue.record("projects_changed did not decode")
             return
         }
         #expect(projects == ["/a", "/b"])
+        // An older daemon sends no identities: the client reads them from the inventory.
+        #expect(identities == nil)
+        guard case .projectsChanged(_, let pushed?) = decode(
+            #"{"type":"projects_changed","projects":["/a"],"identities":[{"project_root":"/a","project_id":"p-abcdefghijklmnop","remote_key":"github.com/o/r","head":"0123"}]}"#)
+        else {
+            Issue.record("projects_changed identities did not decode")
+            return
+        }
+        #expect(pushed["/a"] == ProjectIdentity(projectId: "p-abcdefghijklmnop", remoteKey: "github.com/o/r", head: "0123"))
         guard
             case .projectRemoved(let root, let removed, let suspended, let killed) = decode(
                 #"{"type":"project_removed","project_root":"/a","removed":true,"suspended":["ag-1"],"killed":["sh-2"]}"#)

@@ -352,7 +352,8 @@ struct LaunchRestoreTests {
         let roots = SidebarTree.build(
             projects: app.projects, machines: [], workspacesByProject: registry.workspacesByProject)
         let drop = { (root: String, index: Int) in
-            SidebarTree.projectDrop(projectId: root, parent: nil, childIndex: index, roots: roots)
+            // A local project from a daemon without identity is its own project, keyed by root.
+            SidebarTree.projectDrop(groupId: root, parent: nil, childIndex: index, roots: roots)
         }
 
         // then: neither moves while provisional
@@ -363,7 +364,7 @@ struct LaunchRestoreTests {
         let confirmed = try #require(app.projectState(forRoot: second))
         confirmed.refresh()
         while confirmed.isRefreshing { await Task.yield() }
-        #expect(drop(second, 0)?.index == 0)
+        #expect(drop(second, 0)?.before == first)
     }
 
     @Test func givenDaemonListsFirstShouldIgnoreTheLastSessionReadLater() throws {

@@ -13,7 +13,8 @@ extension SidebarOutlineViewController {
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .localMachine:
+        case .localMachine, .addProjectPrompt:
+            // The launcher at this computer's Home, whose Add Project… registers a folder here.
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif
@@ -21,7 +22,7 @@ extension SidebarOutlineViewController {
             #if os(macOS)
             if machine.state.isDaemonRunning { onShowMachinePalette?(machine) }
             #endif
-        case .sectionHeader:
+        case .sectionHeader, .projectGroup:
             break
         }
     }
@@ -71,11 +72,12 @@ extension SidebarOutlineViewController {
             showConfirmation(.removeProject(project)) {
                 self.onRemoveProject?(project)
             }
-        case (.moveProjectUp, .project(let project)), (.moveProjectDown, .project(let project)):
-            guard let appState = project.appState,
-                let index = appState.siblingProjects(of: project).firstIndex(where: { $0 === project })
+        case (.moveProjectUp, .projectGroup(let group)), (.moveProjectDown, .projectGroup(let group)):
+            // Projects move whole, by project ID; this client keeps the order (D-H18).
+            guard let appState = group.primary?.appState,
+                let index = appState.projectGroups.firstIndex(where: { $0.id == group.id })
             else { return }
-            appState.moveProject(project, to: index + (action == .moveProjectUp ? -1 : 1))
+            appState.moveProjectGroup(group.id, to: index + (action == .moveProjectUp ? -1 : 1))
         default:
             break
         }

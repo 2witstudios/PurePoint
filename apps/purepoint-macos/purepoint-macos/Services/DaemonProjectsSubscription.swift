@@ -16,8 +16,9 @@ actor DaemonProjectsSubscription {
         self.client = client
     }
 
-    /// Delivers each list of roots until `stop()`. Reconnects with backoff after a failure.
-    func start(onChange: @escaping @MainActor ([String]) -> Void) async {
+    /// Delivers each list of roots, with their git identities when the daemon sends them
+    /// (protocol 22), until `stop()`. Reconnects with backoff after a failure.
+    func start(onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void) async {
         var backoff = Self.initialBackoff
         let maxBackoff: UInt64 = 10_000_000_000  // 10s
         while !stopped {
@@ -65,7 +66,7 @@ actor DaemonProjectsSubscription {
         return !stopped
     }
 
-    private func run(onChange: @escaping @MainActor ([String]) -> Void) async throws {
+    private func run(onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void) async throws {
         let (conn, reader) = try await client.connect()
         // Stopped while connecting: nothing else would ever close this connection.
         guard !stopped else {
@@ -79,8 +80,8 @@ actor DaemonProjectsSubscription {
             throw DaemonStatusError.unexpectedResponse
         }
         while !stopped {
-            if case .projectsChanged(let projects) = DaemonClient.parse(try await reader.readLine()) {
-                await onChange(projects)
+            if case .projectsChanged(let projects, let identities) = DaemonClient.parse(try await reader.readLine()) {
+                await onChange(projects, identities)
             }
         }
     }

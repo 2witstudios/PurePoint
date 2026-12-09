@@ -31,20 +31,28 @@ enum SidebarSelection: Hashable {
     case workspace(String)
     case worktree(String, projectId: String? = nil)
     case channel(String)  // ProjectKey.id
-    case project(String)  // ProjectKey.id — the root path for local projects
+    /// A checkout's row: its main checkout, by `ProjectKey.id` (the root path for local ones).
+    case project(String)
+    /// A project's row, by project ID — or the legacy `ProjectKey.id` from an older daemon.
+    case projectGroup(String)
 }
 
 // MARK: - SidebarNode (NSOutlineView reference-type wrapper)
 
 class SidebarNode {
     enum Kind {
+        /// A project: every checkout of one repository, wherever it is (RF-6).
+        case projectGroup(ProjectGroup)
+        /// A main checkout, titled by its current branch with its location badge (D-H19).
         case project(ProjectState)
         case worktree(WorktreeModel)
         case workspace(Workspace)
-        /// The Environments section title.
+        /// The Computers section title.
         case sectionHeader(String)
         case machine(MachineState)
         case localMachine(name: String, home: ProjectState?)
+        /// The empty state: no projects yet, with Add Project.
+        case addProjectPrompt
     }
 
     /// Content, not identity: `adopt(_:)` refreshes it in place so the outline keeps the row.
@@ -57,16 +65,24 @@ class SidebarNode {
     /// daemon confirmed the project offer no daemon actions (PERF-LAUNCH-1).
     private(set) weak var owner: ProjectState?
 
-    /// Row identity scoped to its machine and project. Worktree keys use the project scope
-    /// at every depth so expanding a row survives a change to its parent.
+    /// Row identity. Checkout rows are keyed by their `ProjectKey`, not their project, so a
+    /// checkout whose `origin` changes keeps its rows' state as it moves (D-H17). Worktree keys
+    /// use the checkout scope at every depth so expanding a row survives a change to its parent.
     let rowKey: String
+    /// The keys this row was saved under in the machine-first tree, for the one-time
+    /// expansion migration.
+    let legacyRowKeys: [String]
+    /// Where a checkout row, and every row under it, lives. Nil for project and computer rows.
+    private(set) var location: CheckoutLocation?
 
     init(
         kind: Kind, rowKey: String, children: [SidebarNode] = [],
         workspaceState: SidebarRenderState.WorkspaceRenderState? = nil, projectId: String? = nil,
-        owner: ProjectState? = nil
+        owner: ProjectState? = nil, location: CheckoutLocation? = nil, legacyRowKeys: [String] = []
     ) {
         self.owner = owner
+        self.location = location
+        self.legacyRowKeys = legacyRowKeys
         self.kind = kind
         self.rowKey = rowKey
         self.children = children
@@ -84,6 +100,7 @@ class SidebarNode {
         subtreeNeedsAttention = newer.subtreeNeedsAttention
         projectId = newer.projectId
         owner = newer.owner
+        location = newer.location
         for (child, newerChild) in zip(children, newer.children) {
             child.adopt(newerChild)
         }
@@ -93,31 +110,38 @@ class SidebarNode {
     /// the app knows the row by.
     var id: String {
         switch kind {
+        case .projectGroup(let group): return Self.projectGroupID(group.id)
         case .project(let p): return p.projectId
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
         case .sectionHeader(let title): return "section:" + title.uppercased()
         case .machine(let m): return Self.machineID(m.machine.id)
         case .localMachine: return Self.machineID(nil)
+        case .addProjectPrompt: return "add-project"
         }
     }
 
     var isExpandable: Bool {
         switch kind {
-        case .project, .worktree, .machine, .localMachine: return true
-        case .workspace, .sectionHeader: return false
+        case .projectGroup, .project, .worktree, .machine, .localMachine: return true
+        case .workspace, .sectionHeader, .addProjectPrompt: return false
         }
     }
 
+    /// Whether this row's checkout can be reached: false under a computer that is offline,
+    /// whose rows stay, greyed, with their last-known state.
+    var isReachable: Bool { location?.isReachable ?? true }
+
     var canAdd: Bool {
         switch kind {
-        case .project, .worktree: return true
-        case .workspace(let workspace): return !workspace.agentIds.isEmpty
+        case .project, .worktree: return isReachable
+        case .projectGroup: return false
+        case .workspace(let workspace): return !workspace.agentIds.isEmpty && isReachable
         #if os(macOS)
-        case .localMachine: return true
+        case .localMachine, .addProjectPrompt: return true
         case .machine(let machine): return machine.state.isDaemonRunning
         #else
-        case .localMachine, .machine: return false
+        case .localMachine, .machine, .addProjectPrompt: return false
         #endif
         case .sectionHeader: return false
         }
@@ -127,11 +151,15 @@ class SidebarNode {
 // MARK: - Tree building
 
 extension SidebarNode {
-    /// A project row with its root workspaces and recursive worktree rows.
-    static func projectNode(
-        _ project: ProjectState, workspaces: [Workspace], parentKey: String? = nil, now: Date = Date()
-    ) -> SidebarNode {
-        let projectKey = rowKey("project", project.projectId, under: parentKey)
+    /// A checkout's rows (D-H19): its main checkout, titled by its current branch and holding
+    /// the project-root workspaces, then its top-level worktrees, each holding its workspaces
+    /// and nested worktrees. Every row carries the checkout's location, for its badge and
+    /// health. Nothing here assumes where a worktree lives on disk (WTLOC).
+    static func checkoutNodes(
+        _ project: ProjectState, workspaces: [Workspace], location: CheckoutLocation? = nil, now: Date = Date()
+    ) -> (main: SidebarNode, worktrees: [SidebarNode]) {
+        let checkoutKey = checkoutRowKey(project)
+        let legacyProjectKey = rowKey("project", project.projectId, under: legacyMachineKey(location))
         let workspacesByContainer = Dictionary(grouping: workspaces, by: \.container)
         let worktreesByParent = Dictionary(grouping: project.worktrees, by: \.parentWorktreeId)
 
@@ -139,26 +167,46 @@ extension SidebarNode {
             SidebarNode(
                 kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: key),
                 workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now),
-                projectId: project.projectId, owner: project)
+                projectId: project.projectId, owner: project, location: location)
         }
 
         func worktreeNode(_ worktree: WorktreeModel) -> SidebarNode {
-            let worktreeKey = rowKey("worktree", worktree.id, under: projectKey)
+            let worktreeKey = rowKey("worktree", worktree.id, under: checkoutKey)
             let worktreeWorkspaces = (workspacesByContainer[.worktree(worktree.id)] ?? [])
                 .map { workspaceNode($0, under: worktreeKey) }
             let childWorktrees = (worktreesByParent[worktree.id] ?? []).map(worktreeNode)
             return SidebarNode(
                 kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces + childWorktrees,
-                projectId: project.projectId, owner: project)
+                projectId: project.projectId, owner: project, location: location,
+                legacyRowKeys: [rowKey("worktree", worktree.id, under: legacyProjectKey)])
         }
 
         let rootWorkspaces = (workspacesByContainer[.projectRoot] ?? [])
             .filter { !$0.isPointGuard }
-            .map { workspaceNode($0, under: projectKey) }
-        let topLevelWorktrees = (worktreesByParent[nil] ?? []).map(worktreeNode)
-        return SidebarNode(
-            kind: .project(project), rowKey: projectKey, children: rootWorkspaces + topLevelWorktrees,
-            projectId: project.projectId, owner: project)
+            .map { workspaceNode($0, under: checkoutKey) }
+        let main = SidebarNode(
+            kind: .project(project), rowKey: checkoutKey, children: rootWorkspaces,
+            projectId: project.projectId, owner: project, location: location)
+        return (main, (worktreesByParent[nil] ?? []).map(worktreeNode))
+    }
+
+    /// A main checkout row's key: its `ProjectKey`, whichever project it belongs to.
+    static func checkoutRowKey(_ project: ProjectState) -> String {
+        rowKey("checkout", project.projectId)
+    }
+
+    /// A project row's key, by project ID.
+    static func projectGroupRowKey(_ groupId: String) -> String {
+        rowKey("project", groupId)
+    }
+
+    static func projectGroupID(_ groupId: String) -> String {
+        "project-group:" + groupId
+    }
+
+    /// The machine row a checkout's project sat under in the machine-first tree.
+    static func legacyMachineKey(_ location: CheckoutLocation?) -> String {
+        location?.machineId.map(machineKey) ?? rowKey("machine", "local")
     }
 
     /// A machine row's key. Projects on it are keyed under this, so the same root on two
@@ -171,7 +219,7 @@ extension SidebarNode {
         "machine-node:" + (machineId?.uuidString.lowercased() ?? "local")
     }
 
-    /// The Environments section title.
+    /// A section title: Computers.
     static func sectionHeaderNode(_ title: String) -> SidebarNode {
         SidebarNode(kind: .sectionHeader(title), rowKey: rowKey("section", title.uppercased()))
     }

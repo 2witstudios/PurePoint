@@ -1,0 +1,364 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+// Projects keyed by project ID (MESH-PROJ.2), the project-first tree (MESH-TREE.1) and the
+// Computers section with its location filter (MESH-TREE.2). Pure model: runs in both targets.
+
+private struct GroupTestWorkspaceService: WorkspaceService {
+    func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {
+        WorkspaceSnapshot(worktrees: [], rootAgents: [])
+    }
+
+    func manifestPath(projectRoot: String) -> String { "/dev/null" }
+}
+
+private let repo = ProjectIdentity(
+    projectId: "p-purepointabcdefgh", remoteKey: "github.com/2witstudios/purepoint",
+    remoteURL: "https://github.com/2witstudios/purepoint.git", defaultBranch: "main", currentBranch: "main",
+    head: "0123456789abcdef0123456789abcdef01234567")
+
+@MainActor
+private func checkout(
+    _ root: String, machine: UUID? = nil, identity: ProjectIdentity? = repo, worktrees: [(String, String)] = []
+) -> ProjectState {
+    let project = ProjectState(
+        projectRoot: root, service: GroupTestWorkspaceService(), registry: nil,
+        endpoint: machine.map { DaemonEndpoint.machine($0) } ?? .local, host: UnavailableProjectHost())
+    project.applyIdentity(identity)
+    project.worktrees = worktrees.map { id, branch in
+        WorktreeModel(id: id, name: id, path: "/elsewhere/\(id)", branch: branch, status: "active", agents: [])
+    }
+    return project
+}
+
+@MainActor
+private func machine(_ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState])
+    -> MachineState
+{
+    let machine = MachineState(machine: Machine(name: name, sshHost: name), appState: nil, registry: nil)
+    machine.replaceProjectsForTesting(projects)
+    machine.setStateForTesting(state)
+    return machine
+}
+
+@Suite(.serialized)
+@MainActor
+struct ProjectGroupTests {
+
+    // MARK: - Identity
+
+    @Test func givenAnInventoryWithIdentityShouldDecodeEveryField() throws {
+        let json = """
+            {"type":"inventory","observed_at":"2026-12-09T00:00:00Z","project_root":null,"complete":true,
+             "projects":[{"project_root":"/src/pp","name":"pp","available":true,"error":null,
+               "counts":{"projects":1,"worktrees":0,"agents":0,"running":0,"suspended":0,"broken":0,"unknown":0,
+                         "running_ai_agents":0,"running_terminals":0},
+               "project_id":"p-purepointabcdefgh","remote_key":"github.com/2witstudios/purepoint",
+               "remote_url":"https://github.com/2witstudios/purepoint.git","default_branch":"main",
+               "current_branch":"feature/acp","head":"abc"}],
+             "agents":[],"worktrees":[]}
+            """
+        guard case .inventory(let report) = DaemonClient.parse(Data(json.utf8)) else {
+            Issue.record("expected an inventory")
+            return
+        }
+        let identity = try #require(report.identitiesByRoot["/src/pp"])
+        #expect(identity.projectId == "p-purepointabcdefgh")
+        #expect(identity.remoteKey == "github.com/2witstudios/purepoint")
+        #expect(identity.currentBranch == "feature/acp")
+        #expect(identity.repositoryName == "purepoint")
+        #expect(identity.branchTitle == "feature/acp")
+    }
+
+    @Test func givenAnOlderDaemonWithoutIdentityShouldDecodeNoneAndKeepTheLegacyKey() {
+        let json = """
+            {"type":"inventory","project_root":null,"complete":true,
+             "projects":[{"project_root":"/src/pp","name":"pp","available":true,"error":null}]}
+            """
+        guard case .inventory(let report) = DaemonClient.parse(Data(json.utf8)) else {
+            Issue.record("expected an inventory")
+            return
+        }
+        #expect(report.identitiesByRoot["/src/pp"]?.isReported == false)
+        let project = checkout("/src/pp", identity: report.identitiesByRoot["/src/pp"])
+        #expect(project.identity == nil)
+        #expect(project.groupKey == project.projectId)
+    }
+
+    @Test func givenADetachedHeadShouldTitleTheCheckoutByItsShortHead() {
+        let identity = ProjectIdentity(projectId: "p-x", head: "0123456789abcdef")
+        #expect(identity.branchTitle == "detached at 0123456")
+    }
+
+    // MARK: - Grouping (MESH-PROJ.2)
+
+    @Test func givenOneRepositoryOnTwoComputersShouldMergeIntoOneProjectWithTwoCheckouts() {
+        let studioId = UUID()
+        let local = checkout("/Users/me/pp")
+        let remote = checkout("/srv/pp", machine: studioId)
+        let groups = ProjectGrouping.groups([
+            ProjectCheckout(project: remote, location: CheckoutLocation(machineId: studioId, name: "studio")),
+            ProjectCheckout(project: local, location: .local(name: "Mac")),
+        ])
+
+        #expect(groups.count == 1)
+        #expect(groups[0].id == "p-purepointabcdefgh")
+        #expect(groups[0].name == "purepoint")
+        // Local first, whatever order the inventories arrived in (D-H19).
+        #expect(groups[0].checkouts.map(\.project.projectId) == [local.projectId, remote.projectId])
+        #expect(groups[0].primary === local)
+        #expect(groups[0].legacyKeys == [local.projectId, remote.projectId])
+    }
+
+    @Test func givenDaemonsWithoutIdentityShouldKeepEachCheckoutItsOwnProject() {
+        let a = checkout("/src/pp", identity: nil)
+        let b = checkout("/srv/pp", machine: UUID(), identity: nil)
+        let groups = ProjectGrouping.groups([
+            ProjectCheckout(project: a, location: .local(name: "Mac")),
+            ProjectCheckout(project: b, location: CheckoutLocation(machineId: UUID(), name: "studio")),
+        ])
+        // Never merged by folder name (D-H16).
+        #expect(groups.map(\.id) == [a.projectId, b.projectId])
+        #expect(groups.map(\.name) == ["pp", "pp"])
+    }
+
+    @Test func givenAChangedOriginShouldMoveTheCheckoutToItsNewProjectKeepingItsRowKey() {
+        let project = checkout("/src/pp")
+        let keyBefore = SidebarNode.checkoutRowKey(project)
+        project.applyIdentity(ProjectIdentity(projectId: "p-forkforkforkfork", remoteKey: "github.com/me/purepoint"))
+        let groups = ProjectGrouping.groups([ProjectCheckout(project: project, location: .local(name: "Mac"))])
+
+        #expect(groups.map(\.id) == ["p-forkforkforkfork"])
+        // Checkout-level state is keyed by the checkout, so it follows it (D-H17).
+        #expect(SidebarNode.checkoutRowKey(project) == keyBefore)
+    }
+
+    @Test func givenAComputerGoingOfflineShouldKeepItsCheckoutsInTheProjectGreyed() throws {
+        let remote = checkout("/srv/pp", machine: UUID(), worktrees: [("wt-1", "feature/ios")])
+        let studio = machine("studio", state: .offline("Connection refused"), projects: [remote])
+        let nodes = SidebarTree.build(
+            projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
+
+        let project = try #require(nodes.first)
+        #expect(project.children.map(\.id) == ["/Users/me/pp", remote.projectId, "wt-1"])
+        let offline = project.children[1].presentation(isExpanded: true)
+        #expect(offline.isDimmed)
+        #expect(offline.badge?.text == "studio")
+        #expect(offline.accessibilityLabel.contains("studio is offline: Connection refused"))
+        #expect(project.children[2].presentation(isExpanded: true).isDimmed)
+        #expect(!project.children[0].presentation(isExpanded: true).isDimmed)
+        #expect(!project.children[1].canAdd)
+        // The project row speaks for the reachable checkout.
+        #expect(nodes.first.flatMap { node -> ProjectState? in
+            if case .projectGroup(let group) = node.kind { group.primary } else { nil }
+        }?.projectRoot == "/Users/me/pp")
+    }
+
+    @Test func givenARepositoryWithNoRemoteShouldShowItOnceWithANoRemoteNote() throws {
+        let local = checkout("/src/scratch", identity: ProjectIdentity(projectId: "l-scratchscratchsc", currentBranch: "main"))
+        let nodes = SidebarTree.build(projects: [local], machines: [], workspacesByProject: [:])
+        let row = try #require(nodes.first).presentation(isExpanded: true)
+        #expect(row.title == "scratch")
+        #expect(row.notes.contains(.init(text: "No remote", tone: .quiet)))
+    }
+
+    // MARK: - Tree (MESH-TREE.1)
+
+    @Test func givenTheMockShouldShowProjectThenBranchRowsWithLocationBadges() throws {
+        let studioId = UUID()
+        let local = checkout("/Users/me/pp", worktrees: [("wt-acp", "feature/acp")])
+        let remote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-ios", "feature/ios")])
+        remote.applyIdentity(ProjectIdentity(
+            projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: "main"))
+        let studio = MachineState(machine: Machine(id: studioId, name: "Remote Mac", sshHost: "rm"), appState: nil, registry: nil)
+        studio.replaceProjectsForTesting([remote])
+        studio.setStateForTesting(.connected(.running))
+        let nodes = SidebarTree.build(
+            projects: [local], machines: [studio], workspacesByProject: [:], localName: "Mac")
+
+        let project = try #require(nodes.first)
+        #expect(project.presentation(isExpanded: true).title == "purepoint")
+        #expect(project.presentation(isExpanded: true).glyph == .project)
+        let rows = project.children.map { $0.presentation(isExpanded: true) }
+        #expect(rows.map(\.title) == ["main", "main", "feature/acp", "feature/ios"])
+        #expect(rows.map { $0.badge?.text } == ["Local", "Remote Mac", "Local", "Remote Mac"])
+        #expect(rows.allSatisfy { $0.glyph == .worktree })
+        // Machines are not a level of the project tree.
+        #expect(nodes.map(\.id) == [
+            SidebarNode.projectGroupID(repo.projectId!), "section:COMPUTERS", SidebarNode.machineID(nil),
+            SidebarNode.machineID(studioId),
+        ])
+        #expect(nodes[3].children.isEmpty)
+    }
+
+    @Test func givenNestedWorktreesShouldKeepThemNestedUnderTheirParent() throws {
+        let project = checkout("/src/pp", worktrees: [("wt-a", "a"), ("wt-b", "b")])
+        project.worktrees[1].parentWorktreeId = "wt-a"
+        let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
+        let group = try #require(nodes.first)
+        #expect(group.children.map(\.id) == ["/src/pp", "wt-a"])
+        #expect(group.children[1].children.map(\.id) == ["wt-b"])
+    }
+
+    @Test func givenRootAgentsShouldSitUnderTheMainCheckoutRow() throws {
+        let project = checkout("/src/pp", worktrees: [("wt-a", "a")])
+        let root = Workspace.adopting(agentId: "root-agent", container: .projectRoot)
+        let nodes = SidebarTree.build(
+            projects: [project], machines: [], workspacesByProject: [project.projectId: [root]])
+        let group = try #require(nodes.first)
+        #expect(group.children[0].children.map(\.id) == [root.id])
+        #expect(SidebarTree.selection(for: group.children[0]) == .project(project.projectId))
+    }
+
+    @Test func givenTheExpansionKeysOfTheMachineFirstTreeShouldCarryThemToTheNewRows() throws {
+        let project = checkout("/src/pp", worktrees: [("wt-a", "a")])
+        let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:], localName: "Mac")
+        let rows = SidebarTree.migrationRows(nodes)
+        let oldProject = SidebarNode.rowKey("project", project.projectId, under: SidebarNode.rowKey("machine", "local"))
+        #expect(rows == [
+            .init(rowKey: SidebarNode.projectGroupRowKey(repo.projectId!), legacyRowKeys: [oldProject]),
+            .init(
+                rowKey: SidebarNode.rowKey("worktree", "wt-a", under: SidebarNode.checkoutRowKey(project)),
+                legacyRowKeys: [SidebarNode.rowKey("worktree", "wt-a", under: oldProject)]),
+        ])
+    }
+
+    // MARK: - Order
+
+    @Test func givenAnOrderSavedBeforeProjectsHadIDsShouldStillPlaceTheProject() {
+        let a = checkout("/src/a", identity: ProjectIdentity(projectId: "p-a", remoteKey: "h/a"))
+        let b = checkout("/src/b", identity: ProjectIdentity(projectId: "p-b", remoteKey: "h/b"))
+        let c = checkout("/src/c", identity: nil)
+        let local = CheckoutLocation.local(name: "Mac")
+        let checkouts = [a, b, c].map { ProjectCheckout(project: $0, location: local) }
+
+        // b's legacy key, then c's, then a by its project ID.
+        #expect(ProjectGrouping.groups(checkouts, order: ["/src/b", "/src/c", "p-a"]).map(\.id) == ["p-b", "/src/c", "p-a"])
+        // Unlisted projects keep the order their checkouts were given in.
+        #expect(ProjectGrouping.groups(checkouts, order: ["p-b"]).map(\.id) == ["p-b", "p-a", "/src/c"])
+    }
+
+    @Test func givenAMoveShouldSaveTheOrderByProjectIDAndKeepHiddenProjectsInPlace() throws {
+        let suite = "pp-project-order-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["p-hidden", "/src/a"], forKey: ProjectGroupOrderStore.storageKey)
+        let store = ProjectGroupOrderStore(defaults: defaults)
+        let a = checkout("/src/a", identity: ProjectIdentity(projectId: "p-a", remoteKey: "h/a"))
+        let b = checkout("/src/b", identity: ProjectIdentity(projectId: "p-b", remoteKey: "h/b"))
+        let local = CheckoutLocation.local(name: "Mac")
+        let groups = ProjectGrouping.groups(
+            [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)
+
+        #expect(store.move("p-b", to: 0, in: groups))
+        #expect(store.order == ["p-b", "p-a", "p-hidden"])
+        #expect(ProjectGroupOrderStore(defaults: defaults).order == ["p-b", "p-a", "p-hidden"])
+        #expect(!store.move("p-b", to: 0, in: ProjectGrouping.groups(
+            [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)))
+    }
+
+    // MARK: - Same branch twice (D-H19)
+
+    @Test func givenTheSameBranchAtTwoLocationsShouldShowTwoRowsLocalFirstThenByName() throws {
+        let zeta = UUID()
+        let alpha = UUID()
+        let local = checkout("/Users/me/pp", worktrees: [("wt-1", "feature/x")])
+        let onZeta = checkout("/srv/pp", machine: zeta, worktrees: [("wt-2", "feature/x")])
+        let onAlpha = checkout("/home/pp", machine: alpha, worktrees: [("wt-3", "feature/x")])
+        let machines = [
+            machine("zeta", projects: [onZeta]),
+            machine("alpha", projects: [onAlpha]),
+        ]
+        let nodes = SidebarTree.build(projects: [local], machines: machines, workspacesByProject: [:], localName: "Mac")
+        let rows = try #require(nodes.first).children.map { $0.presentation(isExpanded: true) }
+        #expect(rows.map(\.title) == ["main", "main", "main", "feature/x", "feature/x", "feature/x"])
+        #expect(rows.map { $0.badge?.text } == ["Local", "alpha", "zeta", "Local", "alpha", "zeta"])
+    }
+
+    // MARK: - Computers section and filter (MESH-TREE.2)
+
+    @Test func givenComputersShouldListThisComputerFirstThenTheOthersByName() {
+        let machines = [machine("zeta", projects: []), machine("alpha", state: .disconnected, projects: [])]
+        let nodes = SidebarTree.build(
+            projects: [checkout("/src/pp")], machines: machines, workspacesByProject: [:], localName: "Mac")
+        #expect(nodes.dropFirst().map { $0.presentation(isExpanded: true).title } == ["Computers", "Mac", "alpha", "zeta"])
+    }
+
+    @Test func givenNoProjectsShouldShowAddProjectAndTheComputers() {
+        let nodes = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac")
+        #expect(nodes.map(\.id) == ["add-project", "section:COMPUTERS", SidebarNode.machineID(nil)])
+        #expect(nodes[0].canAdd == SidebarNode(kind: .localMachine(name: "Mac", home: nil), rowKey: "x").canAdd)
+    }
+
+    @Test func givenALocationFilterShouldShowOnlyCheckoutsThereAndHideEmptyProjects() throws {
+        let studioId = UUID()
+        let shared = checkout("/Users/me/pp")
+        let sharedRemote = checkout("/srv/pp", machine: studioId)
+        let localOnly = checkout("/Users/me/notes", identity: ProjectIdentity(projectId: "p-notes", remoteKey: "h/notes"))
+        let studio = MachineState(machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil)
+        studio.replaceProjectsForTesting([sharedRemote])
+        studio.setStateForTesting(.offline(""))
+        let build = { (filter: SidebarLocationFilter) in
+            SidebarTree.build(
+                projects: [shared, localOnly], machines: [studio], workspacesByProject: [:], localName: "Mac",
+                filter: filter)
+        }
+
+        let onStudio = build(.machine(studioId))
+        #expect(onStudio.first?.children.map(\.id) == [sharedRemote.projectId])
+        // Offline inside the filter: kept, greyed.
+        #expect(onStudio.first?.children.first?.presentation(isExpanded: true).isDimmed == true)
+        #expect(!onStudio.contains { $0.id == SidebarNode.projectGroupID("p-notes") })
+        // The Computers section is not filtered.
+        #expect(onStudio.contains { $0.id == SidebarNode.machineID(nil) })
+
+        let local = build(.local)
+        #expect(local.prefix(2).map(\.id) == [SidebarNode.projectGroupID(repo.projectId!), SidebarNode.projectGroupID("p-notes")])
+        #expect(local.first?.children.map(\.id) == [shared.projectId])
+
+        // A filter naming a computer that was removed shows everything.
+        #expect(build(.machine(UUID())).first?.children.count == 2)
+        #expect(SidebarLocationFilter(rawValue: SidebarLocationFilter.machine(studioId).rawValue) == .machine(studioId))
+        #expect(SidebarLocationFilter(rawValue: "garbage") == .all)
+    }
+
+    // MARK: - Expansion migration
+
+    @Test func givenLegacyClosedRowsShouldCloseTheirNewRowsOnceAndThenLeaveTheChoiceToTheUser() throws {
+        let rows: [SidebarExpansionMigration.Row] = [
+            .init(rowKey: "project:p-a", legacyRowKeys: ["machine:local/project:%2Fa", "machine:x/project:%2Fa"]),
+            .init(rowKey: "project:p-b", legacyRowKeys: ["machine:local/project:%2Fb"]),
+            .init(rowKey: "checkout:%2Fa", legacyRowKeys: []),
+        ]
+        let first = SidebarExpansionMigration.migrate(
+            rows: rows, legacyClosed: ["machine:x/project:%2Fa"], alreadyMigrated: [])
+        #expect(first.closed == ["project:p-a"])
+        #expect(first.migrated == ["project:p-a", "project:p-b"])
+        let again = SidebarExpansionMigration.migrate(
+            rows: rows, legacyClosed: ["machine:x/project:%2Fa"], alreadyMigrated: first.migrated)
+        #expect(again.closed.isEmpty)
+        #expect(again.migrated.isEmpty)
+    }
+
+    @Test func givenAStoreFromTheMachineFirstTreeShouldKeepTheOldKeysReadableAndMigrateIdempotently() throws {
+        let suite = "pp-sidebar-migrate-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = "machine:local/project:%2Fsrc%2Fpp"
+        defaults.set([legacy], forKey: SidebarExpansionStore.storageKey)
+        let row = SidebarExpansionMigration.Row(rowKey: "project:p-pp", legacyRowKeys: [legacy])
+
+        let store = SidebarExpansionStore(defaults: defaults)
+        store.migrate([row])
+        #expect(store.closedRowKeys.contains("project:p-pp"))
+        // The user opens it; the tree prunes the old key; a relaunch must not close it again.
+        store.setExpanded("project:p-pp", isExpanded: true)
+        store.record([])
+        let relaunched = SidebarExpansionStore(defaults: defaults)
+        relaunched.migrate([row])
+        #expect(relaunched.closedRowKeys.isEmpty)
+        #expect(relaunched.legacyClosedRowKeys == [legacy])
+    }
+}

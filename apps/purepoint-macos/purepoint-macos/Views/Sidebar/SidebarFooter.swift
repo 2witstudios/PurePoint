@@ -136,6 +136,8 @@ struct SidebarFooter: View {
             return appState.projectState(forWorktreeId: id, inProject: projectId)
         case .project(let projectId), .channel(let projectId):
             return appState.projectState(forId: projectId)
+        case .projectGroup(let groupId):
+            return appState.projectGroup(id: groupId)?.primary
         default:
             return appState.projects.first
         }

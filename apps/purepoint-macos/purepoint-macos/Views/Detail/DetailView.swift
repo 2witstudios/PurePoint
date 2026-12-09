@@ -94,6 +94,13 @@ struct DetailView: View {
             } else {
                 placeholderView(icon: "folder.fill", title: "Project")
             }
+        case .projectGroup(let groupId):
+            // A project shows its primary checkout, Local first (RF-6).
+            if let project = appState.projectGroup(id: groupId)?.primary {
+                ProjectDetailView(project: project, selection: $selection)
+            } else {
+                placeholderView(icon: "folder.fill", title: "Project")
+            }
         }
     }
 

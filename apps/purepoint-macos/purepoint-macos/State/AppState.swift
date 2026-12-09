@@ -151,8 +151,10 @@ final class AppState {
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
     /// The local daemon's project order as last reported.
-    @ObservationIgnored private var localProjectOrder: [String] = []
-    @ObservationIgnored private lazy var localOrderSaver = ProjectOrderSaver(endpoint: .local)
+    /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
+    /// observable to the sidebar.
+    @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
+    private(set) var projectGroupOrderRevision = 0
     #endif
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
@@ -405,34 +407,6 @@ final class AppState {
         return false
     }
 
-    // MARK: - Project Order
-
-    /// The projects listed beside `project`: the local ones, or its machine's.
-    func siblingProjects(of project: ProjectState) -> [ProjectState] {
-        guard let machineId = project.key.machineId else { return projects }
-        return machines.first { $0.machine.id == machineId }?.projects ?? []
-    }
-
-    /// Move a project to `index` among its siblings. The order is saved on the machine that
-    /// owns the project, so every device lists it the same way.
-    func moveProject(_ project: ProjectState, to index: Int) {
-        if let machine = machine(for: project) {
-            machine.moveProject(root: project.projectRoot, to: index)
-            return
-        }
-        #if os(macOS)
-        guard let next = ProjectOrder.moving(project.projectRoot, to: index, in: projects) else { return }
-        projects = next
-        // On success the daemon pushes the new order to every device following it.
-        localOrderSaver.save(next.map(\.projectRoot)) { [weak self] in
-            guard let self else { return }
-            // The order visibly springs back, which says enough.
-            self.reportBackground("Could not save the project order.", context: "project order")
-            self.sortLocalProjects(by: self.localProjectOrder)
-        }
-        #endif
-    }
-
     /// Open the projects this Mac shows. With a root (`--project-root`) only that one; otherwise
     /// the local daemon's registered projects, followed from then on, so a project added or
     /// removed on any device, or with `pu projects`, is added or removed here too.
@@ -494,7 +468,7 @@ final class AppState {
             _ = try? await ready.value
             // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
             Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
-            await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
+            await subscription.start { [weak self] roots, identities in self?.applyLocalProjects(roots, identities: identities) }
         }
     }
 
@@ -524,7 +498,7 @@ final class AppState {
                 owner ?? project.root, resumingSuspendedAgents: resumesOnFirstLocalList, fromRegistry: true,
                 lastSession: project)
         }
-        if localOrderSaver.pending == 0 { sortLocalProjects(by: launch.map(\.root)) }
+        sortLocalProjects(by: launch.map(\.root))
     }
     #endif
 
@@ -576,7 +550,7 @@ final class AppState {
     #endif
 
     /// Match the sidebar to the owning daemon's authoritative registry.
-    func applyLocalProjects(_ roots: [String]) {
+    func applyLocalProjects(_ roots: [String], identities: [String: ProjectIdentity]? = nil) {
         #if os(macOS)
         let registered = Set(roots)
         for project in projects {
@@ -594,12 +568,79 @@ final class AppState {
             let owner = pointGuardProjects.keys.first { canonicalRoot(of: $0) == root }
             openProject(owner ?? root, resumingSuspendedAgents: resuming, fromRegistry: true)
         }
-        // The daemon's list is in its saved order, which every device shows, unless it may
-        // predate a move this Mac is still saving.
-        localProjectOrder = roots
-        if localOrderSaver.pending == 0 { sortLocalProjects(by: roots) }
+        // The daemon's list is in its saved order. Projects are shown in this client's order by
+        // project ID (`projectGroupOrder`), which starts from this one.
+        sortLocalProjects(by: roots)
         lastLocalProjects = registered
+        // A protocol 22 push carries each root's git identity; an older one names roots only,
+        // and the inventory (which then has none either) is read in case it does.
+        if let identities {
+            applyLocalIdentities(identities)
+        } else if localProjectsSubscription != nil {
+            // Only while following the daemon: a list applied any other way has no daemon to ask.
+            Task { [weak self] in await self?.refreshLocalIdentities() }
+        }
         #endif
+    }
+
+    #if os(macOS)
+    /// Reads each local project's git identity (MESH-PROJ.1) from the local daemon.
+    func refreshLocalIdentities() async {
+        guard case .inventory(let report)? = try? await DaemonEndpoint.local.makeClient().send(.inventory(kind: "projects")),
+            report.projectRoot == nil
+        else { return }
+        applyLocalIdentities(report.identitiesByRoot)
+    }
+    #endif
+
+    /// Gives each local project the identity the daemon reported for its (canonical) root. A
+    /// root the report leaves out keeps its last-known identity.
+    func applyLocalIdentities(_ identities: [String: ProjectIdentity]) {
+        for project in projects {
+            #if os(macOS)
+            let root = canonicalRoot(of: project.projectRoot)
+            #else
+            let root = project.projectRoot
+            #endif
+            guard let identity = identities[root] ?? identities[project.projectRoot] else { continue }
+            project.applyIdentity(identity)
+        }
+    }
+
+    // MARK: - Projects by project ID (RF-6)
+
+    /// Every checkout this app shows, where it lives: local projects, then each computer's.
+    var projectCheckouts: [ProjectCheckout] {
+        let local = CheckoutLocation.local(name: localMachineName)
+        return projects.map { ProjectCheckout(project: $0, location: local) }
+            + machines.flatMap { machine in
+                let location = CheckoutLocation.machine(machine)
+                return machine.projects.map { ProjectCheckout(project: $0, location: location) }
+            }
+    }
+
+    /// The sidebar's projects, one per project ID, in this client's order.
+    var projectGroups: [ProjectGroup] {
+        ProjectGrouping.groups(projectCheckouts, order: projectGroupOrder.order)
+    }
+
+    /// The project a group row stands for, by its project ID.
+    func projectGroup(id: String) -> ProjectGroup? {
+        projectGroups.first { $0.id == id }
+    }
+
+    /// Move a whole project, every checkout with it, to `index` among the projects. The order
+    /// is this client's (D-H18) until a hub syncs it.
+    func moveProjectGroup(_ groupId: String, to index: Int) {
+        if projectGroupOrder.move(groupId, to: index, in: projectGroups) { projectGroupOrderRevision += 1 }
+    }
+
+    /// Move a whole project to just before another (nil: to the end), as a drop places it.
+    /// Works from the full list, so a drop made while the location filter hides some
+    /// projects keeps the hidden ones where they were.
+    func moveProjectGroup(_ groupId: String, before target: String?) {
+        let others = projectGroups.map(\.id).filter { $0 != groupId }
+        moveProjectGroup(groupId, to: target.flatMap { others.firstIndex(of: $0) } ?? others.count)
     }
 
     #if os(macOS)
@@ -779,6 +820,12 @@ final class AppState {
             root = projectId ?? projectState(forWorktreeId: id)?.projectId
         case .project(let root), .channel(let root):
             if activeProjectRoot != root { activeProjectRoot = root }
+            return
+        case .projectGroup(let groupId):
+            // A project row speaks through its primary checkout, Local first.
+            if let root = projectGroup(id: groupId)?.primary?.projectId, activeProjectRoot != root {
+                activeProjectRoot = root
+            }
             return
         case .environment(let machineId):
             let home = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }

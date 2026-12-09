@@ -15,10 +15,35 @@ final class SidebarExpansionStore {
     private let defaults: UserDefaults
     private let key: String
 
+    /// The rows closed in the machine-first tree, copied once before the project-first tree
+    /// first recorded anything, and left readable for one release (MESH-PROJ.2).
+    private(set) var legacyClosedRowKeys: Set<String>
+    /// New rows that have taken their legacy state; from then on the user's choice stands.
+    private(set) var migratedRowKeys: Set<String>
+
     init(defaults: UserDefaults = .standard, key: String = SidebarExpansionStore.storageKey) {
         self.defaults = defaults
         self.key = key
         closedRowKeys = Set(defaults.stringArray(forKey: key) ?? [])
+        if defaults.stringArray(forKey: key + Self.legacySuffix) == nil {
+            defaults.set(closedRowKeys.sorted(), forKey: key + Self.legacySuffix)
+        }
+        legacyClosedRowKeys = Set(defaults.stringArray(forKey: key + Self.legacySuffix) ?? [])
+        migratedRowKeys = Set(defaults.stringArray(forKey: key + Self.migratedSuffix) ?? [])
+    }
+
+    /// Closes the new rows whose machine-first rows were closed, once per row. Idempotent.
+    func migrate(_ rows: [SidebarExpansionMigration.Row]) {
+        let result = SidebarExpansionMigration.migrate(
+            rows: rows, legacyClosed: legacyClosedRowKeys, alreadyMigrated: migratedRowKeys)
+        guard !result.migrated.isEmpty else { return }
+        migratedRowKeys.formUnion(result.migrated)
+        defaults.set(migratedRowKeys.sorted(), forKey: key + Self.migratedSuffix)
+        let closed = closedRowKeys.union(result.closed)
+        if closed != closedRowKeys {
+            closedRowKeys = closed
+            defaults.set(closed.sorted(), forKey: key)
+        }
     }
 
     /// Records one row the user opened or closed.
@@ -42,4 +67,6 @@ final class SidebarExpansionStore {
 
     /// Where the closed rows are persisted. The tests read it back from their own suite.
     nonisolated static let storageKey = "PurePointSidebarExpansion"
+    nonisolated static let legacySuffix = ".machineFirst"
+    nonisolated static let migratedSuffix = ".migrated"
 }

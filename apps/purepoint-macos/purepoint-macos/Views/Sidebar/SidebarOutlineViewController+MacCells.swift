@@ -161,6 +161,16 @@ final class SidebarMacCell: NSTableCellView {
             let badge = SidebarMacBadge(count: row.unreadCount)
             stack.addArrangedSubview(badge)
         }
+        if !compact, let location = row.badge {
+            // Read as part of the row's label, which names the location.
+            let icon = makeIcon(location.symbol, description: nil, size: 9, color: Theme.sidebarIcon)
+            let group = NSStackView(views: [icon, makeNote(.init(text: location.text, tone: .quiet))])
+            group.spacing = 3
+            group.setAccessibilityElement(false)
+            stack.addArrangedSubview(group)
+        }
+        // An unreachable computer's rows stay, greyed, with their last-known state.
+        stack.alphaValue = row.isDimmed ? 0.5 : 1
         if onAdd != nil {
             let button = makeButton("plus", description: "Add", size: 11)
             button.target = self

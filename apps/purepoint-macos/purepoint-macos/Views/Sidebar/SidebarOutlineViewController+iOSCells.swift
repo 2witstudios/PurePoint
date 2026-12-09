@@ -143,6 +143,17 @@ final class SidebarRowCell: UICollectionViewCell {
             stack.addArrangedSubview(label)
         }
         if !compact && row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
+        if !compact, let location = row.badge {
+            // Read as part of the row's label, which names the location.
+            let icon = SidebarRowContent.icon(location.symbol, size: 9, color: Theme.sidebarIcon)
+            let group = UIStackView(arrangedSubviews: [icon, SidebarRowContent.note(.init(text: location.text, tone: .quiet))])
+            group.alignment = .center
+            group.spacing = 3
+            group.isAccessibilityElement = false
+            stack.addArrangedSubview(group)
+        }
+        // An unreachable computer's rows stay, greyed, with their last-known state.
+        stack.alpha = row.isDimmed ? 0.5 : 1
         if let addButton { stack.addArrangedSubview(addButton) }
 
         let transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
