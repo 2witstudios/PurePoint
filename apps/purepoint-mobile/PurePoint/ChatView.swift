@@ -4,7 +4,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 /// Screens pushed over the sidebar home.
-enum MobileRoute: Hashable { case pointGuard, history, agent }
+enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrowserRoute) }
 
 /// App root: the desktop sidebar is the home screen; Point Guard, history and agents push over it.
 struct ChatView: View {
@@ -29,6 +29,10 @@ struct ChatView: View {
                     path = [.pointGuard]
                 },
                 openAgent: openAgent,
+                openBrowser: { route in
+                    model.agentControl.cancelPendingAgentRestore()
+                    path = [.browser(route)]
+                },
                 openConnections: {
                     model.agentControl.cancelPendingAgentRestore()
                     showConnection = true
@@ -42,6 +46,8 @@ struct ChatView: View {
                     ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
                 case .agent:
                     AgentScreen(model: model.agentControl, actions: actions, open: openAgent)
+                case .browser(let route):
+                    PhoneBrowserWorkspaceScreen(model: model.agentControl, route: route)
                 }
             }
         }
@@ -194,7 +200,7 @@ struct PointGuardScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
-                .accessibilityHint("Open connection settings")
+                .accessibilityHint("Open Devices")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { composerFocused = false; openHistory() } label: { Image(systemName: "clock.arrow.circlepath") }.disabled(!model.chatGrant.canRead).accessibilityLabel("Point Guard history")

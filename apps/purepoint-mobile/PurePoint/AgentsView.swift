@@ -119,6 +119,34 @@ private struct WorkspaceSidebarButtonStyle: ButtonStyle {
     }
 }
 
+/// A workspace's pane and tab counts, drawn as the desktop sidebar does: panes when there
+/// is more than one, tabs when some pane stacks more than one.
+private struct WorkspaceCounts: View {
+    let panes: Int
+    let tabs: Int
+
+    static func descriptions(panes: Int, tabs: Int) -> [String] {
+        (panes > 1 ? ["\(panes) panes"] : []) + (tabs > panes ? ["\(tabs) tabs"] : [])
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if panes > 1 { count("rectangle.split.2x2", panes) }
+            if tabs > panes { count("square.stack", tabs) }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func count(_ symbol: String, _ value: Int) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: symbol).font(.system(size: 9))
+            Text("\(value)").font(.caption2)
+        }
+        .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+        .fixedSize()
+    }
+}
+
 struct StatusDot: View {
     let color: Color
     var size: CGFloat = 7
@@ -147,7 +175,7 @@ struct NoticeBanner: View {
     }
 }
 
-/// The ringed PurePoint mark used on the Point Guard and Connections heroes.
+/// The ringed PurePoint mark used on the Point Guard and Devices heroes.
 struct LogoRing: View {
     var size: CGFloat = 64
     var body: some View {
@@ -366,7 +394,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
-    static let otherHostMessage = "This request was made through another paired computer. Select it in Connections to review it."
+    static let otherHostMessage = "This request was made through another paired computer. Select it in Devices to review it."
 
     func reviewWorkspace(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
@@ -672,6 +700,7 @@ struct HomeView: View {
     let pointGuardTone: Color
     let openPointGuard: () -> Void
     let openAgent: (AgentMachine, ControlledAgent) -> Void
+    var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
@@ -772,7 +801,7 @@ struct HomeView: View {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
-                Text("Terminal access is off. Enable it on the computer you paired with (Connect phone on a Mac, pu phone on Linux).")
+                Text("Terminal access is off. Enable it on the computer you paired with (Devices on a Mac, pu phone on Linux).")
                     .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 48).accessibilityElement(children: .combine)
         }
@@ -870,22 +899,24 @@ struct HomeView: View {
         if let error = project.error { Text(error).font(.caption).foregroundStyle(Theme.warning).padding(.leading, 58).padding(.bottom, 4) }
         if !collapsed.contains(projectKey) {
             let worktrees = (machine.worktrees ?? []).filter { $0.projectId == project.id }
-            ForEach(machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == nil }) { agent in agentRow(machine, agent, indent: 58) }
+            let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
+            ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 58) }
             startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
             ForEach(WorkspaceWorktreeRow.hierarchy(worktrees)) { row in
                 if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
-                    worktreeTree(machine, project, row.worktree, available: available, indent: 32 + CGFloat(row.ancestors.count) * 16)
+                    worktreeTree(machine, project, row.worktree, rows: rows[row.worktree.id] ?? [], available: available, indent: 32 + CGFloat(row.ancestors.count) * 16)
                 }
             }
-            let orphans = machine.agents.filter { agent in agent.projectRoot == project.id && agent.worktreeId != nil && !worktrees.contains { $0.id == agent.worktreeId } }
+            let orphans = rows.filter { key, _ in key != nil && !worktrees.contains { $0.id == key } }
+                .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
             if !orphans.isEmpty {
                 Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 58).frame(minHeight: 32)
-                ForEach(orphans) { agent in agentRow(machine, agent, indent: 74) }
+                ForEach(orphans) { row in sidebarRow(machine, project, row, indent: 74) }
             }
         }
     }
 
-    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, available: Bool, indent: CGFloat) -> some View {
+    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, indent: CGFloat) -> some View {
         let worktreeKey = key(machine.id, project.id, worktree.id)
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
@@ -913,7 +944,7 @@ struct HomeView: View {
             }
         }
         if !collapsed.contains(worktreeKey) {
-            ForEach(agents) { agent in agentRow(machine, agent, indent: indent + 42) }
+            ForEach(rows) { row in sidebarRow(machine, project, row, indent: indent + 42) }
             startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: indent + 42)
         }
     }
@@ -929,6 +960,39 @@ struct HomeView: View {
     }
 
     private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat) -> some View {
+        agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent)
+    }
+
+    @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+        if row.isBrowserOnly {
+            browserRow(machine, project, row, indent: indent)
+        } else {
+            agentRow(machine, row, indent: indent)
+        }
+    }
+
+    /// A saved workspace showing only browser tabs: opens the browser, not an agent (PHBR-12).
+    private func browserRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+        let available = model.connected && machine.online && machine.metadataStatus != "error"
+            && model.browserSupported && model.permission != .off
+        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id, browserTabs: row.browserTabs)
+        return Button { if available { openBrowser(route) } } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
+                Text("Browser").font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                WorkspaceCounts(panes: row.panes, tabs: row.tabs)
+                if !available {
+                    Text(model.browserSupported ? "Unavailable" : "Update needed").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                }
+                Spacer()
+            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspaceSidebarButtonStyle(selected: false)).disabled(!available)
+        .accessibilityLabel((["Browser", machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
+    }
+
+    private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+        let agent = row.primary
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
         let selected = available && model.selected == entry.scope
@@ -936,10 +1000,11 @@ struct HomeView: View {
         return HStack(spacing: 0) {
             Button { if available { openAgent(machine, agent) } } label: {
                 HStack(spacing: 9) {
-                    WorkspaceAgentStatus(agent: agent, available: available)
+                    WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
                     Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                    WorkspaceCounts(panes: row.panes, tabs: row.tabs)
                     if available {
-                        AgentStatePill(agent: agent, available: available)
+                        AgentStatePill(agent: row.statusAgent(available: available), available: available)
                     } else {
                         Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
                     }
@@ -948,7 +1013,7 @@ struct HomeView: View {
             }
             .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
+            .accessibilityLabel(([agent.displayName, machine.name, agent.agentType, row.statusAgent(available: available).sidebarStatus(available: available).accessibilityDescription] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
             .contextMenu {
                 Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
                 Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
@@ -963,8 +1028,8 @@ struct HomeView: View {
     private var footer: some View {
         HStack {
             Button(action: openConnections) {
-                Label("Connections", systemImage: "point.3.connected.trianglepath.dotted").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).frame(minHeight: 44)
-            }.buttonStyle(.plain)
+                Label("Devices", systemImage: "point.3.connected.trianglepath.dotted").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).frame(minHeight: 44)
+            }.buttonStyle(.plain).accessibilityIdentifier("open-devices")
             Spacer()
             Button { Task { await model.refresh() } } label: {
                 Group { if model.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") } }.foregroundStyle(Theme.muted).frame(width: 44, height: 44)
@@ -1070,9 +1135,24 @@ struct AgentScreen: View {
                 }
                 .opacity(coversChat ? 0 : 1).accessibilityHidden(coversChat).allowsHitTesting(!coversChat)
                 if coversChat, let inactiveSurface {
-                    Text(tabLabel(inactiveSurface, full: true))
-                        .font(.subheadline).foregroundStyle(Theme.muted)
+                    if inactiveSurface.kind == "browser", let browserTab = inactiveSurface.browserTab,
+                       model.browserSupported, let scope = model.selected, let target {
+                        PhoneBrowserView(model: model, machine: scope.machine, project: target.project,
+                                         tabId: browserTab, url: inactiveSurface.url)
+                            .id(browserTab)
+                    } else {
+                        VStack(spacing: 6) {
+                            Text(tabLabel(inactiveSurface, full: true))
+                                .font(.subheadline).foregroundStyle(Theme.muted)
+                            if inactiveSurface.kind == "browser" {
+                                Text(model.browserSupported ? "This browser has not opened a page yet."
+                                     : PhoneBrowserDriver.updateNeeded)
+                                    .font(.caption).foregroundStyle(Theme.faint).multilineTextAlignment(.center)
+                            }
+                        }
+                        .padding(24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
         }
@@ -1246,7 +1326,9 @@ struct AgentScreen: View {
             guard let path = tab.path, !path.isEmpty else { return "File" }
             return full ? path : URL(fileURLWithPath: path).lastPathComponent
         case "point_guard": return "Point Guard"
-        case "browser": return "Browser"
+        case "browser":
+            guard let url = tab.url, !url.isEmpty else { return "Browser" }
+            return full ? url : PhoneBrowserAddress.host(of: url)
         case "empty": return "Empty pane"
         default: return "Workspace tab"
         }

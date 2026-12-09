@@ -20,6 +20,10 @@ import UIKit
 ///   focus or the composer appears in it, and never while the pane merely stays focused, so an
 ///   answer typed into an approval card keeps the keyboard. A composer asks before SwiftUI has
 ///   put it in a window; that ask waits for one instead of being lost.
+/// - On macOS, text typed while the pane is focused but nothing that takes text has the keyboard
+///   (after a click in the transcript, on a button or in the sidebar) goes to the composer, and
+///   Shift+Tab steps the mode there
+///   (`ChatComposerTypeAhead`).
 ///
 /// The view grows with its text from one line up to `maxHeight`, then scrolls.
 struct ChatComposerTextView {
@@ -187,6 +191,10 @@ extension ChatComposerTextView: NSViewRepresentable {
         coordinator.updatePaneFocus()
     }
 
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.stopTypeAhead()
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let textView = context.coordinator.textView, let container = textView.textContainer,
             let layout = textView.layoutManager
@@ -204,6 +212,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         var parent: ChatComposerTextView
         private var focusState = ChatComposerFocus()
         weak var textView: NSTextView?
+        private var typeAheadMonitor: Any?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
 
@@ -212,10 +221,75 @@ extension ChatComposerTextView: NSViewRepresentable {
             requestPaneFocus()
         }
 
-        /// The text view joined a window, so an ask that waited for one can be answered.
+        /// The text view joined a window, so an ask that waited for one can be answered, and
+        /// keys typed in that window can reach the composer. Leaving the window stops that.
         func viewMovedToWindow() {
+            guard textView?.window != nil else {
+                stopTypeAhead()
+                return
+            }
+            startTypeAhead()
             guard focusState.isPending else { return }
             requestPaneFocus()
+        }
+
+        private func startTypeAhead() {
+            guard typeAheadMonitor == nil else { return }
+            typeAheadMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.typeAhead(event) ?? event
+            }
+        }
+
+        func stopTypeAhead() {
+            guard let typeAheadMonitor else { return }
+            NSEvent.removeMonitor(typeAheadMonitor)
+            self.typeAheadMonitor = nil
+        }
+
+        /// A key typed in this composer's focused pane while nothing that takes text has the
+        /// keyboard: Shift+Tab steps the mode, and typed text moves the keyboard to the composer
+        /// and is delivered to it.
+        private func typeAhead(_ event: NSEvent) -> NSEvent? {
+            guard let textView, let window = textView.window, event.window === window, window.isKeyWindow,
+                window.attachedSheet == nil, window.firstResponder !== textView,
+                !textView.isHiddenOrHasHiddenAncestor
+            else { return event }
+            let modifiers = ChatComposerModifiers(event.modifierFlags)
+            let responderTakesText = Self.takesText(window.firstResponder)
+            if let cycle = parent.onCycleMode,
+                ChatComposerTypeAhead.cyclesMode(
+                    isTab: event.keyCode == 48, modifiers: modifiers, paneFocused: parent.isFocused,
+                    composerEditable: textView.isEditable, canCycle: true, responderTakesText: responderTakesText)
+            {
+                cycle()
+                return nil
+            }
+            guard
+                ChatComposerTypeAhead.redirects(
+                    characters: event.characters ?? "", modifiers: modifiers,
+                    paneFocused: parent.isFocused, composerEditable: textView.isEditable,
+                    responderTakesText: responderTakesText),
+                window.makeFirstResponder(textView)
+            else { return event }
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            // The window sends the event on to its first responder, which is now the composer.
+            return event
+        }
+
+        /// Whether the keyboard's current owner wants typed keys itself: an editable text view or
+        /// field, a text input such as a terminal, or a view inside a web page or a browser canvas.
+        private static func takesText(_ responder: NSResponder?) -> Bool {
+            guard let view = responder as? NSView else { return false }
+            if let text = view as? NSTextView { return text.isEditable }
+            if view is NSTextInputClient { return true }
+            let webView: AnyClass? = NSClassFromString("WKWebView")
+            var current: NSView? = view
+            while let candidate = current {
+                if candidate is ChatComposerTypeAheadExempt { return true }
+                if let webView, candidate.isKind(of: webView) { return true }
+                current = candidate.superview
+            }
+            return false
         }
 
         /// Out of SwiftUI's update and AppKit's view-hierarchy changes.
@@ -340,16 +414,20 @@ extension ChatComposerTextView: NSViewRepresentable {
     }
 }
 
+/// A view that handles typed keys itself without being a text input, such as a remote browser
+/// canvas: keys typed while it has the keyboard are not moved to a chat composer.
+protocol ChatComposerTypeAheadExempt: NSView {}
+
 /// The macOS text view, handing pasted and dropped images to the composer.
 final class ImageAcceptingTextView: NSTextView {
     var onImages: (([URL]) -> Void)?
     var onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)?
-    /// Reports that the view joined a window.
+    /// Reports that the view joined or left a window.
     var onMovedToWindow: (() -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { onMovedToWindow?() }
+        onMovedToWindow?()
     }
 
     override func paste(_ sender: Any?) {

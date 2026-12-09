@@ -610,3 +610,133 @@
   flex: 0 0 96px;
   font-weight: 600;
 }
+
+/* Settings › Devices (LANP-12/13, LANP-15). */
+.settings-button-destructive {
+  color: var(--settings-error);
+}
+
+.settings-select {
+  padding: 2px 6px;
+  border: 1px solid var(--settings-border);
+  border-radius: 5px;
+  background: var(--settings-fill-strong);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.devices-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.devices-row + .devices-row {
+  border-top: 1px solid var(--settings-border);
+}
+
+.devices-row-top {
+  align-items: flex-start;
+}
+
+.devices-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.devices-icon {
+  display: inline-flex;
+  width: 20px;
+  justify-content: center;
+  padding-top: 1px;
+  color: var(--secondary-text);
+}
+
+.devices-icon[data-highlighted='true'] {
+  color: var(--settings-accent);
+}
+
+.devices-label-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.devices-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.devices-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.devices-detail {
+  margin: 0;
+  overflow: hidden;
+  color: var(--secondary-text);
+  font: 11px var(--pp-font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.devices-badges {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.devices-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--settings-fill-strong);
+  color: var(--secondary-text);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.devices-empty {
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.devices-add {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.devices-pairing {
+  align-items: center;
+  text-align: center;
+}
+
+.devices-qr {
+  padding: 14px;
+  background: #fff;
+}
+
+.devices-pairing-text {
+  width: 100%;
+  max-width: 420px;
+  resize: none;
+  font-family: var(--pp-font-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.devices-pairing-buttons {
+  align-self: flex-end;
+}

@@ -6,6 +6,79 @@ import XCTest
 /// The shared agent chat's pure rules (CHAT-3.1): composer keys, `/` and `@` triggers, the
 /// regex highlighter and the token scale. Compiled into the macOS, iPad and iPhone test
 /// bundles, and run on its own by `apps/shared/AgentChat/check-agent-chat.py`.
+final class AgentChatComposerTypeAheadTests: XCTestCase {
+    private func redirects(
+        _ characters: String, _ modifiers: ChatComposerModifiers = [], paneFocused: Bool = true,
+        editable: Bool = true, takesText: Bool = false
+    ) -> Bool {
+        ChatComposerTypeAhead.redirects(
+            characters: characters, modifiers: modifiers, paneFocused: paneFocused, composerEditable: editable,
+            responderTakesText: takesText)
+    }
+
+    func testPrintableKeysGoToTheComposer() {
+        XCTAssertTrue(redirects("h"))
+        XCTAssertTrue(redirects("H", .shift))
+        XCTAssertTrue(redirects("é", .option))
+        XCTAssertTrue(redirects("/"))
+        XCTAssertTrue(redirects("@", .shift))
+    }
+
+    func testShortcutsStayWithTheApp() {
+        XCTAssertFalse(redirects("c", .command))
+        XCTAssertFalse(redirects("a", .control))
+        XCTAssertFalse(redirects("k", [.command, .shift]))
+    }
+
+    func testNavigationAndControlKeysAreNotTyping() {
+        XCTAssertFalse(redirects("\u{F700}"))  // up arrow
+        XCTAssertFalse(redirects("\u{F704}"))  // F1
+        XCTAssertFalse(redirects("\r"))
+        XCTAssertFalse(redirects("\t"))
+        XCTAssertFalse(redirects("\u{1B}"))  // escape
+        XCTAssertFalse(redirects("\u{7F}"))  // delete
+        XCTAssertFalse(redirects(" "))
+        XCTAssertFalse(redirects(""))
+    }
+
+    func testOnlyAFocusedEditableComposerTakesKeys() {
+        XCTAssertFalse(redirects("h", paneFocused: false))
+        XCTAssertFalse(redirects("h", editable: false))
+    }
+
+    func testAnotherTextInputKeepsItsKeys() {
+        XCTAssertFalse(redirects("h", takesText: true))
+    }
+
+    private func cycles(
+        _ modifiers: ChatComposerModifiers, isTab: Bool = true, paneFocused: Bool = true, editable: Bool = true,
+        canCycle: Bool = true, takesText: Bool = false
+    ) -> Bool {
+        ChatComposerTypeAhead.cyclesMode(
+            isTab: isTab, modifiers: modifiers, paneFocused: paneFocused, composerEditable: editable,
+            canCycle: canCycle, responderTakesText: takesText)
+    }
+
+    func testShiftTabStepsTheModeFromOutsideTheComposer() {
+        XCTAssertTrue(cycles(.shift))
+    }
+
+    func testOtherTabPressesAreLeftAlone() {
+        XCTAssertFalse(cycles([]))
+        XCTAssertFalse(cycles([.shift, .control]))
+        XCTAssertFalse(cycles([.shift, .command]))
+        XCTAssertFalse(cycles([.shift, .option]))
+        XCTAssertFalse(cycles(.shift, isTab: false))
+    }
+
+    func testShiftTabStepsTheModeOnlyForAFocusedComposerWithModes() {
+        XCTAssertFalse(cycles(.shift, paneFocused: false))
+        XCTAssertFalse(cycles(.shift, editable: false))
+        XCTAssertFalse(cycles(.shift, canCycle: false))
+        XCTAssertFalse(cycles(.shift, takesText: true))
+    }
+}
+
 final class AgentChatComposerKeyTests: XCTestCase {
     private func action(
         _ key: ChatComposerKey, _ modifiers: ChatComposerModifiers = [], marked: Bool = false, menu: Bool = false

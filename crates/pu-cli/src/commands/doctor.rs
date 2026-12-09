@@ -23,6 +23,8 @@ use serde_json::json;
 use crate::error::CliError;
 use crate::machine_target::{self, core_error};
 
+pub mod lockfiles;
+
 /// A login slower than this is reported: every reconnect pays it.
 pub const SLOW_LOGIN: Duration = Duration::from_secs(3);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -204,6 +206,8 @@ pub struct Report {
 pub enum Status {
     Ok,
     Warn,
+    /// Worth knowing, but nothing to fix on its own (not counted as a warning).
+    Note,
     /// The check could not run; never counted as passing.
     Skipped,
     /// The machine could not be reached, or the checks could not run on it.
@@ -215,6 +219,7 @@ impl Status {
         match self {
             Status::Ok => "ok",
             Status::Warn => "warn",
+            Status::Note => "note",
             Status::Skipped => "skip",
             Status::Fail => "fail",
         }
@@ -878,6 +883,24 @@ pub fn render(report: &Report, findings: &[Finding], color: bool) -> String {
         "Checking {} ({}). Nothing is changed on either machine.\n\n",
         report.machine, report.ssh_host
     );
+    out.push_str(&render_findings(findings, color));
+    let count = |status| findings.iter().filter(|f| f.status == status).count();
+    let mut summary = vec![
+        format!("{} ok", count(Status::Ok)),
+        format!("{} to fix", count(Status::Warn)),
+        format!("{} skipped", count(Status::Skipped)),
+    ];
+    let failed = count(Status::Fail);
+    if failed > 0 {
+        summary.push(format!("{failed} failed"));
+    }
+    out.push_str(&format!("\n{}.\n", summary.join(", ")));
+    out
+}
+
+/// One finding per line, its fix beneath it.
+fn render_findings(findings: &[Finding], color: bool) -> String {
+    let mut out = String::new();
     let width = findings.iter().map(|f| f.check.len()).max().unwrap_or(0);
     for finding in findings {
         let label = format!("{:<4}", finding.status.label());
@@ -885,6 +908,7 @@ pub fn render(report: &Report, findings: &[Finding], color: bool) -> String {
             match finding.status {
                 Status::Ok => label.green().to_string(),
                 Status::Warn => label.yellow().to_string(),
+                Status::Note => label.cyan().to_string(),
                 Status::Skipped => label.dimmed().to_string(),
                 Status::Fail => label.red().to_string(),
             }
@@ -899,17 +923,6 @@ pub fn render(report: &Report, findings: &[Finding], color: bool) -> String {
             out.push_str(&format!("        {:<width$}  fix: {fix}\n", ""));
         }
     }
-    let count = |status| findings.iter().filter(|f| f.status == status).count();
-    let mut summary = vec![
-        format!("{} ok", count(Status::Ok)),
-        format!("{} to fix", count(Status::Warn)),
-        format!("{} skipped", count(Status::Skipped)),
-    ];
-    let failed = count(Status::Fail);
-    if failed > 0 {
-        summary.push(format!("{failed} failed"));
-    }
-    out.push_str(&format!("\n{}.\n", summary.join(", ")));
     out
 }
 

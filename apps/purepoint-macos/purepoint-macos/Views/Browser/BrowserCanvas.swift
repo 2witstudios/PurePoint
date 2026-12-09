@@ -25,7 +25,7 @@ struct BrowserCanvas: NSViewRepresentable {
     }
 }
 
-final class BrowserCanvasNSView: NSView {
+final class BrowserCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     var onInput: ((BrowserInputEvent) -> Void)?
     var onResize: ((Int, Int, Double) -> Void)?
     var onCopy: (() -> Void)?

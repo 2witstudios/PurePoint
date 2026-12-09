@@ -270,10 +270,10 @@ final class ChatDomainTests: XCTestCase {
         XCTAssertFalse(linux.contains("Mac"))
         XCTAssertTrue(HostCopy.repairHint(kind: .linux, label: nil).contains("`pu phone pair` on that computer"))
         let mac = HostCopy.repairHint(kind: .mac, label: "Desk")
-        XCTAssertTrue(mac.contains("Connect phone") && mac.contains("Mac"))
+        XCTAssertTrue(mac.contains("Add device") && mac.contains("Mac"))
         XCTAssertFalse(mac.contains("pu phone pair"))
         let unknown = HostCopy.repairHint(kind: nil, label: nil)
-        XCTAssertTrue(unknown.contains("Connect phone") && unknown.contains("pu phone pair"), "Without a verified kind, name both ways to create a code")
+        XCTAssertTrue(unknown.contains("Add device") && unknown.contains("pu phone pair"), "Without a verified kind, name both ways to create a code")
     }
     @MainActor func testGivenLinuxHostTrustLostShouldAskToRunPuPhonePairOnThatHost() async throws {
         let suite = "connection-check-" + UUID().uuidString
@@ -519,4 +519,212 @@ extension ChatDomainTests {
         }
     }
     #endif
+}
+
+/// LAN pairing (LANP-1, LANP-3, LANP-4, LANP-5): one address rule shared with the bridge and
+/// the iPad, multi-endpoint pairing codes, trust migration and the reconnect race.
+final class LANPairingTests: XCTestCase {
+    private struct Vector: Decodable {
+        let host: String; var hostClass: String?
+        enum CodingKeys: String, CodingKey { case host, hostClass = "class" }
+    }
+    private struct Vectors: Decodable { let accept: [Vector]; let reject: [Vector] }
+    /// The bridge's table, read from the repository rather than copied into the test bundle.
+    private func vectors() throws -> Vectors {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("address-rule/vectors.json")
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: url.path),
+                          "vectors.json is read from the source checkout; run on a simulator or the Mac")
+        return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+    }
+    private static func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
+    private func code(endpoint: String = "wss://100.94.14.74:8787/v1", endpoints: [String]?) -> String {
+        var object: [String: Any] = ["type": "pi-mobile-pairing", "version": 1, "endpoint": endpoint, "hostId": "550E8400-E29B-41D4-A716-446655440000",
+                                     "certificateSHA256": String(repeating: "a", count: 64), "enrollmentToken": String(repeating: "b", count: 43),
+                                     "expiresAt": Int64(Date().timeIntervalSince1970 * 1000) + 120000]
+        if let endpoints { object["endpoints"] = endpoints }
+        return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    func testGivenSharedVectorsShouldAcceptAndRejectExactlyAsTheBridge() throws {
+        let table = try vectors()
+        XCTAssertFalse(table.accept.isEmpty || table.reject.isEmpty)
+        for vector in table.accept {
+            XCTAssertEqual(ConnectionAddress.hostClass(vector.host)?.rawValue, vector.hostClass, "accept " + vector.host)
+            XCTAssertNotNil(ConnectionAddress.url(Self.wss(vector.host)), "accept URL for " + vector.host)
+        }
+        for vector in table.reject {
+            XCTAssertNil(ConnectionAddress.hostClass(vector.host), "reject " + vector.host)
+            XCTAssertNil(ConnectionAddress.url(Self.wss(vector.host)), "reject URL for " + vector.host)
+        }
+    }
+    func testGivenEndpointURLShouldKeepSchemePathAndNoCredentialsOrQuery() {
+        XCTAssertNotNil(ConnectionAddress.url("ws://192.168.1.20:8787/v1"))
+        XCTAssertNotNil(ConnectionAddress.url("wss://[fd12:3456:789a::42]:8787/v1"))
+        XCTAssertNotNil(ConnectionAddress.url("wss://studio.local:8787/v1"))
+        XCTAssertNil(ConnectionAddress.url("https://192.168.1.20:8787/v1"))
+        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v2"))
+        XCTAssertNil(ConnectionAddress.url("wss://user:pw@192.168.1.20:8787/v1"))
+        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v1?x=1"))
+        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v1#x"))
+        XCTAssertNil(ConnectionAddress.url("wss://[fe80::1]:8787/v1"))
+    }
+    func testGivenPairingCodeWithEndpointsShouldParseEveryAddressAndOldCodesShouldStillParse() throws {
+        let all = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", "wss://100.94.14.74:8787/v1"]
+        let multi = try XCTUnwrap(PairingCode.parse(code(endpoints: all)))
+        XCTAssertEqual(multi.allEndpoints, all)
+        XCTAssertEqual(multi.endpoint, "wss://100.94.14.74:8787/v1")
+        let old = try XCTUnwrap(PairingCode.parse(code(endpoints: nil)))
+        XCTAssertNil(old.endpoints)
+        XCTAssertEqual(old.allEndpoints, ["wss://100.94.14.74:8787/v1"])
+        let pasted = try PairingCode.read(PairingCode.pastePrefix + code(endpoints: all), from: .pasted).get()
+        XCTAssertEqual(pasted.allEndpoints, all)
+        let lanOnly = try XCTUnwrap(PairingCode.parse(code(endpoint: "wss://192.168.1.20:8787/v1", endpoints: ["wss://192.168.1.20:8787/v1"])))
+        XCTAssertEqual(lanOnly.allEndpoints, ["wss://192.168.1.20:8787/v1"])
+    }
+    func testGivenPairingCodeEndpointsShouldRejectUnsafeDuplicateOrUnlistedEntries() {
+        let base = "wss://100.94.14.74:8787/v1"
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://8.8.8.8:8787/v1"])), "public")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://169.254.10.20:8787/v1"])), "link-local")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://[fe80::1]:8787/v1"])), "IPv6 link-local")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "ws://192.168.1.20:8787/v1"])), "not WSS")
+        XCTAssertNil(PairingCode.parse(code(endpoints: ["wss://192.168.1.20:8787/v1"])), "endpoint not in the list")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, base])), "duplicate")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://Studio.local:8787/v1", "wss://studio.local:8787/v1"])), "duplicate by case")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [base, "wss://[FD12:3456:789a::42]:8787/v1", "wss://[fd12:3456:789a:0::42]:8787/v1"])), "duplicate IPv6 spelling")
+        XCTAssertNil(PairingCode.parse(code(endpoint: "wss://studio.local/v1", endpoints: ["wss://studio.local:443/v1", "wss://studio.local/v1"])), "duplicate default port")
+        let mixedCase = PairingCode.parse(code(endpoint: "wss://Studio.local:8787/v1", endpoints: ["wss://Studio.local:8787/v1", base]))
+        XCTAssertEqual(mixedCase?.allEndpoints, ["wss://Studio.local:8787/v1", base], "The original strings are kept")
+        XCTAssertNil(PairingCode.parse(code(endpoints: [])), "empty")
+        let nine = [base] + (1...8).map { "wss://192.168.1.\($0):8787/v1" }
+        XCTAssertNil(PairingCode.parse(code(endpoints: nine)), "more than eight")
+        XCTAssertNotNil(PairingCode.parse(code(endpoints: Array(nine.prefix(8)))))
+    }
+    func testGivenTrustRecordFromBeforeLANPairingShouldDecodeWithItsOneEndpoint() throws {
+        let device = UUID().uuidString
+        let stored = """
+        {"version":1,"endpoint":"wss://100.94.14.74:8787/v1","hostId":"\(UUID().uuidString)","certificateSHA256":"\(String(repeating: "a", count: 64))","deviceId":"\(device)","clientId":"\(device)","credential":"\(String(repeating: "b", count: 43))"}
+        """
+        let old = try JSONDecoder().decode(TrustedHost.self, from: Data(stored.utf8))
+        XCTAssertEqual(old.endpoints, ["wss://100.94.14.74:8787/v1"])
+        XCTAssertEqual(old.allEndpoints, [old.endpoint])
+        XCTAssertTrue(old.valid)
+        var multi = old; multi.endpoints = ["wss://studio.local:8787/v1", old.endpoint]
+        let roundTrip = try JSONDecoder().decode(TrustedHost.self, from: JSONEncoder().encode(multi))
+        XCTAssertEqual(roundTrip.allEndpoints, multi.endpoints)
+        XCTAssertTrue(roundTrip.valid)
+        var unlisted = old; unlisted.endpoints = ["wss://studio.local:8787/v1"]
+        XCTAssertFalse(unlisted.valid, "The storage endpoint must stay one of the host's endpoints")
+        var unsafe = old; unsafe.endpoints = [old.endpoint, "wss://8.8.8.8:8787/v1"]
+        XCTAssertFalse(unsafe.valid)
+    }
+
+    private static func nap(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
+    /// Waits until cancelled. Only cancellation ends it: a race that never cancels hangs the test.
+    private static func untilCancelled(_ cancelled: Flag) async throws -> String {
+        do { try await Task.sleep(nanoseconds: 3_600 * 1_000_000_000) } catch { cancelled.set(); throw error }
+        XCTFail("A losing attempt ran to completion instead of being cancelled")
+        throw CancellationError()
+    }
+    func testGivenRaceShouldKeepFirstPinnedSuccessAndCancelTheRest() async throws {
+        let cancelledA = Flag(), cancelledC = Flag()
+        let result = try await EndpointRace.first(of: ["a", "b", "c"], attempt: { endpoint -> String in
+            switch endpoint {
+            case "a": return try await Self.untilCancelled(cancelledA)
+            case "b": return "route-b"
+            default: return try await Self.untilCancelled(cancelledC)
+            }
+        }, discard: { _ in })
+        XCTAssertEqual(result.endpoint, "b")
+        XCTAssertEqual(result.value, "route-b")
+        XCTAssertTrue(cancelledA.value && cancelledC.value, "Every other attempt is cancelled once one wins")
+    }
+    func testGivenFastestEndpointFailsThePinShouldNeverWin() async throws {
+        let result = try await EndpointRace.first(of: ["impostor", "mac"], attempt: { endpoint -> String in
+            if endpoint == "impostor" { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled)) }
+            return "verified"
+        })
+        XCTAssertEqual(result.endpoint, "mac")
+    }
+    func testGivenLateSecondSuccessShouldBeDiscarded() async throws {
+        let discarded = Recorded()
+        // Neither attempt observes cancellation, so both succeed; either may finish first.
+        let result = try await EndpointRace.first(of: ["a", "b"], attempt: { endpoint -> String in endpoint },
+                                                  discard: { discarded.append($0) })
+        XCTAssertEqual(result.value, result.endpoint)
+        XCTAssertEqual(discarded.values, [result.endpoint == "a" ? "b" : "a"], "Only the losing success is discarded")
+    }
+    func testGivenPinMismatchOnlyAtAMovedLANAddressShouldKeepRetryingNotRequirePairing() async {
+        let paired = "wss://100.94.14.74:8787/v1", lan = "wss://192.168.1.10:8787/v1", local = "wss://studio.local:8787/v1"
+        // Another computer now answers at the old LAN address; the tailnet route is down.
+        do {
+            _ = try await EndpointRace.first(of: [lan, paired], pairedAt: paired, attempt: { endpoint -> String in
+                if endpoint == lan { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.serverCertificateUntrusted)) }
+                throw URLError(.cannotConnectToHost)
+            })
+            XCTFail("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            XCTAssertEqual(failure.kind, .unreachable)
+        } catch { XCTFail("Unexpected \(error)") }
+        // A mismatch at the paired address, a tailnet address or the .local name stays fatal.
+        for fatal in [paired, local] {
+            do {
+                _ = try await EndpointRace.first(of: [lan, fatal], pairedAt: paired, attempt: { endpoint -> String in
+                    if endpoint == fatal { throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.serverCertificateUntrusted)) }
+                    throw URLError(.cannotConnectToHost)
+                })
+                XCTFail("Every endpoint failed")
+            } catch let failure as EndpointFailure {
+                XCTAssertEqual(failure.kind, .pinMismatch, fatal)
+            } catch { XCTFail("Unexpected \(error)") }
+        }
+        // A LAN-only computer paired at that LAN address still asks for re-pairing.
+        let reported = EndpointRace.reportable(EndpointFailure(kind: .pinMismatch, endpoint: lan, underlying: URLError(.serverCertificateUntrusted)), pairedAt: lan)
+        XCTAssertEqual(reported.kind, .pinMismatch)
+        // The same address written with the default port is still the paired address.
+        let samePaired = EndpointRace.reportable(
+            EndpointFailure(kind: .pinMismatch, endpoint: "wss://192.168.1.20:443/v1", underlying: URLError(.serverCertificateUntrusted)),
+            pairedAt: "wss://192.168.1.20/v1")
+        XCTAssertEqual(samePaired.kind, .pinMismatch)
+    }
+
+    func testGivenEveryEndpointFailsShouldReportPinMismatchOverTrustOverUnreachable() async {
+        do {
+            _ = try await EndpointRace.first(of: ["lan", "local", "tailnet"], attempt: { endpoint -> String in
+                switch endpoint {
+                case "lan": throw URLError(.cannotConnectToHost)
+                case "local": throw TrustFailure("This phone’s trust was revoked or lost.")
+                default: await Self.nap(30); throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled))
+                }
+            })
+            XCTFail("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            XCTAssertEqual(failure.kind, .pinMismatch); XCTAssertEqual(failure.endpoint, "tailnet")
+        } catch { XCTFail("Unexpected \(error)") }
+        do {
+            _ = try await EndpointRace.first(of: ["lan", "local"], attempt: { endpoint -> String in
+                if endpoint == "lan" { throw URLError(.timedOut) }
+                throw TrustFailure("Saved computer identity changed.")
+            })
+            XCTFail("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            XCTAssertEqual(failure.kind, .trust); XCTAssertEqual(failure.localizedDescription, "Saved computer identity changed.")
+        } catch { XCTFail("Unexpected \(error)") }
+        do {
+            _ = try await EndpointRace.first(of: ["a", "b"], attempt: { _ -> String in throw URLError(.cannotConnectToHost) })
+            XCTFail("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            XCTAssertEqual(failure.kind, .unreachable); XCTAssertEqual(failure.endpoint, "a", "Ties report the preferred address")
+        } catch { XCTFail("Unexpected \(error)") }
+    }
+}
+private final class Recorded: @unchecked Sendable {
+    private let lock = NSLock(); private var recorded: [String] = []
+    func append(_ value: String) { lock.lock(); recorded.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
+}
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock(); private var raised = false
+    func set() { lock.lock(); raised = true; lock.unlock() }
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return raised }
 }

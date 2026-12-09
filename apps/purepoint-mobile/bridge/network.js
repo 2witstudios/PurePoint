@@ -4,7 +4,7 @@ import https from "node:https";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { pointGuardOperations } from "./point-guard-acp.js";
-import { allowedHost } from "./endpoints.js";
+import { bindableHost } from "./endpoints.js";
 export { allowedHost } from "./endpoints.js";
 const chatLevels = ["off", "read", "send"];
 /** Every chat op and the chat access it needs. Anything else never reaches the controller. */
@@ -65,9 +65,9 @@ export async function serve(
     pointGuard = undefined,
   },
 ) {
-  if (!allowedHost(host))
+  if (!bindableHost(host))
     throw new Error(
-      "Bind to an explicit Tailscale IP or loopback address. Public/wildcard addresses are refused.",
+      "Bind to an explicit private-network, Tailscale or loopback IP address. Public/wildcard addresses are refused.",
     );
   if (Boolean(trust) === Boolean(localAdmin))
     throw new Error(

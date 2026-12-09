@@ -84,8 +84,8 @@ enum HostCopy {
     static func repairHint(kind: HostKind?, label: String?) -> String {
         switch kind {
         case .some(.linux): return "Run `pu phone pair` on \(label ?? "that computer"), then scan or paste the new code."
-        case .some(.mac): return "Open Connect phone in PurePoint on your Mac, then scan the new QR code."
-        case .none: return "Create a new pairing code on that computer (Connect phone on a Mac, or `pu phone pair` on Linux), then pair again."
+        case .some(.mac): return "In PurePoint on your Mac, open Devices and choose Add device, then scan the new QR code."
+        case .none: return "Create a new pairing code on that computer (Devices › Add device on a Mac, or `pu phone pair` on Linux), then pair again."
         }
     }
 }
@@ -190,22 +190,108 @@ enum MarkdownBlocks {
         flush(); return result
     }
 }
-enum ConnectionAddress {
+// BEGIN shared address rule (LANP-1). Keep identical to `PiConnectionAddress` in
+// purepoint-macos/Models/PiChatDomain.swift; both are checked against
+// purepoint-mobile/address-rule/vectors.json, as is the bridge's endpoints.js.
+/// Loopback, private-network (10/8, 172.16/12, 192.168/16, fc00::/7), tailnet (100.64/10,
+/// fd7a:115c:a1e0::/48, `*.ts.net`) and single-label `.local` hosts are accepted. Public,
+/// link-local, wildcard, multicast, zone-scoped, IPv4-mapped and malformed hosts are not.
+/// An address never establishes identity: every endpoint still needs the pinned certificate
+/// and the expected hostId.
+nonisolated enum ConnectionAddress {
+    enum HostClass: String, Sendable { case loopback, privateNetwork = "private", tailnet, local }
+    static let maxEndpoints = 8
+
     static func url(_ input: String) -> URL? {
         guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let host = url.host?.lowercased(),
+              ["ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let raw = url.host,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path == "/v1" else { return nil }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        let numericIPv4 = labels.count == 4 && labels.allSatisfy {
-            !$0.isEmpty && $0.count <= 3 && $0.utf8.allSatisfy { (48...57).contains($0) }
-                && ($0 == "0" || !$0.hasPrefix("0"))
+        return hostClass(bareHost(raw)) == nil ? nil : url
+    }
+
+    /// The class of an endpoint URL's host, or nil when it has none or it is not allowed.
+    static func hostClass(ofEndpoint endpoint: String) -> HostClass? {
+        guard let raw = URL(string: endpoint)?.host else { return nil }
+        return hostClass(bareHost(raw))
+    }
+
+    /// A URL host without the brackets of an IPv6 literal.
+    private static func bareHost(_ raw: String) -> String {
+        raw.hasPrefix("[") && raw.hasSuffix("]") ? String(raw.dropFirst().dropLast()) : raw
+    }
+
+    /// The class of a URL host given without brackets, or nil when it is not an allowed endpoint.
+    static func hostClass(_ raw: String) -> HostClass? {
+        let host = raw.lowercased()
+        if host == "127.0.0.1" || host == "::1" || host == "localhost" { return .loopback }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            guard strictIPv4(host) else { return nil }
+            let b = withUnsafeBytes(of: &v4) { Array($0) } // network byte order
+            if b[0] == 100 && b[1] & 0xC0 == 64 { return .tailnet }
+            if b[0] == 10 || (b[0] == 172 && b[1] & 0xF0 == 16) || (b[0] == 192 && b[1] == 168) { return .privateNetwork }
+            return nil
         }
-        let parts = numericIPv4 ? labels.compactMap { Int($0) } : []
-        let tailnetIPv4 = parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1]) && parts.allSatisfy { (0...255).contains($0) }
-        guard tailnetIPv4 || host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1" || host.hasPrefix("fd7a:115c:a1e0:") || host.hasPrefix("[fd7a:115c:a1e0:") || host.hasSuffix(".ts.net") else { return nil }
-        return url
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            // Zone IDs, IPv4-mapped and embedded dotted forms are never endpoints.
+            guard !host.contains("%"), !host.contains(".") else { return nil }
+            let b = withUnsafeBytes(of: &v6) { Array($0) }
+            if b[0] == 0xFD && b[1] == 0x7A && b[2] == 0x11 && b[3] == 0x5C && b[4] == 0xA1 && b[5] == 0xE0 { return .tailnet }
+            return b[0] & 0xFE == 0xFC ? .privateNetwork : nil
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy(validLabel) else { return nil }
+        if labels.count == 2 && labels[1] == "local" { return .local }
+        if labels.count >= 3 && host.hasSuffix(".ts.net") { return .tailnet }
+        return nil
+    }
+
+    /// The endpoint list of one pairing: 1–8 WSS endpoints that each pass the rule, are unique
+    /// by `identity` (as the bridge compares normalized URLs) and include the single
+    /// compatibility `endpoint`. The original strings are kept; only the comparison is canonical.
+    static func validEndpoints(_ endpoints: [String], including endpoint: String) -> Bool {
+        guard (1...maxEndpoints).contains(endpoints.count), endpoints.allSatisfy({ url($0)?.scheme == "wss" }) else { return false }
+        let identities = endpoints.compactMap(identity)
+        guard identities.count == endpoints.count, Set(identities).count == identities.count,
+              let compatibility = identity(endpoint) else { return false }
+        return identities.contains(compatibility)
+    }
+
+    /// The canonical form two endpoint strings are compared by: scheme and host lowercased,
+    /// IPv6 literals in their compressed form, the default port dropped.
+    static func identity(_ endpoint: String) -> String? {
+        guard let url = url(endpoint), let scheme = url.scheme?.lowercased(), let raw = url.host else { return nil }
+        var host = bareHost(raw).lowercased()
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &v6, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+            host = "[" + String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) + "]"
+        }
+        let defaultPort = scheme == "wss" ? 443 : 80
+        let port = url.port.map { $0 == defaultPort ? "" : ":\($0)" } ?? ""
+        return scheme + "://" + host + port + url.path
+    }
+
+    /// Four decimal octets 0–255 without leading zeros.
+    private static func strictIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            (1...3).contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) }
+                && (part == "0" || part.utf8.first != 48) && (Int(part) ?? 256) <= 255
+        }
+    }
+
+    /// A DNS label: 1–63 lowercase letters, digits or inner hyphens.
+    private static func validLabel(_ label: Substring) -> Bool {
+        let bytes = Array(label.utf8)
+        func alnum(_ c: UInt8) -> Bool { (48...57).contains(c) || (97...122).contains(c) }
+        guard (1...63).contains(bytes.count), let first = bytes.first, let last = bytes.last, alnum(first), alnum(last) else { return false }
+        return bytes.allSatisfy { alnum($0) || $0 == 45 }
     }
 }
+// END shared address rule
 /// Where enrollment text came from. Both sources end in `PairingCode.parse`.
 enum PairingSource: Sendable { case scanned, pasted }
 enum PairingInputFailure: Error, Equatable, Sendable {
@@ -222,7 +308,7 @@ struct PairingCode: Decodable, Sendable {
     static let maxPasteBytes = 4096
     /// The single enrollment entry point. A paste is the QR JSON behind an exact prefix;
     /// only surrounding whitespace is trimmed. Both then get the same pin, expiry and
-    /// endpoint allow-list checks.
+    /// endpoint address-rule checks.
     static func read(_ input: String, from source: PairingSource, now: Date = Date()) -> Result<PairingCode, PairingInputFailure> {
         let json: String
         switch source {
@@ -244,12 +330,17 @@ struct PairingCode: Decodable, Sendable {
     let certificateSHA256: String
     let enrollmentToken: String
     let expiresAt: Int64
+    /// Every address of this host, ordered `.local` name, LAN IPs, then tailnet (LANP-3). Older
+    /// codes carry only `endpoint`; `endpoint` is always one of these when both are present.
+    var endpoints: [String]? = nil
+    var allEndpoints: [String] { endpoints ?? [endpoint] }
     static func parse(_ text: String, now: Date = Date()) -> PairingCode? {
         let milliseconds = Int64(now.timeIntervalSince1970 * 1000)
         guard text.utf8.count <= 8192,
               let code = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
               code.type == "pi-mobile-pairing", code.version == 1,
               ConnectionAddress.url(code.endpoint)?.scheme == "wss", UUID(uuidString: code.hostId) != nil,
+              ConnectionAddress.validEndpoints(code.allEndpoints, including: code.endpoint),
               code.expiresAt > milliseconds, code.expiresAt <= milliseconds + 300000,
               code.certificateSHA256.count == 64, code.certificateSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               code.enrollmentToken.utf8.count == 43, code.enrollmentToken.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
@@ -339,7 +430,7 @@ enum JSONValue: Codable, Sendable {
     var strings: [String] { if case .array(let x) = self { return x.compactMap(\.text) }; return [] }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try JSONDecoder().decode(type, from: JSONEncoder().encode(self)) }
 }
-struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var machineHomes: [String: String]?; var workspace: JSONValue?; var chat: String? }
+struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var machineHomes: [String: String]?; var workspace: JSONValue?; var chat: String?; var seq: Int?; var width: Double?; var height: Double?; var tab: JSONValue?; var code: String?; var message: String? }
 /// Point Guard chat access the host derives from this phone's grants: View or Control reads,
 /// Control with Workspace management sends. The bridge enforces it; the app mirrors it.
 enum ChatGrant: String, Sendable {

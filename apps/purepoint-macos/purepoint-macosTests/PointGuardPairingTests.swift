@@ -16,12 +16,13 @@ private let credential = String(repeating: "c", count: 43)
 
 private func codeJSON(
     endpoint: String = endpoint, hostId: String = hostId, pin: String = pin, token: String = token,
-    expiresIn seconds: Double = 120, now: Date = Date()
+    expiresIn seconds: Double = 120, now: Date = Date(), endpoints: [String]? = nil
 ) -> String {
     let expires = Int64((now.timeIntervalSince1970 + seconds) * 1000)
+    let list = endpoints.map { ",\"endpoints\":[" + $0.map { "\"\($0)\"" }.joined(separator: ",") + "]" } ?? ""
     return """
         {"type":"pi-mobile-pairing","version":1,"endpoint":"\(endpoint)","hostId":"\(hostId)",\
-        "certificateSHA256":"\(pin)","enrollmentToken":"\(token)","expiresAt":\(expires)}
+        "certificateSHA256":"\(pin)","enrollmentToken":"\(token)","expiresAt":\(expires)\(list)}
         """
 }
 
@@ -71,13 +72,15 @@ private func makeModel(trust: MemoryTrust, log: BridgeLog, verify: @escaping @Se
     let model = PiChatModel(defaults: UserDefaults(suiteName: "PointGuardPairingTests." + UUID().uuidString)!)
     model.trustStore = trust.store
     model.bridge = PiBridgeClient(
-        enroll: { code, _ in
+        enroll: { code, _, _ in
             log.enroll(code)
             return TrustedHost(
                 version: 1, endpoint: code.endpoint, hostId: code.hostId, certificateSHA256: code.certificateSHA256,
-                deviceId: deviceId, clientId: deviceId, credential: credential)
+                deviceId: deviceId, clientId: deviceId, credential: credential, endpoints: code.allEndpoints)
         },
-        verify: { host, _ in log.verify(host); try verify(host) })
+        verify: { host, _, _ in log.verify(host); try verify(host) },
+        // The fixture addresses are never contacted.
+        probe: { _, _ in })
     return model
 }
 
@@ -316,7 +319,10 @@ struct PointGuardPairedConnectionTests {
         await waitUntil { model.connectionStatus.hasPrefix("Connection lost") }
         #expect(model.connectionStatus == "Connection lost · Point Guard continues on your Mac")
         #expect(!model.repairRequired)
-        #expect(model.error?.hasSuffix("Check PurePoint on your Mac and Tailscale.") == true)
+        #expect(
+            model.error?.hasSuffix(
+                "Check that PurePoint is running on your Mac and that this iPad is on the same Wi-Fi or Tailscale network.")
+                == true)
         model.disconnect()
     }
 
@@ -358,7 +364,7 @@ struct PointGuardPairedConnectionTests {
         let model = makeModel(trust: trust, log: log) { _ in throw TrustFailure("revoked") }
         model.pair(PiEnrollmentCode.parse(codeJSON())!)
         await waitUntil { model.repairRequired }
-        model.bridge.verify = { host, _ in log.verify(host); throw MobileError("offline") }
+        model.bridge.verify = { host, _, _ in log.verify(host); throw MobileError("offline") }
         let other = UUID().uuidString
         let otherEndpoint = "wss://100.100.1.3:8787/v1"
         model.pair(PiEnrollmentCode.parse(codeJSON(endpoint: otherEndpoint, hostId: other))!)
@@ -404,5 +410,228 @@ struct PointGuardPairedConnectionTests {
         #expect(model.pairingError == "This QR expired. Create a new code on your Mac.")
         #expect(!model.pairing && log.enrolled.isEmpty)
     }
+}
+
+// MARK: - LAN pairing (LANP-1, LANP-3, LANP-4, LANP-5)
+
+private struct AddressVector: Decodable {
+    let host: String
+    var hostClass: String?
+    enum CodingKeys: String, CodingKey { case host, hostClass = "class" }
+}
+private struct AddressVectors: Decodable { let accept: [AddressVector]; let reject: [AddressVector] }
+
+/// The bridge's table, read from the repository (apps/purepoint-mobile/address-rule/vectors.json).
+/// Only readable where the source checkout is (a simulator or the Mac), not on a device.
+private let addressVectorsURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("purepoint-mobile/address-rule/vectors.json")
+private func addressVectors() throws -> AddressVectors {
+    try JSONDecoder().decode(AddressVectors.self, from: Data(contentsOf: addressVectorsURL))
+}
+
+private func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+    func set() { lock.lock(); raised = true; lock.unlock() }
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return raised }
+}
+
+private final class Recorded: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    func append(_ value: String) { lock.lock(); recorded.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
+}
+
+/// Waits until cancelled. Only cancellation ends it: a race that never cancels hangs the test.
+private func untilCancelled(_ cancelled: Flag) async throws -> String {
+    do { try await Task.sleep(nanoseconds: 3_600 * 1_000_000_000) } catch { cancelled.set(); throw error }
+    Issue.record("A losing attempt ran to completion instead of being cancelled")
+    throw CancellationError()
+}
+
+private func nap(_ milliseconds: UInt64) async { try? await Task.sleep(nanoseconds: milliseconds * 1_000_000) }
+
+@Suite("Point Guard LAN pairing")
+struct PointGuardLANPairingTests {
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: addressVectorsURL.path),
+                   "vectors.json is read from the source checkout; run on a simulator or the Mac"))
+    func sharedVectorsMatchTheBridge() throws {
+        let table = try addressVectors()
+        #expect(!table.accept.isEmpty && !table.reject.isEmpty)
+        for vector in table.accept {
+            #expect(PiConnectionAddress.hostClass(vector.host)?.rawValue == vector.hostClass, "accept \(vector.host)")
+            #expect(PiConnectionAddress.url(wss(vector.host)) != nil, "accept URL \(vector.host)")
+        }
+        for vector in table.reject {
+            #expect(PiConnectionAddress.hostClass(vector.host) == nil, "reject \(vector.host)")
+            #expect(PiConnectionAddress.url(wss(vector.host)) == nil, "reject URL \(vector.host)")
+        }
+    }
+
+    @Test func enrollmentCodeCarriesEveryEndpointAndOldCodesStillParse() throws {
+        let all = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", endpoint]
+        let code = try #require(PiEnrollmentCode.parse(codeJSON(endpoints: all)))
+        #expect(code.allEndpoints == all && code.endpoint == endpoint)
+        #expect(code.isCurrent(), "Re-encoding keeps the endpoints")
+        let old = try #require(PiEnrollmentCode.parse(codeJSON()))
+        #expect(old.endpoints == nil && old.allEndpoints == [endpoint])
+        let lan = "wss://192.168.1.20:8787/v1"
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoint: lan, endpoints: [lan])) != nil)
+    }
+
+    @Test func enrollmentCodeRejectsUnsafeDuplicateOrUnlistedEndpoints() {
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://8.8.8.8:8787/v1"])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://169.254.10.20:8787/v1"])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://[fe80::1]:8787/v1"])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: ["wss://192.168.1.20:8787/v1"])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, endpoint])) == nil)
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://Studio.local:8787/v1", "wss://studio.local:8787/v1"])) == nil,
+                "duplicate by case")
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [endpoint, "wss://[FD12:3456:789a::42]:8787/v1", "wss://[fd12:3456:789a:0::42]:8787/v1"])) == nil,
+                "duplicate IPv6 spelling")
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoint: "wss://studio.local/v1", endpoints: ["wss://studio.local:443/v1", "wss://studio.local/v1"])) == nil,
+                "duplicate default port")
+        let mixedCase = PiEnrollmentCode.parse(codeJSON(endpoint: "wss://Studio.local:8787/v1", endpoints: ["wss://Studio.local:8787/v1", endpoint]))
+        #expect(mixedCase?.allEndpoints == ["wss://Studio.local:8787/v1", endpoint], "The original strings are kept")
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: [])) == nil)
+        let nine = [endpoint] + (1...8).map { "wss://192.168.1.\($0):8787/v1" }
+        #expect(PiEnrollmentCode.parse(codeJSON(endpoints: nine)) == nil)
+    }
+
+    @Test func savedMacsFromBeforeLANPairingMigrateInPlace() throws {
+        let defaults = UserDefaults(suiteName: "PointGuardLANPairingTests." + UUID().uuidString)!
+        let stored = #"{"version":1,"machines":[{"id":"\#(hostId)","endpoint":"\#(endpoint)","name":"Studio"}],"selectedId":"\#(hostId)"}"#
+        defaults.set(Data(stored.utf8), forKey: PiPairedMacs.storageKey)
+        var macs = try #require(PiPairedMacs.load(defaults))
+        #expect(macs.version == 1 && macs.selected?.name == "Studio")
+        #expect(macs.selected?.endpoints == [endpoint] && macs.selected?.allEndpoints == [endpoint])
+        // A re-pair merges by hostId: the name stays and the new code's addresses replace the old.
+        let all = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", endpoint]
+        let merged = macs.remember(hostId: hostId, endpoint: endpoint, endpoints: all)
+        #expect(merged.name == "Studio" && merged.allEndpoints == all && macs.machines.count == 1 && macs.valid)
+        macs.save(defaults)
+        #expect(PiPairedMacs.load(defaults)?.selected?.allEndpoints == all)
+        var unsafe = macs
+        unsafe.machines[0].endpoints = [endpoint, "wss://8.8.8.8:8787/v1"]
+        #expect(!unsafe.valid)
+    }
+
+    @Test func trustRecordWithoutEndpointsDecodesWithItsOneEndpoint() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "version": 1, "endpoint": endpoint, "hostId": hostId, "certificateSHA256": pin, "deviceId": deviceId,
+            "clientId": deviceId, "credential": credential,
+        ])
+        let old = try JSONDecoder().decode(TrustedHost.self, from: data)
+        #expect(old.endpoints == [endpoint] && old.valid)
+        let code = try #require(PiEnrollmentCode.parse(codeJSON(endpoints: ["wss://192.168.1.20:8787/v1", endpoint])))
+        let body = json(["version": 1, "hostId": hostId, "deviceId": deviceId, "clientId": deviceId, "credential": credential])
+        let saved = try PiBridgeTrust.trust(enrolled: body, status: 200, code: code)
+        #expect(saved.endpoint == endpoint && saved.allEndpoints == code.allEndpoints && saved.valid)
+    }
+
+    @Test func raceKeepsTheFirstPinnedSuccessAndCancelsTheRest() async throws {
+        let cancelledA = Flag(), cancelledC = Flag()
+        let result = try await EndpointRace.first(of: ["a", "b", "c"]) { endpoint -> String in
+            switch endpoint {
+            case "a": return try await untilCancelled(cancelledA)
+            case "b": return "route-b"
+            default: return try await untilCancelled(cancelledC)
+            }
+        }
+        #expect(result.endpoint == "b" && result.value == "route-b")
+        #expect(cancelledA.value && cancelledC.value, "Every other attempt is cancelled once one wins")
+    }
+
+    @Test func pinMismatchNeverWinsEvenWhenFastest() async throws {
+        let result = try await EndpointRace.first(of: ["impostor", "mac"]) { endpoint -> String in
+            if endpoint == "impostor" {
+                throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled))
+            }
+            return "verified"
+        }
+        #expect(result.endpoint == "mac")
+    }
+
+    @Test func lateSecondSuccessIsDiscarded() async throws {
+        let discarded = Recorded()
+        // Neither attempt observes cancellation, so both succeed; either may finish first.
+        let result = try await EndpointRace.first(of: ["a", "b"], attempt: { endpoint -> String in endpoint },
+                                                  discard: { discarded.append($0) })
+        #expect(result.value == result.endpoint)
+        #expect(discarded.values == [result.endpoint == "a" ? "b" : "a"], "Only the losing success is discarded")
+    }
+
+    @Test func allFailuresReportTheMostInformativeError() async {
+        await #expect(throws: EndpointFailure.self) {
+            _ = try await EndpointRace.first(of: ["a"]) { _ -> String in throw URLError(.timedOut) }
+        }
+        do {
+            _ = try await EndpointRace.first(of: ["lan", "local", "tailnet"]) { endpoint -> String in
+                switch endpoint {
+                case "lan": throw URLError(.cannotConnectToHost)
+                case "local": throw TrustFailure("revoked")
+                default:
+                    await nap(30)
+                    throw EndpointFailure(kind: .pinMismatch, endpoint: endpoint, underlying: URLError(.cancelled))
+                }
+            }
+            Issue.record("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            #expect(failure.kind == .pinMismatch && failure.endpoint == "tailnet")
+        } catch { Issue.record("Unexpected \(error)") }
+        do {
+            _ = try await EndpointRace.first(of: ["lan", "local"]) { endpoint -> String in
+                if endpoint == "lan" { throw URLError(.timedOut) }
+                throw TrustFailure("Saved Mac identity changed. Scan a new QR code deliberately.")
+            }
+            Issue.record("Every endpoint failed")
+        } catch let failure as EndpointFailure {
+            #expect(failure.kind == .trust)
+        } catch { Issue.record("Unexpected \(error)") }
+    }
+}
+
+@MainActor
+@Suite("Point Guard LAN reconnect")
+struct PointGuardLANReconnectTests {
+    @Test func pairingSavesEveryEndpointAndReconnectTriesThemAll() async throws {
+        let trust = MemoryTrust()
+        let log = BridgeLog()
+        let tried = Addresses()
+        let model = makeModel(trust: trust, log: log) { _ in throw MobileError("offline") }
+        model.bridge.verify = { host, address, _ in tried.add(address); log.verify(host); throw MobileError("offline") }
+        let all = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", endpoint]
+        model.pair(try #require(PiEnrollmentCode.parse(codeJSON(endpoints: all))))
+        await waitUntil { tried.values.count >= all.count }
+        #expect(trust[endpoint]?.allEndpoints == all, "Trust stays keyed by the compatibility endpoint")
+        #expect(model.pairedMacs.selected?.allEndpoints == all)
+        #expect(Set(tried.values.prefix(all.count)) == Set(all))
+        model.disconnect()
+    }
+
+    @Test func pinMismatchOnEveryEndpointRequiresRepair() async throws {
+        let trust = MemoryTrust()
+        let log = BridgeLog()
+        let model = makeModel(trust: trust, log: log) { _ in throw MobileError("offline") }
+        model.bridge.verify = { host, address, _ in
+            log.verify(host)
+            if address == endpoint { throw EndpointFailure(kind: .pinMismatch, endpoint: address, underlying: URLError(.cancelled)) }
+            throw MobileError("offline")
+        }
+        model.pair(try #require(PiEnrollmentCode.parse(codeJSON(endpoints: ["wss://192.168.1.20:8787/v1", endpoint]))))
+        await waitUntil { model.repairRequired }
+        #expect(model.repairRequired)
+        #expect(model.error == "Mac certificate changed. Scan a new QR code deliberately.")
+    }
+}
+
+private final class Addresses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    func add(_ value: String) { lock.lock(); list.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return list }
 }
 #endif
