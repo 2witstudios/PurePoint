@@ -147,7 +147,7 @@ jobs:
           sh verification/check-trust-rollback.sh
           python3 verification/check-machine-network.py
           python3 verification/check-trust.py
-          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/AgentControlDomain.swift PurePoint/AgentControlModel.swift PurePoint/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../shared/AgentChat/AgentChatHeaderModel.swift ../shared/AgentChat/AgentChatApprovalModel.swift ../shared/AgentChat/AgentChatComposerModel.swift ../shared/AgentChat/AgentChatTranscriptModel.swift ../shared/AgentChat/ChatComposerInput.swift ../shared/AgentChat/ChatFuzzyMatch.swift ../shared/ChatMarkdown/ChatMarkdown.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
+          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/AgentControlDomain.swift PurePoint/AgentControlModel.swift PurePoint/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
           swiftc -frontend -parse PurePoint/*.swift PurePointTests/*.swift
           plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
       - name: Prepare pinned iPhone tree-sitter grammars

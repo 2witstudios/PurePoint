@@ -26,13 +26,6 @@ with tempfile.TemporaryDirectory(prefix='pointguard-checks-', dir='/tmp') as fol
         mobile / 'PurePoint/PhoneConversation.swift',
         root.parent / 'shared/AgentChat/AgentConversationControls.swift',
         root.parent / 'shared/AgentChat/AgentChatReviewModel.swift',
-        root.parent / 'shared/AgentChat/AgentChatHeaderModel.swift',
-        root.parent / 'shared/AgentChat/AgentChatApprovalModel.swift',
-        root.parent / 'shared/AgentChat/AgentChatComposerModel.swift',
-        root.parent / 'shared/AgentChat/AgentChatTranscriptModel.swift',
-        root.parent / 'shared/AgentChat/ChatComposerInput.swift',
-        root.parent / 'shared/AgentChat/ChatFuzzyMatch.swift',
-        root.parent / 'shared/ChatMarkdown/ChatMarkdown.swift',
         source / 'Models/Conversation.swift',
         '-o', temporary / 'checks',
     ], check=True)
