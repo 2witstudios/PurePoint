@@ -237,6 +237,51 @@ pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     Some(children)
 }
 
+/// Whether `pid` is a zombie: it has exited and only waits for its parent
+/// to collect its status. A zombie still answers `kill(pid, 0)` and still
+/// appears in [`proc_process_tree`] on Linux, but runs nothing.
+#[cfg(target_os = "linux")]
+pub fn is_zombie(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let rest = &stat[stat.rfind(')')? + 1..];
+            rest.split_whitespace()
+                .next()
+                .map(|state| matches!(state, "Z" | "X"))
+        })
+        .unwrap_or(false)
+}
+
+/// macOS answers `proc_pidinfo` for a zombie with ESRCH (so
+/// [`proc_process_tree`] already leaves zombies out) while `kill(pid, 0)`
+/// still finds it.
+#[cfg(target_os = "macos")]
+pub fn is_zombie(pid: i32) -> bool {
+    use std::mem::size_of;
+    let info_size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            info_size,
+        )
+    };
+    if read == info_size {
+        return false;
+    }
+    let unreadable = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    unreadable && unsafe { libc::kill(pid, 0) } == 0
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn is_zombie(_pid: i32) -> bool {
+    false
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     None
@@ -312,6 +357,28 @@ pub fn proc_open_files(_pids: &[i32], _limit: usize) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn given_an_exited_child_not_yet_collected_should_report_a_zombie() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        assert!(!is_zombie(pid), "a running child is not a zombie");
+        child.kill().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !is_zombie(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the killed child never became a zombie"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.wait().unwrap();
+        assert!(!is_zombie(pid), "a collected child is gone");
+    }
 
     /// PERF-AG-6: the process tree comes from the kernel, without forking `ps`.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
