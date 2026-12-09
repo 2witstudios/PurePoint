@@ -9,6 +9,7 @@
 pub mod cdp;
 pub mod keys;
 pub mod launch;
+pub mod session_cookies;
 pub mod snapshot;
 pub mod tab;
 
@@ -117,6 +118,8 @@ pub struct Instance {
     /// Set once the browser has been asked to close: its tabs go before its pipe
     /// does, and no op may land on a browser that is exiting.
     closing: std::sync::atomic::AtomicBool,
+    /// The browser's profile directory, where its session cookies are kept between runs.
+    profile: PathBuf,
 }
 
 impl Drop for Instance {
@@ -135,7 +138,7 @@ impl Instance {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match close_child(&self.cdp, child, wait).await {
+        match close_child(&self.cdp, &self.profile, child, wait).await {
             Ok(()) => true,
             Err(child) => {
                 *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -443,13 +446,14 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
     tab.set_history_for(revision, index > 0, index + 1 < count);
 }
 
-/// Asks the browser to close (`Browser.close`), so it writes its cookies and
-/// storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
+/// Saves its session cookies (see `session_cookies`), then asks the browser to
+/// close (`Browser.close`), so it writes its cookies and storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
 /// browser that does not is stopped as `stop_child` does. One whose pipe has
 /// already closed is usually exiting, so it gets the same time before a kill.
 /// A zero `wait` skips all this, as `stop_child` never confirms an exit then.
 async fn close_child(
     cdp: &Cdp,
+    profile: &Path,
     child: Option<platform::Child>,
     wait: Duration,
 ) -> std::result::Result<(), platform::Child> {
@@ -458,6 +462,7 @@ async fn close_child(
     };
     if !wait.is_zero() && track_exit(&child) {
         if cdp.is_alive() {
+            session_cookies::save(cdp, profile).await;
             // The browser may exit before it answers; either way it has the request.
             let _ = cdp
                 .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
@@ -911,6 +916,8 @@ impl BrowserManager {
                 return Err(error);
             }
         };
+        // Before any tab opens, so the first page already has them.
+        session_cookies::restore(&cdp, &profile).await;
         tracing::info!(project_root = root, pid, browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
@@ -922,6 +929,7 @@ impl BrowserManager {
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
             closing: std::sync::atomic::AtomicBool::new(false),
+            profile,
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
@@ -1323,6 +1331,7 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
                 instance
                     .closing
                     .store(true, std::sync::atomic::Ordering::SeqCst);
+                session_cookies::save(&instance.cdp, &instance.profile).await;
                 let _ = instance
                     .cdp
                     .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))

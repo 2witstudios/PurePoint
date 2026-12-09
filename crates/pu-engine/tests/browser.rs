@@ -1613,3 +1613,98 @@ async fn given_a_sign_in_just_before_an_idle_stop_should_keep_it() {
     assert_kept(&signed_in_state(&manager, &url).await, "the idle stop");
     manager.shutdown().await;
 }
+
+/// Sets a session cookie (no expiry) on `url` in project `/p`.
+async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &str) {
+    use pu_engine::browser::Caller;
+    let tab = match manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab.tab_id,
+        other => panic!("open: {other:?}"),
+    };
+    let set = manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(tab),
+                expression: "document.cookie = 'pu_sid=session-only; path=/'; document.cookie"
+                    .into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&set, Response::BrowserEvalResult { value, .. }
+            if value.as_str().is_some_and(|c| c.contains("pu_sid=session-only"))),
+        "set: {set:?}"
+    );
+}
+
+// Chromium drops session cookies when it exits, and the project browser exits
+// after 30 idle minutes: a site whose sign-in is a session cookie would sign the
+// person out each time. The daemon keeps them across its own browser restarts.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().join("browser");
+    let manager = BrowserManager::new(Some(base.clone()));
+    set_session_cookie(&manager, &url).await;
+    manager.shutdown().await;
+    drop(manager);
+
+    let saved = std::fs::read_dir(base.join("profiles"))
+        .unwrap()
+        .map(|e| {
+            e.unwrap()
+                .path()
+                .join(pu_engine::browser::session_cookies::FILE)
+        })
+        .find(|p| p.exists())
+        .expect("session cookies saved in the profile");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "saved session cookies must be private");
+    }
+
+    let restarted = BrowserManager::new(Some(base));
+    let state = signed_in_state(&restarted, &url).await;
+    assert!(
+        state.contains("pu_sid=session-only"),
+        "a session cookie was lost across a browser restart: {state:?}"
+    );
+    assert!(!saved.exists(), "the saved cookies are consumed on restore");
+    // Still a session cookie: Chromium reports no expiry for it.
+    let session = restarted
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "cookieStore.get('pu_sid').then((c) => c && c.expires === null)".into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&session, Response::BrowserEvalResult { value, .. } if value == true),
+        "restored as a session cookie: {session:?}"
+    );
+    restarted.shutdown().await;
+}
