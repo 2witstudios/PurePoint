@@ -79,6 +79,8 @@ export interface MachineStateOwner extends ProjectStateOwner {
   followProject(project: ProjectState): void;
   unfollowProject(project: ProjectState): void;
   initializeActiveProjectIfNeeded(root: string): void;
+  /** Applies identities, carrying the UI state of any project whose ID changes (MESH-PROJ.3). */
+  trackProjectGroupChanges?(apply: () => void): void;
 }
 
 /** What `MachineState` needs of its connection (`MachineConnection`; tests stand in). */
@@ -569,11 +571,15 @@ export class LiveMachineState implements MachineState {
    * last-known identity, so an offline or partial report never splits a project.
    */
   applyIdentities(identities: ReadonlyMap<string, ProjectIdentity | null>): void {
-    for (const project of this.projects) {
-      if (identities.has(project.projectRoot)) {
-        project.applyIdentity(identities.get(project.projectRoot) ?? null);
+    const apply = () => {
+      for (const project of this.projects) {
+        if (identities.has(project.projectRoot)) {
+          project.applyIdentity(identities.get(project.projectRoot) ?? null);
+        }
       }
-    }
+    };
+    if (this.owner.trackProjectGroupChanges === undefined) apply();
+    else this.owner.trackProjectGroupChanges(apply);
   }
 
   applyRemovedProject(root: string): void {

@@ -226,6 +226,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
   - each computer's last report is kept in localStorage (`purepoint.machineCheckouts`, versioned and bounded, without the remote URL) to seed those rows at launch;
   - a project-row selection is pinned to the checkout it acts on.
   The Windows app has one main window, so the location filter is stored once (`purepoint.sidebarLocationFilter.v1`).
+- REQ-WINAPP-089: Given a checkout with no remote, should offer Publish… as desktop-app APP-021 describes (MESH-PROJ.3, contract C4), with Mac parity: the same menu entries (disabled while its computer cannot be reached), the same sheet, request, refusal wording and the regroup on success, and the same move of the project's saved order, closed row and selected row from its old project ID to its new one. The C4 request and result types are hand-written in `ui/src/services/subscriptions.ts` until the daemon lane generates them (protocol 24). The Windows sidebar has no provisional rows, so there is no awaiting-the-daemon state to disable it for.
 - REQ-WINAPP-056: Given the machine registry, should read and write `%USERPROFILE%\.pu\machines.json` with the `machines.md` schema, shared by the app and the CLI. Writes are private atomic replaces under an `fs4` lock on `machines.json.lock`.
 
 ### App architecture

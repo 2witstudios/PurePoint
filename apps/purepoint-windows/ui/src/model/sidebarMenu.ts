@@ -17,7 +17,8 @@ import {
   projectIsRemote,
   projectName,
 } from './sidebarItem.ts';
-import { type ProjectGroup, unreachableReason } from './projectGroup.ts';
+import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
+import { isUnpublished } from './publishProject.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -53,6 +54,8 @@ export type SidebarMenuAction =
   | { readonly kind: 'retryLayout'; readonly projectId: string }
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
+  /** Add a remote to a checkout with none, and push (MESH-PROJ.3, contract C4). */
+  | { readonly kind: 'publishProject'; readonly projectId: string }
   /** Projects move whole, by project ID, in this client's order (D-H18). */
   | { readonly kind: 'moveProjectUp'; readonly groupId: string }
   | { readonly kind: 'moveProjectDown'; readonly groupId: string };
@@ -65,6 +68,7 @@ export function needsLiveDaemon(action: SidebarMenuAction): boolean {
     case 'deleteWorktree':
     case 'killAllProjectAgents':
     case 'removeProject':
+    case 'publishProject':
     case 'startDaemon':
     case 'renameWorkspace':
       return true;
@@ -165,15 +169,32 @@ export function unreachable(
   ];
 }
 
-/** A project row's menu: moving the whole project among the others (by project ID). */
+/**
+ * A project row's menu: Publish… for a project with no remote (its one checkout's), then moving
+ * the whole project among the others (by project ID).
+ */
 function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): SidebarMenuEntry[] {
+  const entries: SidebarMenuEntry[] = [];
+  const only = group.checkouts.length === 1 ? group.checkouts[0] : undefined;
+  if (group.remoteKey === null && only !== undefined && isUnpublished(only.project)) {
+    // Disabled, like every daemon action, while its computer cannot be reached.
+    entries.push(
+      item(
+        'Publish…',
+        { kind: 'publishProject', projectId: only.project.projectId },
+        isReachable(only.location),
+      ),
+    );
+  }
   const ids = context.projectGroupIds?.() ?? [];
   const index = ids.indexOf(group.id);
-  if (ids.length < 2 || index === -1) return [];
-  return [
+  if (ids.length < 2 || index === -1) return entries;
+  if (entries.length > 0) entries.push(SEPARATOR);
+  entries.push(
     item('Move Up', { kind: 'moveProjectUp', groupId: group.id }, index > 0),
     item('Move Down', { kind: 'moveProjectDown', groupId: group.id }, index < ids.length - 1),
-  ];
+  );
+  return entries;
 }
 
 export interface SidebarAccessibilityAction {
@@ -298,6 +319,11 @@ function projectMenu(project: ProjectSnapshot, context: SidebarMenuContext): Sid
     entries.push(
       item(`Kill All Agents (${String(alive)})`, { kind: 'killAllProjectAgents', projectId }),
     );
+    entries.push(SEPARATOR);
+  }
+  // A repository with no identifying remote can get one (MESH-PROJ.3).
+  if (isUnpublished(project)) {
+    entries.push(item('Publish…', { kind: 'publishProject', projectId }));
     entries.push(SEPARATOR);
   }
   const isRemote = projectIsRemote(project);

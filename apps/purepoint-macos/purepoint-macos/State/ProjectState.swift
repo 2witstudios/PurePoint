@@ -31,10 +31,17 @@ final class ProjectState: Identifiable {
     /// A report that names no project ID (a transient git error, or an entry without identity
     /// fields) keeps the last-known identity, so a checkout never drops out of its project
     /// for one bad read; only a different ID moves it.
+    /// A change of project ID carries the project row's UI state to the new ID
+    /// (`AppState.migrateProjectGroup`), whichever report brought it: the push, the
+    /// inventory, a snapshot or a publish result.
     func applyIdentity(_ next: ProjectIdentity?) {
         let reported = next?.isReported == true ? next : nil
         if reported?.projectId == nil, identity?.projectId != nil { return }
-        if identity != reported { identity = reported }
+        guard identity != reported else { return }
+        let old = groupKey
+        identity = reported
+        let new = groupKey
+        if old != new { appState?.migrateProjectGroup(from: old, to: new) }
     }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.

@@ -60,6 +60,10 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
             gitIdentityError: field(.gitIdentityError))
     }
 
+    /// A repository the daemon identified that has no identifying remote yet: it can be
+    /// published (MESH-PROJ.3, D-H16). False from a daemon that reports no identity.
+    var isUnpublished: Bool { projectId?.isEmpty == false && remoteKey == nil }
+
     /// Whether the daemon reported anything at all — false from a daemon older than MESH-PROJ.1.
     var isReported: Bool { self != ProjectIdentity() }
 
@@ -218,6 +222,21 @@ struct ProjectGroup {
     /// A repository with no identifying remote (D-H16).
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(ProjectGrouping.localOnlyPrefix) }
 
+    /// "No remote": no identifying remote, and a daemon reported the identity (an older one
+    /// reports none, so it says nothing either way).
+    var hasNoRemote: Bool {
+        remoteKey == nil && checkouts.contains { $0.project.identity?.projectId != nil }
+    }
+
+    /// The checkout Publish… acts on from the project row: a no-remote project is one
+    /// checkout (its `l-` ID names that one repository), so it is that checkout.
+    var publishableCheckout: ProjectCheckout? {
+        guard hasNoRemote, checkouts.count == 1, let checkout = checkouts.first,
+            checkout.project.identity?.isUnpublished == true
+        else { return nil }
+        return checkout
+    }
+
     /// The keys this project's rows and order were saved under before projects had IDs.
     var legacyKeys: [String] { checkouts.map(\.project.key.id) }
 }
@@ -325,6 +344,20 @@ final class ProjectGroupOrderStore {
             return false
         }
         order = Self.merged(next, into: order, groups: groups)
+        defaults.set(order, forKey: key)
+        return true
+    }
+
+    /// A project's ID changed (MESH-PROJ.3): `new` takes `old`'s slot, or, when `new` already
+    /// has one, `old` is dropped. Returns whether the saved order changed.
+    @discardableResult
+    func rename(_ old: String, to new: String) -> Bool {
+        guard old != new, let index = order.firstIndex(of: old) else { return false }
+        if order.contains(new) {
+            order.remove(at: index)
+        } else {
+            order[index] = new
+        }
         defaults.set(order, forKey: key)
         return true
     }

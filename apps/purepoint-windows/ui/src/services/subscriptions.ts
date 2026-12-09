@@ -60,6 +60,46 @@ export type ProjectIdentityEntry = {
 };
 
 /**
+ * A checkout's git identity (Hub mesh contract C1), as `publish_project_result` carries it. Every
+ * field is optional. Replace with generated/ProjectGitIdentity.ts once the daemon lane lands C4
+ * (protocol 24).
+ */
+export type ProjectGitIdentity = {
+  project_id?: string | null;
+  remote_key?: string | null;
+  remote_url?: string | null;
+  default_branch?: string | null;
+  current_branch?: string | null;
+  head?: string | null;
+  git_identity_error?: string | null;
+};
+
+/**
+ * Publish a project (contract C4): add `remote_url` as `remote_name` (the daemon's default is
+ * `origin` when absent) and, with `push`, push the current branch. Replace with the generated
+ * `Request` variant (generated/Request.ts) once the daemon lane lands C4 (protocol 24).
+ */
+export type PublishProjectRequest = {
+  type: 'publish_project';
+  project_root: string;
+  remote_url: string;
+  remote_name?: string;
+  push: boolean;
+};
+
+/**
+ * The answer to a successful publish (contract C4); a C2 `projects_changed` push follows it.
+ * Replace with generated/PublishProjectResult.ts (or its `Response` variant) once the daemon lane
+ * lands C4 (protocol 24).
+ */
+export type PublishProjectResult = {
+  type: 'publish_project_result';
+  project_root: string;
+  identity: ProjectGitIdentity;
+  pushed_branch: string | null;
+};
+
+/**
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each
  * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none). Defined
  * here until the generated bindings name the field.

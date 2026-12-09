@@ -91,6 +91,11 @@ final class AppState {
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     var pendingSelectAgentId: String?
     var pendingSelectWorktree: SidebarSelection?
+    /// A project row's selection, moved to its project's new ID (MESH-PROJ.3); the sidebar
+    /// selects it and clears it.
+    var pendingSelectProjectGroup: SidebarSelection?
+    /// The Publish sheet on screen, if any (MESH-PROJ.3).
+    var publishProject: PublishProjectModel?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
     private var pendingWorktreeRestore: SidebarSelection?
@@ -155,7 +160,7 @@ final class AppState {
     #endif
     /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
     /// observable to the sidebar.
-    @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
+    @ObservationIgnored let projectGroupOrder: ProjectGroupOrderStore
     /// This computer's daemon as the Local checkouts show it, from the live connection to it:
     /// online while the project subscription is up, "Daemon stopped" when it could not be
     /// started or is lost mid-session (stopped, crashed, restarting) until it is back. The
@@ -183,8 +188,10 @@ final class AppState {
         service: any WorkspaceService = DaemonWorkspaceService(),
         startProject: @escaping @MainActor (ProjectState) -> Void = { $0.startWatching() },
         followsLocalDaemon: Bool = true,
-        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        projectGroupOrder: ProjectGroupOrderStore? = nil
     ) {
+        self.projectGroupOrder = projectGroupOrder ?? ProjectGroupOrderStore()
         self.service = service
         self.startProject = startProject
         self.followsLocalDaemon = followsLocalDaemon
@@ -670,6 +677,68 @@ final class AppState {
         moveProjectGroup(groupId, before: target.before)
     }
 
+    /// Project IDs that changed under the user's eyes, old to new, for the sidebar to carry
+    /// each old project row's expansion over to the new one (`SidebarExpansionStore`).
+    @ObservationIgnored private(set) var projectGroupRenames: [String: String] = [:]
+
+    /// A checkout's project ID changed from `old` to `new`: a repository published (`l-` to
+    /// `p-`), its identity reported for the first time (its key to its ID), or `origin`
+    /// changed. Once no checkout is left in `old`, its UI state moves with the checkout:
+    /// - the saved order: `new` takes `old`'s slot, unless `new` already has one (it then
+    ///   joined a project already placed, and `old` is dropped);
+    /// - the project row's expansion, unless `new` was already on screen (it keeps its own);
+    /// - a project row selection pinned to it.
+    /// Checkout rows are keyed by checkout, so they keep their state on their own. Idempotent,
+    /// and a no-op when `old == new`.
+    func migrateProjectGroup(from old: String, to new: String) {
+        guard old != new else { return }
+        let groupKeys = projectCheckouts.map(\.project.groupKey)
+        guard !groupKeys.contains(old) else { return }
+        // `new` is live again: a rename away from it is stale.
+        projectGroupRenames.removeValue(forKey: new)
+        if projectGroupOrder.rename(old, to: new) { projectGroupOrderRevision += 1 }
+        // Another checkout already in `new` means its row was on screen with its own state.
+        if groupKeys.filter({ $0 == new }).count <= 1 {
+            projectGroupRenames[old] = new
+        }
+        if case .projectGroup(old, let checkout) = activeSidebarSelection {
+            let moved = SidebarSelection.projectGroup(new, checkout: checkout)
+            activeSidebarSelection = moved
+            pendingSelectProjectGroup = moved
+        }
+    }
+
+    /// Opens the Publish sheet for a checkout with no remote (MESH-PROJ.3).
+    func beginPublish(_ project: ProjectState) {
+        let computer = project.isRemote ? SidebarMenus.machineName(of: project) : localMachineName
+        let model = PublishProjectModel(
+            projectName: project.projectName,
+            root: project.isRemote ? project.key.root : Self.canonicalPath(project.projectRoot),
+            computerName: computer, currentBranch: project.identity?.currentBranch)
+        model.project = project
+        publishProject = model
+    }
+
+    /// Publishes through the checkout's own daemon. On success the checkout takes its new
+    /// identity at once, so it joins its project without waiting for the registry push, and the
+    /// sheet closes; on failure the sheet stays open with the reason.
+    /// `send` replaces the checkout's daemon in tests.
+    func confirmPublish(
+        _ model: PublishProjectModel, send: ((DaemonRequest) async throws -> DaemonResponse)? = nil
+    ) async {
+        guard let project = model.project else { return }
+        let client = project.client
+        let identity = await model.publish(send: send ?? { try await client.send($0) })
+        guard let identity else { return }
+        applyPublished(identity, to: project)
+        if publishProject === model { publishProject = nil }
+    }
+
+    /// A publish result's identity, applied to its checkout.
+    func applyPublished(_ identity: ProjectIdentity, to project: ProjectState) {
+        project.applyIdentity(identity)
+    }
+
     #if os(macOS)
     private func sortLocalProjects(by roots: [String]) {
         let ordered = ProjectOrder.sorted(projects, by: roots, root: { self.canonicalRoot(of: $0.projectRoot) })
@@ -1016,7 +1085,7 @@ final class AppState {
                 return reason
             }
         } else {
-            var local = CheckoutLocation.local(name: localMachineName ?? "This computer")
+            var local = CheckoutLocation.local(name: localMachineName)
             local.health = localDaemonHealth
             if let reason = local.unreachableReason { return reason }
         }

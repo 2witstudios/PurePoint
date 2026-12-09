@@ -49,6 +49,7 @@ import {
   ONLINE,
   groupIndexBefore,
   identitiesByRoot,
+  identityFromWire,
   localLocation,
   machineLocation,
   movingGroup,
@@ -63,7 +64,8 @@ import type {
   SidebarSelection,
   WorktreeDestination,
 } from '../model/sidebarItem';
-import { selection as sidebarSelection } from '../model/sidebarItem';
+import { projectGroupRowKey, selection as sidebarSelection } from '../model/sidebarItem';
+import { PublishProjectError } from '../model/publishProject';
 import { updateActiveProject } from '../model/sidebarOutline';
 import {
   loadWorktreeSelection,
@@ -73,7 +75,12 @@ import {
   type SelectionStorage,
 } from '../model/workspaceSelection';
 import { daemonBannerMessage, onDaemonState, type DaemonConnectionState } from '../services/daemon';
-import { localDaemonClient, type DaemonRequester } from '../services/daemonConnection';
+import {
+  decodePublishProjectResult,
+  localDaemonClient,
+  type DaemonRequester,
+} from '../services/daemonConnection';
+import type { Request } from '../protocol';
 import {
   answerWorkspace,
   onProjectsChanged,
@@ -83,6 +90,8 @@ import {
   startProjectsSubscription,
   stopProjectsSubscription,
   type ProjectsChanged,
+  type PublishProjectRequest,
+  type PublishProjectResult,
   type StatusEvent,
   type SubscriptionStateEvent,
   type WorkspaceEvent,
@@ -98,6 +107,7 @@ import {
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
 import type { SettingsSection } from '../views/settings/SettingsSection.ts';
+import { type SidebarExpansionState, useSidebarExpansionStore } from './sidebarExpansionStore.ts';
 
 // MARK: - Machines seam (WIN-8.14)
 
@@ -112,6 +122,8 @@ export interface MachineState {
   readonly machine: Machine;
   readonly projects: readonly ProjectState[];
   readonly homeWorkspace?: ProjectState | null;
+  /** Gives each project the identity its daemon reported (by root). */
+  applyIdentities?(identities: ReadonlyMap<string, ProjectIdentity | null>): void;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
@@ -220,6 +232,10 @@ export interface AppStateOptions {
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** Toasts and the taskbar badge (WIN-7.7); none unless given. */
   readonly signalNotifications?: AgentSignalNotifications | null;
+  /** The sidebar's closed rows (tests pass their own); defaults to the app's. */
+  readonly sidebarExpansion?: {
+    getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
+  };
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
@@ -332,6 +348,9 @@ export class AppState implements ProjectStateOwner {
   private readonly projectUnsubscribers = new Map<ProjectState, () => void>();
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
+  private readonly sidebarExpansion: {
+    getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
+  };
   /** Whether the main window has focus; assumed until the window reports otherwise. */
   private windowFocused = true;
   private savedWorktreeDestination: WorktreeDestination | null;
@@ -354,6 +373,7 @@ export class AppState implements ProjectStateOwner {
     this.machineDirectory = options.machines ?? null;
     this.projectEnvironment = options.projectEnvironment;
     this.signalNotifications = options.signalNotifications ?? null;
+    this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -884,15 +904,108 @@ export class AppState implements ProjectStateOwner {
 
   /** Apply reported git identities to the local projects by root. */
   applyLocalIdentities(identities: ReadonlyMap<string, ProjectIdentity | null>): void {
-    // A root the report leaves out keeps its last-known identity.
-    for (const project of this.projects) {
-      for (const [root, identity] of identities) {
-        if (samePath(root, project.projectRoot)) {
-          project.applyIdentity(identity);
-          break;
+    this.trackProjectGroupChanges(() => {
+      // A root the report leaves out keeps its last-known identity.
+      for (const project of this.projects) {
+        for (const [root, identity] of identities) {
+          if (samePath(root, project.projectRoot)) {
+            project.applyIdentity(identity);
+            break;
+          }
         }
       }
+    });
+  }
+
+  /**
+   * Runs `apply` (which applies identities) and carries the UI state of every project whose ID it
+   * changed to the new ID (MESH-PROJ.3): a checkout with no remote that is published moves from its
+   * `l-` ID to its `p-` ID, alone or into the project its remote already names.
+   */
+  trackProjectGroupChanges(apply: () => void): void {
+    const checkouts = () => [...this.projects, ...this.remoteProjects];
+    const before = new Map(checkouts().map((project) => [project, project.groupKey] as const));
+    const existed = new Set(before.values());
+    apply();
+    const after = checkouts();
+    const remaining = new Set(after.map((project) => project.groupKey));
+    const moves = new Map<string, string>();
+    for (const project of after) {
+      const from = before.get(project);
+      // A project another checkout still holds keeps its state where it is.
+      if (from === undefined || from === project.groupKey || remaining.has(from)) continue;
+      moves.set(from, project.groupKey);
     }
+    for (const [from, to] of moves) this.migrateProjectGroup(from, to, existed.has(to));
+  }
+
+  /**
+   * Moves a project's UI state from ID `from` to `to`: its place in this client's order, whether
+   * its row is closed, and a selection of its row (which keeps its pinned checkout). When `to`
+   * already exists (`joinsExisting`: the checkout joined a project shown from another computer),
+   * that project keeps its own place and row state. Idempotent; nothing happens when the IDs match.
+   */
+  migrateProjectGroup(from: string, to: string, joinsExisting = false): void {
+    if (from === to) return;
+    const order = this.s.projectGroupOrder;
+    if (order.includes(from)) {
+      const next = order.includes(to)
+        ? order.filter((id) => id !== from)
+        : order.map((id) => (id === from ? to : id));
+      this.store.setState({ projectGroupOrder: next });
+      writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+    }
+    const expansion = this.sidebarExpansion.getState();
+    const fromKey = projectGroupRowKey(from);
+    if (expansion.closedRowKeys.has(fromKey)) {
+      const keys = new Set(expansion.closedRowKeys);
+      keys.delete(fromKey);
+      if (!joinsExisting) keys.add(projectGroupRowKey(to));
+      expansion.record(keys);
+    }
+    const selection = this.activeSidebarSelection;
+    if (selection?.kind === 'projectGroup' && selection.id === from) {
+      this.store.setState({
+        activeSidebarSelection: sidebarSelection.projectGroup(to, selection.checkout),
+      });
+    }
+  }
+
+  /**
+   * Publish… (MESH-PROJ.3, contract C4): ask the checkout's own daemon to add the remote and push,
+   * then apply the identity it returns at once, so the checkout joins its project without waiting
+   * for the next report. Rejects with a `PublishProjectError` carrying the daemon's code.
+   */
+  async publishProject(
+    project: ProjectState,
+    request: PublishProjectRequest,
+  ): Promise<PublishProjectResult> {
+    const machine = this.machine(project);
+    if (project.machineId !== null && machine === null) {
+      throw new PublishProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+    }
+    const client = machine?.client ?? this.daemon;
+    // C4 is not in the generated `Request` until the daemon lane lands it (protocol 24).
+    const response: unknown = await client.send(request as unknown as Request);
+    const error = response as { type?: unknown; code?: unknown; message?: unknown };
+    if (error.type === 'error') {
+      throw new PublishProjectError(
+        typeof error.code === 'string' ? error.code : '',
+        typeof error.message === 'string' ? error.message : '',
+      );
+    }
+    const result = decodePublishProjectResult(response);
+    if (result === null) {
+      const name = machine?.machine.name ?? LOCAL_COMPUTER_NAME;
+      throw new PublishProjectError(
+        'UNEXPECTED',
+        `${name} did not publish ${project.projectRoot}.`,
+      );
+    }
+    const identities = new Map([[project.projectRoot, identityFromWire(result.identity)]]);
+    if (machine === null) this.applyLocalIdentities(identities);
+    else machine.applyIdentities?.(identities);
+    return result;
   }
 
   /**

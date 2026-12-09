@@ -67,6 +67,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and a rebuild
     /// that adds, removes or moves rows reloads, so the answer is kept here and replayed.
     private let expansionStore: SidebarExpansionStore
+    /// Project IDs that changed, old to new (`AppState.projectGroupRenames`): each old
+    /// project row's expansion is carried to its new row on the next rebuild (MESH-PROJ.3).
+    var projectGroupRenames: [String: String] = [:]
 
     /// Set while the recorded state is replayed, so the notifications a real expand or
     /// collapse posts are not taken for the user's.
@@ -161,6 +164,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName,
             localHome: localHome, order: order, filter: filter, localHealth: localHealth, now: now)
+        // A project whose ID changed (published) keeps its row's expansion.
+        expansionStore.carryOver(SidebarTree.projectGroupRowKeys(renamed: projectGroupRenames))
         // Rows the machine-first tree saved closed stay closed under their new keys.
         expansionStore.migrate(SidebarTree.migrationRows(nextNodes))
         let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)

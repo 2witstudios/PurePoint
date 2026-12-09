@@ -186,6 +186,9 @@ nonisolated enum DaemonRequest: Encodable {
     case reopenProject(projectRoot: String)
     /// Forgets a project on the daemon for every device; its files are untouched (protocol 13).
     case removeProject(projectRoot: String, suspendAgents: Bool = false)
+    /// Adds a remote to a checkout with none and, with `push`, pushes its current branch (C4,
+    /// MESH-PROJ.3). `remoteName` nil is the daemon's default, `origin`.
+    case publishProject(projectRoot: String, remoteUrl: String, remoteName: String? = nil, push: Bool)
     /// Streams the daemon's registered project roots, now and on every change (protocol 13).
     case subscribeProjects
     case status(projectRoot: String, agentId: String? = nil)
@@ -375,6 +378,12 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("remove_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(suspendAgents, forKey: .key("suspend_agents"))
+        case .publishProject(let projectRoot, let remoteUrl, let remoteName, let push):
+            try container.encode("publish_project", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+            if let remoteName { try container.encode(remoteName, forKey: .key("remote_name")) }
+            try container.encode(push, forKey: .key("push"))
         case .subscribeProjects:
             try container.encode("subscribe_projects", forKey: .key("type"))
         case .status(let projectRoot, let agentId):
@@ -769,6 +778,8 @@ nonisolated enum DaemonResponse: Decodable {
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
+    /// A published checkout's new identity, and the branch pushed (C4, MESH-PROJ.3).
+    case publishProjectResult(projectRoot: String, identity: ProjectIdentity, pushedBranch: String?)
     /// The registered roots, with each root's git identity from a daemon that reports it (nil from
     /// an older one, whose clients then read identity from the inventory).
     case projectsChanged(projects: [String], identities: [String: ProjectIdentity]?)
@@ -863,6 +874,9 @@ nonisolated enum DaemonResponse: Decodable {
                 projectRoot: p.projectRoot, removed: p.removed, suspended: p.suspended, killed: p.killed ?? [])
         case "projects_subscribed":
             self = .projectsSubscribed
+        case "publish_project_result":
+            let p = try PublishProjectResultPayload(from: decoder)
+            self = .publishProjectResult(projectRoot: p.projectRoot, identity: p.identity, pushedBranch: p.pushedBranch)
         case "projects_changed":
             let payload = try ProjectsChangedPayload(from: decoder)
             self = .projectsChanged(projects: payload.projects, identities: payload.identitiesByRoot)
@@ -1306,6 +1320,26 @@ private nonisolated struct ProjectsChangedPayload: Decodable {
         identities.map { entries in
             Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
         }
+    }
+}
+
+/// `publish_project_result` (C4): the identity is nested, and read leniently like the push's.
+private nonisolated struct PublishProjectResultPayload: Decodable {
+    let projectRoot: String
+    let identity: ProjectIdentity
+    let pushedBranch: String?
+
+    enum CodingKeys: String, CodingKey {
+        case identity
+        case projectRoot = "project_root"
+        case pushedBranch = "pushed_branch"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectRoot = try c.decode(String.self, forKey: .projectRoot)
+        identity = (try? c.decodeIfPresent(ProjectIdentity.self, forKey: .identity)) ?? ProjectIdentity()
+        pushedBranch = (try? c.decodeIfPresent(String.self, forKey: .pushedBranch)) ?? nil
     }
 }
 

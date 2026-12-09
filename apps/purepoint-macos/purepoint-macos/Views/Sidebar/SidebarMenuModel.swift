@@ -24,6 +24,8 @@ enum SidebarMenuAction: Equatable {
     case removeProject
     case moveProjectUp
     case moveProjectDown
+    /// Add a remote to a checkout that has none, and push it (MESH-PROJ.3).
+    case publishProject
 }
 
 extension SidebarMenuAction {
@@ -32,7 +34,7 @@ extension SidebarMenuAction {
         switch self {
         // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .startDaemon, .renameWorkspace:
+            .startDaemon, .renameWorkspace, .publishProject:
             true
         // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
@@ -76,18 +78,31 @@ enum SidebarMenus {
         [.action(reason, .showConnectionLog, isEnabled: false), .separator] + awaitingDaemon(entries)
     }
 
-    /// A project row's menu: moving the whole project among the others (by project ID).
-    /// Moves step among the projects `shown` (the location filter may hide others).
+    /// A project row's menu: Publish… for a project with no remote (MESH-PROJ.3), then moving
+    /// the whole project among the others (by project ID). Moves step among the projects
+    /// `shown` (the location filter may hide others).
     private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
+        var entries: [SidebarMenuEntry] = []
+        if let checkout = group.publishableCheckout {
+            let publish: [SidebarMenuEntry] = [publishEntry]
+            if let reason = checkout.location.unreachableReason {
+                entries = unreachable(publish, reason: reason)
+            } else {
+                entries = checkout.project.isProvisional ? awaitingDaemon(publish) : publish
+            }
+        }
         guard let groups = shown.isEmpty ? group.primary?.appState?.projectGroups.map(\.id) : shown,
             groups.count > 1, let index = groups.firstIndex(of: group.id),
             !group.checkouts.allSatisfy(\.project.isProvisional)
-        else { return [] }
-        return [
+        else { return entries }
+        if !entries.isEmpty { entries.append(.separator) }
+        return entries + [
             .action("Move Up", .moveProjectUp, isEnabled: index > 0),
             .action("Move Down", .moveProjectDown, isEnabled: index < groups.count - 1),
         ]
     }
+
+    private static let publishEntry = SidebarMenuEntry.action("Publish\u{2026}", .publishProject)
 
     /// `entries` for a row drawn before the daemon confirmed its project (PERF-LAUNCH-1):
     /// every action the daemon carries out is shown, but disabled until it does.
@@ -169,6 +184,11 @@ enum SidebarMenus {
 
     private static func projectMenu(_ project: ProjectState) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
+        // A checkout with no remote can be published from its own row (MESH-PROJ.3).
+        if project.identity?.isUnpublished == true {
+            entries.append(publishEntry)
+            entries.append(.separator)
+        }
         let aliveCount = project.allAgents.filter { $0.status.isAlive }.count
         if aliveCount > 0 {
             entries.append(.action("Kill All Agents (\(aliveCount))", .killAllProjectAgents))

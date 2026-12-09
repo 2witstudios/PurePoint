@@ -196,6 +196,9 @@ export function performSidebarMenuAction(
     case 'retryLayout':
       callbacks.onRetryLayout?.(action.projectId);
       return;
+    case 'publishProject':
+      callbacks.onPublishProject?.(action.projectId);
+      return;
     case 'hideProject': {
       const project = findProject(nodes, action.projectId);
       if (project === null) return;

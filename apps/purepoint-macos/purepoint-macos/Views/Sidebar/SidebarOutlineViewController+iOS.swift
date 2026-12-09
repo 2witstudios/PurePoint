@@ -59,6 +59,9 @@ class SidebarOutlineViewController: UIViewController {
     /// Which rows the user closed. Every rebuild derives the snapshot's expansion from this,
     /// so a refresh never reopens a closed row or closes an open one.
     private let expansionStore: SidebarExpansionStore
+    /// Project IDs that changed, old to new (`AppState.projectGroupRenames`): each old
+    /// project row's expansion is carried to its new row on the next rebuild (MESH-PROJ.3).
+    var projectGroupRenames: [String: String] = [:]
 
     var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     /// The row behind each item identifier (its `rowKey`) in the current tree.
@@ -157,6 +160,8 @@ class SidebarOutlineViewController: UIViewController {
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
             filter: filter, now: now)
+        // A project whose ID changed (published) keeps its row's expansion.
+        expansionStore.carryOver(SidebarTree.projectGroupRowKeys(renamed: projectGroupRenames))
         // Rows the machine-first tree saved closed stay closed under their new keys.
         expansionStore.migrate(SidebarTree.migrationRows(nextNodes))
         let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)

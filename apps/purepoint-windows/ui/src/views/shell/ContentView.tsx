@@ -283,6 +283,24 @@ export function ContentView() {
     followSelection(app, selection);
   }, [app, selection]);
 
+  // A selected project row whose project changed ID (published, MESH-PROJ.3) follows it, keeping
+  // its pinned checkout: AppState moves its own selection, and this one takes it.
+  useEffect(
+    () =>
+      app.store.subscribe((state) => {
+        const moved = state.activeSidebarSelection;
+        if (moved?.kind !== 'projectGroup') return;
+        setSelection((current) =>
+          current?.kind === 'projectGroup' &&
+          current.checkout === moved.checkout &&
+          current.id !== moved.id
+            ? moved
+            : current,
+        );
+      }),
+    [app],
+  );
+
   // A workspace row picks that workspace's pane grid; Ctrl+click has nothing to add to it.
   const select = useCallback(
     (next: SidebarSelection | null) => {

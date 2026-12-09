@@ -760,7 +760,7 @@ function presentProjectGroup(
   // Closed, the project row stands in for its checkouts' channel badges; open, each shows its own.
   const badgeCount = isExpanded ? 0 : unreadCount;
   const prominent = projectIsProminent(hasChildren, unreadCount);
-  // A repository with no identifying remote (D-H16); a Publish action comes later.
+  // A repository with no identifying remote (D-H16); its menu offers Publish… (MESH-PROJ.3).
   const noRemote =
     group.remoteKey === null &&
     group.checkouts.some((checkout) => checkout.project.identity?.projectId != null);

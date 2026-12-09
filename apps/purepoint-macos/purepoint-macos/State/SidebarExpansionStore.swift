@@ -48,6 +48,23 @@ final class SidebarExpansionStore {
         }
     }
 
+    /// Rows whose key changed, old to new (a project row whose project ID changed, MESH-PROJ.3):
+    /// a closed old row closes its new row, unless the new row already has a record. Old keys
+    /// are dropped either way. Idempotent; chained renames are followed.
+    func carryOver(_ rowKeys: [String: String]) {
+        var keys = closedRowKeys
+        var changed = true
+        while changed {
+            changed = false
+            for (old, new) in rowKeys where old != new && keys.contains(old) {
+                keys.remove(old)
+                keys.insert(new)
+                changed = true
+            }
+        }
+        record(keys)
+    }
+
     /// Records one row the user opened or closed.
     func setExpanded(_ rowKey: String, isExpanded: Bool) {
         var keys = closedRowKeys

@@ -29,6 +29,7 @@ import { AddDeviceSheet } from '../settings/AddDeviceSheet.tsx';
 import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
 import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
+import { PublishProjectSheet } from './PublishProjectSheet.tsx';
 import { useMachineSheets } from './machineSheets.ts';
 import { SidebarOutlineView } from './SidebarOutlineView.tsx';
 import type {
@@ -192,7 +193,10 @@ function SidebarLocationFilterMenu() {
   );
 }
 
-/** Add device, Add Machine, the remote folder picker and a connection log, when one is up (WIN-8.14). */
+/**
+ * Add device, Add Machine, the remote folder picker, a connection log and Publish…, when one is up
+ * (WIN-8.14, MESH-PROJ.3).
+ */
 function MachineSheets() {
   const app = useAppState();
   const addMachine = useMachineSheets((state) => state.addMachine);
@@ -200,7 +204,18 @@ function MachineSheets() {
   const pickerMachineId = useMachineSheets((state) => state.folderPickerMachineId);
   const homeScope = useMachineSheets((state) => state.folderPickerHomeScope);
   const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
+  const publishProjectId = useMachineSheets((state) => state.publishProjectId);
   const machines = useStore(app.store, (state) => state.machines);
+  const publishProject = publishProjectId === null ? null : app.projectState(publishProjectId);
+  const publishGroup =
+    publishProject === null
+      ? undefined
+      : app.projectGroups.find((group) =>
+          group.checkouts.some((checkout) => checkout.project.projectId === publishProjectId),
+        );
+  const publishCheckout = publishGroup?.checkouts.find(
+    (checkout) => checkout.project.projectId === publishProjectId,
+  );
   const pickerMachine =
     pickerMachineId === null
       ? undefined
@@ -233,6 +248,19 @@ function MachineSheets() {
           homeScope={homeScope}
           onDismiss={() => {
             useMachineSheets.getState().openFolderPicker(null);
+          }}
+        />
+      )}
+      {publishProject !== null && publishGroup !== undefined && publishCheckout !== undefined && (
+        <PublishProjectSheet
+          key={publishProject.projectId}
+          projectName={publishGroup.name}
+          projectRoot={publishProject.projectRoot}
+          computer={publishCheckout.location.name}
+          currentBranch={publishProject.identity?.currentBranch ?? null}
+          publish={(request) => app.publishProject(publishProject, request)}
+          onDismiss={() => {
+            useMachineSheets.getState().openPublishProject(null);
           }}
         />
       )}

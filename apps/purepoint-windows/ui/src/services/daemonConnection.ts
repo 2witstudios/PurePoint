@@ -24,7 +24,11 @@ import type {
 } from '../protocol';
 import { normalizeAgentStatus } from '../model/agentStatus';
 import { daemonRequest } from './daemon';
-import type { ProjectIdentityEntry } from './subscriptions';
+import type {
+  ProjectGitIdentity,
+  ProjectIdentityEntry,
+  PublishProjectResult,
+} from './subscriptions';
 
 // MARK: - Requesters
 
@@ -388,6 +392,37 @@ const projectIdentityEntry: Decoder<ProjectIdentityEntry> = (v, p) => {
   }
   return entry as unknown as ProjectIdentityEntry;
 };
+
+/** A C1 identity: whichever identity fields the daemon sent, each dropped if not a string. */
+const projectGitIdentity: Decoder<ProjectGitIdentity> = (v, p) => {
+  const o = object(v, p);
+  const identity: Record<string, string | null> = {};
+  for (const field of IDENTITY_FIELDS) {
+    if (field in o) identity[field] = lenient(string)(o[field], `${p}.${field}`);
+  }
+  return identity;
+};
+
+/**
+ * `publish_project_result` (contract C4), which the generated `Response` does not name yet: the
+ * published root, its new identity and the branch pushed, if any. Null when `value` is not one.
+ * Moves into `DECODERS` once the daemon lane lands C4 (protocol 24).
+ */
+export function decodePublishProjectResult(value: unknown): PublishProjectResult | null {
+  try {
+    const o = object(value, '$');
+    if (o.type !== 'publish_project_result') return null;
+    return {
+      type: 'publish_project_result',
+      project_root: at(o, 'project_root', string, '$'),
+      identity: at(o, 'identity', projectGitIdentity, '$'),
+      pushed_branch: at(o, 'pushed_branch', lenient(string), '$'),
+    };
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
 
 /**
  * `projects_changed` with each root's git identity (`identities`) when the daemon sends it. A

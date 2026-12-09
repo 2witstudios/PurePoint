@@ -78,6 +78,11 @@ extension SidebarOutlineViewController {
             showConfirmation(.removeProject(project)) {
                 self.onRemoveProject?(project)
             }
+        case (.publishProject, .project(let project)):
+            project.appState?.beginPublish(project)
+        case (.publishProject, .projectGroup(let group)):
+            guard let project = group.publishableCheckout?.project else { return }
+            project.appState?.beginPublish(project)
         case (.moveProjectUp, .projectGroup(let group)), (.moveProjectDown, .projectGroup(let group)):
             // Projects move whole, by project ID; this client keeps the order (D-H18).
             guard let appState = group.primary?.appState else { return }

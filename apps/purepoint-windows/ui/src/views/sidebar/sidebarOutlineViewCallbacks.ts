@@ -154,5 +154,9 @@ export function wireCallbacks(
     onShowConnectionLog: (machineId) => {
       useMachineSheets.getState().openConnectionLog(machineId);
     },
+
+    onPublishProject: (projectId) => {
+      useMachineSheets.getState().openPublishProject(projectId);
+    },
   };
 }

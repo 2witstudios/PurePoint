@@ -204,6 +204,8 @@ export interface SidebarOutlineCallbacks {
   readonly onDismissMachineError?: (machineId: string) => void;
   /** A machine's Connection Log… (MACH-018). */
   readonly onShowConnectionLog?: (machineId: string) => void;
+  /** Publish… on a checkout with no remote: the Publish sheet (MESH-PROJ.3). */
+  readonly onPublishProject?: (projectId: string) => void;
 }
 
 export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbacks {

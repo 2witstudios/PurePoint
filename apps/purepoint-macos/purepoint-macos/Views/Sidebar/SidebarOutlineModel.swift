@@ -240,6 +240,13 @@ enum SidebarTree {
         return nodes
     }
 
+    /// Project rows' keys, old to new, for project IDs that changed (`carryOver`).
+    static func projectGroupRowKeys(renamed ids: [String: String]) -> [String: String] {
+        Dictionary(
+            ids.map { (SidebarNode.projectGroupRowKey($0.key), SidebarNode.projectGroupRowKey($0.value)) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
     /// A project row: its main checkouts (Local first, then by computer name), then each
     /// checkout's worktrees in the same location order, so the same branch at two locations
     /// is two rows with Local first (D-H19).
@@ -674,8 +681,7 @@ extension SidebarNode {
             }
             let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: hasContent, unread: unread)
             // "No remote" only when a daemon reported the identity; an older one reports none.
-            let hasNoRemote = group.remoteKey == nil
-                && group.checkouts.contains(where: { $0.project.identity?.projectId != nil })
+            let hasNoRemote = group.hasNoRemote
             row = SidebarRowPresentation(
                 title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
                 // Open, each checkout row shows its own count; collapsed, the project row sums them.
@@ -691,7 +697,8 @@ extension SidebarNode {
                 row.accessibilityLabel += ", " + reason
             }
             if hasNoRemote {
-                // A repository with no identifying remote (D-H16); a Publish action comes later.
+                // A repository with no identifying remote (D-H16); its menu offers Publish…
+                // (MESH-PROJ.3).
                 row.notes.append(.init(text: "No remote", tone: .quiet))
                 row.accessibilityLabel += ", no remote"
             }
