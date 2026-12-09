@@ -383,6 +383,21 @@ impl Engine {
                 None => return Ok(false),
             }
         };
+        // Every chunk carries the run, epoch and writer it was sent for: after
+        // a takeover the next one is refused (`STALE_EPOCH`) and the delivery
+        // ends partial, never retried (C13).
+        let view = self.control_view(agent_id);
+        let pty = match view.run_id {
+            Some(run_id) => crate::pty_manager::FencedPty::wrap(
+                pty,
+                crate::pty_manager::ChunkFence {
+                    run_id,
+                    control_epoch: view.control_epoch,
+                    writer_id: crate::engine_state::new_id("w"),
+                },
+            ),
+            None => pty,
+        };
         if screen_aware {
             deliver_prompt_watching(
                 &self.pty_host,
@@ -654,6 +669,28 @@ fn delivery_outcome(
             OpState::Failed,
             serde_json::json!({ "outcome": "not_delivered", "reason": "no session" }),
         ),
+        Err(DeliveryError::Io(error))
+            if error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<crate::pty_manager::StaleChunk>()) =>
+        {
+            let stale = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<crate::pty_manager::StaleChunk>())
+                .copied()
+                .unwrap_or(crate::pty_manager::StaleChunk {
+                    code: "",
+                    written: 0,
+                });
+            (
+                OpState::Failed,
+                serde_json::json!({
+                    "outcome": "partial",
+                    "written_bytes": stale.written,
+                    "reason": stale.code,
+                }),
+            )
+        }
         Err(DeliveryError::Io(error)) => match error
             .get_ref()
             .and_then(|inner| inner.downcast_ref::<crate::pty_manager::PartialWrite>())

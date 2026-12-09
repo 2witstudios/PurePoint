@@ -42,13 +42,26 @@ pub trait PtyHandle: Send + Sync {
     fn barrier(&self) -> bool {
         true
     }
+    /// Write `data` only while `fence` is the terminal's current run and
+    /// control epoch (C13). A chunk for an older one is refused with
+    /// [`StaleChunk`]. Terminals without a command boundary just write.
+    fn write_fenced(&self, data: &[u8], fence: &ChunkFence) -> std::io::Result<()> {
+        let _ = fence;
+        self.write(data)
+    }
+    /// Make `(run_id, control_epoch)` current once everything queued before
+    /// it has landed (C13 takeover). True when the queue drained in time.
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        let _ = (run_id, control_epoch);
+        self.barrier()
+    }
 }
 
 /// Shared handle to an agent's terminal, cheap to clone out of the session lock.
 pub type Pty = Arc<dyn PtyHandle>;
 
 mod command_boundary;
-pub use command_boundary::PartialWrite;
+pub use command_boundary::{ChunkFence, FencedPty, PartialWrite, StaleChunk};
 
 /// Unix PTY master.
 #[cfg(unix)]
@@ -388,6 +401,12 @@ impl AgentHandle {
     /// Clone the terminal handle for use outside the session lock.
     pub fn pty(&self) -> Pty {
         self.pty.clone()
+    }
+
+    /// Put `pty` in front of the agent's terminal (tests that watch writes).
+    #[cfg(test)]
+    pub(crate) fn set_pty(&mut self, pty: Pty) {
+        self.pty = pty;
     }
 }
 

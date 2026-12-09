@@ -1,9 +1,9 @@
 //! Control epochs, writers and sequenced input (Hub mesh C13, second part).
 //!
 //! - **Takeover** durably moves an agent's control epoch and session revision
-//!   on, then waits at the agent's command boundary for everything queued
-//!   before it (the barrier, at most one 2 s chunk), then fences the agent's
-//!   writer. From then on a command for an older epoch or run is refused with
+//!   on, then fences the agent's command boundary (queued behind everything
+//!   sent before it, at most one 2 s chunk), so a delivery's later chunks for
+//!   the old epoch are refused, then fences the agent's writer. From then on a command for an older epoch or run is refused with
 //!   `STALE_EPOCH` or `STALE_RUN` and the current state.
 //! - **Writers**: [`Engine::open_writer`] gives a `w-` ID and fences the
 //!   agent's previous writer, so there is one active writer per agent, run and
@@ -150,7 +150,7 @@ impl Controls {
 }
 
 impl Engine {
-    fn control_view(&self, agent_id: &str) -> ControlView {
+    pub(super) fn control_view(&self, agent_id: &str) -> ControlView {
         let run = self.run_state(agent_id);
         ControlView {
             run_id: run.run_id,
@@ -189,9 +189,13 @@ impl Engine {
             entry.control_epoch = Some(control.control_epoch);
             entry.session_revision = Some(control.session_revision);
         }
-        // The barrier: whatever was queued before the takeover lands (or is
-        // reported partial) first. Then the old writer is fenced.
-        let drained = tokio::task::spawn_blocking(move || pty.barrier())
+        // The fence, queued at the boundary: whatever was queued before the
+        // takeover lands (or is reported partial) first, and from then on a
+        // chunk sent for an older epoch or run (a delivery still in progress)
+        // is refused. Then the old writer is fenced.
+        let run_id = self.control_view(agent_id).run_id.unwrap_or_default();
+        let epoch = control.control_epoch;
+        let drained = tokio::task::spawn_blocking(move || pty.fence(&run_id, epoch))
             .await
             .unwrap_or(false);
         if !drained {

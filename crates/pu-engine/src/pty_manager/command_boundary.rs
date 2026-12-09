@@ -55,6 +55,16 @@ impl Claim {
 enum Command {
     Write {
         chunk: Vec<u8>,
+        /// A delivery's chunk names the run and epoch it was sent for; raw
+        /// keys carry none and always land.
+        fence: Option<ChunkFence>,
+        claim: Arc<Claim>,
+        reply: mpsc::SyncSender<io::Result<()>>,
+    },
+    /// A takeover: from here on, fenced chunks must name this run and epoch.
+    Fence {
+        run_id: String,
+        control_epoch: i64,
         claim: Arc<Claim>,
         reply: mpsc::SyncSender<io::Result<()>>,
     },
@@ -69,6 +79,35 @@ enum Command {
         reply: mpsc::SyncSender<io::Result<()>>,
     },
 }
+
+/// What a delivery's chunk was sent for (C13): the run, the control epoch,
+/// and the delivery's writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkFence {
+    pub run_id: String,
+    pub control_epoch: i64,
+    pub writer_id: String,
+}
+
+/// A fenced write refused because control moved on (`STALE_EPOCH`) or the
+/// run changed (`STALE_RUN`); `written` bytes of it went out before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleChunk {
+    pub code: &'static str,
+    pub written: usize,
+}
+
+impl std::fmt::Display for StaleChunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: control of the agent moved on after {} bytes",
+            self.code, self.written
+        )
+    }
+}
+
+impl std::error::Error for StaleChunk {}
 
 /// A write that stopped part-way: `written` bytes went out first. When
 /// `in_flight`, the next chunk was being written and may still land.
@@ -111,15 +150,35 @@ impl SerializedPty {
         std::thread::Builder::new()
             .name(format!("pu-agent-input-{}", inner.pid()))
             .spawn(move || {
+                // The run and epoch set by the last takeover, if any.
+                let mut current: Option<(String, i64)> = None;
                 for command in queue {
                     match command {
                         Command::Write {
                             chunk,
+                            fence,
                             claim,
                             reply,
                         } => {
                             if claim.start() {
-                                let _ = reply.send(writer.write(&chunk));
+                                let stale = stale_code(current.as_ref(), fence.as_ref());
+                                let _ = reply.send(match stale {
+                                    Some(code) => {
+                                        Err(io::Error::other(StaleChunk { code, written: 0 }))
+                                    }
+                                    None => writer.write(&chunk),
+                                });
+                            }
+                        }
+                        Command::Fence {
+                            run_id,
+                            control_epoch,
+                            claim,
+                            reply,
+                        } => {
+                            if claim.start() {
+                                current = Some((run_id, control_epoch));
+                                let _ = reply.send(Ok(()));
                             }
                         }
                         Command::Resize {
@@ -162,6 +221,18 @@ impl SerializedPty {
     }
 }
 
+/// Why a chunk sent for `fence` may not land now, if it may not.
+fn stale_code(current: Option<&(String, i64)>, fence: Option<&ChunkFence>) -> Option<&'static str> {
+    let ((run_id, epoch), fence) = (current?, fence?);
+    if *run_id != fence.run_id {
+        Some(crate::engine_state::codes::STALE_RUN)
+    } else if *epoch != fence.control_epoch {
+        Some(crate::engine_state::codes::STALE_EPOCH)
+    } else {
+        None
+    }
+}
+
 fn stopped() -> io::Error {
     io::Error::new(
         io::ErrorKind::BrokenPipe,
@@ -169,18 +240,23 @@ fn stopped() -> io::Error {
     )
 }
 
-impl PtyHandle for SerializedPty {
-    fn write(&self, data: &[u8]) -> io::Result<()> {
+impl SerializedPty {
+    fn write_chunks(&self, data: &[u8], fence: Option<&ChunkFence>) -> io::Result<()> {
         let mut written = 0;
         for chunk in data.chunks(CHUNK_BYTES) {
             let chunk = chunk.to_vec();
             let len = chunk.len();
             match self.run(|claim, reply| Command::Write {
                 chunk,
+                fence: fence.cloned(),
                 claim,
                 reply,
             }) {
                 Ok(Ok(())) => written += len,
+                Ok(Err(error)) if stale(&error).is_some() => {
+                    let code = stale(&error).map_or("", |stale| stale.code);
+                    return Err(io::Error::other(StaleChunk { code, written }));
+                }
                 Ok(Err(error)) if written == 0 => return Err(error),
                 Ok(Err(error)) => {
                     return Err(io::Error::new(
@@ -197,6 +273,34 @@ impl PtyHandle for SerializedPty {
             }
         }
         Ok(())
+    }
+}
+
+/// The [`StaleChunk`] inside `error`, if that is what it is.
+fn stale(error: &io::Error) -> Option<&StaleChunk> {
+    error.get_ref()?.downcast_ref::<StaleChunk>()
+}
+
+impl PtyHandle for SerializedPty {
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        self.write_chunks(data, None)
+    }
+
+    fn write_fenced(&self, data: &[u8], fence: &ChunkFence) -> io::Result<()> {
+        self.write_chunks(data, Some(fence))
+    }
+
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        let run_id = run_id.to_string();
+        matches!(
+            self.run(|claim, reply| Command::Fence {
+                run_id,
+                control_epoch,
+                claim,
+                reply,
+            }),
+            Ok(Ok(()))
+        )
     }
 
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -231,6 +335,88 @@ impl PtyHandle for SerializedPty {
 
     fn pid(&self) -> u32 {
         self.inner.pid()
+    }
+}
+
+/// A delivery's view of an agent terminal (C13): every chunk it writes is
+/// fenced with the delivery's run, epoch and writer, and the bytes it wrote
+/// are counted across all its writes, so a refused chunk reports the whole
+/// delivery as `partial{written_bytes}`.
+pub struct FencedPty {
+    inner: Pty,
+    fence: ChunkFence,
+    written: std::sync::atomic::AtomicUsize,
+}
+
+impl FencedPty {
+    pub fn wrap(inner: Pty, fence: ChunkFence) -> Pty {
+        Arc::new(Self {
+            inner,
+            fence,
+            written: Default::default(),
+        })
+    }
+}
+
+impl PtyHandle for FencedPty {
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        let before = self.written.load(Ordering::Acquire);
+        match self.inner.write_fenced(data, &self.fence) {
+            Ok(()) => {
+                self.written.fetch_add(data.len(), Ordering::AcqRel);
+                Ok(())
+            }
+            Err(error) => {
+                let total = |part: usize| before + part;
+                if let Some(refused) = stale(&error) {
+                    return Err(io::Error::other(StaleChunk {
+                        code: refused.code,
+                        written: total(refused.written),
+                    }));
+                }
+                match error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<PartialWrite>())
+                {
+                    Some(partial) => Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        PartialWrite {
+                            written: total(partial.written),
+                            in_flight: partial.in_flight,
+                        },
+                    )),
+                    None => Err(error),
+                }
+            }
+        }
+    }
+
+    fn write_fenced(&self, data: &[u8], _fence: &ChunkFence) -> io::Result<()> {
+        self.write(data)
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        self.inner.resize(cols, rows)
+    }
+
+    fn size(&self) -> Option<(u16, u16)> {
+        self.inner.size()
+    }
+
+    fn reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+        self.inner.reader()
+    }
+
+    fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+
+    fn barrier(&self) -> bool {
+        self.inner.barrier()
+    }
+
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        self.inner.fence(run_id, control_epoch)
     }
 }
 

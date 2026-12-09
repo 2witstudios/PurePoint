@@ -341,3 +341,243 @@ async fn given_text_delivery_should_leave_a_settled_operation_record() {
         "{records:?}"
     );
 }
+
+/// A terminal in front of an agent's real one that records every write and
+/// can hold the `hold_at`-th write until released.
+struct Tap {
+    inner: crate::pty_manager::Pty,
+    writes: std::sync::Mutex<Vec<Vec<u8>>>,
+    delay: Duration,
+    hold_at: Option<usize>,
+    reached: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Tap {
+    fn new(inner: crate::pty_manager::Pty) -> Self {
+        Self {
+            inner,
+            writes: Default::default(),
+            delay: Duration::ZERO,
+            hold_at: None,
+            reached: Default::default(),
+            release: Default::default(),
+        }
+    }
+
+    fn before_write(&self, data: &[u8]) {
+        let index = {
+            let mut writes = self.writes.lock().unwrap();
+            writes.push(data.to_vec());
+            writes.len()
+        };
+        if Some(index) == self.hold_at {
+            if let Some(reached) = self.reached.lock().unwrap().take() {
+                let _ = reached.send(());
+            }
+            if let Some(release) = self.release.lock().unwrap().take() {
+                let _ = release.recv();
+            }
+        }
+        std::thread::sleep(self.delay);
+    }
+}
+
+impl crate::pty_manager::PtyHandle for Tap {
+    fn write(&self, data: &[u8]) -> std::io::Result<()> {
+        self.before_write(data);
+        self.inner.write(data)
+    }
+    fn write_fenced(
+        &self,
+        data: &[u8],
+        fence: &crate::pty_manager::ChunkFence,
+    ) -> std::io::Result<()> {
+        self.before_write(data);
+        self.inner.write_fenced(data, fence)
+    }
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        self.inner.fence(run_id, control_epoch)
+    }
+    fn barrier(&self) -> bool {
+        self.inner.barrier()
+    }
+    fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
+        self.inner.resize(cols, rows)
+    }
+    fn size(&self) -> Option<(u16, u16)> {
+        self.inner.size()
+    }
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.inner.reader()
+    }
+    fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+}
+
+async fn install(agent: &Agent, tap: impl FnOnce(crate::pty_manager::Pty) -> Tap) -> Arc<Tap> {
+    let mut sessions = agent.engine.sessions.lock().await;
+    let handle = sessions.get_mut(&agent.agent_id).unwrap();
+    let tap = Arc::new(tap(handle.pty()));
+    handle.set_pty(tap.clone());
+    tap
+}
+
+async fn delivery_results(agent: &Agent) -> Vec<(String, String)> {
+    agent
+        .engine
+        .engine_state()
+        .unwrap()
+        .call(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT state, result FROM operations
+                 WHERE kind = 'deliver_text' ORDER BY created_at, op_id",
+            )?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// C13 condition 1: every chunk a delivery sends carries its run, epoch and
+/// writer; after a takeover the next one is refused with `STALE_EPOCH`, and
+/// the delivery ends `partial{written_bytes}`, never retried.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_takeover_mid_delivery_should_refuse_the_next_chunk_and_settle_partial() {
+    let agent = agent().await;
+    let (reached, at_second) = std::sync::mpsc::sync_channel(1);
+    let (release, released) = std::sync::mpsc::sync_channel(1);
+    let tap = install(&agent, |inner| Tap {
+        hold_at: Some(2),
+        reached: std::sync::Mutex::new(Some(reached)),
+        release: std::sync::Mutex::new(Some(released)),
+        ..Tap::new(inner)
+    })
+    .await;
+
+    // The text goes out first, then Enter: Enter is held until control moves.
+    let engine = Arc::new(agent);
+    let delivering = {
+        let agent = Arc::clone(&engine);
+        tokio::spawn(async move { agent.engine.deliver_text(&agent.agent_id, "hello").await })
+    };
+    tokio::task::spawn_blocking(move || at_second.recv().unwrap())
+        .await
+        .unwrap();
+    let view = engine
+        .engine
+        .take_control(&engine.agent_id, "local", None)
+        .await
+        .unwrap();
+    assert_eq!(view.control_epoch, 1);
+    release.send(()).unwrap();
+
+    let delivered = delivering.await.unwrap();
+    let error = delivered.expect_err("the delivery ends at the refused chunk");
+    assert!(error.to_string().contains("STALE_EPOCH"), "{error}");
+    let results = delivery_results(&engine).await;
+    let (state, result) = results.last().unwrap();
+    assert_eq!(state, "failed");
+    let result: serde_json::Value = serde_json::from_str(result).unwrap();
+    assert_eq!(result["outcome"], "partial");
+    assert_eq!(result["written_bytes"], 5);
+    assert_eq!(result["reason"], "STALE_EPOCH");
+    // Never retried: nothing was written after the refused Enter.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tap.writes.lock().unwrap().len(), 2);
+    // Raw keys carry no epoch and still land after the takeover.
+    let pty = engine.engine.agent_pty(&engine.agent_id).await.unwrap();
+    engine
+        .engine
+        .write_user_input(&engine.agent_id, &pty, &line("after-takeover"))
+        .await
+        .unwrap();
+    assert!(occurrences(&engine, "after-takeover", 1).await >= 1);
+}
+
+/// C13 condition 2: two deliveries to one agent never interleave.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_two_concurrent_deliveries_should_never_interleave_their_writes() {
+    let agent = agent().await;
+    let tap = install(&agent, |inner| Tap {
+        delay: Duration::from_millis(5),
+        ..Tap::new(inner)
+    })
+    .await;
+    let first = "a".repeat(600);
+    let second = "b".repeat(600);
+    let (one, two) = tokio::join!(
+        agent.engine.deliver_text(&agent.agent_id, &first),
+        agent.engine.deliver_text(&agent.agent_id, &second),
+    );
+    assert!(one.unwrap() && two.unwrap());
+
+    // Each delivery's writes (its text, then Enter) are contiguous.
+    let owner = |write: &Vec<u8>| match write.first() {
+        Some(b'a') => 'a',
+        Some(b'b') => 'b',
+        _ => '\r',
+    };
+    let writes = tap.writes.lock().unwrap().clone();
+    let sequence: Vec<char> = writes.iter().map(owner).collect();
+    let mut runs: Vec<char> = Vec::new();
+    for (i, who) in sequence.iter().enumerate() {
+        let who = if *who == '\r' { sequence[i - 1] } else { *who };
+        if runs.last() != Some(&who) {
+            runs.push(who);
+        }
+    }
+    assert_eq!(runs.len(), 2, "interleaved: {sequence:?}");
+}
+
+/// C13 condition 3: a delivery waiting on the screen does not hold the
+/// command boundary: resize, raw input and output draining go on meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_delivery_waiting_on_the_screen_should_not_block_resize_input_or_output() {
+    let agent = agent().await;
+    // `cat` never draws a Claude input box, so a screen-confirmed delivery
+    // waits on the screen until it gives up.
+    {
+        let mut sessions = agent.engine.sessions.lock().await;
+        sessions.get_mut(&agent.agent_id).unwrap().screen_aware = true;
+    }
+    let agent = Arc::new(agent);
+    let waiting = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            agent
+                .engine
+                .deliver_text(&agent.agent_id, "never-typed")
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !waiting.is_finished(),
+        "the delivery should still be waiting"
+    );
+
+    let started = std::time::Instant::now();
+    let resized = agent.engine.handle_resize(&agent.agent_id, 100, 30).await;
+    assert!(matches!(resized, Response::Ok), "{resized:?}");
+    let pty = agent.engine.agent_pty(&agent.agent_id).await.unwrap();
+    agent
+        .engine
+        .write_user_input(&agent.agent_id, &pty, &line("while-waiting"))
+        .await
+        .unwrap();
+    // Output keeps draining: the echo of the raw input shows up.
+    assert!(occurrences(&agent, "while-waiting", 1).await >= 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "blocked behind the delivery for {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !waiting.is_finished(),
+        "the delivery was still waiting throughout"
+    );
+    waiting.abort();
+}
