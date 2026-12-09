@@ -31,6 +31,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     protocolVersion = 10,
     catalogKeys = ["custom"],
     presetType = "custom";
+  let createWorktreeReply = null;
   let homeGrant = null;
   let reportedHome = "/private/state/home";
   const homeAgents = [];
@@ -207,7 +208,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               : { type: "create_worktree_result", worktree_id: "wt-child" },
           );
         else if (r.type === "create_worktree")
-          send({ type: "create_worktree_result", worktree_id: "wt-created" });
+          send(createWorktreeReply?.(r) ?? { type: "create_worktree_result", worktree_id: "wt-created" });
         else if (r.type === "delete_worktree_local")
           send(
             legacy
@@ -292,6 +293,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     },
     legacy(v) {
       legacy = v;
+    },
+    createWorktreeReply(reply) {
+      createWorktreeReply = reply;
     },
     hold(v) {
       hold = v;
@@ -390,6 +394,79 @@ test("a phone scopes child creation and receives the saved worktree parent", asy
     fixtureState.requests.some((r) => r.type === "create_worktree"),
     false,
   );
+});
+
+test("a new worktree fetches its base first (C6) and a failed fetch offers the local tip without retrying", async (t) => {
+  const f = await fixture(t);
+  const client = f.connect();
+  t.after(client.dispose);
+  const request = {
+    op: "workspace.createWorktree",
+    operationId: "fetch-0001",
+    machine: "local",
+    projectId: "/registered",
+    name: "feature",
+    fetchBase: true,
+  };
+  const creates = () => f.requests.filter((r) => r.type === "create_worktree");
+
+  // A daemon below 24 cannot fetch: refused, never sent without the fetch.
+  const old = await client.request(request);
+  assert.equal(old.state, "failed");
+  assert.match(old.message, /Update the machine's daemon to fetch the base/);
+  assert.equal(creates().length, 0);
+
+  f.protocolVersion(24);
+  const fetched = await client.request({ ...request, operationId: "fetch-0002" });
+  assert.equal(fetched.state, "succeeded");
+  assert.deepEqual(creates().at(-1), {
+    type: "create_worktree",
+    project_root: "/registered",
+    name: "feature",
+    fetch_base: true,
+  });
+
+  const tip = "0123456789abcdef0123456789abcdef01234567";
+  f.createWorktreeReply((r) =>
+    r.allow_local_base
+      ? null
+      : { type: "worktree_fetch_failed", project_root: "/registered", base: "main", reason: "Could not resolve host\ngithub.com", local_tip: tip },
+  );
+  const failed = await client.request({ ...request, operationId: "fetch-0003" });
+  assert.equal(failed.state, "failed");
+  assert.match(failed.message, /^workspace_fetch_failed: Could not fetch main/);
+  assert.deepEqual(failed.detail.fetchFailed, { base: "main", reason: "Could not resolve host github.com", localTip: tip });
+  assert.equal(creates().length, 2, "the bridge never retries with the local tip by itself");
+
+  // The explicit "Use local main at 0123456" choice.
+  const local = await client.request({ ...request, operationId: "fetch-0004", allowLocalBase: true });
+  assert.equal(local.state, "succeeded");
+  assert.equal(creates().at(-1).allow_local_base, true);
+  assert.equal(creates().at(-1).fetch_base, true);
+
+  // Without a fetch the request is today's, and the flags are refused where they mean nothing.
+  f.createWorktreeReply(null);
+  const plain = await client.request({ ...request, operationId: "fetch-0005", fetchBase: undefined });
+  assert.equal(plain.state, "succeeded");
+  assert.equal("fetch_base" in creates().at(-1), false);
+  const stray = await client.request({ ...request, operationId: "fetch-0006", fetchBase: false, allowLocalBase: true });
+  assert.equal(stray.state, "failed");
+  const wrongType = await client.request({ ...request, operationId: "fetch-0007", fetchBase: "yes" });
+  assert.equal(wrongType.state, "failed");
+  assert.equal(creates().length, 4);
+});
+
+test("a malformed fetch failure is an unexpected receipt, not a retryable failure", async (t) => {
+  const f = await fixture(t);
+  const client = f.connect();
+  t.after(client.dispose);
+  f.protocolVersion(24);
+  f.createWorktreeReply(() => ({ type: "worktree_fetch_failed", project_root: "/elsewhere", base: "main", reason: "x", local_tip: null }));
+  const result = await client.request({
+    op: "workspace.createWorktree", operationId: "fetch-0101", machine: "local",
+    projectId: "/registered", name: "feature", fetchBase: true,
+  });
+  assert.equal(result.state, "uncertain");
 });
 
 const layoutForm = form({

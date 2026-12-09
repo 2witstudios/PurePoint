@@ -601,3 +601,71 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertEqual(PhoneProjectGrouping.groups([m], connected: true).first?.id, WorkspaceLocation.key(["m", "/p"]))
     }
 }
+
+// MARK: - MESH-PROJ.5: new worktree location
+
+final class PhoneWorktreeLocationTests: XCTestCase {
+    private func group(_ specs: [(id: String, name: String, online: Bool, version: Int, remote: Bool)]) throws -> PhoneProjectGroup {
+        let machines = try specs.map { spec -> AgentMachine in
+            let identity = spec.remote
+                ? #"{"projectId":"p-abcdefghijklmnop","remoteKey":"github.com/o/repo","currentBranch":"main"}"#
+                : #"{"projectId":"p-abcdefghijklmnop"}"#
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.name)","online":\#(spec.online),"protocolVersion":\#(spec.version),"screenMayBeInexact":false,"error":\#(spec.online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(identity)}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+
+    func testGivenARememberedReachableLocationShouldDefaultToIt() throws {
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "b")?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.choices(g).map(\.location.badge), ["Alpha", "Beta"])
+    }
+
+    func testGivenNoHistoryOrAnOfflineRememberedLocationShouldDefaultToTheFirstReachable() throws {
+        let g = try group([("a", "Alpha", false, 24, true), ("b", "Beta", true, 24, true), ("c", "Gamma", true, 24, true)])
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: nil)?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "a")?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "gone")?.machine.id, "b")
+    }
+
+    func testGivenAChoiceShouldRememberItPerProjectIdUnderTheContractKey() throws {
+        let suite = "PhoneWorktreeLocationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
+        PhoneWorktreeLocations.remember(g.checkouts[1], in: g, defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "lastLocation.p-abcdefghijklmnop"), "b")
+        XCTAssertEqual(PhoneWorktreeLocations.remembered(g, defaults: defaults), "b")
+    }
+
+    func testGivenARemoteOnAProtocol24DaemonShouldFetchTheBaseFirstAndOtherwiseNot() throws {
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 23, true)])
+        XCTAssertTrue(PhoneWorktreeLocations.fetchesBase(g.checkouts[0]))
+        XCTAssertFalse(PhoneWorktreeLocations.fetchesBase(g.checkouts[1]))
+        let local = try group([("c", "Gamma", true, 24, false)])
+        XCTAssertFalse(PhoneWorktreeLocations.fetchesBase(local.checkouts[0]))
+    }
+
+    func testGivenAFailedFetchShouldOfferTheLocalTipOnlyWhenThereIsOne() throws {
+        let receipt = try JSONDecoder().decode(WorkspaceOperation.self, from: Data(#"{"operationId":"op-0001","state":"failed","message":"workspace_fetch_failed: Could not fetch main","detail":{"agentId":null,"worktreeId":null,"fetchFailed":{"base":"main","reason":"Could not resolve host","localTip":"0123456789abcdef0123456789abcdef01234567"}}}"#.utf8))
+        let failure = try XCTUnwrap(receipt.detail?.fetchFailed)
+        XCTAssertEqual(PhoneWorktreeLocations.useLocalTitle(failure), "Use local main at 0123456")
+        XCTAssertNil(PhoneWorktreeLocations.useLocalTitle(.init(base: "main", reason: "x", localTip: nil)))
+    }
+
+    func testGivenANewWorktreeLaunchShouldSendTheFetchFlagsAndTheLocalRetryAsANewRequest() {
+        let launch = QuickLaunch(id: "op-1", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                 worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature", fetchBase: true)
+        XCTAssertEqual(launch.fields["fetchBase"] as? Bool, true)
+        XCTAssertNil(launch.fields["allowLocalBase"])
+        let retry = launch.usingLocalBase(id: "op-2")
+        XCTAssertEqual(retry.id, "op-2")
+        XCTAssertEqual(retry.fields["fetchBase"] as? Bool, true)
+        XCTAssertEqual(retry.fields["allowLocalBase"] as? Bool, true)
+        XCTAssertEqual(retry.fields["name"] as? String, "feature")
+        let plain = QuickLaunch(id: "op-3", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature")
+        XCTAssertNil(plain.fields["fetchBase"])
+    }
+}

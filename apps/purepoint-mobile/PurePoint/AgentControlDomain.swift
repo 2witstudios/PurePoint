@@ -560,7 +560,13 @@ struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
 }
 
 struct WorkspaceOperation: Codable, Sendable {
-    struct Detail: Codable, Sendable { let agentId: String?; let worktreeId: String?; var projectIds: [String]? }
+    /// The base could not be fetched and nothing was created (C6). `localTip` is what the
+    /// explicit "Use local <base> at <sha>" retry would start from.
+    struct FetchFailure: Codable, Equatable, Sendable { let base: String; let reason: String; let localTip: String? }
+    struct Detail: Codable, Sendable {
+        let agentId: String?; let worktreeId: String?; var projectIds: [String]?
+        var fetchFailed: FetchFailure? = nil
+    }
     let operationId: String
     let state: String
     let message: String?
@@ -1065,5 +1071,52 @@ enum PhoneProjectGrouping {
             let order = a.element.name.localizedStandardCompare(b.element.name)
             return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
         }.map(\.element)
+    }
+}
+
+// MARK: - New worktree location (MESH-PROJ.5)
+
+/// Where a new worktree runs: one of the computers that has a checkout of the project. The
+/// last choice is remembered per project ID on this phone (`lastLocation.<project_id>`, C6)
+/// until the hub keeps it (MESH-PROJ.6); with no history it is the first reachable checkout,
+/// since a phone has no Local (D-H13, D-H12).
+enum PhoneWorktreeLocations {
+    /// Fetch-first worktree creation needs protocol 24 (C6, C7).
+    static let fetchFirstProtocol = 24
+
+    static func storageKey(projectId: String) -> String { "lastLocation." + projectId }
+
+    /// The checkouts the picker lists, by computer name; unreachable ones are shown, not chosen.
+    static func choices(_ group: PhoneProjectGroup) -> [PhoneProjectCheckout] { group.checkouts }
+
+    /// The remembered computer when it still has a reachable checkout, else the first reachable.
+    static func defaultChoice(_ group: PhoneProjectGroup, remembered: String?) -> PhoneProjectCheckout? {
+        let reachable = group.checkouts.filter(\.isReachable)
+        return reachable.first { $0.machine.id == remembered } ?? reachable.first
+    }
+
+    static func remembered(_ group: PhoneProjectGroup, defaults: UserDefaults) -> String? {
+        defaults.string(forKey: storageKey(projectId: group.id))
+    }
+
+    static func remember(_ checkout: PhoneProjectCheckout, in group: PhoneProjectGroup, defaults: UserDefaults) {
+        defaults.set(checkout.machine.id, forKey: storageKey(projectId: group.id))
+    }
+
+    /// Whether to ask that computer's daemon to fetch the base from the remote first: only for a
+    /// checkout with a remote, on a daemon that can (otherwise the sheet says the base is local).
+    static func fetchesBase(_ checkout: PhoneProjectCheckout) -> Bool {
+        checkout.project.identity?.remoteKey != nil && (checkout.machine.protocolVersion ?? 0) >= fetchFirstProtocol
+    }
+
+    /// The group a checkout row or target belongs to.
+    static func group(machine: String, project: String, in groups: [PhoneProjectGroup]) -> PhoneProjectGroup? {
+        groups.first { $0.checkouts.contains { $0.machine.id == machine && $0.project.id == project } }
+    }
+
+    /// "Use local main at 0123456": the explicit choice offered when the fetch failed.
+    static func useLocalTitle(_ failure: WorkspaceOperation.FetchFailure) -> String? {
+        guard let tip = failure.localTip, !tip.isEmpty else { return nil }
+        return "Use local \(failure.base) at \(tip.prefix(7))"
     }
 }
