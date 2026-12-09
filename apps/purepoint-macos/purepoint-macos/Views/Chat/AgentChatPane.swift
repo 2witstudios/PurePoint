@@ -46,7 +46,8 @@ struct AgentChatPane: View {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,
                 historyCursor: conversation.snapshot?.historyCursor,
-                loadOlder: conversation.loadOlder
+                loadOlder: conversation.loadOlder,
+                window: conversation.transcriptWindow
             ) {
                 transcriptContent(conversation, workspace: place.workspace)
                 if let banner {
@@ -59,6 +60,7 @@ struct AgentChatPane: View {
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
         .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
+        .onDisappear { conversation.leaveTranscript() }
         .task(id: clientSocket) {
             conversation.workspace = place.workspace
             if let client = appState.client(forAgentId: agent.id) {
@@ -127,6 +129,7 @@ struct AgentChatPane: View {
         let root = workspace?.root
         AgentChatTranscriptItems(
             items: conversation.items,
+            window: conversation.transcriptWindow,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
                 deliveriesByMessage: deliveryIndex.value(
