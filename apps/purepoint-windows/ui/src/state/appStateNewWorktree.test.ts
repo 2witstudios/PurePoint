@@ -159,9 +159,9 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     project.handlePaletteResult(NEW_WORKTREE, null);
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.key)).toEqual(['local', 's1']);
+    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
     expect(target.options[1]?.label).toBe('studio');
-    expect(target.initialKey).toBe('local');
+    expect(target.initialKey).toBe(ROOT);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
   });
 
@@ -176,7 +176,7 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     );
     map.set(`lastLocation.${PROJECT_ID}`, 'local');
     project.handlePaletteResult(NEW_WORKTREE, null);
-    expect(lastDialog(dialogs).initialKey).toBe('local');
+    expect(lastDialog(dialogs).initialKey).toBe(ROOT);
   });
 
   it("should create at the chosen location with fetch_base, through that computer's daemon, and remember it", async () => {
@@ -191,7 +191,7 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
       { type: 'create_worktree', project_root: '/srv/notes', name: 'feature', fetch_base: true },
     ]);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
-    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.key);
+    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.locationKey);
   });
 
   it('should create from the local base, with no C6 flags, on a daemon below protocol 24, and label it', async () => {
@@ -271,7 +271,7 @@ describe('New worktree in a project with one checkout', () => {
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(false);
     expect(target.initialFailure?.failure.local_tip).toBeNull();
-    expect(target.initialFailure?.key).toBe('local');
+    expect(target.initialFailure?.key).toBe(ROOT);
   });
 
   it('should not fetch for a project with no remote', async () => {
@@ -336,8 +336,8 @@ describe('A spawn into a new worktree', () => {
     expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.key)).toEqual(['local', 's1']);
-    expect(target.initialKey).toBe('local');
+    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
+    expect(target.initialKey).toBe(ROOT);
     const studioOption = target.options.find((option) => option.label === 'studio');
     if (studioOption === undefined) throw new Error('no studio option');
     expect(await target.submit(studioOption, false)).toEqual({
@@ -359,6 +359,6 @@ describe('A spawn into a new worktree', () => {
       },
     ]);
     expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
-    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.key);
+    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.locationKey);
   });
 });

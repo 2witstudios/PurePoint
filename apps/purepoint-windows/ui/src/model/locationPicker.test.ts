@@ -42,7 +42,8 @@ function location(
 }
 
 function checkout(projectId: string, at: CheckoutLocation): ProjectCheckout {
-  return { project: { projectId } as ProjectSnapshot, location: at };
+  const projectRoot = projectId.split('|').at(-1) ?? projectId;
+  return { project: { projectId, projectRoot } as ProjectSnapshot, location: at };
 }
 
 function group(checkouts: readonly ProjectCheckout[]): ProjectGroup {
@@ -107,12 +108,13 @@ describe('location options', () => {
   it('should offer one location per checkout, Local first, then computers by name', () => {
     const options = locationOptions(group([STUDIO, ATTIC, LOCAL]), SPEAKS_24);
     expect(options.map((option) => option.label)).toEqual(['Windows', 'attic', 'studio']);
-    expect(options.map((option) => option.key)).toEqual(['local', 'a1', 's1']);
+    expect(options.map((option) => option.locationKey)).toEqual(['local', 'a1', 's1']);
+    expect(options.map((option) => option.key)).toEqual(options.map((option) => option.checkoutId));
   });
 
   it('should show an unreachable location disabled, with its reason', () => {
     const attic = locationOptions(group([LOCAL, ATTIC]), SPEAKS_24).find(
-      (option) => option.key === 'a1',
+      (option) => option.locationKey === 'a1',
     );
     expect(attic).toMatchObject({
       isEnabled: false,
@@ -127,7 +129,7 @@ describe('location options', () => {
     });
     const speaks = (machineId: string | null) => machineId === null;
     const options = locationOptions(group([withRemote(LOCAL), withRemote(STUDIO)]), speaks);
-    expect(options.map((option) => [option.key, option.baseIsLocal])).toEqual([
+    expect(options.map((option) => [option.locationKey, option.baseIsLocal])).toEqual([
       ['local', false],
       ['s1', true],
     ]);
@@ -141,21 +143,49 @@ describe('location options', () => {
   });
 });
 
+describe('two clones on one computer', () => {
+  const FIRST = checkout('/Users/me/notes', location(null, 'Windows'));
+  const SECOND = checkout('/Users/me/notes-2', location(null, 'Windows'));
+
+  it('should offer each by its checkout, with its folder, so the second can be chosen', () => {
+    const options = locationOptions(group([FIRST, SECOND, STUDIO]), SPEAKS_24);
+    expect(options.map((option) => option.key)).toEqual([
+      '/Users/me/notes',
+      '/Users/me/notes-2',
+      's1|/srv/notes',
+    ]);
+    expect(options.map((option) => option.root)).toEqual([
+      '/Users/me/notes',
+      '/Users/me/notes-2',
+      null,
+    ]);
+    expect(options.map((option) => option.locationKey)).toEqual(['local', 'local', 's1']);
+  });
+
+  it("should start on the pinned clone at the stored location, else that location's first", () => {
+    const options = locationOptions(group([FIRST, SECOND]), SPEAKS_24);
+    expect(defaultLocation(options, 'local', SECOND.project.projectId)?.key).toBe(
+      '/Users/me/notes-2',
+    );
+    expect(defaultLocation(options, 'local', null)?.key).toBe('/Users/me/notes');
+  });
+});
+
 describe('the picker default', () => {
   const options = locationOptions(group([LOCAL, STUDIO, ATTIC]), SPEAKS_24);
 
   it('should start on the location last chosen in the project', () => {
-    expect(defaultLocation(options, 's1', LOCAL.project.projectId)?.key).toBe('s1');
+    expect(defaultLocation(options, 's1', LOCAL.project.projectId)?.locationKey).toBe('s1');
   });
 
   it('should fall back to the pinned checkout when the stored location is gone or unreachable', () => {
-    expect(defaultLocation(options, 'gone', STUDIO.project.projectId)?.key).toBe('s1');
-    expect(defaultLocation(options, 'a1', STUDIO.project.projectId)?.key).toBe('s1');
+    expect(defaultLocation(options, 'gone', STUDIO.project.projectId)?.locationKey).toBe('s1');
+    expect(defaultLocation(options, 'a1', STUDIO.project.projectId)?.locationKey).toBe('s1');
   });
 
   it('should fall back to the first reachable location without a stored or pinned one', () => {
-    expect(defaultLocation(options, null, null)?.key).toBe('local');
-    expect(defaultLocation(options, null, ATTIC.project.projectId)?.key).toBe('local');
+    expect(defaultLocation(options, null, null)?.locationKey).toBe('local');
+    expect(defaultLocation(options, null, ATTIC.project.projectId)?.locationKey).toBe('local');
   });
 
   it('should have no default when no location is reachable', () => {

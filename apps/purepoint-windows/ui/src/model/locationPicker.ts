@@ -28,10 +28,19 @@ export function locationKey(location: CheckoutLocation): string {
   return location.machineId ?? LOCAL_LOCATION_KEY;
 }
 
-/** One location the picker offers: a checkout of the project, and why it cannot be used now. */
+/**
+ * One place the picker offers: a checkout of the project, and why it cannot be used now. Options
+ * are keyed by checkout, not by location, so two clones on one computer are both offered.
+ */
 export interface LocationOption {
+  /** The checkout (`ProjectKey` id): what the picker selects. */
   readonly key: string;
+  /** Its location's stored value (a machine ID or `local`), what `lastLocation` keeps. */
+  readonly locationKey: string;
+  /** The location's name. */
   readonly label: string;
+  /** The checkout's folder, shown when its computer holds another checkout of the project. */
+  readonly root: string | null;
   /** The checkout (`ProjectKey` id) a worktree there is created in. */
   readonly checkoutId: string;
   readonly isEnabled: boolean;
@@ -50,11 +59,17 @@ export interface LocationOption {
  */
 export type SpeaksProjectPlacement = (machineId: string | null) => boolean;
 
-function option(checkout: ProjectCheckout, speaks: SpeaksProjectPlacement): LocationOption {
+function option(
+  checkout: ProjectCheckout,
+  speaks: SpeaksProjectPlacement,
+  sharesLocation: boolean,
+): LocationOption {
   const reason = unreachableReason(checkout.location);
   return {
-    key: locationKey(checkout.location),
+    key: checkout.project.projectId,
+    locationKey: locationKey(checkout.location),
     label: checkout.location.name,
+    root: sharesLocation ? checkout.project.projectRoot : null,
     checkoutId: checkout.project.projectId,
     isEnabled: isReachable(checkout.location),
     reason,
@@ -69,9 +84,20 @@ export function locationOptions(
   group: ProjectGroup,
   speaksProjectPlacement: SpeaksProjectPlacement,
 ): LocationOption[] {
+  const perLocation = new Map<string, number>();
+  for (const checkout of group.checkouts) {
+    const key = locationKey(checkout.location);
+    perLocation.set(key, (perLocation.get(key) ?? 0) + 1);
+  }
   return [...group.checkouts]
     .sort((a, b) => compareLocations(a.location, b.location))
-    .map((checkout) => option(checkout, speaksProjectPlacement));
+    .map((checkout) =>
+      option(
+        checkout,
+        speaksProjectPlacement,
+        (perLocation.get(locationKey(checkout.location)) ?? 0) > 1,
+      ),
+    );
 }
 
 /** The picker shows only when the project has more than one checkout to choose between. */
@@ -81,8 +107,9 @@ export function showsLocationPicker(group: ProjectGroup): boolean {
 
 /**
  * Where the picker starts: the location last chosen in this project while it still has a
- * reachable checkout, else the checkout the project row was pinned to, else the first reachable
- * one. Null when no location is reachable.
+ * reachable checkout (the pinned checkout when it is there, else that location's first), else the
+ * checkout the project row was pinned to, else the first reachable one. Null when no location is
+ * reachable.
  */
 export function defaultLocation(
   options: readonly LocationOption[],
@@ -90,13 +117,14 @@ export function defaultLocation(
   pinnedCheckoutId: string | null,
 ): LocationOption | null {
   const enabled = options.filter((candidate) => candidate.isEnabled);
+  const pinned =
+    pinnedCheckoutId === null
+      ? undefined
+      : enabled.find((candidate) => candidate.checkoutId === pinnedCheckoutId);
+  // At the stored location, the pinned checkout when it is there, else that location's first.
+  const there = enabled.filter((candidate) => stored !== null && candidate.locationKey === stored);
   return (
-    enabled.find((candidate) => stored !== null && candidate.key === stored) ??
-    enabled.find(
-      (candidate) => pinnedCheckoutId !== null && candidate.checkoutId === pinnedCheckoutId,
-    ) ??
-    enabled[0] ??
-    null
+    there.find((candidate) => candidate === pinned) ?? there[0] ?? pinned ?? enabled[0] ?? null
   );
 }
 

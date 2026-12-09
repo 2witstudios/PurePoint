@@ -166,7 +166,7 @@ struct LocationPickerTests {
         #expect(model.options[1].label == "studio (base is local)")
         #expect(model.options[0].label == app.localMachineName)
 
-        model.choose(studio.machine.id.uuidString)
+        model.choose(try #require(studio.projects.first).projectId)
         var fetches: [WorktreeFetch] = []
         app.confirmNewWorktree(model) { _, _, fetch in fetches.append(fetch) }
         #expect(fetches.first?.fetchBase == false)
@@ -186,7 +186,8 @@ struct LocationPickerTests {
         let group = try #require(app.projectGroup(containing: local))
         let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: app.speaksProjectPlacement)
         #expect(options.map(\.name) == [app.localMachineName, "attic", "studio"])
-        #expect(options.map(\.id) == ["local", attic.machine.id.uuidString, studio.machine.id.uuidString])
+        #expect(options.map(\.locationId) == ["local", attic.machine.id.uuidString, studio.machine.id.uuidString])
+        #expect(options.map(\.id) == options.map(\.checkoutId))
         #expect(options[0].isEnabled)
         #expect(!options[1].isEnabled)
         #expect(options[1].unavailableReason == "attic is offline: Connection refused")
@@ -222,7 +223,7 @@ struct LocationPickerTests {
                 == "studio")
         // Stored at a location that is gone, and no pin: the first reachable.
         #expect(
-            WorktreeLocationPicker.defaultOption(options, stored: UUID().uuidString, pinnedCheckout: nil)?.id
+            WorktreeLocationPicker.defaultOption(options, stored: UUID().uuidString, pinnedCheckout: nil)?.locationId
                 == "local")
         // Nothing stored: the pinned checkout.
         #expect(
@@ -238,6 +239,43 @@ struct LocationPickerTests {
         #expect(model.showsPicker)
         #expect(model.selected?.name == "studio")
         #expect(model.projectId == notes.projectId)
+    }
+
+    @Test func givenTwoClonesOnOneComputerShouldOfferAndCreateInEach() throws {
+        // Options are keyed by checkout: the second clone is selectable, and gets the request.
+        let first = checkout("/Users/me/notes", identity: notes)
+        let second = checkout("/Users/me/notes-2", identity: notes)
+        let store = LastLocationStore(defaults: nil)
+        let app = app([first, second], lastLocations: store)
+        #expect(app.beginNewWorktree(from: first, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        #expect(model.options.map(\.checkoutId) == [first.projectId, second.projectId])
+        #expect(model.options.map(\.label) == [
+            "\(app.localMachineName) (/Users/me/notes)", "\(app.localMachineName) (/Users/me/notes-2)",
+        ])
+        #expect(model.selected?.checkoutId == first.projectId)
+
+        model.choose(second.projectId)
+        #expect(model.selected?.checkoutId == second.projectId)
+        var sent: [String] = []
+        app.confirmNewWorktree(model) { project, _, _ in sent.append(project.projectId) }
+        #expect(sent == [second.projectId])
+        // The stored default is still the location; from the second clone it starts there.
+        #expect(store.location(projectId: notes.projectId!) == "local")
+        #expect(app.beginNewWorktree(from: second, kind: .worktree(name: nil)))
+        #expect(app.newWorktree?.selected?.checkoutId == second.projectId)
+    }
+
+    @Test func givenTheLocalDaemonStoppedShouldShowLocalDisabledWithDaemonStopped() throws {
+        let (app, local, studio, _) = threeLocations()
+        app.noteLocalDaemonConnection(false)
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        let localOption = try #require(model.options.first { $0.locationId == "local" })
+        #expect(!localOption.isEnabled)
+        #expect(localOption.unavailableReason == "\(app.localMachineName): Daemon stopped")
+        // The picker starts on a computer that can answer instead.
+        #expect(model.selected?.checkoutId == studio.projects.first?.projectId)
     }
 
     // MARK: - Last location
@@ -256,7 +294,7 @@ struct LocationPickerTests {
 
         #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
         let model = try #require(app.newWorktree)
-        model.choose(studio.machine.id.uuidString)
+        model.choose(try #require(studio.projects.first).projectId)
         var sent: [(String, NewWorktreeKind, WorktreeFetch)] = []
         app.confirmNewWorktree(model) { sent.append(($0.projectId, $1, $2)) }
 
@@ -271,7 +309,7 @@ struct LocationPickerTests {
         #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
         #expect(app.newWorktree?.selected?.name == "studio")
         #expect(app.beginNewWorktree(from: otherLocal, kind: .worktree(name: nil)))
-        #expect(app.newWorktree?.selected?.id == "local")
+        #expect(app.newWorktree?.selected?.locationId == "local")
         #expect(LastLocationStore.key(projectId: "p-abcdefghijklmnop") == "lastLocation.p-abcdefghijklmnop")
     }
 
@@ -333,7 +371,7 @@ struct LocationPickerTests {
         model.failed(
             WorktreeFetchFailure(projectRoot: "/Users/me/notes", base: "main", reason: "x", localTip: "abcdef01"),
             at: app.localMachineName)
-        model.choose(studio.machine.id.uuidString)
+        model.choose(try #require(studio.projects.first).projectId)
         #expect(model.errorMessage == nil)
         #expect(model.useLocalTitle == nil)
     }

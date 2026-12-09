@@ -10,6 +10,8 @@ import { NewWorktreeLocationDialog } from './NewWorktreeLocationDialog.tsx';
 
 const LOCAL: LocationOption = {
   key: 'local',
+  locationKey: 'local',
+  root: null,
   label: 'Windows',
   checkoutId: '/Users/me/notes',
   isEnabled: true,
@@ -18,6 +20,8 @@ const LOCAL: LocationOption = {
 };
 const STUDIO: LocationOption = {
   key: 's1',
+  locationKey: 's1',
+  root: null,
   label: 'studio',
   checkoutId: 's1:/srv/notes',
   isEnabled: true,
@@ -26,6 +30,8 @@ const STUDIO: LocationOption = {
 };
 const ATTIC: LocationOption = {
   key: 'a1',
+  locationKey: 'a1',
+  root: null,
   label: 'attic',
   checkoutId: 'a1:/srv/notes',
   isEnabled: false,

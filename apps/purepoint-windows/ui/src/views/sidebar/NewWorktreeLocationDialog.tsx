@@ -113,6 +113,9 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
                   }}
                 />
                 {candidate.label}
+                {candidate.root !== null && (
+                  <span className="sidebar-sheet-note">{` (${candidate.root})`}</span>
+                )}
                 {candidate.baseIsLocal && (
                   <span className="sidebar-sheet-note">{' (base is local)'}</span>
                 )}

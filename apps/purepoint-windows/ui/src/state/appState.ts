@@ -637,8 +637,10 @@ export class AppState implements ProjectStateOwner {
       .find((candidate) => candidate.project.projectId === projectId);
     if (project === null || checkout === undefined) return;
     const option: LocationOption = {
-      key: locationKey(checkout.location),
+      key: projectId,
+      locationKey: locationKey(checkout.location),
       label: checkout.location.name,
+      root: null,
       checkoutId: projectId,
       isEnabled: true,
       reason: null,
@@ -661,7 +663,7 @@ export class AppState implements ProjectStateOwner {
     option: LocationOption,
     create: (project: ProjectState) => Promise<NewWorktreeOutcome>,
   ): Promise<NewWorktreeOutcome> {
-    this.lastLocations.set(groupId, option.key);
+    this.lastLocations.set(groupId, option.locationKey);
     const project = this.projectState(option.checkoutId);
     if (project === null) {
       return Promise.resolve({
