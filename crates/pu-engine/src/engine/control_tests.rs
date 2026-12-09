@@ -220,6 +220,59 @@ async fn given_takeover_should_advance_epoch_fence_the_writer_and_refuse_old_epo
         .unwrap();
 }
 
+/// C13: raw input may land between a delivery's chunks, but it is fenced
+/// like anything else. After a takeover, raw input from the old writer (old
+/// epoch, or the fenced writer at the new one) is refused and never reaches
+/// the terminal, while the new writer's lands. Only local input with no
+/// epoch fields acts at the current epoch (the compatibility rule).
+#[tokio::test(flavor = "multi_thread")]
+async fn given_takeover_should_refuse_the_old_writers_raw_input_and_land_the_new_writers() {
+    let agent = agent().await;
+    let old = agent
+        .engine
+        .open_writer(&agent.agent_id, &agent.run_id, 0)
+        .await
+        .unwrap();
+    agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 0, &old, 1, "raw-before"))
+        .await
+        .unwrap();
+    assert!(occurrences(&agent, "raw-before", 1).await >= 1);
+
+    agent
+        .engine
+        .take_control(&agent.agent_id, "local", None)
+        .await
+        .unwrap();
+    let old_epoch = agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 0, &old, 2, "raw-stale"))
+        .await
+        .unwrap_err();
+    assert_eq!(old_epoch.code(), crate::engine_state::codes::STALE_EPOCH);
+    let old_writer = agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 1, &old, 2, "raw-stale"))
+        .await
+        .unwrap_err();
+    assert_eq!(old_writer.code(), crate::engine_state::codes::STALE_WRITER);
+
+    let new = agent
+        .engine
+        .open_writer(&agent.agent_id, &agent.run_id, 1)
+        .await
+        .unwrap();
+    agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 1, &new, 1, "raw-after"))
+        .await
+        .unwrap();
+    assert!(occurrences(&agent, "raw-after", 1).await >= 1);
+    // The refused input never reached the terminal.
+    assert_eq!(occurrences(&agent, "raw-stale", 0).await, 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn given_second_writer_should_fence_the_first_and_wrong_run_be_stale_run() {
     let agent = agent().await;
