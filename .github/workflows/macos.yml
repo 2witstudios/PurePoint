@@ -352,6 +352,10 @@ jobs:
         # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks;
         # NavPerfUITests: the NAV budgets, two more scripted fixture runs).
         timeout-minutes: 15
+        env:
+          # The nightly run includes quarantined tests (AOPS-3); XCTest sees the variable
+          # without the TEST_RUNNER_ prefix.
+          TEST_RUNNER_PU_RUN_QUARANTINED: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \

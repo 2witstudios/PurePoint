@@ -309,11 +309,22 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
         );
         pu_core::private_fs::check_private(&profile).unwrap();
         assert!(!profile.join("DevToolsActivePort").exists());
-        let processes = process_tree_with_kinds(&profile).await;
-        assert!(processes.len() > 1, "fixture page should have a renderer");
-        assert!(processes.iter().all(|(_, _, handle)| {
+        let mut processes = process_tree_with_kinds(&profile).await;
+        // Chromium's transient helpers can exit on their own after the snapshot (MESH-ISSUE.14:
+        // asserting every snapshotted process was still running failed the test on CI). The
+        // guarantee below is about the tree the kill ends, so keep only what is still running;
+        // anything that exits from here on exits before the kill and passes it.
+        let browser_pid = processes[0].0;
+        processes.retain(|(_, _, handle)| {
             (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) == WAIT_TIMEOUT
-        }));
+        });
+        assert!(
+            processes
+                .first()
+                .is_some_and(|(pid, _, _)| *pid == browser_pid),
+            "the browser {browser_pid} exited before the kill"
+        );
+        assert!(processes.len() > 1, "fixture page should have a renderer");
 
         first.kill().await.unwrap(); // TerminateProcess, with no daemon shutdown handler.
         let killed = filetime_now();
