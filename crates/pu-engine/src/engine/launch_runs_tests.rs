@@ -773,3 +773,28 @@ fn given_worktree_that_was_never_created_should_count_as_removed() {
         WorktreeOutcome::Removed
     );
 }
+
+/// P0 gate C5: `cgroup` is recorded only once this incarnation's base
+/// exists; a base that cannot be made records `tree-sweep`, the mechanism
+/// its runs actually get.
+#[cfg(unix)]
+#[test]
+fn given_a_cgroup_base_that_cannot_be_made_should_record_tree_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (delegation, mechanism) =
+        super::choose_lifetime(Some(dir.path().join("missing").join("own")), "i-test");
+    assert!(delegation.is_none());
+    assert_eq!(mechanism, "tree-sweep");
+    let (delegation, mechanism) = super::choose_lifetime(None, "i-test");
+    assert!(delegation.is_none());
+    assert_eq!(mechanism, "tree-sweep");
+    // Where a base can be made (Linux), it is recorded as `cgroup`.
+    let (delegation, mechanism) = super::choose_lifetime(Some(dir.path().to_path_buf()), "i-test");
+    assert_eq!(
+        mechanism == crate::guardian::cgroup::MECHANISM,
+        delegation.is_some()
+    );
+    if let Some(delegation) = delegation {
+        assert!(delegation.base().is_dir());
+    }
+}

@@ -246,11 +246,29 @@ impl EngineState {
         guardian_pid: Option<u32>,
         limits: Limits,
     ) -> Result<Self, StateError> {
+        Self::open_as(
+            state_dir,
+            new_id("i"),
+            lifetime_mechanism,
+            guardian_pid,
+            limits,
+        )
+    }
+
+    /// [`Self::open`] for an incarnation whose ID was chosen beforehand, so
+    /// its lifetime mechanism can be set up before it is recorded (P0 gate C5).
+    pub fn open_as(
+        state_dir: &Path,
+        incarnation_id: String,
+        lifetime_mechanism: &str,
+        guardian_pid: Option<u32>,
+        limits: Limits,
+    ) -> Result<Self, StateError> {
         let path = database_path(state_dir);
         let (mut conn, lock) = open_connection(&path)?;
         schema::migrate(&mut conn, &path)?;
         let incarnation = Incarnation {
-            incarnation_id: new_id("i"),
+            incarnation_id,
             started_at: now_ms(),
             pid: std::process::id(),
             guardian_pid,

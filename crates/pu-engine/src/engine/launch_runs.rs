@@ -32,6 +32,35 @@ pub(crate) fn lifetime_mechanism() -> &'static str {
     if cfg!(windows) { "job" } else { "none" }
 }
 
+/// The cgroup base for `incarnation_id` under the delegated cgroup `own`, and
+/// the lifetime mechanism to record: `cgroup` only once the base exists,
+/// otherwise `tree-sweep` (P0 gate C5).
+#[cfg(unix)]
+pub(crate) fn choose_lifetime(
+    own: Option<std::path::PathBuf>,
+    incarnation_id: &str,
+) -> (Option<crate::guardian::cgroup::Delegation>, &'static str) {
+    use crate::guardian::cgroup;
+    let delegation = own.and_then(
+        |own| match cgroup::Delegation::create(&own, incarnation_id) {
+            Ok(delegation) => Some(delegation),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "could not create this daemon's cgroup base; runs fall back to tree-sweep"
+                );
+                None
+            }
+        },
+    );
+    let mechanism = if delegation.is_some() {
+        cgroup::MECHANISM
+    } else {
+        "tree-sweep"
+    };
+    (delegation, mechanism)
+}
+
 fn state_error(error: &StateError) -> Response {
     Response::Error {
         code: error.code().unwrap_or("STATE_ERROR").into(),
@@ -59,26 +88,23 @@ impl Engine {
     ) -> Result<ReconcileReport, StateError> {
         #[cfg(unix)]
         {
-            use crate::guardian::cgroup;
-            let delegated = cgroup::delegated();
-            let mechanism = if delegated.is_some() {
-                cgroup::MECHANISM
-            } else {
-                "tree-sweep"
-            };
-            let report = self
-                .open_engine_state(home, Limits::configured(), mechanism)
-                .await?;
-            if let (Some(own), Some(state)) = (delegated, self.engine_state.get()) {
-                match cgroup::Delegation::create(&own, &state.incarnation().incarnation_id) {
-                    Ok(delegation) => {
-                        let _ = self.guardian.delegation.set(delegation);
+            let incarnation_id = crate::engine_state::new_id("i");
+            let (delegation, mechanism) =
+                choose_lifetime(crate::guardian::cgroup::delegated(), &incarnation_id);
+            let report = match self
+                .open_engine_state(home, Limits::configured(), mechanism, Some(incarnation_id))
+                .await
+            {
+                Ok(report) => report,
+                Err(error) => {
+                    if let Some(delegation) = &delegation {
+                        let _ = std::fs::remove_dir(delegation.base());
                     }
-                    Err(error) => tracing::warn!(
-                        %error,
-                        "could not create this daemon's cgroup base; runs fall back to tree-sweep"
-                    ),
+                    return Err(error);
                 }
+            };
+            if let Some(delegation) = delegation {
+                let _ = self.guardian.delegation.set(delegation);
             }
             self.start_guardian(engine_exe).await;
             Ok(report)
@@ -96,7 +122,7 @@ impl Engine {
         home: &Path,
         limits: Limits,
     ) -> Result<ReconcileReport, StateError> {
-        self.open_engine_state(home, limits, lifetime_mechanism())
+        self.open_engine_state(home, limits, lifetime_mechanism(), None)
             .await
     }
 
@@ -105,8 +131,10 @@ impl Engine {
         home: &Path,
         limits: Limits,
         mechanism: &str,
+        incarnation_id: Option<String>,
     ) -> Result<ReconcileReport, StateError> {
-        let state = EngineState::open(home, mechanism, None, limits)?;
+        let incarnation_id = incarnation_id.unwrap_or_else(|| crate::engine_state::new_id("i"));
+        let state = EngineState::open_as(home, incarnation_id, mechanism, None, limits)?;
         let report = state.reconcile(Arc::new(LocalSweeper)).await?;
         // Cgroup bases earlier incarnations of this state left behind, with
         // whatever their leaves still hold (P0 gate A2).
