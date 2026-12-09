@@ -648,3 +648,16 @@ fn given_a_local_only_or_older_daemons_project_should_say_so_or_show_nothing() {
     let old = super::system::project_line(&project_entry(Default::default()));
     assert_eq!(old, "/work/repo: 2 running, 0 suspended, 3 worktrees");
 }
+
+#[test]
+fn given_an_unreadable_identity_should_show_why_not_no_remote() {
+    let line = super::system::project_line(&project_entry(pu_core::protocol::ProjectGitIdentity {
+        project_id: Some("l-abcdefghijklmnop".into()),
+        git_identity_error: Some("git config line 3: unterminated section".into()),
+        ..Default::default()
+    }));
+    assert_eq!(
+        line,
+        "/work/repo (git config line 3: unterminated section): 2 running, 0 suspended, 3 worktrees"
+    );
+}
