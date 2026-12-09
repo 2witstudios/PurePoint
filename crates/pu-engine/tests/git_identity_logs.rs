@@ -86,7 +86,7 @@ async fn given_a_token_bearing_remote_should_never_log_the_token() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let Response::ProjectsChanged {
-            entries: Some(entries),
+            identities: Some(entries),
             ..
         } = engine.project_list().await
         else {
@@ -106,7 +106,7 @@ async fn given_a_token_bearing_remote_should_never_log_the_token() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let Response::ProjectsChanged {
-            entries: Some(entries),
+            identities: Some(entries),
             ..
         } = engine.project_list().await
         else {

@@ -76,6 +76,16 @@ pub struct ProjectGitIdentity {
     pub git_identity_error: Option<String>,
 }
 
+/// One registered root with its git identity, as the project registry push
+/// sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProjectIdentityEntry {
+    pub project_root: String,
+    #[serde(flatten)]
+    pub identity: ProjectGitIdentity,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ProjectInventoryEntry {

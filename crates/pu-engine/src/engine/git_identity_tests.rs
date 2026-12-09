@@ -441,12 +441,15 @@ async fn given_a_removed_project_should_forget_its_identity_and_watch() {
     assert!(engine.cached_git_identity(&root).is_none());
 }
 
-fn entries(push: Response) -> Vec<pu_core::protocol::ProjectInventoryEntry> {
+fn entries(push: Response) -> Vec<pu_core::protocol::ProjectIdentityEntry> {
     match push {
-        Response::ProjectsChanged { projects, entries } => {
-            let entries = entries.expect("entries pushed");
+        Response::ProjectsChanged {
+            projects,
+            identities,
+        } => {
+            let entries = identities.expect("identities pushed");
             let roots: Vec<_> = entries.iter().map(|e| e.project_root.clone()).collect();
-            assert_eq!(roots, projects, "entries follow projects");
+            assert_eq!(roots, projects, "identities follow projects");
             entries
         }
         other => panic!("unexpected {other:?}"),
@@ -454,7 +457,7 @@ fn entries(push: Response) -> Vec<pu_core::protocol::ProjectInventoryEntry> {
 }
 
 #[tokio::test]
-async fn given_an_identity_change_should_push_entries_but_not_for_a_new_commit_alone() {
+async fn given_an_identity_change_should_push_identities_but_not_for_a_new_commit_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
     let dir = repo(&tmp.path().join("repo"));

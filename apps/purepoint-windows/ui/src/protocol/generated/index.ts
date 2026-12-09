@@ -87,6 +87,7 @@ export type * from './PendingAttention';
 export type * from './PermissionAction';
 export type * from './PlanEntry';
 export type * from './PlanStatus';
+export type * from './ProjectIdentityEntry';
 export type * from './ProjectInventoryEntry';
 export type * from './Question';
 export type * from './QuestionOption';

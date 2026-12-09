@@ -14,7 +14,7 @@ import type { Delivery } from './Delivery';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
-import type { ProjectInventoryEntry } from './ProjectInventoryEntry';
+import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
 import type { ReadReport } from './ReadReport';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
@@ -84,12 +84,12 @@ export type Response =
       type: 'projects_changed';
       projects: Array<string>;
       /**
-       * Each root's inventory entry with its git identity, in `projects`
-       * order (protocol 22). Sent again whenever an identity changes,
-       * even when the roots do not. Older daemons leave it out; clients
-       * then read `inventory(kind: projects)` after each change.
+       * Each root's git identity, in `projects` order (protocol 22). Sent
+       * again whenever an identity changes, even when the roots do not.
+       * Older daemons leave it out; clients then read
+       * `inventory(kind: projects)` after each change.
        */
-      entries?: Array<ProjectInventoryEntry> | null;
+      identities?: Array<ProjectIdentityEntry> | null;
     }
   | { type: 'spawn_result'; worktree_id: string | null; agent_id: string; status: AgentStatus }
   | { type: 'status_report'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }

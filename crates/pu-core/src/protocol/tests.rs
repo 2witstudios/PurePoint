@@ -43,7 +43,7 @@ fn given_remove_project_wire_form_should_default_to_refusing_live_agents() {
 fn given_project_list_change_should_serialize_with_its_roots() {
     let json = serde_json::to_value(Response::ProjectsChanged {
         projects: vec!["/a".into()],
-        entries: None,
+        identities: None,
     })
     .unwrap();
     assert_eq!(
@@ -68,6 +68,13 @@ fn identity() -> ProjectGitIdentity {
     }
 }
 
+fn identity_entry() -> ProjectIdentityEntry {
+    ProjectIdentityEntry {
+        project_root: "/a".into(),
+        identity: identity(),
+    }
+}
+
 fn inventory_entry() -> ProjectInventoryEntry {
     ProjectInventoryEntry {
         project_root: "/a".into(),
@@ -83,13 +90,18 @@ fn inventory_entry() -> ProjectInventoryEntry {
 }
 
 #[test]
-fn given_project_list_with_entries_should_round_trip_flat_identity_fields() {
+fn given_project_list_with_identities_should_round_trip_flat_fields() {
     let response = Response::ProjectsChanged {
         projects: vec!["/a".into()],
-        entries: Some(vec![inventory_entry()]),
+        identities: Some(vec![identity_entry()]),
     };
     let json = serde_json::to_value(&response).unwrap();
-    let entry = &json["entries"][0];
+    let entry = &json["identities"][0];
+    assert_eq!(
+        entry.as_object().unwrap().len(),
+        6,
+        "only set fields: {entry}"
+    );
     assert_eq!(entry["project_root"], "/a");
     assert_eq!(entry["project_id"], "p-abcdefghijklmnop");
     assert_eq!(entry["remote_key"], "github.com/o/r");
@@ -102,26 +114,29 @@ fn given_project_list_with_entries_should_round_trip_flat_identity_fields() {
     );
     assert!(entry.get("git_identity_error").is_none());
     match serde_json::from_value::<Response>(json).unwrap() {
-        Response::ProjectsChanged { projects, entries } => {
+        Response::ProjectsChanged {
+            projects,
+            identities,
+        } => {
             assert_eq!(projects, vec!["/a".to_string()]);
-            assert_eq!(entries.unwrap()[0].identity, identity());
+            assert_eq!(identities.unwrap(), vec![identity_entry()]);
         }
         other => panic!("expected ProjectsChanged, got {other:?}"),
     }
 }
 
 #[test]
-fn given_an_older_daemons_project_list_should_read_no_entries() {
+fn given_an_older_daemons_project_list_should_read_no_identities() {
     let old: Response =
         serde_json::from_str(r#"{"type":"projects_changed","projects":["/a"]}"#).unwrap();
     assert!(matches!(
         old,
-        Response::ProjectsChanged { entries: None, ref projects } if projects == &vec!["/a".to_string()]
+        Response::ProjectsChanged { identities: None, ref projects } if projects == &vec!["/a".to_string()]
     ));
 }
 
 /// An older client reads a v22 push as it always did: it knows only
-/// `projects` and ignores `entries` and the identity fields.
+/// `projects` and ignores `identities` and the identity fields.
 #[test]
 fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
     #[derive(serde::Deserialize)]
@@ -136,7 +151,7 @@ fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
     }
     let json = serde_json::to_string(&Response::ProjectsChanged {
         projects: vec!["/a".into()],
-        entries: Some(vec![inventory_entry()]),
+        identities: Some(vec![identity_entry()]),
     })
     .unwrap();
     let OldResponse::ProjectsChanged { projects } = serde_json::from_str(&json).unwrap();

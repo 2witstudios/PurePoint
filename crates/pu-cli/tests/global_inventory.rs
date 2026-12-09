@@ -786,7 +786,7 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
 
     let mut pushes = subscribe_projects(&socket).await;
     let pushed = match read_response(&mut pushes).await {
-        Response::ProjectsChanged { entries, .. } => entries.expect("entries pushed"),
+        Response::ProjectsChanged { identities, .. } => identities.expect("identities pushed"),
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(pushed[0].identity.project_id.as_deref(), Some(id.as_str()));
