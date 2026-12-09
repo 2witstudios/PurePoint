@@ -464,7 +464,15 @@ jobs:
           TARGET: ${{ matrix.target }}
 
       - name: Install musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: |
+          # Some runner images come up with an empty apt mirror list, so apt only sees
+          # packages.microsoft.com ("Unable to locate package musl-tools"). Try the image's
+          # sources first; if musl-tools is still missing, add the Ubuntu archive directly.
+          install_musl() { sudo apt-get update && sudo apt-get install -y musl-tools; }
+          install_musl && exit 0
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/pu-ubuntu-fallback.sources >/dev/null
+          install_musl
 
       # pu records the release version, which `pu phone` requires the phone
       # access payload to match exactly.
