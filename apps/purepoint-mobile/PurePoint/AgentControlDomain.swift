@@ -368,6 +368,20 @@ struct AgentShortcut: Identifiable {
     var id: String { scope.storageKey }
 }
 
+extension WorkspaceProject {
+    /// `projects` with each failed identity read replaced by the identity `previous` held for
+    /// the same root on the same machine (C1 Rev 2.1.2).
+    static func keepingIdentities(_ projects: [Self], previous: [Self]?) -> [Self] {
+        let known = Dictionary((previous ?? []).map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
+        return projects.map { project in
+            guard let before = known[project.id] else { return project }
+            var kept = project
+            kept.identity = PhoneProjectIdentity.merged(project.identity, previous: before)
+            return kept
+        }
+    }
+}
+
 struct WorkspaceProject: Codable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -945,6 +959,19 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
         self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), repoName: field(.repoName), remoteUrl: field(.remoteUrl),
                   defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
                   gitIdentityError: field(.gitIdentityError))
+    }
+
+    /// A read that failed (a timeout or a panic) reports the reason with no project ID (C1 Rev
+    /// 2.1.2); the client then keeps the last identity it knew for that checkout.
+    var isFailedRead: Bool { (projectId ?? "").isEmpty && !(gitIdentityError ?? "").isEmpty }
+
+    /// `next` for one checkout, or the identity known before it when `next` is a failed read:
+    /// the checkout stays in its project, carrying the new reason. Only removing the checkout
+    /// forgets it (the previous project list no longer holds it).
+    static func merged(_ next: Self?, previous: Self?) -> Self? {
+        guard let next, next.isFailedRead, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
+        kept.gitIdentityError = next.gitIdentityError
+        return kept
     }
 
     /// The project's title: the repository name in its original case (C1 Rev 2.1.2), else the
