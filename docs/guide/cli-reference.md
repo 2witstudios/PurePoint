@@ -19,6 +19,7 @@
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
 | [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
+| [`pu mesh`](#mesh) | Make or join a mesh, grant operations, revoke members |
 | [`pu daemon`](#daemon) | Start, stop or supervise the daemon |
 | [`pu pulse`](#pulse) | Workspace overview at a glance |
 | [`pu diff`](#diff) | Show git diffs across worktrees |
@@ -238,6 +239,28 @@ Release an agent's runs that a daemon left `unknown` when it died: their process
 ```sh
 pu recover <agent-id> [--mark-interrupted] [--json]
 ```
+
+## mesh
+
+A mesh is your computers and devices, admitted by one root key. `pu mesh create` makes the root on this computer, makes it the first admin, and prints a recovery key once: write it down and keep it offline. Joining is the one approval on the joining computer: it pins the mesh root and prints the mesh ID and the root's fingerprint. A computer belongs to one mesh at a time.
+
+```sh
+pu mesh create [--name <mesh name>] [--json]
+pu mesh status [--json]
+pu mesh join --ssh <admin-host>          # runs `pu mesh sign --stdio` on the admin
+pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign req.json > bundle.json`
+pu mesh join --bundle bundle.json
+pu mesh leave [--forget-root]
+pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
+pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…]
+pu mesh policy push --ssh <host>…
+pu mesh policy apply <file> | --stdin
+pu mesh admin add --ssh <member-host>    # sends the root key over SSH
+pu mesh admin import                     # reads the root key from stdin
+pu mesh recover                          # reads the recovery key from stdin
+```
+
+Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running).
 
 ## daemon
 
