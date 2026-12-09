@@ -9,9 +9,12 @@ export function projectRow(name: string) {
   return $(`[data-testid="sidebar-row-project-${name}"]`);
 }
 
-/** The project's first checkout row (Local first), where its own actions live (MESH-TREE.1). */
+/**
+ * The project's first checkout row (Local first), where its own actions live (MESH-TREE.1): the
+ * row right after the open project row, so a later project's checkouts never match.
+ */
 export function checkoutRow(projectName: string) {
-  return $(`[data-testid="sidebar-row-project-${projectName}"] ~ [data-kind="project"]`);
+  return $(`[data-testid="sidebar-row-project-${projectName}"] + [data-kind="project"]`);
 }
 
 export function worktreeRow(name: string) {
