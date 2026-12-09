@@ -43,7 +43,7 @@ fn given_remove_project_wire_form_should_default_to_refusing_live_agents() {
 fn given_project_list_change_should_serialize_with_its_roots() {
     let json = serde_json::to_value(Response::ProjectsChanged {
         projects: vec!["/a".into()],
-        identities: None,
+        entries: None,
     })
     .unwrap();
     assert_eq!(
@@ -68,44 +68,83 @@ fn identity() -> ProjectGitIdentity {
     }
 }
 
+fn inventory_entry() -> ProjectInventoryEntry {
+    ProjectInventoryEntry {
+        project_root: "/a".into(),
+        name: "a".into(),
+        available: true,
+        error: None,
+        counts: InventoryCounts {
+            projects: 1,
+            ..Default::default()
+        },
+        identity: identity(),
+    }
+}
+
 #[test]
-fn given_project_list_with_identities_should_round_trip_flat_fields() {
+fn given_project_list_with_entries_should_round_trip_flat_identity_fields() {
     let response = Response::ProjectsChanged {
         projects: vec!["/a".into()],
-        identities: Some(vec![ProjectIdentityEntry {
-            project_root: "/a".into(),
-            identity: identity(),
-        }]),
+        entries: Some(vec![inventory_entry()]),
     };
     let json = serde_json::to_value(&response).unwrap();
-    assert_eq!(
-        json["identities"][0],
-        serde_json::json!({
-            "project_root": "/a",
-            "project_id": "p-abcdefghijklmnop",
-            "remote_key": "github.com/o/r",
-            "remote_url": "https://github.com/o/r.git",
-            "default_branch": "main",
-            "head": "0123456789abcdef0123456789abcdef01234567",
-        }),
-        "None fields are left out, current_branch included"
+    let entry = &json["entries"][0];
+    assert_eq!(entry["project_root"], "/a");
+    assert_eq!(entry["project_id"], "p-abcdefghijklmnop");
+    assert_eq!(entry["remote_key"], "github.com/o/r");
+    assert_eq!(entry["remote_url"], "https://github.com/o/r.git");
+    assert_eq!(entry["default_branch"], "main");
+    assert_eq!(entry["head"], "0123456789abcdef0123456789abcdef01234567");
+    assert!(
+        entry.get("current_branch").is_none(),
+        "None fields are left out"
     );
+    assert!(entry.get("git_identity_error").is_none());
     match serde_json::from_value::<Response>(json).unwrap() {
-        Response::ProjectsChanged { identities, .. } => {
-            assert_eq!(identities.unwrap()[0].identity, identity());
+        Response::ProjectsChanged { projects, entries } => {
+            assert_eq!(projects, vec!["/a".to_string()]);
+            assert_eq!(entries.unwrap()[0].identity, identity());
         }
         other => panic!("expected ProjectsChanged, got {other:?}"),
     }
 }
 
 #[test]
-fn given_an_older_daemons_project_list_should_read_no_identities() {
+fn given_an_older_daemons_project_list_should_read_no_entries() {
     let old: Response =
         serde_json::from_str(r#"{"type":"projects_changed","projects":["/a"]}"#).unwrap();
     assert!(matches!(
         old,
-        Response::ProjectsChanged { identities: None, ref projects } if projects == &vec!["/a".to_string()]
+        Response::ProjectsChanged { entries: None, ref projects } if projects == &vec!["/a".to_string()]
     ));
+}
+
+/// An older client reads a v22 push as it always did: it knows only
+/// `projects` and ignores `entries` and the identity fields.
+#[test]
+fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OldResponse {
+        ProjectsChanged { projects: Vec<String> },
+    }
+    #[derive(serde::Deserialize)]
+    struct OldProjectEntry {
+        project_root: String,
+        available: bool,
+    }
+    let json = serde_json::to_string(&Response::ProjectsChanged {
+        projects: vec!["/a".into()],
+        entries: Some(vec![inventory_entry()]),
+    })
+    .unwrap();
+    let OldResponse::ProjectsChanged { projects } = serde_json::from_str(&json).unwrap();
+    assert_eq!(projects, vec!["/a".to_string()]);
+    let entry: OldProjectEntry =
+        serde_json::from_value(serde_json::to_value(inventory_entry()).unwrap()).unwrap();
+    assert_eq!(entry.project_root, "/a");
+    assert!(entry.available);
 }
 
 #[test]

@@ -61,10 +61,10 @@ fn status_json(
     identity: Option<&ProjectGitIdentity>,
 ) -> Result<serde_json::Value, CliError> {
     let mut value = serde_json::to_value(response)?;
-    if let (Some(object), Some(identity)) = (value.as_object_mut(), identity) {
-        if let serde_json::Value::Object(fields) = serde_json::to_value(identity)? {
-            object.extend(fields);
-        }
+    if let (Some(object), Some(identity)) = (value.as_object_mut(), identity)
+        && let serde_json::Value::Object(fields) = serde_json::to_value(identity)?
+    {
+        object.extend(fields);
     }
     Ok(value)
 }

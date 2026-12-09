@@ -751,6 +751,44 @@ impl Engine {
         Ok(())
     }
 
+    /// The project registry push: every registered root and its inventory
+    /// entry (identity and counts), in registry order. Identities come from
+    /// the cache.
+    pub async fn project_list(&self) -> Response {
+        let projects = self.registered_projects();
+        let mut report = self
+            .scan_inventory(None, InventoryKind::Projects, None, false)
+            .await;
+        // `projects` stays the registry itself; a root whose read failed
+        // outright still gets an entry, so the two lists always align.
+        let mut entries = Vec::with_capacity(projects.len());
+        for root in &projects {
+            let entry = match report.projects.iter().position(|p| &p.project_root == root) {
+                Some(index) => report.projects.swap_remove(index),
+                None => ProjectInventoryEntry {
+                    name: Path::new(root)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    project_root: root.clone(),
+                    available: false,
+                    error: Some("project inventory could not be read".into()),
+                    counts: InventoryCounts {
+                        projects: 1,
+                        ..Default::default()
+                    },
+                    identity: self.git_identity(root).await,
+                },
+            };
+            entries.push(entry);
+        }
+        Response::ProjectsChanged {
+            projects,
+            entries: Some(entries),
+        }
+    }
+
     pub(super) async fn inventory(
         &self,
         project_root: Option<String>,
@@ -827,6 +865,9 @@ impl Engine {
         } else {
             self.registered_projects().into_iter().collect()
         };
+        if report.project_root.is_none() {
+            self.forget_unregistered_git_identities(&roots);
+        }
         // Cached for registered roots: no git process and no `.git` read here.
         let mut identities = std::collections::HashMap::new();
         for (root, _) in &manifests {

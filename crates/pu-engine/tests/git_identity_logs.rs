@@ -85,8 +85,14 @@ async fn given_a_token_bearing_remote_should_never_log_the_token() {
     git(&dir, &["checkout", "-q", "-b", "topic"]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let identities = engine.registered_project_identities().await;
-        if identities[0].identity.current_branch.as_deref() == Some("topic") {
+        let Response::ProjectsChanged {
+            entries: Some(entries),
+            ..
+        } = engine.project_list().await
+        else {
+            panic!("no entries");
+        };
+        if entries[0].identity.current_branch.as_deref() == Some("topic") {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline, "no refresh");
@@ -99,8 +105,14 @@ async fn given_a_token_bearing_remote_should_never_log_the_token() {
     .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let identities = engine.registered_project_identities().await;
-        if identities[0].identity.git_identity_error.is_some() {
+        let Response::ProjectsChanged {
+            entries: Some(entries),
+            ..
+        } = engine.project_list().await
+        else {
+            panic!("no entries");
+        };
+        if entries[0].identity.git_identity_error.is_some() {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline, "no refresh");

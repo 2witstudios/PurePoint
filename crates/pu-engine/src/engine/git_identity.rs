@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use pu_core::git_identity::{self as gid, GitConfig};
-use pu_core::protocol::{ProjectGitIdentity, ProjectIdentityEntry};
+use pu_core::protocol::ProjectGitIdentity;
 
 use super::Engine;
 
@@ -284,13 +284,25 @@ fn global_config(home: Option<&Path>) -> Option<GitConfig> {
         .into_iter()
         .flatten()
     {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(config) = GitConfig::parse(&text) {
-                merged.entries.extend(config.entries);
-            }
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(config) = GitConfig::parse(&text)
+        {
+            merged.entries.extend(config.entries);
         }
     }
     Some(merged)
+}
+
+/// Whether two identities differ only in `head` while on the same branch.
+fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
+    a.current_branch.is_some()
+        && ProjectGitIdentity {
+            head: None,
+            ..a.clone()
+        } == ProjectGitIdentity {
+            head: None,
+            ..b.clone()
+        }
 }
 
 /// Whether a changed path can change the identity: HEAD, config,
@@ -384,24 +396,14 @@ impl Engine {
         identity
     }
 
-    /// Every registered root with its identity, in registry order. Drops
-    /// cached identities of roots no longer registered.
-    pub async fn registered_project_identities(&self) -> Vec<ProjectIdentityEntry> {
-        let roots = self.registered_projects();
+    /// Drops the cached identity, and with it the watch, of every root not
+    /// in `registered`.
+    pub(super) fn forget_unregistered_git_identities(&self, registered: &[String]) {
         self.git_identities
             .entries
             .lock()
             .unwrap()
-            .retain(|root, _| roots.contains(root));
-        let mut entries = Vec::with_capacity(roots.len());
-        for root in roots {
-            let identity = self.git_identity(&root).await;
-            entries.push(ProjectIdentityEntry {
-                project_root: root,
-                identity,
-            });
-        }
-        entries
+            .retain(|root, _| registered.contains(root));
     }
 
     /// Watches what `root`'s identity was read from; a relevant change
@@ -468,8 +470,12 @@ impl Engine {
                 };
                 let changed = match identities.entries.lock().unwrap().get_mut(&root) {
                     Some(cached) if cached.identity != identity => {
+                        // A new commit on the same branch is kept but not
+                        // pushed (point guard ruling): only what groups or
+                        // labels a checkout is.
+                        let pushed = !same_except_head(&cached.identity, &identity);
                         cached.identity = identity;
-                        true
+                        pushed
                     }
                     Some(_) => false,
                     None => break,

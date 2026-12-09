@@ -363,17 +363,9 @@ pub(super) async fn handle_conversation_stream(
 }
 
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
-    let identities = engine.registered_project_identities().await;
-    let projects = identities.iter().map(|e| e.project_root.clone()).collect();
-    write_response(
-        writer,
-        &Response::ProjectsChanged {
-            projects,
-            identities: Some(identities),
-        },
-    )
-    .await
-    .is_ok()
+    write_response(writer, &engine.project_list().await)
+        .await
+        .is_ok()
 }
 
 /// Streaming project registry: pushes the full list of registered roots now

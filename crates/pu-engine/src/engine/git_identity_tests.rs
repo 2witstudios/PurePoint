@@ -364,11 +364,7 @@ async fn given_a_token_bearing_remote_should_never_send_it() {
         serde_json::to_string(&inventory(&engine, InventoryKind::Projects).await).unwrap();
     let worktrees =
         serde_json::to_string(&inventory(&engine, InventoryKind::Worktrees).await).unwrap();
-    let push = serde_json::to_string(&Response::ProjectsChanged {
-        projects: engine.registered_projects(),
-        identities: Some(engine.registered_project_identities().await),
-    })
-    .unwrap();
+    let push = serde_json::to_string(&engine.project_list().await).unwrap();
     for json in [&projects, &worktrees, &push] {
         assert!(!json.contains(TOKEN), "token leaked: {json}");
         assert!(!json.contains("x-access-token"), "userinfo leaked: {json}");
@@ -422,4 +418,87 @@ async fn given_a_registry_daemon_should_keep_its_install_id_across_restarts() {
     assert!(tmp.path().join("install-id").exists());
     let second = Engine::with_project_registry(path).unwrap();
     assert_eq!(second.install_id(), id);
+}
+
+#[tokio::test]
+async fn given_a_removed_project_should_forget_its_identity_and_watch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = repo(&tmp.path().join("repo"));
+    let root = register(&engine, &dir).await;
+    assert!(engine.cached_git_identity(&root).is_some());
+    let response = engine
+        .handle_request(Request::RemoveProject {
+            project_root: root.clone(),
+            suspend_agents: false,
+        })
+        .await;
+    assert!(
+        matches!(response, Response::ProjectRemoved { .. }),
+        "{response:?}"
+    );
+    inventory(&engine, InventoryKind::Projects).await;
+    assert!(engine.cached_git_identity(&root).is_none());
+}
+
+fn entries(push: Response) -> Vec<pu_core::protocol::ProjectInventoryEntry> {
+    match push {
+        Response::ProjectsChanged { projects, entries } => {
+            let entries = entries.expect("entries pushed");
+            let roots: Vec<_> = entries.iter().map(|e| e.project_root.clone()).collect();
+            assert_eq!(roots, projects, "entries follow projects");
+            entries
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn given_an_identity_change_should_push_entries_but_not_for_a_new_commit_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = repo(&tmp.path().join("repo"));
+    let other = repo(&tmp.path().join("other"));
+    let root = register(&engine, &dir).await;
+    register(&engine, &other).await;
+    let pushed = entries(engine.project_list().await);
+    assert_eq!(pushed.len(), 2);
+    assert!(
+        pushed[0]
+            .identity
+            .project_id
+            .as_deref()
+            .unwrap()
+            .starts_with("l-")
+    );
+
+    let mut pushes = engine.subscribe_projects();
+    // A new commit on the same branch: kept in the cache, not pushed.
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while engine.cached_git_identity(&root).unwrap().head.as_deref() != Some(head.as_str()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "head never refreshed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(matches!(
+        pushes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    // A remote: pushed, with the root list unchanged.
+    git(&dir, &["remote", "add", "origin", "git@github.com:o/r.git"]);
+    tokio::time::timeout(Duration::from_secs(10), pushes.recv())
+        .await
+        .expect("identity change pushed")
+        .unwrap();
+    let pushed = entries(engine.project_list().await);
+    assert_eq!(
+        pushed[0].identity.remote_key.as_deref(),
+        Some("github.com/o/r")
+    );
+    assert_eq!(pushed[0].identity.head.as_deref(), Some(head.as_str()));
 }

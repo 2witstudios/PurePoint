@@ -513,12 +513,13 @@ impl GitConfig {
     pub fn remotes(&self) -> Vec<&str> {
         let mut remotes: Vec<&str> = Vec::new();
         for entry in &self.entries {
-            if entry.section == "remote" && entry.key == "url" && entry.value.is_some() {
-                if let Some(name) = entry.subsection.as_deref() {
-                    if !remotes.contains(&name) {
-                        remotes.push(name);
-                    }
-                }
+            if entry.section == "remote"
+                && entry.key == "url"
+                && entry.value.is_some()
+                && let Some(name) = entry.subsection.as_deref()
+                && !remotes.contains(&name)
+            {
+                remotes.push(name);
             }
         }
         remotes
