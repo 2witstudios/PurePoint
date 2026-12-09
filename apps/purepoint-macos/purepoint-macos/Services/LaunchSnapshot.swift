@@ -48,14 +48,20 @@ nonisolated enum LaunchSnapshot {
     ) -> [Project] {
         guard let data = FileManager.default.contents(atPath: registryPath) else { return [] }
         let roots = registeredProjects(from: data).filter { !isTooBroad($0) }
-        // Each project is read on its own, its existence check included, so a hung volume
-        // holds only its own project, and the launch stops waiting at the deadline.
+        // Each project is read on its own thread, its existence check included, so a hung
+        // volume holds only its own project, and the launch stops waiting at the deadline.
+        // Dedicated threads, not the global queue: a read stuck on a dead mount would keep a
+        // pooled worker forever, and a busy pool can leave the other reads unstarted.
         let results = ProjectSlots(count: roots.count)
         let group = DispatchGroup()
         for (index, root) in roots.enumerated() {
-            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            group.enter()
+            let thread = Thread {
                 results.set(index, readProject(root))
+                group.leave()
             }
+            thread.qualityOfService = .userInitiated
+            thread.start()
         }
         _ = group.wait(timeout: .now() + deadline)
         return results.finished()
