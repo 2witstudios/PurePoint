@@ -7,6 +7,9 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
 
 @MainActor final class ChatModel: ObservableObject {
     let agentControl = AgentControlModel()
+    /// Called with the selected computer and its request channel each time agents connect.
+    /// The app wires push registration here (PhonePush, PUSH-4.2); the model itself knows nothing of push.
+    var onAgentsConnected: ((_ computerID: String?, _ request: @escaping AgentControlModel.Request) -> Void)?
     @Published var snapshot: Snapshot? {
         didSet {
             if oldValue?.sessionId != snapshot?.sessionId || oldValue?.epoch != snapshot?.epoch {
@@ -533,7 +536,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                     return try await self.call(op, fields: fields, id: id)
                 }
                 self.agentControl.transport(host: self.machineKey, connected: true, request: request)
-                if !self.demo { PhonePush.shared.connected(computerID: self.selectedMachine?.id, request: request) }
+                if !self.demo { self.onAgentsConnected?(self.selectedMachine?.id, request) }
                 // Terminal discovery and remote fleet health never gate Pi chat.
                 self.connected = true; self.connectionStatus = "Connected to your computer"; self.retryBudget.reset()
             } catch { if current == self.generation { self.connectionLost(error.localizedDescription) } }

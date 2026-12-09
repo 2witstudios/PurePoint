@@ -93,7 +93,11 @@ struct ChatView: View {
         }
         .onAppear {
             LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
-            if !model.demo { PhonePush.shared.model = model; PhonePush.shared.start() }
+            if !model.demo {
+                PhonePush.shared.model = model
+                model.onAgentsConnected = { computerID, request in PhonePush.shared.connected(computerID: computerID, request: request) }
+                PhonePush.shared.start()
+            }
         }
         .task { guard !model.demo else { return }; if model.endpoint.isEmpty { showConnection = true } else { model.connect() } }
     }
