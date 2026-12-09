@@ -7,6 +7,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import type { Request, Response, WorkspaceAnswer } from '../protocol';
 import type { ProjectIdentityEntry } from '../protocol/generated/ProjectIdentityEntry';
+import type { ProjectGitIdentity } from '../protocol/generated/ProjectGitIdentity';
+import type { ClonePhase } from '../protocol/generated/ClonePhase';
 
 export const SUBSCRIPTION_EVENTS = {
   status: 'status-event',
@@ -47,121 +49,43 @@ export type WorkspaceEvent = EventSource & {
 /** One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1, protocol 23). */
 export type { ProjectIdentityEntry };
 
-/**
- * A checkout's git identity (Hub mesh contract C1), as `publish_project_result` carries it. Every
- * field is optional. Replace with generated/ProjectGitIdentity.ts once the daemon lane lands C4
- * (protocol 24).
- */
-export type ProjectGitIdentity = {
-  project_id?: string | null;
-  remote_key?: string | null;
-  remote_url?: string | null;
-  default_branch?: string | null;
-  current_branch?: string | null;
-  head?: string | null;
-  git_identity_error?: string | null;
-};
+// Protocol 24 (contracts C4 to C6), named from the generated bindings.
 
-/**
- * Publish a project (contract C4): add `remote_url` as `remote_name` (the daemon's default is
- * `origin` when absent) and, with `push`, push the current branch. Replace with the generated
- * `Request` variant (generated/Request.ts) once the daemon lane lands C4 (protocol 24).
- */
-export type PublishProjectRequest = {
-  type: 'publish_project';
-  project_root: string;
-  remote_url: string;
-  remote_name?: string;
-  push: boolean;
-};
+/** A checkout's git identity (Hub mesh contract C1); every field is optional. */
+export type { ProjectGitIdentity, ClonePhase };
 
-/**
- * The answer to a successful publish (contract C4); a C2 `projects_changed` push follows it.
- * Replace with generated/PublishProjectResult.ts (or its `Response` variant) once the daemon lane
- * lands C4 (protocol 24).
- */
-export type PublishProjectResult = {
-  type: 'publish_project_result';
-  project_root: string;
-  identity: ProjectGitIdentity;
-  pushed_branch: string | null;
-};
+/** Publish a project (C4): add `remote_url` as `remote_name` (`origin` when absent), then push. */
+export type PublishProjectRequest = Extract<Request, { type: 'publish_project' }>;
 
-// Clone a project onto a computer (contract C5, MESH-PROJ.4). Replace each with the generated
-// `Request`/`Response` variant (generated/Request.ts, generated/Response.ts) once the daemon lane
-// lands C5 (protocol 24).
+/** The answer to a successful publish (C4); a C2 `projects_changed` push follows it. */
+export type PublishProjectResult = Extract<Response, { type: 'publish_project_result' }>;
 
 /** Where a clone of `remote_url` would go by default on the daemon's computer (C5). */
-export type SuggestCloneDirRequest = {
-  type: 'suggest_clone_dir';
-  remote_url: string;
-};
+export type SuggestCloneDirRequest = Extract<Request, { type: 'suggest_clone_dir' }>;
 
 /** The answer to `suggest_clone_dir`: beside the last project registered there, else Home. */
-export type SuggestedCloneDir = {
-  type: 'suggested_clone_dir';
-  path: string;
-};
+export type SuggestedCloneDir = Extract<Response, { type: 'suggested_clone_dir' }>;
 
 /** Clone `remote_url` into `dest_dir` with that computer's own git credentials, then register it. */
-export type CloneProjectRequest = {
-  type: 'clone_project';
-  request_id: string;
-  remote_url: string;
-  dest_dir: string;
-};
+export type CloneProjectRequest = Extract<Request, { type: 'clone_project' }>;
 
-/** The phases a clone reports, in order. */
-export type ClonePhase = 'connecting' | 'receiving' | 'resolving' | 'checkout';
-
-/** One progress frame of a clone; `percent` is absent while git reports none. */
-export type CloneProgress = {
-  type: 'clone_progress';
-  request_id: string;
-  phase: ClonePhase;
-  percent: number | null;
-};
+/** One progress frame of a clone; `percent` is null while git reports none. */
+export type CloneProgress = Extract<Response, { type: 'clone_progress' }>;
 
 /** The clone's last frame: the registered checkout and its identity (a C2 push follows). */
-export type CloneProjectResult = {
-  type: 'clone_project_result';
-  request_id: string;
-  project_root: string;
-  identity: ProjectGitIdentity;
-};
+export type CloneProjectResult = Extract<Response, { type: 'clone_project_result' }>;
 
 /** Stop a clone; the daemon removes its folder only if the clone created it. */
-export type CancelCloneRequest = {
-  type: 'cancel_clone';
-  request_id: string;
-};
-
-// MARK: Fetch-first worktrees (MESH-PROJ.5, contract C6). Replace with the generated
-// `Request` fields and `generated/WorktreeFetchFailed.ts` once the daemon lane lands C6
-// (protocol 24).
+export type CancelCloneRequest = Extract<Request, { type: 'cancel_clone' }>;
 
 /** C6: fetch the base from the identifying remote first; or, explicitly, use the local tip. */
-export type FetchFirstFlags = {
-  readonly fetch_base?: boolean;
-  readonly allow_local_base?: boolean;
-};
-
-/** `create_worktree` with the C6 flags. */
-export type CreateWorktreeRequestC6 = Extract<Request, { type: 'create_worktree' }> &
-  FetchFirstFlags;
-
-/** `spawn` with the C6 flags. */
-export type SpawnRequestC6 = Extract<Request, { type: 'spawn' }> & FetchFirstFlags;
+export type FetchFirstFlags = Pick<
+  Extract<Request, { type: 'create_worktree' }>,
+  'fetch_base' | 'allow_local_base'
+>;
 
 /** The base branch could not be fetched, so nothing was created (C6). */
-export type WorktreeFetchFailed = {
-  type: 'worktree_fetch_failed';
-  project_root: string;
-  base: string;
-  reason: string;
-  /** The local base's commit, which the client may choose with `allow_local_base`. */
-  local_tip: string | null;
-};
+export type WorktreeFetchFailed = Extract<Response, { type: 'worktree_fetch_failed' }>;
 
 /**
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each

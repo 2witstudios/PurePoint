@@ -97,7 +97,6 @@ import {
   type DaemonStreamRequester,
 } from '../services/daemonConnection';
 import { backendStreamRequester, DaemonStreamEnded } from '../services/daemonStream';
-import type { Request } from '../protocol';
 import {
   answerWorkspace,
   onProjectsChanged,
@@ -1206,14 +1205,8 @@ export class AppState implements ProjectStateOwner {
       throw new PublishProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
     }
     const client = machine?.client ?? this.daemon;
-    const response: unknown = await client.send(request);
-    const error = response as { type?: unknown; code?: unknown; message?: unknown };
-    if (error.type === 'error') {
-      throw new PublishProjectError(
-        typeof error.code === 'string' ? error.code : '',
-        typeof error.message === 'string' ? error.message : '',
-      );
-    }
+    const response = await client.send(request);
+    if (response.type === 'error') throw new PublishProjectError(response.code, response.message);
     const result = decodePublishProjectResult(response);
     if (result === null) {
       const name = machine?.machine.name ?? LOCAL_COMPUTER_NAME;
@@ -1291,10 +1284,7 @@ export class AppState implements ProjectStateOwner {
   async suggestCloneDir(machineId: string | null, remoteUrl: string): Promise<string | null> {
     const client = this.computerClient(machineId);
     if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return null;
-    // C5 is not in the generated `Request` until the daemon lane lands it (protocol 24).
-    const response: unknown = await client
-      .send(suggestCloneDirRequest(remoteUrl) as unknown as Request)
-      .catch(() => null);
+    const response = await client.send(suggestCloneDirRequest(remoteUrl)).catch(() => null);
     return decodeSuggestedCloneDir(response)?.path ?? null;
   }
 
@@ -1367,7 +1357,7 @@ export class AppState implements ProjectStateOwner {
   async cancelClone(machineId: string | null, requestId: string): Promise<void> {
     const client = this.computerClient(machineId);
     if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return;
-    await client.send(cancelCloneRequest(requestId) as unknown as Request).catch(() => null);
+    await client.send(cancelCloneRequest(requestId)).catch(() => null);
   }
 
   /** The cloned checkout, in the sidebar with its identity and its project row selected. */

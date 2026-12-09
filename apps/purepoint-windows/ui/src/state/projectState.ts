@@ -813,7 +813,6 @@ export class ProjectState {
     );
     let response: Response;
     try {
-      // C6's flags ride on the generated `Request` until the daemon lane lands them (protocol 24).
       response = await this.send(flagged);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
@@ -970,7 +969,6 @@ export class ProjectState {
     );
     let response: Response;
     try {
-      // C6's flags ride on the generated `Request` until the daemon lane lands them (protocol 24).
       response = await this.send(request);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
