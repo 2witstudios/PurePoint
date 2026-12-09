@@ -24,6 +24,25 @@ pub(crate) fn print_init_result(created: bool) {
     }
 }
 
+/// One project of an inventory: its root, the repository it belongs to (its
+/// remote key, or "no remote" for a local-only project) and its counts.
+/// A daemon older than protocol 22 reports no identity, so nothing is shown.
+pub(crate) fn project_line(p: &pu_core::protocol::ProjectInventoryEntry) -> String {
+    let identity = &p.identity;
+    let repository = match (&identity.remote_key, &identity.project_id) {
+        (Some(key), _) => format!(" ({key})"),
+        (None, Some(_)) => " (no remote)".to_owned(),
+        (None, None) => String::new(),
+    };
+    match &p.error {
+        Some(error) => format!("{}{repository}: unavailable ({error})", p.project_root),
+        None => format!(
+            "{}{repository}: {} running, {} suspended, {} worktrees",
+            p.project_root, p.counts.running, p.counts.suspended, p.counts.worktrees
+        ),
+    }
+}
+
 pub(crate) fn print_project_removed(
     project_root: &str,
     removed: bool,

@@ -315,11 +315,12 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
-        // A v19 or v20 daemon serves all but the requests added since, which
-        // `ensure_protocol` checks for.
+        // A v19 to v21 daemon serves all but the requests added since, which
+        // `ensure_protocol` checks for (v22 only adds git identity fields,
+        // which an older daemon leaves out).
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 19 | 20,
+            protocol_version: 19..=21,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"

@@ -730,3 +730,75 @@ async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() 
     wire(&socket, Request::Shutdown).await;
     server.await.unwrap();
 }
+
+/// MESH-PROJ.1: `pu projects list` (human and JSON), `pu status --json` and
+/// the project push show a project's git identity, and never the token in
+/// its remote URL (D-H21).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_token() {
+    const TOKEN: &str = "ghp_CLITESTSECRET0123456789";
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let engine = pu_engine::engine::Engine::with_project_registry(registry).unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let handle = tokio::spawn(async move {
+        server.run().await.unwrap();
+    });
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let root = repo.canonical().unwrap();
+    let root_s = root.to_str().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]).await;
+    git(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("https://{TOKEN}@github.com/Owner/Repo.git"),
+        ],
+    )
+    .await;
+    let result = json(&socket, &root, &["--project", root_s, "init", "--json"]).await;
+    assert_eq!(result["created"], true);
+    let key = "github.com/owner/repo";
+    let id = pu_core::git_identity::project_id(key);
+
+    let listed = json(&socket, &root, &["projects", "list", "--json"]).await;
+    let project = &listed["projects"][0];
+    assert_eq!(project["remote_key"], key);
+    assert_eq!(project["project_id"], id.as_str());
+    assert_eq!(project["remote_url"], "https://github.com/Owner/Repo.git");
+    assert_eq!(project["current_branch"], "main");
+
+    let status = json(&socket, &root, &["--project", root_s, "status", "--json"]).await;
+    assert_eq!(status["type"], "status_report");
+    assert_eq!(status["remote_key"], key);
+    assert_eq!(status["project_id"], id.as_str());
+
+    let human = cli(&socket, &root, &["projects", "list"]).await;
+    let human_out = String::from_utf8_lossy(&human.stdout).into_owned();
+    assert!(
+        human_out.contains(&format!("{root_s} ({key})")),
+        "{human_out}"
+    );
+
+    let mut pushes = subscribe_projects(&socket).await;
+    let pushed = match read_response(&mut pushes).await {
+        Response::ProjectsChanged { identities, .. } => identities.expect("identities pushed"),
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(pushed[0].identity.project_id.as_deref(), Some(id.as_str()));
+
+    for text in [
+        listed.to_string(),
+        status.to_string(),
+        human_out,
+        String::from_utf8_lossy(&human.stderr).into_owned(),
+        serde_json::to_string(&pushed).unwrap(),
+    ] {
+        assert!(!text.contains(TOKEN), "token leaked: {text}");
+    }
+    handle.abort();
+}
