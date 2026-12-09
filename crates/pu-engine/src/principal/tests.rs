@@ -111,10 +111,28 @@ fn admin_samples() -> Vec<Request> {
     .collect()
 }
 
+/// A peer granted every plain operation.
 fn peer() -> Principal {
+    peer_with(&[ALL_PLAIN_OPERATIONS])
+}
+
+fn peer_with(grants: &[&str]) -> Principal {
     Principal::Peer(PeerContext {
         machine_id: "m-peer".into(),
+        grants: grants.iter().map(|grant| grant.to_string()).collect(),
     })
+}
+
+/// One sample of each operation that needs an explicit grant.
+fn explicit_grant_samples() -> Vec<Request> {
+    vec![
+        json!({"type": "fs_write", "path": "/p/f", "data_base64": ""}),
+        json!({"type": "fs_delete", "path": "/p/f"}),
+        json!({"type": "git_exec", "cwd": "/p", "program": "git"}),
+    ]
+    .into_iter()
+    .map(request)
+    .collect()
 }
 
 fn assert_not_granted(response: &Response) {
@@ -223,4 +241,63 @@ async fn given_a_peer_principal_should_still_reach_an_operation() {
         matches!(response, Response::HealthReport { .. }),
         "{response:?}"
     );
+}
+
+/// P0 gate A6: a peer with no grants may call nothing, not even a read.
+#[test]
+fn given_a_peer_with_no_grants_should_be_refused_every_operation() {
+    let bare = peer_with(&[]);
+    let status = request(json!({"type": "status", "project_root": "/p"}));
+    for sample in [request(health()), status]
+        .into_iter()
+        .chain(explicit_grant_samples())
+    {
+        assert_eq!(bare.authorize(&sample), Err(NotGranted), "{sample:?}");
+    }
+}
+
+#[test]
+fn given_a_named_grant_should_cover_only_that_operation() {
+    let reader = peer_with(&["status"]);
+    let status = request(json!({"type": "status", "project_root": "/p"}));
+    assert!(reader.authorize(&status).is_ok());
+    assert_eq!(reader.authorize(&request(health())), Err(NotGranted));
+}
+
+/// The explicit-grant operations are covered only by a grant naming each one:
+/// the plain-operations wildcard does not reach them.
+#[test]
+fn given_an_explicit_grant_operation_should_need_its_own_grant() {
+    let samples = explicit_grant_samples();
+    let tags: BTreeSet<String> = samples.iter().map(tag_of).collect();
+    let expected: BTreeSet<String> = EXPLICIT_GRANT_OPERATIONS
+        .iter()
+        .map(|name| wire_tag(name))
+        .collect();
+    assert_eq!(
+        tags, expected,
+        "a sample for every explicit-grant operation"
+    );
+    for sample in &samples {
+        assert_eq!(classify(sample), RequestClass::Operation, "{sample:?}");
+        assert!(needs_explicit_grant(sample), "{sample:?}");
+        assert_eq!(peer().authorize(sample), Err(NotGranted), "{sample:?}");
+        let name = operation_name(sample);
+        assert!(
+            peer_with(&[name.as_str()]).authorize(sample).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(!needs_explicit_grant(&request(health())));
+}
+
+#[test]
+fn given_every_variant_should_name_its_operation_by_its_wire_tag() {
+    let samples = admin_samples()
+        .into_iter()
+        .chain(explicit_grant_samples())
+        .chain([request(health())]);
+    for sample in samples {
+        assert_eq!(operation_name(&sample), tag_of(&sample));
+    }
 }

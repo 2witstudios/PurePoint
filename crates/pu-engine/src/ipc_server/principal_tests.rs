@@ -7,6 +7,7 @@ use crate::principal::{NOT_GRANTED, PeerContext};
 fn peer() -> Principal {
     Principal::Peer(PeerContext {
         machine_id: "m-peer".into(),
+        grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
     })
 }
 
