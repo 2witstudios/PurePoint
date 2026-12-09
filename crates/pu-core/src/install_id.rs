@@ -21,7 +21,8 @@ pub fn generate() -> String {
 /// agree: the ID is written to a private temporary file, synced, and then
 /// linked into place, which fails if another process got there first, so the
 /// file is never seen half-written. An empty file (left by an older
-/// version's crash between create and write) is replaced.
+/// version's crash between create and write) is replaced by one process,
+/// whose ID the others then read.
 pub fn load_or_create(path: &Path) -> io::Result<String> {
     if let Some(id) = read(path)? {
         return Ok(id);
@@ -29,19 +30,57 @@ pub fn load_or_create(path: &Path) -> io::Result<String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    match publish(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read(path)? {
+            Some(id) => Ok(id),
+            None => repair(path),
+        },
+        other => other,
+    }
+}
+
+/// Replaces an empty `path`. One process repairs it, under a lock file;
+/// the others wait for its ID, so every first start agrees. A lock older
+/// than [`STALE_LOCK`] is from a crashed repair and is taken over.
+fn repair(path: &Path) -> io::Result<String> {
+    let lock = path.with_extension("lock");
     for _ in 0..2 {
-        match publish(path) {
-            Ok(id) => return Ok(id),
+        match crate::private_fs::create_new_private_file(&lock) {
+            Ok(_) => {
+                let repaired = (|| {
+                    if let Some(id) = read(path)? {
+                        return Ok(id);
+                    }
+                    match std::fs::remove_file(path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                    // A start that found no file may link its ID first:
+                    // that one is the ID.
+                    match publish(path) {
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read(path)?
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "install id file is empty",
+                                )
+                            }),
+                        other => other,
+                    }
+                })();
+                let _ = std::fs::remove_file(&lock);
+                return repaired;
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if let Some(id) = read(path)? {
-                    return Ok(id);
+                let deadline = std::time::Instant::now() + STALE_LOCK;
+                while std::time::Instant::now() < deadline {
+                    if let Some(id) = read(path)? {
+                        return Ok(id);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                // Present but empty: abandoned. Remove it and publish again.
-                match std::fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
+                let _ = std::fs::remove_file(&lock);
             }
             Err(e) => return Err(e),
         }
@@ -49,6 +88,9 @@ pub fn load_or_create(path: &Path) -> io::Result<String> {
     read(path)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "install id file is empty"))
 }
+
+/// How long a repair may hold its lock before another start takes over.
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Writes a new ID beside `path` and links it to `path` (never replacing).
 fn publish(path: &Path) -> io::Result<String> {
@@ -108,6 +150,21 @@ mod tests {
         assert_eq!(load_or_create(&path).unwrap(), id);
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(leftovers.len(), 1, "no temporary file is left behind");
+    }
+
+    #[test]
+    fn given_concurrent_starts_on_an_empty_file_should_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install_id_path(dir.path());
+        std::fs::write(&path, b"").unwrap();
+        let ids: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| load_or_create(&path).unwrap()))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(ids.iter().all(|id| id == &ids[0]), "{ids:?}");
+        assert_eq!(load_or_create(&path).unwrap(), ids[0]);
     }
 
     #[test]

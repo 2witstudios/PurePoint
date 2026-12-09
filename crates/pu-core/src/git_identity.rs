@@ -83,13 +83,14 @@ impl Scheme {
 /// `gcrypt::`, `codecommit::`): the transport and the address it is given.
 fn split_transport(url: &str) -> Option<(&str, &str)> {
     let (transport, address) = url.split_once("::")?;
+    // As git's `is_urlschemechar`: a letter, then letters, digits, `+`, `-`, `.`.
     let valid = transport
         .chars()
         .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric())
+        .is_some_and(|c| c.is_ascii_alphabetic())
         && transport
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | '_'));
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     valid.then_some((transport, address))
 }
 
@@ -271,16 +272,10 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
             path: without_query(path),
         });
     }
-    // A path with an `@` and a `:` past any drive looks like a mangled URL
-    // whose userinfo a `/` hid: refuse it too.
-    let looks_like_url = |path: &str| {
-        let after_drive = if is_windows_drive_path(path) {
-            &path[2..]
-        } else {
-            path
-        };
-        path.contains('@') && after_drive.contains(':')
-    };
+    // A path with an `@` may be a mangled URL whose userinfo a `/` or a
+    // missing `:` hid (`https//TOKEN@host/o/r`): refuse it rather than show
+    // it. A real repository folder with `@` in its path is the price.
+    let looks_like_url = |path: &str| path.contains('@');
     if is_windows_drive_path(url) || url.starts_with(['/', '\\', '.', '~']) {
         return (!looks_like_url(url)).then(|| Remote::Local(url.to_owned()));
     }
@@ -356,12 +351,22 @@ pub fn local_remote_key(path: &str) -> String {
 pub fn remote_key(url: &str) -> Option<String> {
     let url = url.trim();
     if let Some((transport, address)) = split_transport(url) {
-        parse_remote(url)?;
-        return Some(format!(
-            "{}::{}",
-            transport.to_ascii_lowercase(),
-            address_key(address)?
-        ));
+        let remote = parse_remote(url)?;
+        // A helper may name a repository by its "host" alone, under a
+        // scheme of its own (`codecommit::us-east-1://Repo`): key it by both,
+        // so one name in two regions stays two repositories.
+        let key = address_key(address).or_else(|| match remote {
+            Remote::Network { host, port, .. } => {
+                let (scheme, _) = split_scheme(address)?;
+                let host = match port {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host,
+                };
+                Some(format!("{}/{host}", scheme.to_ascii_lowercase()))
+            }
+            Remote::Local(_) => None,
+        })?;
+        return Some(format!("{}::{key}", transport.to_ascii_lowercase()));
     }
     address_key(url)
 }
@@ -642,7 +647,12 @@ impl GitConfig {
             .filter(|e| e.section == "url" && e.key == "insteadof")
             .filter_map(|e| Some((e.subsection.as_deref()?, e.value.as_deref()?)))
             .filter(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix))
-            .max_by_key(|(_, prefix)| prefix.len());
+            // The longest prefix wins; of equal ones, the first read, as
+            // git keeps it (system before global before repository).
+            .fold(None, |best: Option<(&str, &str)>, candidate| match best {
+                Some(best) if best.1.len() >= candidate.1.len() => Some(best),
+                _ => Some(candidate),
+            });
         Some(match rewrite {
             Some((base, prefix)) => format!("{base}{}", &url[prefix.len()..]),
             None => url.to_owned(),

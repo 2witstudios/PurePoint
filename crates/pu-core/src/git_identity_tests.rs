@@ -111,7 +111,10 @@ const KEY_CASES: &[(&str, Option<&str>)] = &[
         Some("gcrypt::example.com/r"),
     ),
     ("hg::/srv/hg/repo", Some("hg::file:/srv/hg/repo")),
-    ("codecommit::us-east-1://my-repo", None),
+    (
+        "codecommit::us-east-1://my-repo",
+        Some("codecommit::us-east-1/my-repo"),
+    ),
     ("hg::https://user:pa/ss@host/repo", None),
     // Unknown schemes: userinfo never reaches the key.
     (
@@ -163,6 +166,9 @@ fn given_userinfo_in_any_form_should_never_reach_key_or_shown_url() {
         "fd::3,4/{p}",
         "gcrypt::{p}",
         "hg::--token={p}",
+        "https//{u}@github.com/o/r",
+        "https//u:{p}@github.com/o/r",
+        "./u:{p}@host/o/r",
     ];
     for form in forms {
         let url = form.replace("{u}", "tok:SECRET").replace("{p}", "SECRET");
@@ -440,4 +446,34 @@ fn given_remotes_should_choose_the_identifying_one() {
         identifying_remote(&parse("[remote \"origin\"]\nfetch=x\n"), None),
         None
     );
+}
+
+#[test]
+fn given_equal_instead_of_prefixes_should_apply_the_first_read() {
+    let config = GitConfig::parse(
+        "[url \"https://first.example/\"]\n\tinsteadOf = gh:\n\
+         [url \"https://second.example/\"]\n\tinsteadOf = gh:\n\
+         [remote \"origin\"]\n\turl = gh:o/r\n",
+    )
+    .unwrap();
+    assert_eq!(
+        config.remote_url("origin").as_deref(),
+        Some("https://first.example/o/r")
+    );
+}
+
+#[test]
+fn given_a_helper_naming_a_repository_by_host_should_key_it() {
+    assert_eq!(
+        remote_key("codecommit::us-east-1://MyRepo").as_deref(),
+        Some("codecommit::us-east-1/myrepo")
+    );
+    assert_ne!(
+        remote_key("codecommit::us-east-1://MyRepo"),
+        remote_key("codecommit::eu-west-1://MyRepo"),
+        "one name in two regions is two repositories"
+    );
+    // git refuses a transport name that does not start with a letter.
+    assert_eq!(remote_key("1hg::https://host/o/r"), None);
+    assert_eq!(remote_key("h_g::https://host/o/r"), None);
 }
