@@ -246,6 +246,49 @@ async fn given_guardian_down_should_refuse_a_spawn_and_launch_nothing() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_guardian_that_keeps_dying_should_restart_it_once_then_refuse_launches() {
+    let project = project(Some(Limits::default())).await;
+    // A "guardian" that rejects its arguments and exits at once, twice.
+    let starts = project._tmp.path().join("starts");
+    let script = project._tmp.path().join("guardian.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho x >> {}\nexit 1\n", starts.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    project.engine.start_guardian(script).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !project.engine.guardian.is_down() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the guardian never went down"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Down for good only after the one restart also died.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(project.engine.guardian.is_down());
+    let started = std::fs::read_to_string(&starts).unwrap().lines().count();
+    assert_eq!(started, 2, "started once and restarted once");
+
+    let refused = project
+        .engine
+        .handle_request(spawn_command(
+            &project.root,
+            crate::test_helpers::ECHO_COMMAND,
+        ))
+        .await;
+    let Response::Error { code, .. } = &refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(code, crate::engine_state::codes::GUARDIAN_DOWN);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn given_no_engine_state_should_spawn_as_before_without_run_fields() {
     let project = project(None).await;
