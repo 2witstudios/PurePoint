@@ -387,6 +387,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::phone::PhoneAction,
     },
+    /// The phones and iPads this machine sends push notifications to
+    Push {
+        #[command(subcommand)]
+        action: commands::push::PushAction,
+    },
     /// Check daemon health
     Health {
         /// Output as JSON
@@ -1285,6 +1290,7 @@ async fn async_main() {
             json,
         } => commands::logs::run(&socket, &agent_id, tail, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
+        Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
         Commands::Phone { action } => commands::phone::run(action).await,
         Commands::Prompt { action } => match action {

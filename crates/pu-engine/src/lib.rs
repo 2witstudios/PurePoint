@@ -25,6 +25,7 @@ pub mod screen;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 
+pub(crate) mod push;
 pub mod signals;
 
 #[cfg(windows)]

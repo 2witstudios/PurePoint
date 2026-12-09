@@ -28,6 +28,8 @@ confidence-threshold = 0.8
 # notify (file watching for `subscribe_fs`) is public-domain dedicated.
 exceptions = [
   { crate = "notify", allow = ["CC0-1.0"] },
+  # Mozilla root certificates, the fallback trust store for the push relay client (TLS).
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]
