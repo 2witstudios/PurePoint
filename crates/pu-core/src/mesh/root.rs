@@ -8,14 +8,13 @@
 //! CN and `<id>.mesh.pu`), its kind and the mesh ID (`pu://<mesh>/<kind>/<id>`);
 //! the display name lives in the signed roster instead.
 
+use rcgen::PublicKeyData as _;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{
-    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _,
-    UnparsedPublicKey,
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, UnparsedPublicKey,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use rcgen::PublicKeyData as _;
 use time::{Duration, OffsetDateTime};
 
 use crate::identity::{base32_lower, machine_id_from_spki, p256_point, p256_spki};
@@ -44,6 +43,7 @@ pub enum MeshError {
 /// A computer (`m-…`) or a device (`d-…`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum MemberKind {
     Computer,
     Device,
@@ -133,8 +133,9 @@ fn cert_error(error: impl std::fmt::Display) -> MeshError {
 impl MeshRoot {
     /// A new root key and its CA certificate.
     pub fn generate() -> Result<Self, MeshError> {
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
-            .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+                .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
         let key = Self::key(pkcs8.as_ref())?;
         let spki = key.subject_public_key_info();
         let mesh_id = mesh_id_from_spki(&spki);
@@ -222,7 +223,9 @@ impl MeshRoot {
         params.distinguished_name = dn(&member_id);
         params.subject_alt_names = vec![
             rcgen::SanType::DnsName(
-                format!("{member_id}.mesh.pu").try_into().map_err(cert_error)?,
+                format!("{member_id}.mesh.pu")
+                    .try_into()
+                    .map_err(cert_error)?,
             ),
             rcgen::SanType::URI(
                 format!("pu://{}/{}/{member_id}", self.mesh_id, kind.as_str())
@@ -266,8 +269,7 @@ impl MeshRoot {
     /// the key must sign for the pinned root.
     pub fn recover(recovery_key: &str, pinned_root_der: &[u8]) -> Result<Self, MeshError> {
         let scalar = parse_recovery_key(recovery_key)?;
-        let (_, cert) =
-            x509_parser::parse_x509_certificate(pinned_root_der).map_err(cert_error)?;
+        let (_, cert) = x509_parser::parse_x509_certificate(pinned_root_der).map_err(cert_error)?;
         let pinned_spki = cert.public_key().raw.to_vec();
         let point = p256_point(&pinned_spki)
             .ok_or_else(|| MeshError::Recovery("the pinned root is not a P-256 key".into()))?;
@@ -303,7 +305,10 @@ pub fn verify_member(
     let time = pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
         u64::try_from(now).map_err(cert_error)?,
     ));
-    for usage in [webpki::KeyUsage::client_auth(), webpki::KeyUsage::server_auth()] {
+    for usage in [
+        webpki::KeyUsage::client_auth(),
+        webpki::KeyUsage::server_auth(),
+    ] {
         end_entity
             .verify_for_usage(
                 &[webpki::ring::ECDSA_P256_SHA256],
@@ -418,8 +423,9 @@ fn scalar_of(pkcs8: &[u8]) -> Result<[u8; 32], MeshError> {
 /// A PKCS#8 document for `scalar` and `point`, in ring's own layout (taken
 /// from a fresh key: prefix, scalar, middle, point).
 fn pkcs8_from(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, MeshError> {
-    let template = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
-        .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+    let template =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+            .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
     let template = template.as_ref();
     let at = template
         .windows(SCALAR_MARK.len())

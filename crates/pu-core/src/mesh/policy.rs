@@ -26,6 +26,7 @@ pub const ALL_COMPUTERS: &str = "*computers";
 pub const ALL_DEVICES: &str = "*devices";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Envelope {
     pub format: u32,
     pub alg: String,
@@ -35,6 +36,7 @@ pub struct Envelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Policy {
     pub mesh_id: String,
     pub version: u64,
@@ -47,6 +49,7 @@ pub struct Policy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RosterEntry {
     pub id: String,
     pub kind: MemberKind,
@@ -56,6 +59,7 @@ pub struct RosterEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Revoked {
     #[serde(default)]
     pub id: Option<String>,
@@ -66,6 +70,7 @@ pub struct Revoked {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Grant {
     /// A member ID, `*computers` or `*devices`.
     pub from: String,
@@ -235,11 +240,17 @@ pub fn authorize(
         return Decision::Revoked;
     }
     let denied = local.deny.iter().any(|deny| {
-        deny.from.as_deref().is_none_or(|from| matches_from(from, peer))
-            && deny.ops.as_ref().is_none_or(|ops| ops.iter().any(|o| o == op))
-            && deny.projects.as_ref().is_none_or(|projects| {
-                project.is_some_and(|p| projects.iter().any(|x| x == p))
-            })
+        deny.from
+            .as_deref()
+            .is_none_or(|from| matches_from(from, peer))
+            && deny
+                .ops
+                .as_ref()
+                .is_none_or(|ops| ops.iter().any(|o| o == op))
+            && deny
+                .projects
+                .as_ref()
+                .is_none_or(|projects| project.is_some_and(|p| projects.iter().any(|x| x == p)))
     });
     if denied {
         return Decision::NotGranted;
@@ -251,7 +262,11 @@ pub fn authorize(
         // Not in this computer's roster (its policy may be stale): the
         // default reads between computers, nothing more.
         let read = peer.kind == MemberKind::Computer && DEFAULT_READS.contains(&op);
-        return if read { Decision::Allowed } else { Decision::NotGranted };
+        return if read {
+            Decision::Allowed
+        } else {
+            Decision::NotGranted
+        };
     };
     if entry.admin {
         return Decision::Allowed;
@@ -260,12 +275,17 @@ pub fn authorize(
         matches_from(&grant.from, peer)
             && (grant.to == me || grant.to == ALL_COMPUTERS)
             && grant.ops.iter().any(|o| o == op)
-            && grant.projects.as_ref().is_none_or(|projects| {
-                project.is_some_and(|p| projects.iter().any(|x| x == p))
-            })
+            && grant
+                .projects
+                .as_ref()
+                .is_none_or(|projects| project.is_some_and(|p| projects.iter().any(|x| x == p)))
             && grant.expires_at.is_none_or(|at| now < at)
     });
-    if granted { Decision::Allowed } else { Decision::NotGranted }
+    if granted {
+        Decision::Allowed
+    } else {
+        Decision::NotGranted
+    }
 }
 
 fn matches_from(from: &str, peer: &MemberCert) -> bool {

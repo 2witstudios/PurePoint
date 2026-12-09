@@ -500,6 +500,25 @@ impl EngineState {
             .await
     }
 
+    /// Every operation recorded for `principal`, oldest first.
+    pub async fn operations_of(&self, principal: &str) -> Result<Vec<Operation>, StateError> {
+        let principal = principal.to_string();
+        self.call(move |conn| {
+            let ids = {
+                let mut statement = conn.prepare(
+                    "SELECT op_id FROM operations WHERE principal = ?1 ORDER BY created_at, op_id",
+                )?;
+                statement
+                    .query_map([&principal], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            ids.iter()
+                .filter_map(|id| operations::get(conn, &principal, id).transpose())
+                .collect()
+        })
+        .await
+    }
+
     /// Drop expired receipts and closed windows (C15 retention).
     pub async fn compact(&self) -> Result<usize, StateError> {
         self.call(|conn| operations::compact(conn, now_ms())).await
@@ -590,6 +609,57 @@ pub(crate) fn take_control(
 }
 
 impl EngineState {
+    /// The agents whose controller is `controller_kind`/`controller_id`.
+    pub async fn agents_controlled_by(
+        &self,
+        controller_kind: &str,
+        controller_id: &str,
+    ) -> Result<Vec<String>, StateError> {
+        let (kind, id) = (controller_kind.to_string(), controller_id.to_string());
+        self.call(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT agent_id FROM agent_control
+                 WHERE controller_kind = ?1 AND controller_id = ?2 ORDER BY agent_id",
+            )?;
+            let agents = statement
+                .query_map(params![kind, id], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(agents)
+        })
+        .await
+    }
+
+    /// Fence a principal's accepted operations that have not settled: each
+    /// is failed with `result` (C20 revocation). Returns their IDs.
+    pub async fn fail_accepted_operations(
+        &self,
+        principal: &str,
+        result: Value,
+    ) -> Result<Vec<String>, StateError> {
+        let principal = principal.to_string();
+        let result = serde_json::to_string(&result)?;
+        self.call(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let ids = {
+                let mut statement = tx.prepare(
+                    "SELECT op_id FROM operations
+                     WHERE principal = ?1 AND state = 'accepted' ORDER BY op_id",
+                )?;
+                statement
+                    .query_map([&principal], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()?
+            };
+            tx.execute(
+                "UPDATE operations SET state = 'failed', result = ?2
+                 WHERE principal = ?1 AND state = 'accepted'",
+                params![principal, result],
+            )?;
+            tx.commit()?;
+            Ok(ids)
+        })
+        .await
+    }
+
     /// C13 takeover, committed before it is acknowledged.
     pub async fn take_control(
         &self,

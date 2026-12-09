@@ -20,6 +20,7 @@ use crate::identity::p256_point;
 pub const SKEW_SECONDS: i64 = 10 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshJoinRequest {
     pub member_id: String,
     pub kind: MemberKind,
@@ -32,6 +33,7 @@ pub struct MeshJoinRequest {
 
 /// A join request with the member key's signature (base64 ASN.1 DER).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SignedJoinRequest {
     pub request: MeshJoinRequest,
     pub sig: String,
@@ -40,6 +42,7 @@ pub struct SignedJoinRequest {
 /// What the admin returns: the member's certificate, the root to pin and the
 /// current policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JoinBundle {
     pub member_cert_pem: String,
     pub root_cert_pem: String,
@@ -95,8 +98,8 @@ impl SignedJoinRequest {
     pub fn verify(&self, now: i64) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
         let request = &self.request;
         let spki = b64().decode(&request.spki_der_b64).map_err(request_error)?;
-        let point = p256_point(&spki)
-            .ok_or_else(|| MeshError::Request("not a P-256 public key".into()))?;
+        let point =
+            p256_point(&spki).ok_or_else(|| MeshError::Request("not a P-256 public key".into()))?;
         if member_id_from_spki(request.kind, &spki) != request.member_id {
             return Err(MeshError::Request(
                 "the member ID is not derived from its key".into(),
@@ -112,7 +115,9 @@ impl SignedJoinRequest {
             ));
         }
         if request.name.trim().is_empty() || request.name.chars().any(char::is_control) {
-            return Err(MeshError::Request("the name is empty or not printable".into()));
+            return Err(MeshError::Request(
+                "the name is empty or not printable".into(),
+            ));
         }
         Ok((request.clone(), spki))
     }
@@ -127,8 +132,8 @@ mod tests {
     fn key() -> (EcdsaKeyPair, Vec<u8>) {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
         let spki = p256_spki(pair.public_key().as_ref()).unwrap();
         (pair, spki)
     }

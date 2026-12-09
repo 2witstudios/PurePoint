@@ -1,0 +1,519 @@
+//! `pu mesh`: the mesh root, joining, grants and revocation (MESH-ROOT,
+//! C17–C20). Every command talks to this computer's daemon on its admin
+//! surface; joins and policy pushes reach an admin or a member over SSH,
+//! where `pu mesh sign --stdio` and `pu mesh policy apply --stdin` answer.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use clap::Subcommand;
+use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
+use pu_core::mesh::policy::{Envelope, Grant};
+use pu_core::mesh::store::{MeshStore, MeshSummary};
+use pu_core::protocol::{Request, Response};
+
+use crate::client;
+use crate::daemon_ctrl;
+use crate::error::CliError;
+use crate::output;
+
+#[derive(Subcommand)]
+pub enum MeshAction {
+    /// Make a mesh with this computer as its first admin (prints the
+    /// recovery key once)
+    Create {
+        /// The mesh's name
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// This computer's mesh membership
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: sign a join request (a file, or stdin with --stdio)
+    Sign {
+        /// The request file from `pu mesh join --request`
+        request: Option<PathBuf>,
+        /// Read the request from stdin and write the bundle to stdout (SSH)
+        #[arg(long)]
+        stdio: bool,
+    },
+    /// Join a mesh: over SSH to an admin, or offline with a request and a
+    /// bundle
+    Join {
+        /// An admin reachable over SSH (`ssh <host> pu mesh sign --stdio`)
+        #[arg(long, conflicts_with_all = ["request", "bundle"])]
+        ssh: Option<String>,
+        /// Print this computer's signed join request
+        #[arg(long, conflicts_with = "bundle")]
+        request: bool,
+        /// Join with the bundle an admin signed
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Leave the mesh (keeps the machine key)
+    Leave {
+        /// This computer holds the mesh root: forget it too
+        #[arg(long)]
+        forget_root: bool,
+    },
+    /// On an admin: grant operations (every mutation needs one)
+    Grant {
+        /// A member ID, *computers or *devices
+        #[arg(long)]
+        from: String,
+        /// A member ID or *computers
+        #[arg(long)]
+        to: String,
+        /// Operation names, comma-separated (e.g. spawn,kill)
+        #[arg(long, value_delimiter = ',', required = true)]
+        ops: Vec<String>,
+        /// Project IDs the grant is limited to, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        projects: Option<Vec<String>>,
+        /// Unix seconds when the grant ends
+        #[arg(long)]
+        expires_at: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: revoke a member (by ID or name)
+    Revoke {
+        member: String,
+        #[arg(long)]
+        reason: Option<String>,
+        /// Push the new policy to these members over SSH
+        #[arg(long = "push-ssh")]
+        push_ssh: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Distribute or apply a signed policy
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// Second admins
+    Admin {
+        #[command(subcommand)]
+        action: AdminAction,
+    },
+    /// Become an admin from the paper recovery key (read from stdin)
+    Recover {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PolicyAction {
+    /// Send this computer's policy to members over SSH
+    Push {
+        /// Members reachable over SSH
+        #[arg(long = "ssh", required = true)]
+        hosts: Vec<String>,
+    },
+    /// Apply a signed policy (a file, or stdin with --stdin)
+    Apply {
+        file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AdminAction {
+    /// Make a member an admin: send it the root key over SSH
+    Add {
+        #[arg(long)]
+        ssh: String,
+    },
+    /// Take the root key (base64 PKCS#8) from stdin
+    Import,
+}
+
+pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    match action {
+        MeshAction::Create { name, json } => {
+            let reply = send(socket, Request::MeshCreate { name }, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            if let Response::MeshResult {
+                mesh: Some(mesh),
+                recovery_key,
+                ..
+            } = &reply
+            {
+                print_summary(mesh);
+                if let Some(key) = recovery_key {
+                    println!();
+                    println!("Recovery key (shown once; write it down and keep it offline):");
+                    println!("  {key}");
+                }
+            }
+            Ok(())
+        }
+        MeshAction::Status { json } => {
+            let reply = send(socket, Request::MeshStatus, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            match &reply {
+                Response::MeshResult {
+                    mesh: Some(mesh),
+                    policy,
+                    ..
+                } => {
+                    print_summary(mesh);
+                    if let Some(policy) = policy {
+                        for member in &policy.members {
+                            println!(
+                                "  {}  {}  {}{}",
+                                member.id,
+                                member.kind.as_str(),
+                                member.name,
+                                if member.admin { "  admin" } else { "" }
+                            );
+                        }
+                    }
+                }
+                _ => println!("Not in a mesh"),
+            }
+            Ok(())
+        }
+        MeshAction::Sign { request, stdio } => {
+            let text = match (request, stdio) {
+                (Some(path), false) => std::fs::read_to_string(&path)?,
+                (None, true) => read_stdin()?,
+                _ => {
+                    return Err(CliError::Other("give a request file or --stdio".into()));
+                }
+            };
+            let request: SignedJoinRequest = serde_json::from_str(&text)?;
+            match send(socket, Request::MeshSign { request }, false).await? {
+                Response::MeshSigned {
+                    bundle,
+                    member_id,
+                    name,
+                } => {
+                    eprintln!("Signed {member_id} ({name})");
+                    println!("{}", serde_json::to_string(&bundle)?);
+                    Ok(())
+                }
+                other => unexpected(other),
+            }
+        }
+        MeshAction::Join {
+            ssh,
+            request,
+            bundle,
+            json,
+        } => {
+            if request {
+                let request = join_request(socket).await?;
+                println!("{}", serde_json::to_string_pretty(&request)?);
+                return Ok(());
+            }
+            let bundle: JoinBundle = match (ssh, bundle) {
+                (Some(host), None) => {
+                    let request = join_request(socket).await?;
+                    let reply = ssh_exchange(
+                        &host,
+                        &["mesh", "sign", "--stdio"],
+                        &serde_json::to_vec(&request)?,
+                    )
+                    .await?;
+                    serde_json::from_slice(&reply).map_err(|e| {
+                        CliError::Other(format!("the admin's reply is not a join bundle: {e}"))
+                    })?
+                }
+                (None, Some(path)) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
+                _ => {
+                    return Err(CliError::Other(
+                        "give --ssh <admin>, --request or --bundle <file>".into(),
+                    ));
+                }
+            };
+            let reply = send(
+                socket,
+                Request::MeshJoin {
+                    bundle: Some(bundle),
+                },
+                json,
+            )
+            .await?;
+            if json {
+                return print_json(&reply);
+            }
+            if let Response::MeshResult {
+                mesh: Some(mesh), ..
+            } = &reply
+            {
+                println!("Joined; this computer now trusts this mesh root:");
+                print_summary(mesh);
+            }
+            Ok(())
+        }
+        MeshAction::Leave { forget_root } => {
+            send(socket, Request::MeshLeave { forget_root }, false).await?;
+            println!("Left the mesh (the machine key is kept)");
+            Ok(())
+        }
+        MeshAction::Grant {
+            from,
+            to,
+            ops,
+            projects,
+            expires_at,
+            json,
+        } => {
+            let grant = Grant {
+                from,
+                to,
+                ops,
+                projects,
+                expires_at,
+            };
+            let reply = send(
+                socket,
+                Request::MeshGrant {
+                    grant: Some(grant),
+                    admin: None,
+                },
+                json,
+            )
+            .await?;
+            print_policy(&reply, json)
+        }
+        MeshAction::Revoke {
+            member,
+            reason,
+            push_ssh,
+            json,
+        } => {
+            let reply = send(socket, Request::MeshRevoke { member, reason }, json).await?;
+            print_policy(&reply, json)?;
+            if let Response::MeshPolicyResult { envelope, .. } = &reply {
+                push(envelope, &push_ssh).await?;
+            }
+            Ok(())
+        }
+        MeshAction::Policy { action } => match action {
+            PolicyAction::Push { hosts } => {
+                let envelope = MeshStore::new(&pu_dir(socket)?)
+                    .envelope()
+                    .map_err(|e| CliError::Other(e.to_string()))?
+                    .ok_or_else(|| CliError::Other("this computer has no mesh policy".into()))?;
+                push(&envelope, &hosts).await
+            }
+            PolicyAction::Apply { file, stdin } => {
+                let text = match (file, stdin) {
+                    (Some(path), false) => std::fs::read_to_string(path)?,
+                    (None, true) => read_stdin()?,
+                    _ => return Err(CliError::Other("give a policy file or --stdin".into())),
+                };
+                let envelope: Envelope = serde_json::from_str(&text)?;
+                let reply = send(socket, Request::MeshPolicyApply { envelope }, false).await?;
+                print_policy(&reply, false)
+            }
+        },
+        MeshAction::Admin { action } => match action {
+            AdminAction::Add { ssh } => {
+                let root = MeshStore::new(&pu_dir(socket)?)
+                    .root()
+                    .map_err(|e| CliError::Other(e.to_string()))?
+                    .ok_or_else(|| CliError::Other("this computer is not a mesh admin".into()))?;
+                let key = base64::engine::general_purpose::STANDARD.encode(root.pkcs8());
+                let reply =
+                    ssh_exchange(&ssh, &["mesh", "admin", "import"], key.as_bytes()).await?;
+                let member_id = String::from_utf8_lossy(&reply).trim().to_string();
+                let reply = send(
+                    socket,
+                    Request::MeshGrant {
+                        grant: None,
+                        admin: Some(member_id.clone()),
+                    },
+                    false,
+                )
+                .await?;
+                println!("{member_id} is now a mesh admin");
+                if let Response::MeshPolicyResult { envelope, .. } = &reply {
+                    push(envelope, std::slice::from_ref(&ssh)).await?;
+                }
+                Ok(())
+            }
+            AdminAction::Import => {
+                let key = read_stdin()?;
+                let reply = send(
+                    socket,
+                    Request::MeshAdminImport {
+                        root_key_b64: key.trim().to_string(),
+                    },
+                    false,
+                )
+                .await?;
+                // The admin reads this computer's member ID back.
+                if let Response::MeshResult {
+                    mesh: Some(mesh), ..
+                } = reply
+                {
+                    println!("{}", mesh.member_id);
+                }
+                Ok(())
+            }
+        },
+        MeshAction::Recover { json } => {
+            eprintln!("Enter the recovery key:");
+            let key = read_stdin()?;
+            let reply = send(
+                socket,
+                Request::MeshRecover {
+                    recovery_key: key.trim().to_string(),
+                },
+                json,
+            )
+            .await?;
+            if json {
+                return print_json(&reply);
+            }
+            if let Response::MeshResult {
+                mesh: Some(mesh), ..
+            } = &reply
+            {
+                println!("This computer is now a mesh admin");
+                print_summary(mesh);
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn send(socket: &Path, request: Request, json: bool) -> Result<Response, CliError> {
+    let reply = client::send_request(socket, &request).await?;
+    let reply = match reply {
+        Response::Error { code, .. } if code == "PARSE_ERROR" => Response::Error {
+            code: "DAEMON_TOO_OLD".into(),
+            message: "the daemon is too old for `pu mesh`; restart it with this version of pu \
+                      (`pu daemon stop`, then `pu daemon start`)"
+                .into(),
+        },
+        other => other,
+    };
+    output::check_response(reply, json)
+}
+
+async fn join_request(socket: &Path) -> Result<SignedJoinRequest, CliError> {
+    match send(socket, Request::MeshJoin { bundle: None }, false).await? {
+        Response::MeshJoinRequestResult { request } => Ok(request),
+        other => unexpected(other),
+    }
+}
+
+/// Send the policy to each host over SSH, reporting each.
+async fn push(envelope: &Envelope, hosts: &[String]) -> Result<(), CliError> {
+    let body = serde_json::to_vec(envelope)?;
+    let mut failed = 0;
+    for host in hosts {
+        match ssh_exchange(host, &["mesh", "policy", "apply", "--stdin"], &body).await {
+            Ok(_) => println!("{host}: policy applied"),
+            Err(error) => {
+                failed += 1;
+                eprintln!("{host}: {error}");
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(CliError::Other(format!(
+            "{failed} of {} members did not take the policy",
+            hosts.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Run `pu <args>` on `host` over SSH with `input` on its stdin; its stdout.
+async fn ssh_exchange(host: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut child = tokio::process::Command::new("ssh")
+        .arg("-T")
+        .arg(host)
+        .arg("pu")
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| CliError::Other(format!("could not run ssh: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).await?;
+    }
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        return Err(CliError::Other(format!(
+            "`ssh {host} pu {}` failed ({})",
+            args.join(" "),
+            out.status
+        )));
+    }
+    Ok(out.stdout)
+}
+
+fn read_stdin() -> Result<String, CliError> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn pu_dir(socket: &Path) -> Result<PathBuf, CliError> {
+    socket
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| CliError::Other("no daemon state directory".into()))
+}
+
+fn print_summary(mesh: &MeshSummary) {
+    match &mesh.name {
+        Some(name) => println!("Mesh {} ({name})", mesh.mesh_id),
+        None => println!("Mesh {}", mesh.mesh_id),
+    }
+    println!("  root fingerprint  {}", mesh.root_fingerprint);
+    println!(
+        "  this computer     {}{}",
+        mesh.member_id,
+        if mesh.admin { " (admin)" } else { "" }
+    );
+    println!("  policy version    {}", mesh.policy_version);
+}
+
+fn print_policy(reply: &Response, json: bool) -> Result<(), CliError> {
+    if json {
+        return print_json(reply);
+    }
+    if let Response::MeshPolicyResult {
+        version, revoked, ..
+    } = reply
+    {
+        println!("Policy version {version}");
+        for id in revoked {
+            println!("  revoked {id}");
+        }
+    }
+    Ok(())
+}
+
+fn print_json(reply: &Response) -> Result<(), CliError> {
+    println!("{}", serde_json::to_string_pretty(reply)?);
+    Ok(())
+}
+
+fn unexpected<T>(reply: Response) -> Result<T, CliError> {
+    Err(CliError::Other(format!("unexpected reply: {reply:?}")))
+}

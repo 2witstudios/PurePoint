@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod kill;
 pub mod logs;
 pub mod machine;
+pub mod mesh;
 pub mod phone;
 pub mod projects;
 pub mod prompt;

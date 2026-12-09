@@ -18,6 +18,7 @@ mod launch_runs;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
+mod mesh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
@@ -118,6 +119,10 @@ pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Engine {
     /// Opened once at startup (MESH-ID); unset when there is none.
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// This computer's mesh state (MESH-ROOT); unset without a state home.
+    mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
+    /// Revoked mesh members' principal keys (C20).
+    revocations: mesh::Revocations,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -331,6 +336,8 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             machine_identity: std::sync::OnceLock::new(),
+            mesh: std::sync::OnceLock::new(),
+            revocations: Default::default(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
@@ -671,6 +678,9 @@ impl Engine {
         if let Err(denied) = principal.authorize(&request) {
             return denied.into_response();
         }
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return revoked;
+        }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
         }
@@ -695,6 +705,9 @@ impl Engine {
         // one entry every dispatch path shares.
         if let Err(denied) = principal.authorize(&request) {
             return denied.into_response();
+        }
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return revoked;
         }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
@@ -858,6 +871,16 @@ impl Engine {
                     .await
             }
             Request::CancelClone { request_id } => self.cancel_clone(&request_id),
+            request @ (Request::MeshCreate { .. }
+            | Request::MeshStatus
+            | Request::MeshSign { .. }
+            | Request::MeshJoin { .. }
+            | Request::MeshLeave { .. }
+            | Request::MeshPolicyApply { .. }
+            | Request::MeshGrant { .. }
+            | Request::MeshRevoke { .. }
+            | Request::MeshAdminImport { .. }
+            | Request::MeshRecover { .. }) => self.handle_mesh(request).await,
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

@@ -24,6 +24,22 @@ pub enum Principal {
     Peer(PeerContext),
 }
 
+impl Principal {
+    /// The principal as operation records and the revocation fence name it:
+    /// `local`, or `peer:<member ID>`.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Local => "local".into(),
+            Self::Peer(peer) => peer_key(&peer.machine_id),
+        }
+    }
+}
+
+/// The principal key of mesh member `member_id`.
+pub fn peer_key(member_id: &str) -> String {
+    format!("peer:{member_id}")
+}
+
 /// What the engine knows about a remote caller: the calling machine and the
 /// operations its grants cover (C19), by MESH-OPS operation name (the request's
 /// wire tag, such as `status`). An empty set denies every operation (P0 gate
@@ -125,6 +141,17 @@ request_classes! {
         Shutdown,
         // Releasing runs a dead daemon left (C12): local only.
         RecoverRun,
+        // The mesh root, membership and policy (MESH-ROOT C17–C20).
+        MeshCreate,
+        MeshStatus,
+        MeshSign,
+        MeshJoin,
+        MeshLeave,
+        MeshPolicyApply,
+        MeshGrant,
+        MeshRevoke,
+        MeshAdminImport,
+        MeshRecover,
         // Project registry edits.
         AddProject,
         Init,

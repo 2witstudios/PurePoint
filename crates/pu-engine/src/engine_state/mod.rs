@@ -51,6 +51,8 @@ pub mod codes {
     pub const SEQ_GAP: &str = "SEQ_GAP";
     pub const SEQ_CONFLICT: &str = "SEQ_CONFLICT";
     pub const GUARDIAN_DOWN: &str = "GUARDIAN_DOWN";
+    /// The caller's mesh certificate is revoked (C20).
+    pub const REVOKED: &str = "REVOKED";
 }
 
 /// Limits from C15 that the state layer enforces, read from daemon config

@@ -23,9 +23,17 @@ fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
 }
 
 fn policy() -> Policy {
-    let mut policy = Policy::initial("x-test", entry("m-admin", MemberKind::Computer, "01", true), 100);
-    policy.members.push(entry("m-two", MemberKind::Computer, "02", false));
-    policy.members.push(entry("d-phone", MemberKind::Device, "03", false));
+    let mut policy = Policy::initial(
+        "x-test",
+        entry("m-admin", MemberKind::Computer, "01", true),
+        100,
+    );
+    policy
+        .members
+        .push(entry("m-two", MemberKind::Computer, "02", false));
+    policy
+        .members
+        .push(entry("d-phone", MemberKind::Device, "03", false));
     policy
 }
 
@@ -35,7 +43,10 @@ fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unkno
     let mut policy = policy();
     policy.mesh_id = root.mesh_id().into();
     let envelope = policy.sign(&root).unwrap();
-    assert_eq!(envelope.verify(root.spki(), root.mesh_id()).unwrap(), policy);
+    assert_eq!(
+        envelope.verify(root.spki(), root.mesh_id()).unwrap(),
+        policy
+    );
 
     let mut tampered = envelope.clone();
     tampered.policy["version"] = serde_json::json!(9);
@@ -45,10 +56,25 @@ fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unkno
     assert!(envelope.verify(other.spki(), root.mesh_id()).is_err());
     assert!(envelope.verify(root.spki(), other.mesh_id()).is_err());
 
-    assert!(envelope.verify_newer(root.spki(), root.mesh_id(), Some(1)).is_err(), "same version");
-    assert!(envelope.verify_newer(root.spki(), root.mesh_id(), Some(2)).is_err(), "rollback");
+    assert!(
+        envelope
+            .verify_newer(root.spki(), root.mesh_id(), Some(1))
+            .is_err(),
+        "same version"
+    );
+    assert!(
+        envelope
+            .verify_newer(root.spki(), root.mesh_id(), Some(2))
+            .is_err(),
+        "rollback"
+    );
     let next = policy.next(200).sign(&root).unwrap();
-    assert_eq!(next.verify_newer(root.spki(), root.mesh_id(), Some(1)).unwrap().version, 2);
+    assert_eq!(
+        next.verify_newer(root.spki(), root.mesh_id(), Some(1))
+            .unwrap()
+            .version,
+        2
+    );
 
     for (format, alg) in [(2, ALG), (FORMAT, "ES384")] {
         let mut unknown = envelope.clone();
@@ -64,13 +90,25 @@ fn given_the_initial_policy_should_allow_only_default_reads_between_computers() 
     let local = LocalRestrictions::default();
     let two = peer("m-two", MemberKind::Computer, "02");
     for op in DEFAULT_READS {
-        assert_eq!(authorize(&policy, &local, &two, "m-admin", op, None, 0), Decision::Allowed);
+        assert_eq!(
+            authorize(&policy, &local, &two, "m-admin", op, None, 0),
+            Decision::Allowed
+        );
     }
-    assert_eq!(authorize(&policy, &local, &two, "m-admin", "spawn", None, 0), Decision::NotGranted);
+    assert_eq!(
+        authorize(&policy, &local, &two, "m-admin", "spawn", None, 0),
+        Decision::NotGranted
+    );
     let phone = peer("d-phone", MemberKind::Device, "03");
-    assert_eq!(authorize(&policy, &local, &phone, "m-two", "status", None, 0), Decision::NotGranted);
+    assert_eq!(
+        authorize(&policy, &local, &phone, "m-two", "status", None, 0),
+        Decision::NotGranted
+    );
     let admin = peer("m-admin", MemberKind::Computer, "01");
-    assert_eq!(authorize(&policy, &local, &admin, "m-two", "spawn", None, 0), Decision::Allowed);
+    assert_eq!(
+        authorize(&policy, &local, &admin, "m-two", "spawn", None, 0),
+        Decision::Allowed
+    );
 }
 
 #[test]
@@ -87,11 +125,23 @@ fn given_a_grant_should_honour_its_target_ops_projects_and_expiry() {
     let phone = peer("d-phone", MemberKind::Device, "03");
     let call = |to, op, project, now| authorize(&policy, &local, &phone, to, op, project, now);
     assert_eq!(call("m-two", "spawn", Some("p-one"), 10), Decision::Allowed);
-    assert_eq!(call("m-two", "spawn", Some("p-two"), 10), Decision::NotGranted);
+    assert_eq!(
+        call("m-two", "spawn", Some("p-two"), 10),
+        Decision::NotGranted
+    );
     assert_eq!(call("m-two", "spawn", None, 10), Decision::NotGranted);
-    assert_eq!(call("m-admin", "spawn", Some("p-one"), 10), Decision::NotGranted);
-    assert_eq!(call("m-two", "kill", Some("p-one"), 10), Decision::NotGranted);
-    assert_eq!(call("m-two", "spawn", Some("p-one"), 1_000), Decision::NotGranted);
+    assert_eq!(
+        call("m-admin", "spawn", Some("p-one"), 10),
+        Decision::NotGranted
+    );
+    assert_eq!(
+        call("m-two", "kill", Some("p-one"), 10),
+        Decision::NotGranted
+    );
+    assert_eq!(
+        call("m-two", "spawn", Some("p-one"), 1_000),
+        Decision::NotGranted
+    );
 }
 
 #[test]
@@ -105,8 +155,14 @@ fn given_a_local_deny_should_narrow_even_an_admin_and_never_widen() {
         }],
     };
     let admin = peer("m-admin", MemberKind::Computer, "01");
-    assert_eq!(authorize(&policy, &local, &admin, "m-two", "spawn", None, 0), Decision::NotGranted);
-    assert_eq!(authorize(&policy, &local, &admin, "m-two", "kill", None, 0), Decision::Allowed);
+    assert_eq!(
+        authorize(&policy, &local, &admin, "m-two", "spawn", None, 0),
+        Decision::NotGranted
+    );
+    assert_eq!(
+        authorize(&policy, &local, &admin, "m-two", "kill", None, 0),
+        Decision::Allowed
+    );
 }
 
 #[test]
@@ -120,12 +176,24 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
     });
     let local = LocalRestrictions::default();
     let two = peer("m-two", MemberKind::Computer, "02");
-    assert_eq!(authorize(&policy, &local, &two, "m-admin", "status", None, 0), Decision::Revoked);
+    assert_eq!(
+        authorize(&policy, &local, &two, "m-admin", "status", None, 0),
+        Decision::Revoked
+    );
     // A certificate this (possibly stale) roster does not know: reads only.
     let newcomer = peer("m-new", MemberKind::Computer, "09");
-    assert_eq!(authorize(&policy, &local, &newcomer, "m-admin", "status", None, 0), Decision::Allowed);
-    assert_eq!(authorize(&policy, &local, &newcomer, "m-admin", "spawn", None, 0), Decision::NotGranted);
+    assert_eq!(
+        authorize(&policy, &local, &newcomer, "m-admin", "status", None, 0),
+        Decision::Allowed
+    );
+    assert_eq!(
+        authorize(&policy, &local, &newcomer, "m-admin", "spawn", None, 0),
+        Decision::NotGranted
+    );
     // A reissued certificate for a known ID is not the rostered one.
     let reissued = peer("m-admin", MemberKind::Computer, "99");
-    assert_eq!(authorize(&policy, &local, &reissued, "m-two", "spawn", None, 0), Decision::NotGranted);
+    assert_eq!(
+        authorize(&policy, &local, &reissued, "m-two", "spawn", None, 0),
+        Decision::NotGranted
+    );
 }

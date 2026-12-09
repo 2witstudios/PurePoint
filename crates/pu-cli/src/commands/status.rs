@@ -48,6 +48,11 @@ pub async fn run(socket: &Path, agent: Option<String>, json: bool) -> Result<(),
         let mut value = status_json(&resp, project.as_ref())?;
         if let Some(object) = value.as_object_mut() {
             identity.add_json_fields(object);
+            // MESH-ROOT: this computer's mesh, when it is in one (an older
+            // daemon answers PARSE_ERROR and adds nothing).
+            if let Some(mesh) = mesh_status(socket).await {
+                object.insert("mesh".into(), mesh);
+            }
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
@@ -91,6 +96,30 @@ fn status_json(
         object.extend(fields);
     }
     Ok(value)
+}
+
+/// `{ mesh_id, admin, policy_version, cert_expires_at }`, if this computer is
+/// in a mesh.
+async fn mesh_status(socket: &Path) -> Option<serde_json::Value> {
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client::send_request(socket, &Request::MeshStatus),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let pu_core::protocol::Response::MeshResult {
+        mesh: Some(mesh), ..
+    } = reply
+    else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "mesh_id": mesh.mesh_id,
+        "admin": mesh.admin,
+        "policy_version": mesh.policy_version,
+        "cert_expires_at": mesh.cert_expires_at,
+    }))
 }
 
 #[cfg(test)]

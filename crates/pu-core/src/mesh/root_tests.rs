@@ -1,15 +1,19 @@
 use super::*;
+use ring::signature::KeyPair as _;
 
 fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn member_key() -> (EcdsaKeyPair, Vec<u8>) {
-    let pkcs8 =
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new()).unwrap();
-    let pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &SystemRandom::new())
-            .unwrap();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+        .unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        pkcs8.as_ref(),
+        &SystemRandom::new(),
+    )
+    .unwrap();
     let spki = p256_spki(pair.public_key().as_ref()).unwrap();
     (pair, spki)
 }
@@ -48,7 +52,10 @@ fn given_a_member_key_should_issue_a_certificate_binding_its_id_kind_and_mesh() 
         .iter()
         .map(|name| name.to_string())
         .collect();
-    assert!(names.contains(&format!("DNSName({}.mesh.pu)", member.member_id)), "{names:?}");
+    assert!(
+        names.contains(&format!("DNSName({}.mesh.pu)", member.member_id)),
+        "{names:?}"
+    );
     let eku = cert.extended_key_usage().unwrap().unwrap().value;
     assert!(eku.server_auth && eku.client_auth);
     let days = (member.expires_at - now()) / 86_400;

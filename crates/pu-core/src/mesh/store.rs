@@ -25,6 +25,7 @@ pub fn mesh_dir(pu_dir: &Path) -> PathBuf {
 
 /// What `pu status --json` shows of the mesh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshSummary {
     pub mesh_id: String,
     pub name: Option<String>,
@@ -135,9 +136,8 @@ impl MeshStore {
 
     pub fn local(&self) -> Result<LocalRestrictions, MeshError> {
         match self.read("local.json")? {
-            Some(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| MeshError::Policy(format!("local.json: {e}")))
-            }
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| MeshError::Policy(format!("local.json: {e}"))),
             None => Ok(LocalRestrictions::default()),
         }
     }
@@ -151,9 +151,8 @@ impl MeshStore {
     }
 
     fn require_root(&self) -> Result<MeshRoot, MeshError> {
-        self.root()?.ok_or_else(|| {
-            MeshError::Key("this computer is not a mesh admin (no root key)".into())
-        })
+        self.root()?
+            .ok_or_else(|| MeshError::Key("this computer is not a mesh admin (no root key)".into()))
     }
 
     pub fn summary(&self, member_spki: &[u8]) -> Result<Option<MeshSummary>, MeshError> {
@@ -230,7 +229,10 @@ impl MeshStore {
             })
             .unwrap_or_default(),
         )?;
-        self.audit(now, &format!("create mesh={} admin={}", root.mesh_id(), member.member_id));
+        self.audit(
+            now,
+            &format!("create mesh={} admin={}", root.mesh_id(), member.member_id),
+        );
         let recovery = root.recovery_key()?;
         let summary = self
             .summary(member_spki)?
@@ -238,24 +240,38 @@ impl MeshStore {
         Ok((summary, recovery))
     }
 
-    fn write_membership(&self, root: &[u8], cert: &[u8], envelope: &Envelope) -> Result<(), MeshError> {
+    fn write_membership(
+        &self,
+        root: &[u8],
+        cert: &[u8],
+        envelope: &Envelope,
+    ) -> Result<(), MeshError> {
         self.write("root.pem", pem("CERTIFICATE", root).as_bytes())?;
         self.write("member.pem", pem("CERTIFICATE", cert).as_bytes())?;
         self.write_envelope(envelope)
     }
 
     fn write_envelope(&self, envelope: &Envelope) -> Result<(), MeshError> {
-        let bytes = serde_json::to_vec_pretty(envelope).map_err(|e| MeshError::Policy(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(envelope).map_err(|e| MeshError::Policy(e.to_string()))?;
         self.write("policy.json", &bytes)
     }
 
     /// `pu mesh sign` on an admin: check the request, issue the certificate,
     /// add the member to the roster and sign the next policy.
-    pub fn sign_join(&self, request: &SignedJoinRequest, now: i64) -> Result<(JoinBundle, RosterEntry), MeshError> {
+    pub fn sign_join(
+        &self,
+        request: &SignedJoinRequest,
+        now: i64,
+    ) -> Result<(JoinBundle, RosterEntry), MeshError> {
         let root = self.require_root()?;
         let (request, spki) = request.verify(now)?;
         let mut policy = self.current_policy()?.next(now);
-        if policy.revoked.iter().any(|r| r.id.as_deref() == Some(request.member_id.as_str())) {
+        if policy
+            .revoked
+            .iter()
+            .any(|r| r.id.as_deref() == Some(request.member_id.as_str()))
+        {
             return Err(MeshError::Request(format!(
                 "{} is revoked; it must join with a new key",
                 request.member_id
@@ -278,7 +294,12 @@ impl MeshStore {
         let envelope = self.publish(&root, &policy)?;
         self.audit(
             now,
-            &format!("sign member={} kind={} name={:?}", entry.id, entry.kind.as_str(), entry.name),
+            &format!(
+                "sign member={} kind={} name={:?}",
+                entry.id,
+                entry.kind.as_str(),
+                entry.name
+            ),
         );
         Ok((
             JoinBundle {
@@ -304,7 +325,12 @@ impl MeshStore {
 
     /// `pu mesh join --bundle`: pin the bundle's root and store this
     /// computer's certificate and the policy, all checked first.
-    pub fn join(&self, bundle: &JoinBundle, member_spki: &[u8], now: i64) -> Result<MeshSummary, MeshError> {
+    pub fn join(
+        &self,
+        bundle: &JoinBundle,
+        member_spki: &[u8],
+        now: i64,
+    ) -> Result<MeshSummary, MeshError> {
         self.refuse_if_member()?;
         let root = from_pem("CERTIFICATE", &bundle.root_cert_pem)?;
         let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem)?;
@@ -317,7 +343,10 @@ impl MeshStore {
         }
         bundle.policy_envelope.verify(&spki_of(&root)?, &mesh_id)?;
         self.write_membership(&root, &cert, &bundle.policy_envelope)?;
-        self.audit(now, &format!("join mesh={mesh_id} member={}", member.member_id));
+        self.audit(
+            now,
+            &format!("join mesh={mesh_id} member={}", member.member_id),
+        );
         self.summary(member_spki)?
             .ok_or_else(|| MeshError::Key("the membership was not stored".into()))
     }
@@ -331,7 +360,14 @@ impl MeshStore {
                 "this computer holds the mesh root: keep the recovery key or add another admin, then leave with --forget-root".into(),
             ));
         }
-        for name in ["root.key", "member.pem", "policy.json", "local.json", "mesh.json", "root.pem"] {
+        for name in [
+            "root.key",
+            "member.pem",
+            "policy.json",
+            "local.json",
+            "mesh.json",
+            "root.pem",
+        ] {
             self.remove(name)?;
         }
         self.audit(now, "leave");
@@ -346,7 +382,11 @@ impl MeshStore {
             .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
         let mesh_id = mesh_id_of_root(&root)?;
         let cached = self.policy()?;
-        let policy = envelope.verify_newer(&spki_of(&root)?, &mesh_id, cached.as_ref().map(|p| p.version))?;
+        let policy = envelope.verify_newer(
+            &spki_of(&root)?,
+            &mesh_id,
+            cached.as_ref().map(|p| p.version),
+        )?;
         self.write_envelope(envelope)?;
         let before = cached.map(|p| p.revoked).unwrap_or_default();
         Ok(Applied {
@@ -363,7 +403,13 @@ impl MeshStore {
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
-        self.audit(now, &format!("grant from={} to={} ops={:?}", grant.from, grant.to, grant.ops));
+        self.audit(
+            now,
+            &format!(
+                "grant from={} to={} ops={:?}",
+                grant.from, grant.to, grant.ops
+            ),
+        );
         policy.grants.push(grant);
         self.publish(&root, &policy)
     }
@@ -371,7 +417,12 @@ impl MeshStore {
     /// `pu mesh revoke` on an admin: the next policy, with the member's
     /// certificate revoked, applied here. Returns the envelope to distribute
     /// and the revocation.
-    pub fn revoke(&self, member: &str, reason: &str, now: i64) -> Result<(Envelope, Revoked), MeshError> {
+    pub fn revoke(
+        &self,
+        member: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<(Envelope, Revoked), MeshError> {
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
         let entry = policy
@@ -386,13 +437,18 @@ impl MeshStore {
             reason: reason.to_string(),
         };
         policy.members.retain(|m| m.id != entry.id);
-        policy.grants.retain(|g| g.from != entry.id && g.to != entry.id);
+        policy
+            .grants
+            .retain(|g| g.from != entry.id && g.to != entry.id);
         if policy.hub.as_deref() == Some(entry.id.as_str()) {
             policy.hub = None;
         }
         policy.revoked.push(revoked.clone());
         let envelope = self.publish(&root, &policy)?;
-        self.audit(now, &format!("revoke member={} reason={reason:?}", entry.id));
+        self.audit(
+            now,
+            &format!("revoke member={} reason={reason:?}", entry.id),
+        );
         Ok((envelope, revoked))
     }
 
@@ -426,7 +482,12 @@ impl MeshStore {
 
     /// `pu mesh recover`: the root from its paper key, checked against the
     /// pin; this computer becomes an admin.
-    pub fn recover(&self, recovery_key: &str, member_spki: &[u8], now: i64) -> Result<Envelope, MeshError> {
+    pub fn recover(
+        &self,
+        recovery_key: &str,
+        member_spki: &[u8],
+        now: i64,
+    ) -> Result<Envelope, MeshError> {
         let pinned = self
             .pinned_root()?
             .ok_or_else(|| MeshError::Key("join the mesh before recovering its root".into()))?;

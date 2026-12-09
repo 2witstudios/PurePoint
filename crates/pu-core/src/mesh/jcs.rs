@@ -123,7 +123,10 @@ mod tests {
             jcs(json!("\u{20ac}$\u{f}\nA'B\"\\\\\"/")),
             "\"\u{20ac}$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\""
         );
-        assert_eq!(jcs(json!("\u{8}\u{c}\r\t\u{1f}")), "\"\\b\\f\\r\\t\\u001f\"");
+        assert_eq!(
+            jcs(json!("\u{8}\u{c}\r\t\u{1f}")),
+            "\"\\b\\f\\r\\t\\u001f\""
+        );
     }
 
     #[test]

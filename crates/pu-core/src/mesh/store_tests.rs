@@ -16,7 +16,8 @@ fn computer() -> Computer {
     let home = tempfile::TempDir::new().unwrap();
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let key =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
     let spki = p256_spki(key.public_key().as_ref()).unwrap();
     Computer {
         store: MeshStore::new(home.path()),
@@ -47,10 +48,16 @@ impl Computer {
 /// An admin and a member joined offline (request, sign, bundle).
 fn mesh() -> (Computer, Computer, String) {
     let admin = computer();
-    let (summary, recovery) = admin.store.create(&admin.spki, "admin", Some("home"), now()).unwrap();
+    let (summary, recovery) = admin
+        .store
+        .create(&admin.spki, "admin", Some("home"), now())
+        .unwrap();
     assert!(summary.admin && summary.policy_version == 1);
     let member = computer();
-    let (bundle, entry) = admin.store.sign_join(&member.request("laptop"), now()).unwrap();
+    let (bundle, entry) = admin
+        .store
+        .sign_join(&member.request("laptop"), now())
+        .unwrap();
     assert_eq!(entry.name, "laptop");
     let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
     assert_eq!(joined.mesh_id, summary.mesh_id);
@@ -65,18 +72,37 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     let (admin, member, _) = mesh();
     let policy = member.store.policy().unwrap().unwrap();
     assert_eq!(policy.members.len(), 2);
-    assert!(policy.members.iter().any(|m| m.name == "laptop" && !m.admin));
+    assert!(
+        policy
+            .members
+            .iter()
+            .any(|m| m.name == "laptop" && !m.admin)
+    );
     // A computer belongs to one mesh.
     let other = computer();
-    other.store.create(&other.spki, "other", None, now()).unwrap();
-    let (bundle, _) = other.store.sign_join(&member.request("laptop"), now()).unwrap();
+    other
+        .store
+        .create(&other.spki, "other", None, now())
+        .unwrap();
+    let (bundle, _) = other
+        .store
+        .sign_join(&member.request("laptop"), now())
+        .unwrap();
     assert!(member.store.join(&bundle, &member.spki, now()).is_err());
     // A bundle for another key is refused.
     let stranger = computer();
-    let (bundle, _) = admin.store.sign_join(&member.request("laptop"), now()).unwrap();
+    let (bundle, _) = admin
+        .store
+        .sign_join(&member.request("laptop"), now())
+        .unwrap();
     assert!(stranger.store.join(&bundle, &stranger.spki, now()).is_err());
     // A member without the root cannot sign.
-    assert!(member.store.sign_join(&stranger.request("x"), now()).is_err());
+    assert!(
+        member
+            .store
+            .sign_join(&stranger.request("x"), now())
+            .is_err()
+    );
 }
 
 #[test]
@@ -107,18 +133,34 @@ fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     let policy = admin.store.policy().unwrap().unwrap();
     let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
     assert_eq!(
-        authorize(&policy, &LocalRestrictions::default(), &me, &admin_id, "status", None, now()),
+        authorize(
+            &policy,
+            &LocalRestrictions::default(),
+            &me,
+            &admin_id,
+            "status",
+            None,
+            now()
+        ),
         Decision::Revoked
     );
     // Rejoining with the revoked key is refused.
-    assert!(admin.store.sign_join(&member.request("laptop"), now()).is_err());
+    assert!(
+        admin
+            .store
+            .sign_join(&member.request("laptop"), now())
+            .is_err()
+    );
 }
 
 #[test]
 fn given_the_recovery_key_or_an_imported_root_should_make_a_member_an_admin() {
     let (admin, member, recovery) = mesh();
     assert!(member.store.root().unwrap().is_none());
-    let envelope = member.store.recover(&recovery, &member.spki, now()).unwrap();
+    let envelope = member
+        .store
+        .recover(&recovery, &member.spki, now())
+        .unwrap();
     assert!(member.store.root().unwrap().is_some());
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
     let policy = member.store.policy().unwrap().unwrap();
@@ -149,9 +191,15 @@ fn given_mesh_state_should_be_private() {
     use std::os::unix::fs::PermissionsExt;
     let (admin, _, recovery) = mesh();
     let dir = &admin.store.dir;
-    assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     let key = std::fs::metadata(dir.join("root.key")).unwrap();
     assert_eq!(key.permissions().mode() & 0o777, 0o600);
     let audit = std::fs::read_to_string(dir.join("audit.log")).unwrap();
-    assert!(!audit.contains(&recovery) && !audit.contains("BEGIN"), "{audit}");
+    assert!(
+        !audit.contains(&recovery) && !audit.contains("BEGIN"),
+        "{audit}"
+    );
 }
