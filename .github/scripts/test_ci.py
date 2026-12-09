@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from pathlib import Path
 
-from ci import CHECKS, changed_paths, components, detect, require_checks
+from ci import CHECKS, MACOS_RUNNER_COMPONENTS, changed_paths, components, detect, require_checks
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "macos.yml"
 
@@ -112,6 +112,48 @@ class RoutingTests(unittest.TestCase):
                         self.assertEqual(outputs["universal"], str(full).lower())
                         self.assertEqual(len(json.loads(outputs["runtime_targets"])), 2 if full else 1)
 
+    def detect_pull_request(self, base_ref, paths, draft=False):
+        with tempfile.TemporaryDirectory() as folder:
+            event_path = os.path.join(folder, "event.json")
+            with open(event_path, "w") as file:
+                json.dump({"pull_request": {"base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}}, file)
+            with patch("ci.changed_paths", return_value=paths):
+                return detect("pull_request", event_path)
+
+    def test_integration_pull_requests_skip_every_macos_runner_job(self):
+        paths = [".github/workflows/macos.yml", "apps/purepoint-macos/x.swift", "crates/pu-core/src/lib.rs"]
+        to_main = self.detect_pull_request("main", paths)
+        to_hub = self.detect_pull_request("pu/hub", paths)
+        for name in MACOS_RUNNER_COMPONENTS:
+            with self.subTest(component=name):
+                self.assertEqual(to_hub[name], "false")
+        for name in ("macos", "mobile_swift", "packaging", "release_archive"):
+            self.assertEqual(to_main[name], "true")
+        # Linux jobs still run on integration pull requests.
+        self.assertEqual(to_hub["mobile"], "true")
+        self.assertEqual(to_hub["linux_phone"], "true")
+
+    def test_draft_pull_requests_to_main_skip_every_macos_runner_job(self):
+        paths = ["apps/purepoint-macos/x.swift", "crates/pu-core/src/lib.rs"]
+        draft = self.detect_pull_request("main", paths, draft=True)
+        ready = self.detect_pull_request("main", paths, draft=False)
+        for name in MACOS_RUNNER_COMPONENTS:
+            with self.subTest(component=name):
+                self.assertEqual(draft[name], "false")
+        self.assertEqual(ready["macos"], "true")
+        self.assertEqual(draft["mobile"], "true")
+
+    def test_leaving_draft_starts_a_run(self):
+        self.assertIn("ready_for_review", WORKFLOW.read_text().split("pull_request:", 1)[1].split("\n  schedule:", 1)[0])
+
+    def test_every_job_on_a_macos_runner_is_a_macos_runner_component(self):
+        workflow = WORKFLOW.read_text()
+        for job, component in CHECKS:
+            body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n  # ", 1)[0].split("\n\n  ", 1)[0]
+            on_macos = "macos-26" in body or "runtime_targets" in body or "release-proof.yml" in body or "runtime-package" in body
+            with self.subTest(job=job):
+                self.assertEqual(on_macos, component in MACOS_RUNNER_COMPONENTS)
+
     def test_diff_includes_deleted_side_of_cross_component_rename(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args):
@@ -155,7 +197,14 @@ class WorkflowTests(unittest.TestCase):
 
     def test_gate_needs_every_routed_job(self):
         needs = self.jobs()["build-and-test"]["needs"]
-        self.assertEqual(set(needs.strip("[]").split(", ")), {"changes", "windows-parity"} | {job for job, _ in CHECKS})
+        self.assertEqual(set(needs.strip("[]").split(", ")), {"changes", "lint", "windows-parity"} | {job for job, _ in CHECKS})
+
+    def test_every_macos_runner_job_waits_for_the_linux_lint_gate(self):
+        jobs = self.jobs()
+        for job, component in CHECKS:
+            if component in MACOS_RUNNER_COMPONENTS:
+                with self.subTest(job=job):
+                    self.assertIn("lint", jobs[job]["needs"].strip("[]").split(", "))
 
     def test_each_routed_job_runs_on_its_component(self):
         jobs = self.jobs()
@@ -172,6 +221,7 @@ class GateTests(unittest.TestCase):
         return {
             "changes": {"result": "success", "outputs": {c: str(c in required).lower() for c in self.COMPONENTS}},
             "windows-parity": {"result": "success"},
+            "lint": {"result": "success"},
             **{job: {"result": "success" if component in required else "skipped"} for job, component in CHECKS},
         }
 
@@ -217,6 +267,14 @@ class GateTests(unittest.TestCase):
         del results["windows-parity"]
         with self.assertRaises(ValueError):
             require_checks(results)
+
+    def test_lint_gate_must_pass(self):
+        for result in ("failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                results = self.results()
+                results["lint"] = {"result": result}
+                with self.assertRaises(ValueError):
+                    require_checks(results)
 
     def test_detection_failure_or_missing_output_cannot_pass(self):
         for result in ("failure", "cancelled", "skipped"):

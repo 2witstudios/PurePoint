@@ -4,8 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review starts the full run when a draft PR leaves draft.
+    types: [opened, synchronize, reopened, ready_for_review]
   # Pull requests skip packaging proofs their changes cannot affect and the
   # Intel legs; main, the nightly run and manual runs prove everything.
+  # Draft pull requests, and pull requests into any branch other than main
+  # (integration branches), run only the Linux jobs: macOS runners are spent
+  # once per batch, when its PR to main is ready for review or by a manual run
+  # (ci.py MACOS_RUNNER_COMPONENTS).
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -36,6 +42,28 @@ jobs:
           node-version: "26.13.0"
       - run: node scripts/check-parity-matrix.mjs --no-todo
       - run: node --test scripts/check-parity-matrix.test.mjs
+
+  # The cheap Linux gate: every macOS-runner job needs it, so an early red
+  # never starts a macOS runner.
+  lint:
+    name: Format & Lint (gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+          components: rustfmt, clippy
+      - name: Isolate Rust output
+        run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets
 
   changes:
     name: Changed components
@@ -104,7 +132,7 @@ jobs:
 
   mobile-swift:
     name: Mobile Swift & iOS tests
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.mobile_swift == 'true'
     runs-on: macos-26
     # Leave room for a cold package checkout and a slow simulator boot.
@@ -239,7 +267,7 @@ jobs:
 
   macos:
     name: macOS Build & Test
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
     timeout-minutes: 40
@@ -367,7 +395,7 @@ jobs:
 
   ipad:
     name: iPad Build
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
     # Compile alone takes ~21-26 min on macos-26 as of 2026-12; 30/25 timed out PRs at random.
@@ -426,7 +454,7 @@ jobs:
 
   runtime-package:
     name: Point Guard package (${{ matrix.architecture }})
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.packaging == 'true'
     strategy:
       fail-fast: false
@@ -474,7 +502,7 @@ jobs:
 
   runtime-universal:
     name: Point Guard universal package (${{ matrix.architecture }})
-    needs: [changes, runtime-package]
+    needs: [changes, lint, runtime-package]
     if: needs.changes.outputs.universal == 'true'
     strategy:
       fail-fast: false
@@ -689,14 +717,14 @@ jobs:
           grep -F "glibc ≥ 2.28 required for phone access" "$RUNNER_TEMP/musl.log"
 
   release-archive:
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.release_archive == 'true'
     uses: ./.github/workflows/release-proof.yml
 
   build-and-test:
     name: Build & Test
     if: always()
-    needs: [changes, windows-parity, macos, ipad, release-archive, mobile-bridge, mobile-swift, runtime-package, runtime-universal, runtime-rust, runtime-linux]
+    needs: [changes, lint, windows-parity, macos, ipad, release-archive, mobile-bridge, mobile-swift, runtime-package, runtime-universal, runtime-rust, runtime-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

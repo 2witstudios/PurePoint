@@ -52,7 +52,13 @@ import {
   stopProjectSubscriptions,
   type SubscriptionStateEvent,
 } from '../services/subscriptions';
-import { sendReleasingWatchers, unwatch, watchManifest, type WatchId } from '../services/watchers';
+import {
+  sendReleasingWatchers,
+  unwatch,
+  watchManifest,
+  type WatchId,
+  type WorktreePaths,
+} from '../services/watchers';
 import {
   DaemonWorkspaceError,
   DaemonWorkspaceService,
@@ -77,10 +83,14 @@ export interface ProjectEnvironment {
   stopSubscriptions(projectRoot: string, machineId: string | null): Promise<unknown>;
   watchManifest(projectRoot: string): Promise<WatchId>;
   unwatch(id: WatchId): Promise<unknown>;
-  /** Sends a request, releasing the watchers of a worktree it removes (WIN-3.13). */
+  /**
+   * Sends a request, releasing the watchers of a worktree it removes (WIN-3.13). `known` is
+   * where the daemon reported each worktree.
+   */
   sendReleasingWatchers(
     request: Request,
     send: (request: Request) => Promise<Response>,
+    known: WorktreePaths,
   ): Promise<Response>;
   sleep(ms: number): Promise<void>;
   now(): number;
@@ -1074,7 +1084,10 @@ export class ProjectState {
   // MARK: Daemon requests
 
   private send(request: Request): Promise<Response> {
-    return this.env.sendReleasingWatchers(request, (r) => this.client.send(r));
+    const known: WorktreePaths = new Map(
+      this.worktrees.map((worktree) => [worktree.id, worktree.path]),
+    );
+    return this.env.sendReleasingWatchers(request, (r) => this.client.send(r), known);
   }
 
   private logBackground(error: unknown, context: string): void {
