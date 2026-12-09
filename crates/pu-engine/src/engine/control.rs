@@ -311,14 +311,16 @@ impl Engine {
         data: &[u8],
     ) -> std::io::Result<()> {
         #[cfg(test)]
-        if let Some(state) = self.engine_state()
-            && let Some(cut) = state
+        let cut = self.engine_state().and_then(|state| {
+            state
                 .faults
                 .partial_input
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
-        {
+        });
+        #[cfg(test)]
+        if let Some(cut) = cut {
             let cut = cut.min(data.len());
             self.write_user_input(agent_id, pty, &data[..cut]).await?;
             return Err(std::io::Error::new(
