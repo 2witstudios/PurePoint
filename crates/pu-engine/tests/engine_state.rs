@@ -414,6 +414,54 @@ async fn given_daemon_killed_should_have_the_guardian_kill_its_opencode_sidecar(
     assert!(state.owned_processes().await.unwrap().is_empty());
 }
 
+/// P0 gate C4: a sidecar the daemon shuts down keeps its process record until
+/// it is reaped or killed, so a daemon that dies mid-shutdown leaves the
+/// record for the guardian and the next daemon. This sidecar ignores stdin
+/// closing and TERM, so only the kill after the grace ends it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sidecar_shutting_down_should_keep_its_record_until_it_is_gone() {
+    use pu_engine::engine_state::{EngineState, Limits};
+    use pu_engine::opencode_sidecar::{SidecarLaunch, Sidecars};
+
+    let home = TempDir::new().unwrap();
+    let worktree = home.path().join("worktree");
+    std::fs::create_dir(&worktree).unwrap();
+    let state = EngineState::open(home.path(), "tree-sweep", None, Limits::default()).unwrap();
+    let sidecars = Sidecars::default();
+    sidecars.record_in(state.clone());
+    let launch = SidecarLaunch {
+        command: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "echo '{\"url\":\"http://127.0.0.1:9\"}'; trap '' HUP TERM; \
+             while :; do sleep 1; done"
+                .into(),
+            "opencode".into(),
+        ],
+        env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+        env_remove: Vec::new(),
+    };
+    let sidecar = sidecars.get(&worktree, &launch).await.unwrap();
+    let pid = sidecar.pid().unwrap();
+    assert_eq!(state.owned_processes().await.unwrap().len(), 1);
+
+    let stopping = tokio::spawn({
+        let sidecar = sidecar.clone();
+        async move { sidecar.shutdown().await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(alive(pid), "the sidecar outlives stdin closing");
+    assert_eq!(
+        state.owned_processes().await.unwrap().len(),
+        1,
+        "the record stays while the sidecar lives"
+    );
+    stopping.await.unwrap();
+    assert!(!alive(pid), "shutdown killed the sidecar");
+    assert!(state.owned_processes().await.unwrap().is_empty());
+}
+
 /// C14 Rev 2.2.6: chats and sidecars start through `pu-engine
 /// responsible-exec`, which becomes the program in place (same pid) and
 /// responsible for itself.

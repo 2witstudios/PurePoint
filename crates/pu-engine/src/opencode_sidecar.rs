@@ -338,28 +338,34 @@ impl Sidecar {
     }
 
     /// Close stdin (the server exits on its own), then kill after a grace.
+    /// The process record is dropped only once the server is reaped or
+    /// killed, so a daemon that dies part-way still has it for the next one
+    /// to sweep (P0 gate C4).
     pub async fn shutdown(&self) {
         self.stopped.send_replace(true);
         let owned = self.owned.lock().unwrap().take();
+        drop(self.stdin.lock().unwrap().take());
+        let child = self.child.lock().await.take();
+        if let Some(mut child) = child {
+            let exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_ok();
+            // The server leads its own process group (MCP servers, language
+            // servers): end the group, not just the server.
+            match self.pid {
+                Some(pid) if exited => crate::chat::kill_group(pid),
+                Some(pid) => {
+                    crate::chat::terminate(&mut child, pid).await;
+                    let _ = tokio::time::timeout(EXIT_GRACE, child.wait()).await;
+                }
+                None if !exited => {
+                    let _ = child.kill().await;
+                }
+                None => {}
+            }
+        }
         if let Some((state, key)) = owned
             && let Err(error) = state.forget_owned_process(&key).await
         {
             tracing::warn!(%error, "could not forget the sidecar's process record");
-        }
-        drop(self.stdin.lock().unwrap().take());
-        let Some(mut child) = self.child.lock().await.take() else {
-            return;
-        };
-        let exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_ok();
-        // The server leads its own process group (MCP servers, language
-        // servers): end the group, not just the server.
-        match self.pid {
-            Some(pid) if exited => crate::chat::kill_group(pid),
-            Some(pid) => crate::chat::terminate(&mut child, pid).await,
-            None if !exited => {
-                let _ = child.kill().await;
-            }
-            None => {}
         }
     }
 }
