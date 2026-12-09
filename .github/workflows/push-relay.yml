@@ -10,10 +10,10 @@ on:
     paths: *relay-paths
 
 concurrency:
-  # A push (to main) is its own group, so a later push never cancels or replaces
-  # its run and every main commit finishes its proof; pull requests share one group
-  # per branch and cancel the superseded run.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Pull requests cancel their superseded run. Pushes to main never cancel the running
+  # build: it finishes, and only the newest pending run is kept (it covers every merge
+  # since it was queued), so main gets a completed proof without a run per merge.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

@@ -20,10 +20,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A push (to main) is its own group, so a later push never cancels or replaces
-  # its run and every main commit finishes its proof; pull requests share one group
-  # per branch and cancel the superseded run.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only superseded pull-request runs are cancelled; main, nightly and manual
+  # runs each finish their full proof.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
