@@ -535,9 +535,13 @@ fn given_events_should_serialize_as_the_front_end_reads_them() {
     );
     let identified = SubscriptionEvent::Projects {
         projects: vec!["C:\\p".into()],
-        identities: Some(vec![
-            serde_json::json!({"project_root": "C:\\p", "project_id": "g1"}),
-        ]),
+        identities: Some(vec![pu_core::protocol::ProjectIdentityEntry {
+            project_root: "C:\\p".into(),
+            identity: pu_core::protocol::ProjectGitIdentity {
+                project_id: Some("g1".into()),
+                ..Default::default()
+            },
+        }]),
     };
     assert_eq!(
         serde_json::to_value(&identified).unwrap(),
@@ -1054,13 +1058,22 @@ mod gated {
 
 #[test]
 fn given_a_projects_push_should_read_only_its_identities() {
-    use super::projects::identities;
+    use crate::daemon::client::parse;
+    use pu_core::protocol::{ProjectGitIdentity, ProjectIdentityEntry, Response};
+    let identities = |line: &[u8]| match parse(line) {
+        Ok(Response::ProjectsChanged { identities, .. }) => identities,
+        other => panic!("not a projects push: {other:?}"),
+    };
     let push = br#"{"type":"projects_changed","projects":["/a"],"identities":[{"project_root":"/a","project_id":"g"}]}"#;
     assert_eq!(
         identities(push),
-        Some(vec![
-            serde_json::json!({"project_root": "/a", "project_id": "g"})
-        ])
+        Some(vec![ProjectIdentityEntry {
+            project_root: "/a".into(),
+            identity: ProjectGitIdentity {
+                project_id: Some("g".into()),
+                ..Default::default()
+            },
+        }])
     );
     let alias =
         br#"{"type":"projects_changed","projects":["/a"],"entries":[{"project_root":"/a"}]}"#;

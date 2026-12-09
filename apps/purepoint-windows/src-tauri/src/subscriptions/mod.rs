@@ -173,13 +173,12 @@ pub enum SubscriptionEvent {
         command: WorkspaceCommand,
     },
     /// `projects-changed`: the daemon's registered roots (`projects_changed`), with each root's
-    /// git identity (MESH-PROJ.1) when the daemon sends it. The identities are passed through as
-    /// the daemon wrote them, in the roots' order; an older daemon sends none and the front end
-    /// reads them from `inventory(kind: projects)` instead.
+    /// git identity (MESH-PROJ.1, protocol 23) when the daemon sends it, in the roots' order; an
+    /// older daemon sends none and the front end reads them from `inventory(kind: projects)`.
     Projects {
         projects: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        identities: Option<Vec<serde_json::Value>>,
+        identities: Option<Vec<pu_core::protocol::ProjectIdentityEntry>>,
     },
     /// `subscription-state`.
     State(StateChange),

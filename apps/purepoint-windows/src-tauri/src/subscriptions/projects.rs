@@ -63,8 +63,11 @@ async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
             Ok(None) => return DaemonError::Eof,
             Err(e) => return DaemonError::Io(format!("Reading from the daemon failed: {e}")),
         };
-        let identities = identities(line);
-        if let Ok(Response::ProjectsChanged { projects, .. }) = parse(line) {
+        if let Ok(Response::ProjectsChanged {
+            projects,
+            identities,
+        }) = parse(line)
+        {
             // Before the front end hears of them, so its first reads are allowed.
             crate::files::roots::global().set_daemon_projects(&projects);
             emit(SubscriptionEvent::Projects {
@@ -73,12 +76,4 @@ async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
             });
         }
     }
-}
-
-/// The push's per-root git identities (MESH-PROJ.1), read from the raw line so they reach the
-/// front end before this build's protocol types name the field. A push without them (an older
-/// daemon) gives `None`.
-pub(super) fn identities(line: &[u8]) -> Option<Vec<serde_json::Value>> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    value.get("identities")?.as_array().cloned()
 }

@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import type { Request, Response, WorkspaceAnswer } from '../protocol';
+import type { ProjectIdentityEntry } from '../protocol/generated/ProjectIdentityEntry';
 
 export const SUBSCRIPTION_EVENTS = {
   status: 'status-event',
@@ -43,21 +44,8 @@ export type WorkspaceEvent = EventSource & {
   workspace: string | null;
 } & Pick<WorkspaceEventResponse, 'command'>;
 
-/**
- * One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1). Shaped exactly as
- * the generated binding `ProjectIdentityEntry` (protocol/generated), which replaces this once
- * MESH-PROJ.1 is merged.
- */
-export type ProjectIdentityEntry = {
-  project_root: string;
-  project_id?: string | null;
-  remote_key?: string | null;
-  remote_url?: string | null;
-  default_branch?: string | null;
-  current_branch?: string | null;
-  head?: string | null;
-  git_identity_error?: string | null;
-};
+/** One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1, protocol 23). */
+export type { ProjectIdentityEntry };
 
 /**
  * A checkout's git identity (Hub mesh contract C1), as `publish_project_result` carries it. Every
