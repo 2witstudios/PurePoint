@@ -7,4 +7,32 @@ export type ProjectInventoryEntry = {
   available: boolean;
   error: string | null;
   counts: InventoryCounts;
+  /**
+   * `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
+   * remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
+   * Always set by a protocol 22 daemon.
+   */
+  project_id?: string | null;
+  /**
+   * The normalized identifying remote, e.g. `github.com/owner/repo`.
+   */
+  remote_key?: string | null;
+  /**
+   * The identifying remote's URL with userinfo, tokens and query removed.
+   */
+  remote_url?: string | null;
+  default_branch?: string | null;
+  /**
+   * `None` when HEAD is detached (show `head` instead).
+   */
+  current_branch?: string | null;
+  /**
+   * The full commit SHA HEAD points at; `None` on an unborn branch.
+   */
+  head?: string | null;
+  /**
+   * Why the identity could not be read (not a repository, a broken
+   * config, an unparseable remote). The project stays available.
+   */
+  git_identity_error?: string | null;
 };

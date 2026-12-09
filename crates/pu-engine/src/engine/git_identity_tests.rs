@@ -348,30 +348,9 @@ async fn given_a_broken_config_or_no_repository_should_stay_available_with_an_er
     );
 }
 
-/// Captures every log line the engine writes on this thread.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
-async fn given_a_token_bearing_remote_should_never_send_or_log_the_token() {
-    let logs = Captured::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
+async fn given_a_token_bearing_remote_should_never_send_it() {
+    // Logs are checked in tests/git_identity_logs.rs, in a process of its own.
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
     let dir = repo(&tmp.path().join("repo"));
@@ -379,14 +358,7 @@ async fn given_a_token_bearing_remote_should_never_send_or_log_the_token() {
         &dir,
         &format!("https://x-access-token:{TOKEN}@github.com/o/r.git"),
     );
-    let mut pushes = engine.subscribe_projects();
-    let root = register(&engine, &dir).await;
-    // A refresh logs too.
-    git(&dir, &["checkout", "-q", "-b", "topic"]);
-    until_identity(&engine, &mut pushes, &root, |i| {
-        i.current_branch.as_deref() == Some("topic")
-    })
-    .await;
+    register(&engine, &dir).await;
 
     let projects =
         serde_json::to_string(&inventory(&engine, InventoryKind::Projects).await).unwrap();
@@ -398,7 +370,6 @@ async fn given_a_token_bearing_remote_should_never_send_or_log_the_token() {
     })
     .unwrap();
     for json in [&projects, &worktrees, &push] {
-        assert!(json.contains("github.com/o/r"), "{json}");
         assert!(!json.contains(TOKEN), "token leaked: {json}");
         assert!(!json.contains("x-access-token"), "userinfo leaked: {json}");
     }
@@ -406,12 +377,7 @@ async fn given_a_token_bearing_remote_should_never_send_or_log_the_token() {
         projects.contains(r#""remote_url":"https://github.com/o/r.git""#),
         "{projects}"
     );
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logs.contains("git identity changed"),
-        "logs were captured: {logs}"
-    );
-    assert!(!logs.contains(TOKEN), "token logged: {logs}");
+    assert!(push.contains(r#""remote_key":"github.com/o/r""#), "{push}");
 }
 
 #[tokio::test]

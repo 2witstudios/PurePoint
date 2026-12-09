@@ -11,4 +11,9 @@ export type WorktreeInventoryEntry = {
   base_branch?: string | null;
   status: WorktreeStatus;
   agent_ids: Array<string>;
+  /**
+   * The owning project's ID, so a worktree row needs no lookup through
+   * its root. `None` from daemons older than protocol 22.
+   */
+  project_id?: string | null;
 };
