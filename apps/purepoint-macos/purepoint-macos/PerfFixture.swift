@@ -312,10 +312,10 @@ enum PerfScript {
             let targets = step.awaits.map { ($0, probe.count($0) + 1) }
             if let scroll = PerfScrollDriver.Kind(rawValue: step.rowSuffix) {
                 // Scroll the transcript on screen instead of navigating (PERF-NAV-7).
-                if !PerfScrollDriver.start(scroll) { probe.scriptMisses += 1 }
+                if !PerfScrollDriver.start(scroll) { probe.noteMiss(step: index, awaiting: "scroll view") }
                 for (name, count) in targets {
                     let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(60))
-                    if !arrived { probe.scriptMisses += 1 }
+                    if !arrived { probe.noteMiss(step: index, awaiting: name) }
                 }
             } else if select(rowEndingWith: step.rowSuffix) {
                 for (name, count) in targets {
