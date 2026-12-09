@@ -1346,3 +1346,103 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
     drop(first);
     second.shutdown().await;
 }
+
+/// A stand-in browser: a shell script run in place of Chromium.
+#[cfg(unix)]
+fn wrapper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("browser-wrapper");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn installed_browser() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH");
+    let explicit = std::env::var_os("PU_BROWSER");
+    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .expect("a browser, since the permit found one")
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_slower_to_start_than_a_command_timeout_should_still_open_first_time() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a cold machine, where Chromium answers only after 35 s, longer
+    // than the 30 s an ordinary DevTools command may take
+    let tmp = TempDir::new().unwrap();
+    let browser = installed_browser();
+    let slow = wrapper(
+        tmp.path(),
+        &format!("sleep 35\nexec '{}' \"$@\"", browser.display()),
+    );
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(slow);
+
+    // when: an agent opens its first page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: the first open waits for the browser and succeeds
+    assert!(
+        matches!(opened, Response::BrowserTab { .. }),
+        "open after {:?}: {opened:?}",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(35));
+    manager.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_exits_while_starting_should_fail_the_open_at_once() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a browser that crashes at startup, leaving behind a process
+    // that still holds its DevTools pipe open
+    let tmp = TempDir::new().unwrap();
+    let crashing = wrapper(tmp.path(), "sleep 300 >/dev/null 2>&1 &\nexit 1");
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(crashing);
+
+    // when: an agent opens a page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: it fails as soon as the browser exits, not after the startup budget
+    assert!(
+        matches!(&opened, Response::Error { code, message }
+            if code == "BROWSER_LAUNCH_FAILED" && message.contains("exited while starting")),
+        "{opened:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+    manager.shutdown().await;
+}
