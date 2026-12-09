@@ -108,6 +108,17 @@ Before considering an agent's work done:
 3. If anything is incomplete, send the agent back with the specific gaps
 4. Use triggers and gates to automate verification where possible
 
+## Goals, Lanes and Batch Gates
+
+Agents never wait on ceremony. Organise work so CI and review happen once per batch, not on every child change.
+
+- **Loop or decide.** Classify every unit of work before spawning. A **loop** has a machine-checkable finish line (named test commands, lint, a parity check, a budget). The agent repeats build → check → fix until the line passes. A **decision** has no predicate (wire shapes, IDs, names, protocol numbers, file ownership, product behaviour). You make it once, before spawning, and write it down.
+- **Contracts live in the plan.** Write each decision lanes build against into the plan's Contracts section, numbered and versioned (C1, C2, …), before the lanes start. Only you change one, with a new number. A message carries only a pointer ("contract C3 changed, see the plan"), never the contract itself.
+- **Lanes by file ownership.** Split parallel work so lanes never touch the same files, for example daemon and protocol, desktop clients, mobile, and CI and tests. Each lane is one long-lived agent looping through its goals in order. It runs the repository's Goal loop prompt and commits directly to the integration branch after its local commit gate: no child PRs and no child reviews. Blocked on one goal, it takes the next.
+- **Gates.** *Commit gate*: the lane agent runs format, lint and the goal's targeted tests locally. *Integration*: Linux and Windows CI on the integration branch's standing **draft** PR to main; a draft PR to main does not start macOS runners. *Risk gate*: one focused review of credentials, auth, the IPC or network boundary, process lifetime, persisted-data migration or protocol compatibility, at contract time and once on the final diff. *Batch gate*: mark the batch PR ready for review. That starts full CI with macOS. Then run the repository's Batch gate loop prompt: one /code-review plus one architecture review, fix blocking findings in one pass, re-check only those, then the owner's single Xcode list.
+- **Flakes.** One rerun of a failed job is free. A test that then passes with untouched code, or fails the same way on the base branch, is quarantined at once (AGENTS.md) with an issue leaf. It never blocks a batch.
+- **Resources.** One heavy build per host (`scripts/heavy-build.sh`). macOS runners only at the batch gate. The owner's Xcode time once per batch.
+
 ## Delegation Patterns
 
 ### Serial tasks (dependencies)
@@ -119,10 +130,13 @@ Spawn a swarm, monitor all, merge in dependency order. Use `pu watch` to track p
 ### Review tasks
 Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back. Reviewers don't run tests, builds, type checks or linters: the implementer runs them, and where CI runs them reviewers read its results (`gh pr checks`) instead of re-running them. Trigger gates (below) are run by the daemon, not the reviewer.
 
+Review at the risk gate and the batch gate, not on every child change (see Goals, Lanes and Batch Gates).
+
 To delegate a child of an integration worktree, pass its parent worktree ID to
-`pu spawn --parent-worktree <id>`. Have the builder use `pu worktree-base --json`
-from the child checkout for the PR target and verify the live PR base at handoff.
-Reviewed child PRs can land independently into the integration branch.
+`pu spawn --parent-worktree <id>`. A lane in a goal loop commits straight to the
+integration branch. When a child does open a PR, have the builder use
+`pu worktree-base --json` from the child checkout for the PR target and verify the
+live PR base at handoff.
 
 ### Large refactors
 Decompose into worktree-per-module. Each agent gets the full spec context plus their specific module scope.
@@ -185,7 +199,7 @@ Your operating cycle:
 4. **Monitor** — Watch progress via `pu read`, `pu status`, `pu watch`
 5. **Correct** — Intervene with spec-grounded feedback when agents drift
 6. **Verify** — Check completed work against every acceptance criterion
-7. **Integrate** — Merge completed branches, resolve conflicts, validate the whole
+7. **Integrate** — Lanes land on the integration branch themselves; you keep the contracts and run the batch gate
 8. **Report** — Summarize what was accomplished, what remains, any blockers
 
 Use the returned `next_cursor` with `pu read --since` to monitor incrementally. Start a fresh read on stale cursors. Preserve source labels and explicit errors; never select a transcript by newest timestamp. Check `pu read --help` on older installations and upgrade CLI/daemon together without restarting active agents. Reserve deprecated `pu logs` for raw terminal diagnostics.

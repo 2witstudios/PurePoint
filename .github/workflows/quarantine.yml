@@ -1,0 +1,185 @@
+name: Quarantine
+
+# Runs the quarantined tests (AOPS-3) nightly, to see which are fixed. A quarantined test is
+# skipped everywhere else: Rust `#[ignore = "MESH-ISSUE.n: reason"]`, vitest and wdio
+# `quarantined("MESH-ISSUE.n: reason")` (apps/purepoint-windows/ui/src/test/quarantine.ts).
+# A test that passes here for a week leaves quarantine: remove the marker and close its issue.
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/quarantine.yml"
+      - "scripts/quarantined-rust-tests.py"
+      - "apps/purepoint-windows/ui/src/test/quarantine.ts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only superseded pull-request runs are cancelled; a nightly or manual run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  find:
+    name: Find quarantined tests
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.find.outputs.rust }}
+      vitest: ${{ steps.find.outputs.vitest }}
+      vitest_files: ${{ steps.find.outputs.vitest_files }}
+      e2e: ${{ steps.find.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List quarantined tests
+        id: find
+        run: |
+          RUST=$(python3 scripts/quarantined-rust-tests.py)
+          echo "$RUST"
+          echo "rust=$([ "$RUST" = "No quarantined Rust tests." ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+          uses() { grep -rlE "quarantined\(['\"]" "$@" --include='*.ts' --include='*.tsx' | grep -v '/test/quarantine' || true; }
+          VITEST=$(uses apps/purepoint-windows/ui/src)
+          E2E=$(uses apps/purepoint-windows/ui/e2e)
+          printf 'vitest:\n%s\ne2e:\n%s\n' "$VITEST" "$E2E"
+          echo "vitest=$([ -n "$VITEST" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # Paths relative to the app, for `vitest run <files>`.
+          echo "vitest_files=$(printf '%s\n' $VITEST | sed 's|^apps/purepoint-windows/||' | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          echo "e2e=$([ -n "$E2E" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # Each platform runs the quarantined tests it compiles (ConPTY tests are Windows-only);
+  # rust-coverage then fails any quarantined test that no platform ran.
+  rust:
+    name: Quarantined Rust tests (${{ matrix.os }})
+    needs: find
+    if: needs.find.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - name: Isolate Rust output
+        run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: quarantine-${{ matrix.os }}
+      - name: Run the quarantined tests this platform compiles
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          "$PYTHON" scripts/quarantined-rust-tests.py --run --report "$RUNNER_TEMP/quarantine-${{ matrix.os }}.json"
+      - name: Retain the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quarantine-rust-${{ matrix.os }}
+          path: ${{ runner.temp }}/quarantine-${{ matrix.os }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  rust-coverage:
+    name: Every quarantined Rust test ran somewhere
+    needs: [find, rust]
+    if: always() && needs.find.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quarantine-rust-*
+          path: ${{ runner.temp }}/reports
+      - run: python3 scripts/quarantined-rust-tests.py --check-reports "$RUNNER_TEMP/reports"
+
+  vitest:
+    name: Quarantined Windows vitest
+    needs: find
+    if: needs.find.outputs.vitest == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/purepoint-windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.0"
+          cache: npm
+          cache-dependency-path: |
+            apps/purepoint-windows/package-lock.json
+            apps/purepoint-mobile/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Install the Point Guard bridge dependencies
+        working-directory: apps/purepoint-mobile
+        run: npm ci --ignore-scripts
+      # Only the files holding quarantined tests, so an unrelated failure cannot hide the signal.
+      - run: npx vitest run ${{ needs.find.outputs.vitest_files }}
+        env:
+          PU_RUN_QUARANTINED: "1"
+
+  e2e:
+    name: Quarantined Windows e2e
+    needs: find
+    if: needs.find.outputs.e2e == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: apps/purepoint-windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.0"
+          cache: npm
+          cache-dependency-path: |
+            apps/purepoint-windows/package-lock.json
+            apps/purepoint-mobile/package-lock.json
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            apps/purepoint-windows/src-tauri -> target
+            . -> target
+          key: windows-e2e
+      - run: npm ci --ignore-scripts
+      - name: Build pu and pu-engine
+        working-directory: .
+        run: cargo build --locked -p pu-cli -p pu-engine
+      - name: Install the Point Guard bridge dependencies
+        working-directory: apps/purepoint-mobile
+        run: npm ci --ignore-scripts
+      - name: End-to-end tests, quarantined included
+        run: npm run e2e
+        env:
+          PU_RUN_QUARANTINED: "1"
+      - name: Retain e2e screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quarantine-e2e
+          path: apps/purepoint-windows/ui/e2e/artifacts
+          if-no-files-found: warn
+          retention-days: 7
