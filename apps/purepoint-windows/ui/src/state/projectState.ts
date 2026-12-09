@@ -318,9 +318,12 @@ export class ProjectState {
   /**
    * Takes a fresh identity report, writing only a change. A changed `origin` moves the checkout to
    * its new project on the next build, and its checkout-level state (keyed by `projectId`) goes
-   * with it (D-H17).
+   * with it (D-H17). A report that names no project ID (a transient git error, or an entry without
+   * identity fields) keeps the last-known identity, so a checkout never drops out of its project
+   * for one bad read; only a different ID moves it.
    */
   applyIdentity(next: ProjectIdentity | null): void {
+    if ((next?.projectId ?? null) === null && (this.identity?.projectId ?? null) !== null) return;
     if (JSON.stringify(next) !== JSON.stringify(this.identity)) {
       this.store.setState({ identity: next });
     }

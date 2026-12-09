@@ -16,6 +16,8 @@ import {
   identitiesByRoot,
   identityFromWire,
   machineLocation,
+  appliedMigration,
+  mergedOrder,
   migrateExpansion,
   movingGroup,
   parseLocationFilter,
@@ -247,8 +249,8 @@ describe('ProjectGroupTests', () => {
       'p-b',
       'p-a',
     ]);
-    // A key of a project not on screen at all stays after the ones shown.
-    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-b', 'p-a', 'p-hidden', 'p-gone']);
+    // A key of a project not on screen at all keeps its slot; projects never saved go after.
+    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-gone', 'p-b', 'p-a', 'p-hidden']);
     expect(movingGroup([], 'p-a', 0, all)).toBeNull();
   });
 
@@ -408,5 +410,75 @@ describe('Expansion migration', () => {
     const again = migrateExpansion(rows, new Set([legacyProject, legacyWorktree]), first.migrated);
     expect(again.closed).toEqual(new Set());
     expect(again.migrated).toEqual(new Set());
+  });
+});
+
+describe('Review fixes (#449)', () => {
+  it('given a move while a computer is offline, should keep its projects in their saved slots', () => {
+    const groups = sidebarProjectGroups(
+      [local('/a', identity('p-a')), local('/b', identity('p-b')), local('/c', identity('p-c'))],
+      [],
+      ['p-a', 'p-offline', 'p-b', 'p-c'],
+    );
+    expect(mergedOrder(['p-c', 'p-a', 'p-b'], ['p-a', 'p-offline', 'p-b', 'p-c'], groups)).toEqual([
+      'p-c',
+      'p-offline',
+      'p-a',
+      'p-b',
+    ]);
+    // A project saved under a legacy key takes that slot; one never saved goes last.
+    const a = groups.find((group) => group.id === 'p-a');
+    const legacyA = a?.checkouts[0]?.project.projectId ?? '';
+    expect(mergedOrder(['p-b', 'p-a', 'p-new'], [legacyA, 'p-offline', 'p-b'], groups)).toEqual([
+      'p-b',
+      'p-offline',
+      'p-a',
+      'p-new',
+    ]);
+  });
+
+  it('given a checkout joining its project later, should still apply its closed legacy state', () => {
+    const localKey = 'machine:local/project:%2Fa';
+    const remoteKey = 'machine:m/project:%2Fa';
+    const first = migrateExpansion(
+      [{ rowKey: 'project:p-a', legacyRowKeys: [localKey] }],
+      new Set([remoteKey]),
+      new Set(),
+    );
+    expect(first.closed).toEqual(new Set());
+    expect(first.migrated).toEqual(new Set());
+    const joined = migrateExpansion(
+      [{ rowKey: 'project:p-a', legacyRowKeys: [localKey, remoteKey] }],
+      new Set([remoteKey]),
+      first.migrated,
+    );
+    expect(joined.closed).toEqual(new Set(['project:p-a']));
+    expect(joined.migrated).toEqual(new Set([appliedMigration('project:p-a', remoteKey)]));
+  });
+
+  it('given every checkout unreachable, should grey the project row and say why', () => {
+    const offline = computer('laptop', [remote('x', '/l/repo', identity('p-repo'))], {
+      state: { kind: 'offline', reason: 'timed out' },
+      statusText: 'Offline',
+    });
+    const [group] = groupRows(buildSidebarTree([], [offline], {}));
+    if (group === undefined) throw new Error('missing project');
+    const row = sidebarRowPresentation(group, true);
+    expect(row.isDimmed).toBe(true);
+    expect(row.tooltip).toContain('laptop is offline: timed out');
+    expect(row.accessibilityLabel).toContain('laptop is offline');
+  });
+
+  it('given a daemon reporting no identity, should not claim the project has no remote', () => {
+    const [group] = groupRows(buildSidebarTree([local('/app', null)], [], {}));
+    if (group === undefined) throw new Error('missing project');
+    const row = sidebarRowPresentation(group, true);
+    expect(row.tooltip).toBeUndefined();
+    expect(row.notes).toEqual([]);
+  });
+
+  it('given no other computer, should ignore a stored Local filter', () => {
+    expect(resolvedLocationFilter({ kind: 'local' }, [])).toEqual(ALL_LOCATIONS);
+    expect(resolvedLocationFilter({ kind: 'local' }, ['m-1'])).toEqual({ kind: 'local' });
   });
 });

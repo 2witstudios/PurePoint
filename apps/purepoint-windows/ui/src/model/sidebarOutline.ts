@@ -41,6 +41,7 @@ import {
   filteredGroups,
   groupPrimary,
   groupProjects,
+  isReachable,
   localLocation,
   locationBadge,
   machineLocation,
@@ -749,12 +750,14 @@ function presentProjectGroup(
     group.remoteKey === null &&
     group.checkouts.some((checkout) => checkout.project.identity?.projectId != null);
   const count = group.checkouts.length;
-  return rowPresentation(group.name, 'project', {
+  // "No remote" only when a daemon reported the identity; an older one reports none.
+  const tooltip = group.remoteKey ?? (noRemote ? 'No remote' : null);
+  const row = rowPresentation(group.name, 'project', {
     unreadCount: badgeCount,
     nameSize: 13,
     nameIsMedium: prominent,
     notes: noRemote ? [{ text: 'No remote', tone: 'quiet' }] : [],
-    tooltip: group.remoteKey ?? 'No remote',
+    ...(tooltip === null ? {} : { tooltip }),
     accessibilityLabel:
       group.name +
       ', project' +
@@ -762,6 +765,9 @@ function presentProjectGroup(
       (count > 1 ? `, ${String(count)} checkouts` : '') +
       (unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : ''),
   });
+  // No checkout can be reached: the project is greyed like its rows, and says why.
+  const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
+  return reachable ? row : withHealth(row, group.checkouts[0]?.location ?? null);
 }
 
 function presentProject(

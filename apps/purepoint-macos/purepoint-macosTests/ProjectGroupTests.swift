@@ -326,8 +326,9 @@ struct ProjectGroupTests {
             [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)
 
         #expect(store.move("p-b", to: 0, in: groups))
-        #expect(store.order == ["p-b", "p-a", "p-hidden"])
-        #expect(ProjectGroupOrderStore(defaults: defaults).order == ["p-b", "p-a", "p-hidden"])
+        // The hidden project keeps its saved slot; the shown ones fill theirs in the new order.
+        #expect(store.order == ["p-hidden", "p-b", "p-a"])
+        #expect(ProjectGroupOrderStore(defaults: defaults).order == ["p-hidden", "p-b", "p-a"])
         #expect(!store.move("p-b", to: 0, in: ProjectGrouping.groups(
             [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)))
     }

@@ -267,6 +267,28 @@ describe('AppState project identities (MESH-PROJ.1)', () => {
     app.handleProjectsChanged({ projects: ['C:\\a'], identities: [] });
     expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
   });
+
+  it('keeps a checkout in its project when a report names no project ID', () => {
+    const { app } = setup();
+    const push = (entry: Record<string, string>) => {
+      app.handleProjectsChanged({
+        projects: ['C:\\a', 'C:\\b'],
+        identities: [
+          { project_root: 'C:\\a', project_id: 'p-repo' },
+          { project_root: 'C:\\b', ...entry },
+        ],
+      });
+    };
+    push({ project_id: 'p-repo' });
+    // A transient git error, then an entry with no identity fields at all.
+    push({ git_identity_error: 'index.lock exists' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    push({});
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    // A different ID still moves it (origin changed).
+    push({ project_id: 'p-fork' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo', 'p-fork']);
+  });
 });
 
 describe('AppState following the daemon project list', () => {

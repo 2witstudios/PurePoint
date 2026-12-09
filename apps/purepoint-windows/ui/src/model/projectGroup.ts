@@ -229,6 +229,9 @@ export function resolvedLocationFilter(
   filter: SidebarLocationFilter,
   machineIds: readonly string[],
 ): SidebarLocationFilter {
+  // With no other computer there is only one location: the menu is hidden, so a stored Local
+  // filter must not keep narrowing the tree (or stop its open/closed state being saved).
+  if (machineIds.length === 0) return ALL_LOCATIONS;
   if (
     filter.kind === 'machine' &&
     !machineIds.some((id) => id.toLowerCase() === filter.id.toLowerCase())
@@ -382,8 +385,39 @@ export function movingGroup(
   const to = Math.min(Math.max(index, 0), next.length);
   if (to === from) return null;
   next.splice(to, 0, groupId);
-  const shown = new Set(groups.flatMap((group) => [group.id, ...groupLegacyKeys(group)]));
-  return [...next, ...order.filter((key) => !shown.has(key))];
+  return mergedOrder(next, order, groups);
+}
+
+/**
+ * `shown` (the projects on screen, in their new order) written into `saved`: each shown project
+ * takes the next slot a shown project held, so the keys of projects not on screen now (a computer
+ * that is offline) keep their places. Shown projects `saved` never held go after it, in order.
+ */
+export function mergedOrder(
+  shown: readonly string[],
+  saved: readonly string[],
+  groups: readonly ProjectGroup[],
+): string[] {
+  const owner = new Map<string, string>();
+  for (const group of groups) {
+    for (const key of [group.id, ...groupLegacyKeys(group)]) owner.set(key, group.id);
+  }
+  const slotted = new Set<string>();
+  const result: string[] = [];
+  let placed = 0;
+  for (const key of saved) {
+    const id = owner.get(key);
+    if (id === undefined) {
+      result.push(key);
+      continue;
+    }
+    // A project saved under its ID and a legacy key holds one slot.
+    if (slotted.has(id) || placed >= shown.length) continue;
+    slotted.add(id);
+    result.push(shown[placed] as string);
+    placed += 1;
+  }
+  return [...result, ...shown.slice(placed)];
 }
 
 /** Where a project lands: just before the project `before` (null: the end). */
@@ -436,11 +470,18 @@ export interface ExpansionMigrationRow {
   readonly legacyRowKeys: readonly string[];
 }
 
+/** How one applied (row, closed legacy key) pair is recorded. */
+export function appliedMigration(rowKey: string, legacyKey: string): string {
+  return `${rowKey}\u001f${legacyKey}`;
+}
+
 /**
  * Carries the rows the user closed in the machine-first tree over to the project-first one. A
  * project row closed under its machine closes its project; a worktree row closed under its project
- * stays closed under its checkout. Each new row takes the legacy state once: after that the user's
- * own choice stands. Running it again with its own output changes nothing.
+ * stays closed under its checkout. Each closed legacy key applies to each of its new rows once,
+ * including a checkout that joins its project later: after that the user's own choice stands. Only
+ * closed legacy keys are tracked, so the bookkeeping never outgrows the legacy set. Running it again
+ * with its own output changes nothing.
  */
 export function migrateExpansion(
   rows: readonly ExpansionMigrationRow[],
@@ -450,9 +491,13 @@ export function migrateExpansion(
   const closed = new Set<string>();
   const migrated = new Set<string>();
   for (const row of rows) {
-    if (row.legacyRowKeys.length === 0 || alreadyMigrated.has(row.rowKey)) continue;
-    migrated.add(row.rowKey);
-    if (row.legacyRowKeys.some((key) => legacyClosed.has(key))) closed.add(row.rowKey);
+    for (const legacy of row.legacyRowKeys) {
+      if (!legacyClosed.has(legacy)) continue;
+      const pair = appliedMigration(row.rowKey, legacy);
+      if (alreadyMigrated.has(pair)) continue;
+      migrated.add(pair);
+      closed.add(row.rowKey);
+    }
   }
   return { closed, migrated };
 }
