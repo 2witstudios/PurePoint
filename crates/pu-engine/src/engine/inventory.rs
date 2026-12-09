@@ -360,9 +360,9 @@ impl Engine {
             if self.registered_projects().contains(&canonical) {
                 let (before, after) = self.refresh_git_identity_since(&canonical, since).await;
                 // As the watch: a new head alone is not pushed.
-                if before
-                    .is_some_and(|before| !super::git_identity::same_except_head(&before, &after))
-                {
+                if before.is_some_and(|before| {
+                    !super::git_identity::same_except_head_and_fetch_time(&before, &after)
+                }) {
                     let _ = self.projects_changed.send(());
                 }
             }

@@ -36,6 +36,7 @@ relaunch. If recovery already ran, you're done.
 - `pu projects clone <remote> [<dir>]` (with `--machine <name>` for another computer) clones a repository with that computer's own git credentials, shows progress, registers the checkout and prints its project ID. Without a folder it goes beside the most recently added project, else in Home. Failures (sign-in, host key, disk full, folder not empty, network) say which; nothing is registered unless the clone finished, and only folders the clone created are removed. Protocol 24.
 - `pu spawn --fetch` starts a new worktree from the remote's latest base branch: the daemon fetches the base first and branches from the remote-tracking ref. If the fetch fails, nothing is created and the error shows the local tip; rerun with `--allow-local-base` to branch from the local base instead. `pu spawn --at <machine>` is a shorthand for `--machine`. Protocol 24.
 
+- Each project's identity now says how its branch stands against its upstream: the upstream (`origin/main`), commits ahead and behind, and when the remote was last fetched. The daemon reads this from local refs and never fetches for it. `pu status --json` and `pu projects list --json` include it as `upstream`, and apps are told when it changes. Older apps ignore it.
 ### Fixed
 - A project whose remote is a plain `codecommit://Repo` (region from the AWS profile) now gets a project ID shared across computers, instead of a local-only one.
 

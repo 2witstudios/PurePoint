@@ -74,6 +74,31 @@ pub struct ProjectGitIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub git_identity_error: Option<String>,
+    /// The current branch against its upstream (MESH-DIVERGE, C16). `None`
+    /// with no upstream, on a detached HEAD, on an unborn branch, and from
+    /// daemons that predate it. No protocol bump: clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub upstream: Option<UpstreamStatus>,
+}
+
+/// How a checkout's branch stands against its upstream, from local refs
+/// only: the daemon never fetches for it, so `fetched_at_ms` says how fresh
+/// the remote view is (C16).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UpstreamStatus {
+    /// The upstream as git abbreviates it, e.g. `origin/main`.
+    pub upstream_ref: String,
+    /// Commits on the branch that its upstream lacks.
+    pub ahead: u32,
+    /// Commits on the upstream that the branch lacks.
+    pub behind: u32,
+    /// When the remote view was last fetched (`FETCH_HEAD`'s modification
+    /// time, Unix milliseconds); `None` when the checkout was never fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, type = "number"))]
+    pub fetched_at_ms: Option<u64>,
 }
 
 /// One registered root with its git identity, as the project registry push

@@ -65,6 +65,7 @@ fn identity() -> ProjectGitIdentity {
         current_branch: None,
         head: Some("0123456789abcdef0123456789abcdef01234567".into()),
         git_identity_error: None,
+        upstream: None,
     }
 }
 
@@ -160,6 +161,61 @@ fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
         serde_json::from_value(serde_json::to_value(inventory_entry()).unwrap()).unwrap();
     assert_eq!(entry.project_root, "/a");
     assert!(entry.available);
+}
+
+#[test]
+fn given_an_upstream_status_should_round_trip_flat_and_omit_what_is_unknown() {
+    // C16: optional on the identity, so no protocol bump.
+    let on_branch = ProjectGitIdentity {
+        current_branch: Some("main".into()),
+        upstream: Some(UpstreamStatus {
+            upstream_ref: "origin/main".into(),
+            ahead: 2,
+            behind: 3,
+            fetched_at_ms: Some(1_765_300_000_000),
+        }),
+        ..identity()
+    };
+    let entry = ProjectIdentityEntry {
+        project_root: "/a".into(),
+        identity: on_branch.clone(),
+    };
+    let json = serde_json::to_value(&entry).unwrap();
+    assert_eq!(
+        json["upstream"],
+        serde_json::json!({
+            "upstream_ref": "origin/main",
+            "ahead": 2,
+            "behind": 3,
+            "fetched_at_ms": 1_765_300_000_000u64,
+        })
+    );
+    let back: ProjectIdentityEntry = serde_json::from_value(json).unwrap();
+    assert_eq!(back.identity, on_branch);
+
+    // Never fetched: no fetched_at_ms on the wire, and None back.
+    let never = UpstreamStatus {
+        upstream_ref: "origin/main".into(),
+        ahead: 0,
+        behind: 0,
+        fetched_at_ms: None,
+    };
+    let json = serde_json::to_value(&never).unwrap();
+    assert!(json.get("fetched_at_ms").is_none(), "{json}");
+    assert_eq!(
+        serde_json::from_value::<UpstreamStatus>(json).unwrap(),
+        never
+    );
+
+    // No upstream, and an older daemon: no field at all.
+    assert!(
+        serde_json::to_value(identity())
+            .unwrap()
+            .get("upstream")
+            .is_none()
+    );
+    let old: ProjectGitIdentity = serde_json::from_str(r#"{"project_id":"p-x"}"#).unwrap();
+    assert_eq!(old.upstream, None);
 }
 
 #[test]

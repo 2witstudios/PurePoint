@@ -158,6 +158,7 @@ export type * from './TriggerState';
 export type * from './Turn';
 export type * from './TurnStatus';
 export type * from './UncommittedChanges';
+export type * from './UpstreamStatus';
 export type * from './Usage';
 export type * from './WebResult';
 export type * from './WorkspaceAnswer';

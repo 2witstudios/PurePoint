@@ -1,10 +1,12 @@
 //! Each registered project's git identity (MESH-PROJ.1).
 //!
-//! Read straight from `.git` (config, HEAD, refs, packed-refs) — no git
-//! process — once on registration, then cached per root and refreshed when a
-//! watched `.git/config`, `HEAD` or ref changes (debounced). A change that
-//! alters the identity is pushed to project-registry subscribers like any
-//! registry change. Inventory reads only the cache.
+//! Read straight from `.git` (config, HEAD, refs, packed-refs) once on
+//! registration, then cached per root and refreshed when a watched
+//! `.git/config`, `HEAD`, ref or `FETCH_HEAD` changes (debounced). The only
+//! git processes are two local-ref reads for the upstream status (C16), and
+//! only on a branch that has a commit. A change that alters the identity is
+//! pushed to project-registry subscribers like any registry change, at most
+//! once per root per second. Inventory reads only the cache.
 //!
 //! Raw remote URLs may carry credentials (D-H21): they never leave
 //! [`read_identity`], which keeps only the stripped URL and the key, and no
@@ -17,13 +19,17 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use pu_core::git_identity::{self as gid, GitConfig};
-use pu_core::protocol::ProjectGitIdentity;
+use pu_core::protocol::{ProjectGitIdentity, UpstreamStatus};
 
 use super::Engine;
 
 /// How long a burst of `.git` changes (a checkout, a fetch) settles before
 /// the identity is read again.
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// The fewest milliseconds between two identity pushes for one root (C16:
+/// ahead and behind move with every commit and fetch).
+const PUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Symbolic refs followed before giving up (a loop or a broken chain).
 const MAX_SYMREF_DEPTH: usize = 5;
@@ -37,6 +43,23 @@ pub(super) struct GitIdentities {
     reading: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Counts reads; a [`Cached`] records the one it came from.
     generation: std::sync::atomic::AtomicU64,
+    /// When each root's latest watch push was (or is due to be) sent, so a
+    /// root pushes at most once per [`PUSH_INTERVAL`].
+    pushed_at: Mutex<HashMap<String, tokio::time::Instant>>,
+}
+
+impl GitIdentities {
+    /// Reserves `root`'s next push slot: now, or [`PUSH_INTERVAL`] after the
+    /// one before it. The caller sends at that instant.
+    fn next_push_at(&self, root: &str) -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
+        let mut pushed_at = self.pushed_at.lock().unwrap();
+        let at = pushed_at
+            .get(root)
+            .map_or(now, |last| (*last + PUSH_INTERVAL).max(now));
+        pushed_at.insert(root.to_owned(), at);
+        at
+    }
 }
 
 struct Cached {
@@ -149,6 +172,7 @@ fn read_identity(
                     }
                 }
             }
+            identity.upstream = read_upstream(root, &dirs, &identity);
         }
     }
     identity.project_id = Some(match &identity.remote_key {
@@ -163,6 +187,57 @@ fn read_identity(
         identity.git_identity_error = Some(errors.join("; "));
     }
     (identity, watch)
+}
+
+/// The current branch against its upstream (C16), from local refs only: the
+/// daemon never fetches for it. `None` on a detached HEAD, an unborn branch,
+/// a branch with no upstream (or whose upstream ref is gone), or when git
+/// cannot run.
+fn read_upstream(
+    root: &Path,
+    dirs: &GitDirs,
+    identity: &ProjectGitIdentity,
+) -> Option<UpstreamStatus> {
+    identity.current_branch.as_ref()?;
+    identity.head.as_ref()?;
+    let upstream_ref = crate::git::local_git_blocking(
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+        root,
+    )?;
+    let counts = crate::git::local_git_blocking(
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        root,
+    )?;
+    let (ahead, behind) = counts.split_once(char::is_whitespace)?;
+    Some(UpstreamStatus {
+        upstream_ref,
+        ahead: ahead.trim().parse().ok()?,
+        behind: behind.trim().parse().ok()?,
+        fetched_at_ms: fetched_at_ms(dirs),
+    })
+}
+
+/// When the remote view was last fetched: the newest `FETCH_HEAD`. A fetch
+/// writes it to the git directory of the checkout it ran in, while the
+/// remote-tracking refs it updates are shared, so a fetch in the main
+/// checkout counts for its worktrees too.
+fn fetched_at_ms(dirs: &GitDirs) -> Option<u64> {
+    [&dirs.git_dir, &dirs.common_dir]
+        .into_iter()
+        .filter_map(|dir| {
+            std::fs::metadata(dir.join("FETCH_HEAD"))
+                .ok()?
+                .modified()
+                .ok()
+        })
+        .max()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| u64::try_from(since.as_millis()).ok())
 }
 
 /// The identifying remote's key and credential-free URL.
@@ -444,16 +519,23 @@ fn with_includes(config: GitConfig, dir: &Path, home: Option<&Path>, depth: usiz
     out
 }
 
-/// Whether two identities differ only in `head`: a commit on the same
-/// branch, or a move while detached (a rebase step). Neither is pushed.
-pub(super) fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
-    ProjectGitIdentity {
+/// Whether two identities differ only in what is not pushed: `head` (a
+/// commit, or a move while detached) and the upstream's `fetched_at_ms` (a
+/// fetch that changed nothing). A commit that moves `ahead` or `behind` is
+/// pushed (C16).
+pub(super) fn same_except_head_and_fetch_time(
+    a: &ProjectGitIdentity,
+    b: &ProjectGitIdentity,
+) -> bool {
+    let unpushed = |identity: &ProjectGitIdentity| ProjectGitIdentity {
         head: None,
-        ..a.clone()
-    } == ProjectGitIdentity {
-        head: None,
-        ..b.clone()
-    }
+        upstream: identity.upstream.clone().map(|upstream| UpstreamStatus {
+            fetched_at_ms: None,
+            ..upstream
+        }),
+        ..identity.clone()
+    };
+    unpushed(a) == unpushed(b)
 }
 
 /// Whether a change at `path` can change the identity. Judged relative to
@@ -499,7 +581,7 @@ fn is_identity_path(path: &Path) -> bool {
             let name = name.strip_suffix(".lock").unwrap_or(name);
             matches!(
                 name,
-                "HEAD" | "config" | "packed-refs" | "commondir" | "gitdir" | ".git"
+                "HEAD" | "FETCH_HEAD" | "config" | "packed-refs" | "commondir" | "gitdir" | ".git"
             )
         });
     relevant_name || path.components().any(|c| c.as_os_str() == "refs")
@@ -665,6 +747,11 @@ impl Engine {
             .lock()
             .unwrap()
             .retain(|root, _| registered.contains(root));
+        self.git_identities
+            .pushed_at
+            .lock()
+            .unwrap()
+            .retain(|root, _| registered.contains(root));
     }
 
     /// Drops the cached identities (and watches) of `roots`.
@@ -678,8 +765,10 @@ impl Engine {
         };
         drop(dropped);
         let mut reading = self.git_identities.reading.lock().unwrap();
+        let mut pushed_at = self.git_identities.pushed_at.lock().unwrap();
         for root in roots {
             reading.remove(root);
+            pushed_at.remove(root);
         }
     }
 
@@ -806,10 +895,10 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
                 }
                 cached.read = read;
                 // A new commit on the same branch is kept but not pushed
-                // (point guard ruling): only what groups or labels a
-                // checkout is.
-                let pushed =
-                    cached.identity != identity && !same_except_head(&cached.identity, &identity);
+                // (point guard ruling) unless it moves the upstream status
+                // (C16): only what groups or labels a checkout is.
+                let pushed = cached.identity != identity
+                    && !same_except_head_and_fetch_time(&cached.identity, &identity);
                 cached.identity = identity;
                 let old = replacement.and_then(|new| cached._watcher.replace(new));
                 (pushed, old)
@@ -818,6 +907,11 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
             // ends this loop, and the new watch carries on.
             drop(old_watcher);
             if pushed {
+                // At most one push per root per second (C16); changes made
+                // meanwhile queue on this watch and are read after it.
+                let at = identities.next_push_at(&root);
+                drop(identities);
+                tokio::time::sleep_until(at).await;
                 tracing::debug!(root, "git identity changed");
                 let _ = context.changed.send(());
             }

@@ -599,14 +599,20 @@ fn given_only_the_head_moving_should_not_count_as_an_identity_change() {
         head: Some(head.into()),
         ..ProjectGitIdentity::default()
     };
-    assert!(same_except_head(
+    assert!(same_except_head_and_fetch_time(
         &on(Some("main"), "a"),
         &on(Some("main"), "b")
     ));
     // A rebase step while detached.
-    assert!(same_except_head(&on(None, "a"), &on(None, "b")));
-    assert!(!same_except_head(&on(Some("main"), "a"), &on(None, "a")));
-    assert!(!same_except_head(
+    assert!(same_except_head_and_fetch_time(
+        &on(None, "a"),
+        &on(None, "b")
+    ));
+    assert!(!same_except_head_and_fetch_time(
+        &on(Some("main"), "a"),
+        &on(None, "a")
+    ));
+    assert!(!same_except_head_and_fetch_time(
         &on(Some("main"), "a"),
         &on(Some("topic"), "a")
     ));
@@ -627,7 +633,6 @@ fn given_a_project_inside_a_folder_named_refs_should_ignore_index_writes() {
     for noise in [
         ".git/index",
         ".git/ORIG_HEAD",
-        ".git/FETCH_HEAD",
         "src/main.rs",
         "config",
         "HEAD",
@@ -640,6 +645,8 @@ fn given_a_project_inside_a_folder_named_refs_should_ignore_index_writes() {
         ".git/HEAD",
         ".git/config.lock",
         ".git/packed-refs",
+        // When the remote view was fetched (C16), even if no ref moved.
+        ".git/FETCH_HEAD",
         ".git/refs/remotes",
         ".git/refs/heads/topic/x",
     ] {
@@ -861,4 +868,205 @@ async fn given_a_plain_codecommit_remote_should_report_a_project_id() {
         Some(pu_core::git_identity::project_id("codecommit/myrepo"))
     );
     assert_eq!(identity.git_identity_error, None);
+}
+
+// --- Upstream divergence (MESH-DIVERGE, C16) ---
+
+/// A bare `origin` with one commit on `main`, a clone of it at `app`
+/// tracking `origin/main`, and a second clone at `other` to push from.
+fn tracked_clone(tmp: &Path) -> (PathBuf, PathBuf) {
+    let seed = repo(&tmp.join("seed"));
+    git(tmp, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let origin = tmp.join("origin.git").canonical().unwrap();
+    let origin = origin.to_string_lossy().into_owned();
+    git(&seed, &["push", "-q", &origin, "main"]);
+    git(tmp, &["clone", "-q", &origin, "app"]);
+    git(tmp, &["clone", "-q", &origin, "other"]);
+    (
+        tmp.join("app").canonical().unwrap(),
+        tmp.join("other").canonical().unwrap(),
+    )
+}
+
+fn commit(dir: &Path, message: &str) {
+    git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+}
+
+fn upstream(identity: &ProjectGitIdentity) -> Option<(String, u32, u32)> {
+    identity
+        .upstream
+        .as_ref()
+        .map(|u| (u.upstream_ref.clone(), u.ahead, u.behind))
+}
+
+#[tokio::test]
+async fn given_a_tracked_branch_should_report_ahead_behind_and_when_it_was_fetched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, other) = tracked_clone(tmp.path());
+    let root = register(&engine, &app).await;
+    let mut pushes = engine.subscribe_projects();
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let identity = &project(&report, &root).identity;
+    assert_eq!(upstream(identity), Some(("origin/main".into(), 0, 0)));
+    assert_eq!(
+        identity.upstream.as_ref().unwrap().fetched_at_ms,
+        None,
+        "a fresh clone was never fetched"
+    );
+
+    // A local commit is pushed: ahead moved.
+    commit(&app, "local");
+    until_identity(&engine, &mut pushes, &root, |i| {
+        upstream(i) == Some(("origin/main".into(), 1, 0))
+    })
+    .await;
+
+    // The remote moves on; nothing changes until a fetch (never by the daemon).
+    commit(&other, "remote 1");
+    commit(&other, "remote 2");
+    git(&other, &["push", "-q", "origin", "main"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        upstream(&engine.cached_git_identity(&root).unwrap()),
+        Some(("origin/main".into(), 1, 0)),
+        "the daemon never fetches"
+    );
+    let before_fetch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    git(&app, &["fetch", "-q"]);
+    let identity = until_identity(&engine, &mut pushes, &root, |i| {
+        upstream(i) == Some(("origin/main".into(), 1, 2))
+    })
+    .await;
+    let fetched_at = identity.upstream.unwrap().fetched_at_ms.expect("fetched");
+    // File times can be coarser than the clock.
+    assert!(
+        fetched_at + 2_000 >= before_fetch,
+        "{fetched_at} vs {before_fetch}"
+    );
+}
+
+#[tokio::test]
+async fn given_no_upstream_a_detached_head_or_an_unborn_branch_should_report_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    // A remote-tracking ref alone is not an upstream: main does not track it.
+    let untracked = repo(&tmp.path().join("untracked"));
+    set_origin(&untracked, "https://github.com/o/r");
+    let root = register(&engine, &app).await;
+    let untracked_root = register(&engine, &untracked).await;
+    let mut pushes = engine.subscribe_projects();
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    assert!(project(&report, &root).identity.upstream.is_some());
+    assert_eq!(project(&report, &untracked_root).identity.upstream, None);
+
+    git(&app, &["checkout", "-q", "--detach"]);
+    let detached =
+        until_identity(&engine, &mut pushes, &root, |i| i.current_branch.is_none()).await;
+    assert_eq!(detached.upstream, None, "detached");
+
+    git(&app, &["checkout", "-q", "main"]);
+    until_identity(&engine, &mut pushes, &root, |i| i.upstream.is_some()).await;
+
+    git(&app, &["checkout", "-q", "--orphan", "fresh"]);
+    let unborn = until_identity(&engine, &mut pushes, &root, |i| {
+        i.current_branch.as_deref() == Some("fresh")
+    })
+    .await;
+    assert_eq!(unborn.head, None);
+    assert_eq!(unborn.upstream, None, "unborn");
+}
+
+#[tokio::test]
+async fn given_upstream_changes_in_a_burst_should_push_at_most_once_a_second() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    let root = register(&engine, &app).await;
+    // Timestamped as they arrive, not when the test gets round to them.
+    let mut pushes = engine.subscribe_projects();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sent = sent.clone();
+        tokio::spawn(async move {
+            while pushes.recv().await.is_ok() {
+                sent.lock().unwrap().push(tokio::time::Instant::now());
+            }
+        })
+    };
+
+    // Three commits, each read on its own (past the 200 ms read debounce),
+    // so each is an upstream change of its own.
+    for n in 1..=3u32 {
+        commit(&app, &format!("local {n}"));
+        until_cached(&engine, &root, |i| {
+            upstream(i).is_some_and(|(_, ahead, _)| ahead == n)
+        })
+        .await;
+    }
+    // The last push may still be waiting for its slot.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    recorder.abort();
+    let sent = sent.lock().unwrap().clone();
+    assert!(sent.len() >= 2, "every change is pushed: {}", sent.len());
+    for pair in sent.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= Duration::from_millis(950),
+            "pushes {:?} apart",
+            pair[1] - pair[0]
+        );
+    }
+    assert_eq!(
+        upstream(&engine.cached_git_identity(&root).unwrap()),
+        Some(("origin/main".into(), 3, 0))
+    );
+}
+
+/// Waits for the cached identity of `root` to satisfy `done`, without
+/// taking pushes off a receiver.
+async fn until_cached(engine: &Engine, root: &str, done: impl Fn(&ProjectGitIdentity) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !engine.cached_git_identity(root).is_some_and(|i| done(&i)) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "identity of {root} never changed: {:?}",
+            engine.cached_git_identity(root)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn given_only_the_fetch_time_moving_should_not_count_as_an_identity_change() {
+    let with = |ahead: u32, fetched_at_ms: Option<u64>| ProjectGitIdentity {
+        project_id: Some("p-x".into()),
+        current_branch: Some("main".into()),
+        head: Some("a".into()),
+        upstream: Some(UpstreamStatus {
+            upstream_ref: "origin/main".into(),
+            ahead,
+            behind: 0,
+            fetched_at_ms,
+        }),
+        ..ProjectGitIdentity::default()
+    };
+    assert!(same_except_head_and_fetch_time(
+        &with(0, None),
+        &with(0, Some(5))
+    ));
+    assert!(!same_except_head_and_fetch_time(
+        &with(0, Some(5)),
+        &with(1, Some(5))
+    ));
+    let none = ProjectGitIdentity {
+        upstream: None,
+        ..with(0, None)
+    };
+    assert!(!same_except_head_and_fetch_time(&none, &with(0, None)));
 }

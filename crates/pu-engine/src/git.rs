@@ -31,6 +31,23 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
         })?
 }
 
+/// A read-only git command on the calling thread, for callers already on
+/// a blocking thread (the git identity read). Its trimmed stdout, or `None`
+/// when git is missing or fails. No timeout of its own: the caller bounds it.
+pub(crate) fn local_git_blocking(args: &[&str], cwd: &Path) -> Option<String> {
+    let mut command = noninteractive_git(args, cwd);
+    let output = command
+        .as_std_mut()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 /// git that can never stop to prompt: no stdin, no askpass, no terminal
 /// prompt, killed when dropped. The caller chooses how to run it.
 fn noninteractive_git(args: &[&str], cwd: &Path) -> tokio::process::Command {
