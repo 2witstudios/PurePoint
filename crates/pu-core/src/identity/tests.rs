@@ -295,29 +295,74 @@ fn given_no_enrolment_should_read_no_record() {
 
 // --- the platform store -----------------------------------------------------
 
-/// On macOS and Windows: the hardware store round-trips when present; when it is
-/// absent (CI virtual machines), enrolment fails explicitly and leaves no file
-/// key or record behind. Elsewhere the platform store is the file key.
 #[test]
-fn given_the_platform_store_should_enrol_in_hardware_or_fail_without_a_silent_file_key() {
+fn given_an_unavailable_store_should_fall_back_to_the_file_key_only_on_macos_policy() {
+    assert_eq!(policy_fallback(Backend::SecureEnclave), Some(Backend::File));
+    assert_eq!(policy_fallback(Backend::Tpm), None);
+    assert_eq!(policy_fallback(Backend::File), None);
+}
+
+#[test]
+fn given_an_enrolment_should_write_the_c10_record_shape() {
+    let pu = tempfile::tempdir().unwrap();
+    let key = open(pu.path(), BackendChoice::File).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record_path(pu.path())).unwrap()).unwrap();
+    let fields: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut sorted = fields.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["backend", "install_id", "machine_id", "spki"]);
+    assert_eq!(json["backend"], "file");
+    assert_eq!(json["machine_id"], key.machine_id());
+    assert_eq!(
+        serde_json::to_value(Backend::SecureEnclave).unwrap(),
+        "secure-enclave"
+    );
+    assert_eq!(serde_json::to_value(Backend::Tpm).unwrap(), "tpm");
+}
+
+/// macOS: an enclave key, or the file key by policy when the enclave is
+/// unavailable (D-H25), recorded as such. Windows: a TPM key, or (no TPM, as on
+/// CI virtual machines) an explicit error that leaves no file key or record.
+/// Elsewhere: the file key.
+#[test]
+fn given_the_platform_store_should_enrol_in_hardware_or_by_recorded_policy() {
     let pu = tempfile::tempdir().unwrap();
     match open(pu.path(), BackendChoice::Platform) {
         Ok(key) => {
-            assert_eq!(key.backend(), Backend::platform());
+            let allowed = [
+                Some(Backend::platform()),
+                policy_fallback(Backend::platform()),
+            ];
+            assert!(
+                allowed.contains(&Some(key.backend())),
+                "{:?}",
+                key.backend()
+            );
+            eprintln!("platform enrolment used the {} store", key.backend());
             let message = b"platform key";
             verify(key.as_ref(), message, &key.sign(message).unwrap());
             let reopened = open(pu.path(), BackendChoice::Platform).unwrap();
             assert_eq!(reopened.machine_id(), key.machine_id());
             assert_eq!(
                 read_record(pu.path()).unwrap().unwrap().backend,
-                Backend::platform()
+                key.backend()
             );
             #[cfg(windows)]
             tpm::delete(&key_path(pu.path(), Backend::Tpm)).unwrap();
         }
         Err(IdentityError::Unavailable { backend, reason }) => {
-            assert_ne!(backend, Backend::File, "the file store is always available");
             assert_eq!(backend, Backend::platform());
+            assert_eq!(
+                policy_fallback(backend),
+                None,
+                "this store has a policy fallback"
+            );
             eprintln!("{backend} unavailable here: {reason}");
             assert!(read_record(pu.path()).unwrap().is_none());
             assert!(
@@ -328,7 +373,6 @@ fn given_the_platform_store_should_enrol_in_hardware_or_fail_without_a_silent_fi
         Err(other) => panic!("unexpected error: {other}"),
     }
 }
-
 #[test]
 fn given_open_existing_should_load_an_enrolment_but_never_make_one() {
     let pu = tempfile::tempdir().unwrap();

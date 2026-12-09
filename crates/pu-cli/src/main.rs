@@ -5,6 +5,7 @@ mod client;
 mod commands;
 mod daemon_ctrl;
 mod error;
+mod machine_identity;
 mod machine_target;
 mod output;
 mod phone;

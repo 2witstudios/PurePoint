@@ -26,7 +26,7 @@ Inventory responses contain a compact summary plus projects and the requested fl
 
 ```bash
 pu machine add studio studio-mac                  # name + ~/.ssh/config alias or user@host[:port]
-pu machine list --json
+pu machine list --json                            # first entry {"local": true, "machine_id": "m-…"}: this computer
 pu machine status --json                          # running|busy|stopped|incompatible|unreachable; never starts a daemon
 pu machine start studio                           # runs `pu health` on studio over ssh
 pu --machine studio agents list --global --json   # any daemon command, on that machine

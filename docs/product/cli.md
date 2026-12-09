@@ -105,7 +105,7 @@ Key behaviors:
 | `pu trigger delete <name>` | `--scope`, `--json` | Delete trigger definition |
 | `pu trigger assign <agent_id> <trigger_name>` | `--json` | Assign trigger to idle agent |
 | `pu gate <event>` | `--project-root` | Evaluate git hook gates (pre-commit, pre-push) |
-| `pu machine list` | `--json` | List machines registered in `~/.pu/machines.json` |
+| `pu machine list` | `--json` | This computer's machine ID (from its running daemon, else its enrolment record; JSON: a first entry with `"local": true`), then the machines registered in `~/.pu/machines.json`. A running daemon's `machine_id` is included. Never starts a daemon |
 | `pu machine add <name> <ssh_host>` | `--json` | Register a machine (`~/.ssh/config` alias or `user@host[:port]`) |
 | `pu machine remove <name>` | `--json` | Forget a machine; its daemon and agents keep running |
 | `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`. Never starts a daemon |

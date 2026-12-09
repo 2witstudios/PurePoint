@@ -91,6 +91,8 @@ fn given_health_report_should_not_panic() {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/test".into()],
         agent_count: 3,
+        machine_id: None,
+        machine_identity_error: None,
     };
     print_response(&resp, false).unwrap();
 }

@@ -126,6 +126,8 @@ Show workspace status.
 pu status [--agent <id>] [--json]
 ```
 
+Without `--agent`, status also names the computer: its machine ID (`machine_id` in JSON) and, on this computer, where its key is kept (`machine_key_backend`: `secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment reports `machine_identity_error` instead.
+
 ## bench
 
 Suspend (bench) agents. Pauses the agent process.
@@ -447,10 +449,10 @@ Events: `pre-commit`, `pre-push`.
 Work with PurePoint daemons on other computers you can reach over SSH. Machines are stored in `~/.pu/machines.json`.
 
 ```sh
-pu machine list [--json]
+pu machine list [--json]                    # this computer first (JSON: an entry with "local": true and its machine_id)
 pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
-pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable
+pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
 pu machine start <name>                     # runs `pu health` on the machine over ssh
 ```
 

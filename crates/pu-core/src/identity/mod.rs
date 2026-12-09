@@ -9,9 +9,12 @@
 //! - Linux and every other platform: a PKCS#8 file, `~/.pu/identity/machine-key.p8`,
 //!   mode 0600. (A TPM backend for Linux may come later.)
 //!
-//! Every platform can use the file key, but only when asked: [`BackendChoice::File`]
-//! (`PU_MACHINE_KEY=file`). An unavailable Secure Enclave or TPM is an error,
-//! never a silent file key.
+//! Every platform can use the file key when asked: [`BackendChoice::File`]
+//! (`PU_MACHINE_KEY=file`). Otherwise the file key is used only by recorded
+//! policy ([`policy_fallback`]): a Mac without a usable enclave enrols the file
+//! key, and `machine.json` and `pu status` say `file` (D-H25). A Windows
+//! computer without a TPM is an error. Nothing falls back silently, and an
+//! enrolled identity never moves to another store.
 //!
 //! The machine ID is `m-` + the first 16 lowercase base32 characters of the
 //! SHA-256 of the key's DER SubjectPublicKeyInfo ([`machine_id_from_spki`]). It
@@ -45,8 +48,6 @@ pub const MACHINE_ID_PREFIX: &str = "m-";
 pub const MACHINE_ID_HASH_LEN: usize = 16;
 /// The environment variable that picks the key store at enrolment.
 pub const BACKEND_ENV: &str = "PU_MACHINE_KEY";
-/// The current enrolment record version.
-pub const RECORD_VERSION: u32 = 1;
 
 /// `m-` + the first 16 lowercase base32 (RFC 4648) characters of SHA-256 over
 /// the DER SubjectPublicKeyInfo.
@@ -146,7 +147,7 @@ pub fn ecdsa_raw_to_der(raw: &[u8]) -> Result<Vec<u8>, IdentityError> {
 
 /// Where a machine key lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum Backend {
     /// A 0600 PKCS#8 file in `~/.pu/identity/`.
     File,
@@ -181,7 +182,7 @@ impl Backend {
     pub fn as_str(self) -> &'static str {
         match self {
             Backend::File => "file",
-            Backend::SecureEnclave => "secure_enclave",
+            Backend::SecureEnclave => "secure-enclave",
             Backend::Tpm => "tpm",
         }
     }
@@ -241,17 +242,16 @@ pub trait MachineIdentity: Send + Sync + fmt::Debug {
     }
 }
 
-/// `~/.pu/identity/machine.json`: what was enrolled, and for which install.
+/// `~/.pu/identity/machine.json` (contract C10): what was enrolled, and for
+/// which install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityRecord {
-    pub version: u32,
     pub machine_id: String,
     pub backend: Backend,
     /// The DER SubjectPublicKeyInfo, standard base64.
-    pub public_key: String,
+    pub spki: String,
     /// The install ID (`~/.pu/install-id`) this key belongs to.
     pub install_id: String,
-    pub enrolled_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -297,13 +297,6 @@ pub fn read_record(pu_dir: &Path) -> Result<Option<IdentityRecord>, IdentityErro
     file.read_to_string(&mut text)?;
     let record: IdentityRecord = serde_json::from_str(&text)
         .map_err(|e| IdentityError::Corrupt(format!("{}: {e}", path.display())))?;
-    if record.version != RECORD_VERSION {
-        return Err(IdentityError::Corrupt(format!(
-            "{}: unknown record version {}",
-            path.display(),
-            record.version
-        )));
-    }
     if !is_machine_id(&record.machine_id) {
         return Err(IdentityError::Corrupt(format!(
             "{}: invalid machine id {:?}",
@@ -329,7 +322,7 @@ pub fn open(
     if let Some(record) = read_record(pu_dir)? {
         return load_enrolled(&dir, &record, &install_id);
     }
-    enrol(pu_dir, &dir, choice.backend(), &install_id)
+    enrol_choice(pu_dir, &dir, choice, &install_id)
 }
 
 /// The enrolled identity, without enrolling one when there is none: for
@@ -364,7 +357,39 @@ pub fn reenrol(
     for backend in [Backend::File, Backend::SecureEnclave, Backend::Tpm] {
         remove_key(&dir, backend)?;
     }
-    enrol(pu_dir, &dir, choice.backend(), &install_id)
+    enrol_choice(pu_dir, &dir, choice, &install_id)
+}
+
+/// Enrols in `choice`'s store. Where [`policy_fallback`] allows it, an
+/// unavailable hardware store falls back to the file key by policy: the record
+/// then says `backend: "file"`, and status shows it.
+fn enrol_choice(
+    pu_dir: &Path,
+    dir: &Path,
+    choice: BackendChoice,
+    install_id: &str,
+) -> Result<Box<dyn MachineIdentity>, IdentityError> {
+    match enrol(pu_dir, dir, choice.backend(), install_id) {
+        Err(IdentityError::Unavailable { backend, reason })
+            if choice == BackendChoice::Platform
+                && policy_fallback(backend) == Some(Backend::File) =>
+        {
+            tracing::warn!(%backend, %reason, "hardware machine key unavailable; using the file key by policy (D-H25)");
+            enrol(pu_dir, dir, Backend::File, install_id)
+        }
+        other => other,
+    }
+}
+
+/// The store a platform enrolment falls back to when `backend` is unavailable.
+/// macOS: the file key (D-H25: the cargo-built daemon may lack the enclave;
+/// MESH-ISSUE.6 tracks moving every Mac to it). Windows: none; a missing TPM is
+/// an error unless `PU_MACHINE_KEY=file` is set.
+pub fn policy_fallback(backend: Backend) -> Option<Backend> {
+    match backend {
+        Backend::SecureEnclave => Some(Backend::File),
+        Backend::Tpm | Backend::File => None,
+    }
 }
 
 /// One enrolment at a time per identity directory.
@@ -400,7 +425,7 @@ fn load_enrolled(
         }
     };
     let expected = base64::engine::general_purpose::STANDARD
-        .decode(&record.public_key)
+        .decode(&record.spki)
         .map_err(|e| IdentityError::Corrupt(format!("record public key: {e}")))?;
     if key.public_key_spki() != expected.as_slice() || key.machine_id() != record.machine_id {
         return Err(reenrol(format!(
@@ -425,12 +450,10 @@ fn enrol(
         None => create_key(dir, backend, install_id)?,
     };
     let record = IdentityRecord {
-        version: RECORD_VERSION,
         machine_id: key.machine_id(),
-        backend,
-        public_key: base64::engine::general_purpose::STANDARD.encode(key.public_key_spki()),
+        backend: key.backend(),
+        spki: base64::engine::general_purpose::STANDARD.encode(key.public_key_spki()),
         install_id: install_id.to_owned(),
-        enrolled_at: chrono::Utc::now(),
     };
     let json = serde_json::to_vec_pretty(&record)
         .map_err(|e| IdentityError::Corrupt(format!("record: {e}")))?;

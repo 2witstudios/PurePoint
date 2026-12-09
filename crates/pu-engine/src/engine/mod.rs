@@ -1390,7 +1390,14 @@ impl Engine {
 
     async fn handle_health(&self) -> Response {
         let sessions = self.sessions.lock().await;
+        let (machine_id, machine_identity_error) = match self.machine_identity() {
+            Some(Ok(key)) => (Some(key.machine_id()), None),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
+        };
         Response::HealthReport {
+            machine_id,
+            machine_identity_error,
             pid: std::process::id(),
             uptime_seconds: self.start_time.elapsed().as_secs(),
             protocol_version: PROTOCOL_VERSION,

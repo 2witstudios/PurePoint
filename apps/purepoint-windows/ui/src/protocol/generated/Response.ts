@@ -60,6 +60,16 @@ export type Response =
       protocol_version: number;
       projects: Array<string>;
       agent_count: number;
+      /**
+       * This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+       * daemons without an identity, and from older daemons.
+       */
+      machine_id?: string | null;
+      /**
+       * Why this daemon has no machine identity (for example a lost key that
+       * needs re-enrolment).
+       */
+      machine_identity_error?: string | null;
     }
   | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }

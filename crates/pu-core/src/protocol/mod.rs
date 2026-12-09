@@ -895,6 +895,14 @@ pub enum Response {
         protocol_version: u32,
         projects: Vec<String>,
         agent_count: usize,
+        /// This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+        /// daemons without an identity, and from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_id: Option<String>,
+        /// Why this daemon has no machine identity (for example a lost key that
+        /// needs re-enrolment).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_identity_error: Option<String>,
     },
     MachineHome {
         scope: String,
