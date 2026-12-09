@@ -146,6 +146,9 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 /// The handle to the state task. Clones share the one task and connection.
 #[derive(Clone)]
 pub struct EngineState {
+    /// Failures a test asks for.
+    #[cfg(test)]
+    pub(crate) faults: std::sync::Arc<Faults>,
     jobs: mpsc::Sender<Job>,
     incarnation: std::sync::Arc<Incarnation>,
     limits: Limits,
@@ -159,6 +162,14 @@ impl std::fmt::Debug for EngineState {
             .field("incarnation", &self.incarnation.incarnation_id)
             .finish_non_exhaustive()
     }
+}
+
+/// Failures tests inject into the state layer.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Faults {
+    /// The next `mark_running` fails as if the disk were full.
+    pub(crate) mark_running: std::sync::atomic::AtomicBool,
 }
 
 /// `<home>/state/engine.db`.
@@ -206,6 +217,8 @@ impl EngineState {
                 }
             })?;
         Ok(Self {
+            #[cfg(test)]
+            faults: Default::default(),
             jobs,
             incarnation: std::sync::Arc::new(incarnation),
             limits,

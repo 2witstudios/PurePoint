@@ -3438,7 +3438,17 @@ impl ChatSession {
                     .running(pid, exit_rx, Arc::clone(&shutdown_killed))
                     .await
                 {
-                    tracing::warn!(agent = %self.agent_id, ?error, "could not record the chat's run as running");
+                    // Untracked, the host must not run on: it is killed and
+                    // its run recorded failed (P0 gate A3).
+                    let _ = child.start_kill();
+                    let message = match error {
+                        pu_core::protocol::Response::Error { message, .. } => message,
+                        other => format!("{other:?}"),
+                    };
+                    return Err(ChatError::Run {
+                        code: "STATE_ERROR".into(),
+                        message,
+                    });
                 }
                 Some(shutdown_killed)
             }

@@ -398,6 +398,14 @@ impl EngineState {
         run_id: &str,
         identity: ProcessIdentity,
     ) -> Result<RunRecord, StateError> {
+        #[cfg(test)]
+        if self
+            .faults
+            .mark_running
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StateError::Closed);
+        }
         let run_id = run_id.to_string();
         self.call(move |conn| {
             transition(

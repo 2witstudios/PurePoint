@@ -210,6 +210,63 @@ async fn given_max_runs_live_should_refuse_a_spawn_with_capacity() {
     assert_eq!(agents, 1, "nothing was launched for the refused spawn");
 }
 
+/// P0 gate A3: a `running` record that cannot be written (disk full) does
+/// not leak the run's capacity: the process is killed, the run is recorded
+/// `failed` with its pid, and the next spawn gets the slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_mark_running_fails_should_record_the_run_failed_and_free_its_capacity() {
+    let project = project(Some(Limits {
+        max_runs: 1,
+        ..Limits::default()
+    }))
+    .await;
+    let state = project.engine.engine_state().unwrap().clone();
+    state
+        .faults
+        .mark_running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = project
+        .engine
+        .handle_request(spawn_command(
+            &project.root,
+            crate::test_helpers::ECHO_COMMAND,
+        ))
+        .await;
+    assert!(matches!(first, Response::Error { .. }), "{first:?}");
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while state.live_runs().await.unwrap() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the failed run released its capacity");
+    let (stage, status): (String, String) = state
+        .call(|conn| {
+            Ok(conn.query_row(
+                "SELECT stage, exit_status FROM runs ORDER BY created_at DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(stage, "failed");
+    assert!(
+        status.contains("pid") && status.contains("killed"),
+        "{status}"
+    );
+
+    let second = project
+        .engine
+        .handle_request(spawn_command(
+            &project.root,
+            crate::test_helpers::ECHO_COMMAND,
+        ))
+        .await;
+    assert!(matches!(second, Response::SpawnResult { .. }), "{second:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn given_guardian_down_should_refuse_a_spawn_and_launch_nothing() {
     let project = project(Some(Limits::default())).await;

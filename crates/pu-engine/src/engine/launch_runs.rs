@@ -272,6 +272,7 @@ impl RunLauncher {
             agent_id: agent_id.into(),
             run_id,
             settled: false,
+            failure: "launch_failed".into(),
             #[cfg(unix)]
             leaf: None,
         };
@@ -312,6 +313,8 @@ pub(crate) struct RunGuard {
     agent_id: String,
     run_id: String,
     settled: bool,
+    /// Why the launch failed, recorded when the guard drops unsettled.
+    failure: String,
     /// The run's cgroup leaf and its open `cgroup.procs` (mechanism `cgroup`).
     #[cfg(unix)]
     leaf: Option<(std::path::PathBuf, Arc<std::fs::File>)>,
@@ -387,7 +390,6 @@ impl RunGuard {
         exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
         shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     ) -> Result<(), Response> {
-        self.settled = true;
         let (state, run_states) = (self.state.clone(), Arc::clone(&self.run_states));
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
         match ProcessIdentity::capture_leader(pid).await {
@@ -403,16 +405,20 @@ impl RunGuard {
                 {
                     crate::guardian::responsibility::tracker::track(&run_id, (*pid, *start_time));
                 }
-                state
-                    .mark_running(&run_id, identity)
-                    .await
-                    .map_err(|error| state_error(&error))?;
+                // Settled only once `running` commits: otherwise the run is
+                // recorded `failed` with the pid the caller kills, and its
+                // capacity is released (P0 gate A3).
+                if let Err(error) = state.mark_running(&run_id, identity).await {
+                    self.failure = format!("could not record running (pid {pid}, killed): {error}");
+                    return Err(state_error(&error));
+                }
                 self.mirror("running", false);
             }
             None => {
                 tracing::warn!(%agent_id, %run_id, pid, "run's process was gone before it was identified")
             }
         }
+        self.settled = true;
         let leaf = self.leaf_dir();
         tokio::spawn(watch_exit(
             RunExit {
@@ -440,9 +446,10 @@ impl Drop for RunGuard {
             let _ = std::fs::remove_dir(dir);
         }
         let (state, run_id) = (self.state.clone(), self.run_id.clone());
+        let failure = std::mem::take(&mut self.failure);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if let Err(error) = state.mark_failed(&run_id, "launch_failed").await {
+                if let Err(error) = state.mark_failed(&run_id, &failure).await {
                     tracing::warn!(%run_id, %error, "could not record the failed launch");
                 }
             });
