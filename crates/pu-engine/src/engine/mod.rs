@@ -188,6 +188,10 @@ pub struct Engine {
     /// Per project, held while Git adds or removes a worktree for a spawn or
     /// worktree creation: Git cannot add worktrees to one repository at once.
     worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// Per repository (git common dir), held while a fetch-first worktree
+    /// fetches its base: our own fetches of one repository would otherwise
+    /// race for `refs/remotes/...` locks. Never held with a project lock.
+    worktree_fetch: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// Probes in progress by probe key, so concurrent callers share one.
     agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
@@ -355,6 +359,7 @@ impl Engine {
             agent_probes: Arc::default(),
             agent_probe_flights: Default::default(),
             worktree_git: Default::default(),
+            worktree_fetch: Default::default(),
             chat_fallbacks: Arc::default(),
             action_routes: Arc::default(),
             browsers: Arc::default(),

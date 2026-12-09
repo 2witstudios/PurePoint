@@ -46,7 +46,9 @@ pub struct InventoryCounts {
 pub struct ProjectGitIdentity {
     /// `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
     /// remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
-    /// Always set by a protocol 23 daemon.
+    /// Set by a protocol 23 daemon, except when the read timed out or
+    /// panicked (`git_identity_error` says so; C1 Rev 2.1.2): then clients
+    /// keep the last identity they had for the root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub project_id: Option<String>,
@@ -58,6 +60,13 @@ pub struct ProjectGitIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub remote_url: Option<String>,
+    /// The repository's name in its original case, from the identifying
+    /// remote's path (`PurePoint` for `github.com/2witstudios/purepoint`'s
+    /// `…/PurePoint.git`), for project titles (C1 Rev 2.1.2). Clients fall
+    /// back to the tail of `remote_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub repo_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub default_branch: Option<String>,

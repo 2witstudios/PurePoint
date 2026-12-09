@@ -437,3 +437,56 @@ async fn given_pu_spawn_fetch_with_a_dead_remote_should_fail_and_offer_the_local
     let manifest = pu_core::manifest::read_manifest(&root).unwrap();
     assert!(manifest.worktrees.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_line_on_the_clone_stream_a_later_hang_up_should_still_cancel_the_clone() {
+    // Gate code review #8: a client line must not stop the daemon watching
+    // for the hang-up that cancels the clone.
+    use tokio::io::AsyncWriteExt as _;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "git://127.0.0.1:{}/r.git",
+        listener.local_addr().unwrap().port()
+    );
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let dest = tmp.path().join("hangup").join("r");
+    let mut clone = open(
+        &daemon.socket,
+        &Request::CloneProject {
+            request_id: "r-8".into(),
+            remote_url: url,
+            dest_dir: dest.to_string_lossy().into_owned(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        next(&mut clone).await,
+        Response::CloneProgress { .. }
+    ));
+    assert!(dest.exists(), "the clone is running");
+
+    clone
+        .get_mut()
+        .write_all(b"{\"type\":\"health\"}\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    drop(clone);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while tmp.path().join("hangup").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hang-up never cancelled the clone"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    silent.abort();
+}

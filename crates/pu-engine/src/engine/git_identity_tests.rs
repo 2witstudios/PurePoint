@@ -824,15 +824,11 @@ async fn given_an_init_default_branch_the_repository_lacks_should_use_the_curren
 }
 
 #[test]
-fn given_a_failed_read_should_still_report_a_local_id_and_watch_the_root() {
-    let (identity, watch) = fallback_identity("/work/repo", "install", "git identity read failed");
-    assert_eq!(
-        identity.project_id,
-        Some(pu_core::git_identity::local_project_id(
-            "install",
-            "/work/repo"
-        ))
-    );
+fn given_a_read_that_timed_out_or_panicked_should_report_no_project_id_and_watch_the_root() {
+    // C1 Rev 2.1.2: never a substitute l- ID, so clients keep the last
+    // identity instead of moving the checkout into a project of its own.
+    let (identity, watch) = fallback_identity("/work/repo", "git identity read failed");
+    assert_eq!(identity.project_id, None);
     assert_eq!(
         identity.git_identity_error.as_deref(),
         Some("git identity read failed")
@@ -861,4 +857,25 @@ async fn given_a_plain_codecommit_remote_should_report_a_project_id() {
         Some(pu_core::git_identity::project_id("codecommit/myrepo"))
     );
     assert_eq!(identity.git_identity_error, None);
+}
+
+#[tokio::test]
+async fn given_a_remote_should_report_the_repository_name_in_its_original_case() {
+    // C1 Rev 2.1.2: titles use repo_name; the key lowercases GitHub paths.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let checkout = repo(&tmp.path().join("app"));
+    set_origin(&checkout, "git@github.com:2witstudios/PurePoint.git");
+    let local = repo(&tmp.path().join("local"));
+    let root = register(&engine, &checkout).await;
+    let local_root = register(&engine, &local).await;
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let identity = &project(&report, &root).identity;
+    assert_eq!(identity.repo_name.as_deref(), Some("PurePoint"));
+    assert_eq!(
+        identity.remote_key.as_deref(),
+        Some("github.com/2witstudios/purepoint")
+    );
+    assert_eq!(project(&report, &local_root).identity.repo_name, None);
 }

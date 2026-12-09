@@ -348,11 +348,48 @@ impl Engine {
         };
         let tracking = format!("refs/remotes/{remote}/{branch}");
         let refspec = format!("+refs/heads/{branch}:{tracking}");
-        match remote_git_output(&["fetch", "--no-tags", "--", &remote, &refspec], root).await {
+        let args = ["fetch", "--no-tags", "--", &remote, &refspec];
+        // Our own fetches of this repository take turns (gate review #2).
+        let _fetching = self.lock_repository_fetch(root).await;
+        let mut output = remote_git_output(&args, root).await;
+        // A fetch outside PurePoint (an agent's own) can hold the ref lock
+        // for a moment: once, wait and try again.
+        if matches!(&output, Ok(o) if !o.status.success()
+            && String::from_utf8_lossy(&o.stderr).contains("cannot lock ref"))
+        {
+            tokio::time::sleep(FETCH_LOCK_RETRY).await;
+            output = remote_git_output(&args, root).await;
+        }
+        match output {
             Ok(output) if output.status.success() => Ok(tracking),
             Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).into_owned())),
             Err(error) => Err(failed(error.to_string())),
         }
+    }
+
+    /// Serializes PurePoint's base fetches of the repository at `root`,
+    /// keyed by its git common dir so linked checkouts of one repository
+    /// share the lock (their remote-tracking refs are shared).
+    async fn lock_repository_fetch(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let key = local_git(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            root,
+        )
+        .await
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+        let lock = {
+            let mut locks = self.worktree_fetch.lock().unwrap();
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let slot = locks.entry(key).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                *slot = std::sync::Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
     }
 
     /// The identifying remote's name (D-H17), as git reads the config:
@@ -515,6 +552,10 @@ fn io_error(error: &std::io::Error) -> Response {
     };
     Engine::inventory_error(code, error.to_string())
 }
+
+/// How long a base fetch waits before its one retry when another git
+/// process held a ref lock.
+const FETCH_LOCK_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The longest a running clone goes without a `CloneProgress` frame. git
 /// can stay quiet for minutes (a server counting a large repository, 1% of

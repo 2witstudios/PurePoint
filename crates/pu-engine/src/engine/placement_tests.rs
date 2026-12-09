@@ -1139,3 +1139,91 @@ async fn given_a_quiet_clone_should_send_a_keepalive_progress_at_least_every_30_
     let _ = clone.await;
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_two_concurrent_fetch_first_creates_both_should_start_at_the_remote_tip() {
+    // Gate code review #2: our own fetches of one repository take turns
+    // instead of failing on each other's ref lock.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (root, _, tip) = behind_remote(&tmp, &engine).await;
+
+    let runs: Vec<_> = ["first", "second", "third"]
+        .into_iter()
+        .map(|name| {
+            let (engine, root) = (engine.clone(), root.clone());
+            tokio::spawn(async move {
+                engine
+                    .handle_request(create(&root, name, true, false))
+                    .await
+            })
+        })
+        .collect();
+    for run in runs {
+        let response = run.await.unwrap();
+        let Response::CreateWorktreeResult { worktree_id } = response else {
+            panic!("{response:?}")
+        };
+        assert_eq!(worktree_head(&root, &worktree_id), tip);
+    }
+}
+
+#[tokio::test]
+async fn given_another_git_holding_the_ref_lock_a_fetch_first_create_should_retry_once() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _, tip) = behind_remote(&tmp, &engine).await;
+    // As an agent's own `git fetch` leaves it, for a moment.
+    let lock = Path::new(&root).join(".git/refs/remotes/origin/main.lock");
+    std::fs::write(&lock, "").unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        std::fs::remove_file(lock).unwrap();
+    });
+
+    let response = engine
+        .handle_request(create(&root, "locked", true, false))
+        .await;
+
+    release.await.unwrap();
+    let Response::CreateWorktreeResult { worktree_id } = response else {
+        panic!("{response:?}")
+    };
+    assert_eq!(worktree_head(&root, &worktree_id), tip);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_slow_fetch_project_removal_should_not_wait_for_it() {
+    // Gate code review #5: the fetch holds no project lock.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (root, _) = setup(&tmp, &engine).await;
+    let (url, server) = silent_git_server().await;
+    git(Path::new(&root), &["remote", "add", "origin", &url]);
+    let creating = tokio::spawn({
+        let (engine, root) = (engine.clone(), root.clone());
+        async move {
+            engine
+                .handle_request(create(&root, "slow", true, false))
+                .await
+        }
+    });
+    // Let the fetch start and hang on the silent server.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!creating.is_finished(), "the fetch is still waiting");
+
+    let removed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        engine.handle_request(Request::RemoveProject {
+            project_root: root.clone(),
+            suspend_agents: false,
+        }),
+    )
+    .await
+    .expect("removal does not wait for the fetch");
+
+    assert!(!matches!(removed, Response::Error { .. }), "{removed:?}");
+    assert!(!engine.registered_projects().contains(&root));
+    creating.abort();
+    server.abort();
+}
