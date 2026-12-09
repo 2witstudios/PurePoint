@@ -12,6 +12,6 @@ xcrun swiftc -D GIT_REVIEW_HARNESS -swift-version 5 -warnings-as-errors -default
   "$src/Services/ProjectHost.swift" "$src/Services/FileIOService.swift" "$src/Services/GitService.swift" "$src/Services/WorktreeWatcher.swift" "$src/State/DiffState.swift" "$src/Utilities/AppPerf.swift" \
   "$src/Models/AgentSignalSnapshot.swift" "$src/Models/AgentSignalPolicy.swift" "$src/Models/AgentSignalRouting.swift" "$src/Models/Workspace.swift" \
   "$src/Models/Conversation.swift" "$src/Models/ProjectKey.swift" "$src/Services/DaemonProtocol+Browser.swift" "$src/Services/DaemonTransport.swift" \
-  "$src/Services/UnixSocketTransport.swift" "$src/Views/PaneGrid/PaneSplitNode.swift" "$repo/apps/shared/AgentChat/AgentConversationControls.swift" \
+  "$src/Services/UnixSocketTransport.swift" "$src/Views/PaneGrid/PaneSplitNode.swift" "$repo/apps/shared/AgentChat/AgentConversationControls.swift" "$repo/apps/shared/AgentChat/AgentChatReviewModel.swift" \
   "$repo/apps/purepoint-macos/purepoint-macosTests/GitReviewTests.swift" -o "$output/check"
 "$output/check"
