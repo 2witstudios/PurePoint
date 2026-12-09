@@ -26,7 +26,7 @@ pub(crate) fn print_init_result(created: bool) {
 
 /// One project of an inventory: its root, the repository it belongs to (its
 /// remote key, or "no remote" for a local-only project) and its counts.
-/// A daemon older than protocol 22 reports no identity, so nothing is shown.
+/// A daemon older than protocol 23 reports no identity, so nothing is shown.
 pub(crate) fn project_line(p: &pu_core::protocol::ProjectInventoryEntry) -> String {
     let identity = &p.identity;
     let repository = match (&identity.remote_key, &identity.project_id) {

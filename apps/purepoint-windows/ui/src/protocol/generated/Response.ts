@@ -84,7 +84,7 @@ export type Response =
       type: 'projects_changed';
       projects: Array<string>;
       /**
-       * Each root's git identity, in `projects` order (protocol 22). Sent
+       * Each root's git identity, in `projects` order (protocol 23). Sent
        * again whenever an identity changes, even when the roots do not.
        * Older daemons leave it out; clients then read
        * `inventory(kind: projects)` after each change.

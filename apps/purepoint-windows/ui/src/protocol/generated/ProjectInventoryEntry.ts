@@ -10,7 +10,7 @@ export type ProjectInventoryEntry = {
   /**
    * `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
    * remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
-   * Always set by a protocol 22 daemon.
+   * Always set by a protocol 23 daemon.
    */
   project_id?: string | null;
   /**

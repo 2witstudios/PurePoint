@@ -13,7 +13,7 @@ export type WorktreeInventoryEntry = {
   agent_ids: Array<string>;
   /**
    * The owning project's ID, so a worktree row needs no lookup through
-   * its root. `None` from daemons older than protocol 22.
+   * its root. `None` from daemons older than protocol 23.
    */
   project_id?: string | null;
 };

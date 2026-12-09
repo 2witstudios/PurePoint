@@ -135,7 +135,7 @@ fn given_an_older_daemons_project_list_should_read_no_identities() {
     ));
 }
 
-/// An older client reads a v22 push as it always did: it knows only
+/// An older client reads a v23 push as it always did: it knows only
 /// `projects` and ignores `identities` and the identity fields.
 #[test]
 fn given_an_older_client_should_read_a_new_project_list_by_its_roots() {
@@ -737,7 +737,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 23);
 }
 
 // --- Workspace commands ---

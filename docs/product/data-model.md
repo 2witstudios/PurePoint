@@ -154,10 +154,10 @@ GlobalAgentSettings (~/.pu/agent-settings.yaml):
 
 `AgentEntry.bare_launch` (manifest, default `false`) records a `--no-auto` spawn so resume also launches bare. Launch args resolve as `--no-auto` / `bare_launch` (bare) > project `launch_args` (when set, even empty) > machine `launch_args[agent]` > none. No agent type has built-in launch args.
 
-**Project identity (protocol 22, MESH-PROJ.1).** A project is a git repository, not a folder on one machine: every daemon reports, for each registered root, a `ProjectGitIdentity` (`pu-core/src/protocol/inventory.rs`), and clients group every checkout with the same `project_id` into one project.
+**Project identity (protocol 23, MESH-PROJ.1).** A project is a git repository, not a folder on one machine: every daemon reports, for each registered root, a `ProjectGitIdentity` (`pu-core/src/protocol/inventory.rs`), and clients group every checkout with the same `project_id` into one project.
 
 ```
-ProjectGitIdentity (all optional; absent from daemons older than v22):
+ProjectGitIdentity (all optional; absent from daemons older than v23):
   project_id: "p-" + base32(SHA-256(remote_key))[..16]
               | "l-" + base32(SHA-256("<install id>\n<canonical root>"))[..16]  (no remote)
   remote_key: normalized identifying remote, e.g. "github.com/2witstudios/purepoint"
