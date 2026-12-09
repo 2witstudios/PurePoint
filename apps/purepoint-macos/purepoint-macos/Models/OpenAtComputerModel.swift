@@ -169,7 +169,12 @@ final class OpenAtComputerModel: Identifiable {
         case "NO_SPACE":
             return "\(computerName) is out of disk space. \(message)"
         case "NETWORK":
-            return "\(computerName) couldn't reach the remote. \(message)"
+            // Also a remote that answers but is not a git repository (C5).
+            return "\(computerName) couldn't reach the remote, or it isn't a git repository. \(message)"
+        case "INVALID_REMOTE":
+            return "\(computerName) can't clone that remote URL. \(message)"
+        case "INVALID_ARGUMENT":
+            return "\(computerName) couldn't start the clone. Check the folder. \(message)"
         case "PARSE_ERROR"
         where message.hasPrefix("unknown variant `clone_project`")
             || message.hasPrefix("unknown variant `suggest_clone_dir`"):
