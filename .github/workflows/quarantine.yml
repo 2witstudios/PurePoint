@@ -19,7 +19,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only superseded pull-request runs are cancelled; a nightly or manual run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -31,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       vitest: ${{ steps.find.outputs.vitest }}
+      vitest_files: ${{ steps.find.outputs.vitest_files }}
       e2e: ${{ steps.find.outputs.e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +47,8 @@ jobs:
           E2E=$(uses apps/purepoint-windows/ui/e2e)
           printf 'vitest:\n%s\ne2e:\n%s\n' "$VITEST" "$E2E"
           echo "vitest=$([ -n "$VITEST" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # Paths relative to the app, for `vitest run <files>`.
+          echo "vitest_files=$(printf '%s\n' $VITEST | sed 's|^apps/purepoint-windows/||' | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
           echo "e2e=$([ -n "$E2E" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   rust:
@@ -87,7 +91,8 @@ jobs:
       - name: Install the Point Guard bridge dependencies
         working-directory: apps/purepoint-mobile
         run: npm ci --ignore-scripts
-      - run: npx vitest run
+      # Only the files holding quarantined tests, so an unrelated failure cannot hide the signal.
+      - run: npx vitest run ${{ needs.find.outputs.vitest_files }}
         env:
           PU_RUN_QUARANTINED: "1"
 
