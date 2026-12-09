@@ -67,6 +67,10 @@ function tabState(tab) {
     can_go_forward: tab.can_go_forward === true,
     width: Number.isInteger(tab.width) ? tab.width : 0,
     height: Number.isInteger(tab.height) ? tab.height : 0,
+    // The site whose passkey request the headless browser refused; the phone explains it.
+    ...(bounded(tab.passkey_refused, 253)
+      ? { passkey_refused: tab.passkey_refused }
+      : {}),
   };
 }
 

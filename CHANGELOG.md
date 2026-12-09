@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+- Signing in with a passkey in the browser pane no longer freezes. The pane's browser runs without a window, so Chrome's passkey prompt had nowhere to appear and the request waited until the site gave up. Passkey requests are now refused at once, as if cancelled, so the site offers another way to sign in. The browser pane on Mac, iPad, Windows and iPhone shows a banner naming the site. Agents see the refusal in `pu browser console`.
+
 ## [0.15.0] — 2026-12-07
 
 ### Added

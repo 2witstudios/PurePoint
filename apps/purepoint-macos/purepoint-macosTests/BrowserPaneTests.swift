@@ -7,6 +7,20 @@ import Testing
 /// and which terminal links open in one.
 struct BrowserPaneTests {
 
+    @Test func refusedPasskeyNamesTheSiteUntilDismissedAndOlderDaemonsDecode() throws {
+        let fields = #""tab_id":"T","url":"https://a.example/","title":"","loading":false,"driver":"agent","#
+            + #""can_go_back":false,"can_go_forward":false,"width":1280,"height":800"#
+        let refused = try JSONDecoder().decode(
+            BrowserTabInfo.self, from: Data(#"{\#(fields),"passkey_refused":"example.com"}"#.utf8))
+        #expect(refused.passkeyRefused == "example.com")
+        #expect(refused.passkeyNotice(dismissedSite: nil)?.hasPrefix("example.com asked for a passkey") == true)
+        #expect(refused.passkeyNotice(dismissedSite: "example.com") == nil)
+        #expect(refused.passkeyNotice(dismissedSite: "other.com") != nil)
+        let older = try JSONDecoder().decode(BrowserTabInfo.self, from: Data(#"{\#(fields)}"#.utf8))
+        #expect(older.passkeyRefused == nil)
+        #expect(older.passkeyNotice(dismissedSite: nil) == nil)
+    }
+
     @Test @MainActor func paletteFillsTheTargetSurfaceOfARemoteWorkspace() throws {
         let registry = WorkspaceRegistry()
         let appState = AppState(followsLocalDaemon: false)

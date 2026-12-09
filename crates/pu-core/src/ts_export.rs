@@ -146,7 +146,7 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"pulse_report","worktrees":[{"worktree_id":"wt-1","worktree_name":"fix","branch":"pu/fix","elapsed_seconds":9,"agents":[],"files_changed":1,"insertions":2,"deletions":3}],"root_agents":[{"id":"ag-1","name":"c","agent_type":"claude","status":"broken","exit_code":1,"runtime_seconds":4,"idle_seconds":null,"prompt_snippet":null}]}"#.into(),
         r#"{"type":"fs_list_result","path":"/a","entries":[{"name":"b","path":"/a/b","is_dir":false,"is_symlink":false,"size":3,"modified_ms":-1,"ignored":false}],"truncated":false}"#.into(),
         r#"{"type":"attach_file_result","received":2}"#.into(),
-        r#"{"type":"browser_tab","tab":{"tab_id":"T1","url":"http://localhost:3000/","title":"App","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800,"opener":"ag-1"},"reused":true}"#.into(),
+        r#"{"type":"browser_tab","tab":{"tab_id":"T1","url":"http://localhost:3000/","title":"App","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800,"opener":"ag-1","passkey_refused":"example.com"},"reused":true}"#.into(),
         r#"{"type":"browser_frame","tab_id":"T1","seq":3,"data":"/9j/","width":1280.0,"height":800.0}"#.into(),
         r#"{"type":"browser_tab_closed","tab_id":"T1"}"#.into(),
         r#"{"type":"conversation_action_result","agent_id":"ag-1","result":{"type":"spawned","agent_id":"ag-2"}}"#.into(),

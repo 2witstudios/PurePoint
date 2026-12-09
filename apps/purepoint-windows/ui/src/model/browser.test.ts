@@ -13,6 +13,7 @@ import {
   mouseButton,
   mouseInput,
   pagePoint,
+  passkeyNotice,
   terminalLinkHandler,
   viewportOf,
   wheelInput,
@@ -210,5 +211,32 @@ describe('browser input mapping', () => {
     expect(viewportOf(640.4, 399.6, 1.5)).toEqual({ width: 640, height: 400, scale: 1.5 });
     expect(viewportOf(0, 400, 1)).toBeNull();
     expect(viewportOf(10, 10, 0)).toEqual({ width: 10, height: 10, scale: 1 });
+  });
+});
+
+describe('passkey notice', () => {
+  const tab = {
+    tab_id: 't1',
+    url: 'https://accounts.example.com/',
+    title: '',
+    loading: false,
+    driver: 'agent' as const,
+    can_go_back: false,
+    can_go_forward: false,
+    width: 1280,
+    height: 800,
+  };
+
+  it('givenARefusedPasskeyShouldNameTheSiteAndOfferAnotherWay', () => {
+    expect(passkeyNotice({ ...tab, passkey_refused: 'example.com' }, null)).toBe(
+      "example.com asked for a passkey, which this browser can't use yet. Choose another way to sign in, such as a password or a code.",
+    );
+  });
+
+  it('givenNoRefusalOrADismissedSiteShouldShowNothing', () => {
+    expect(passkeyNotice(null, null)).toBeNull();
+    expect(passkeyNotice(tab, null)).toBeNull();
+    expect(passkeyNotice({ ...tab, passkey_refused: 'example.com' }, 'example.com')).toBeNull();
+    expect(passkeyNotice({ ...tab, passkey_refused: 'other.com' }, 'example.com')).not.toBeNull();
   });
 });

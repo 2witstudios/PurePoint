@@ -18,7 +18,7 @@ async function until(fn) {
   throw new Error("Timed out waiting for requirement");
 }
 
-const tab = (driver = "agent") => ({
+const tab = (driver = "agent", extra = {}) => ({
   tab_id: "T-1",
   url: "http://localhost:3000/",
   title: "Dev server",
@@ -29,6 +29,7 @@ const tab = (driver = "agent") => ({
   width: 1280,
   height: 800,
   opener: "ag-1",
+  ...extra,
 });
 
 /** A daemon that serves one project, answers browser_attach, and records every op. */
@@ -170,17 +171,26 @@ test("View opens a registered project's tab and gets frames, state and closure o
   assert.equal(opened.tab.tab_id, "T-1");
   assert.equal(opened.tab.driver, "agent");
   assert.equal(opened.tab.opener, undefined, "only what a viewer draws");
+  assert.equal(opened.tab.passkey_refused, undefined);
   assert.deepEqual(f.viewers[0].request, {
     type: "browser_attach",
     project_root: "/registered",
     tab_id: "T-1",
   });
   f.frame(f.viewers[0], 1);
-  f.viewers[0].send({ type: "browser_tab_state", tab: tab() });
+  f.viewers[0].send({
+    type: "browser_tab_state",
+    tab: tab("agent", { passkey_refused: "example.com" }),
+  });
   await until(
     () =>
       a.frames().length === 1 &&
       a.records.some((r) => r.type === "browser.state"),
+  );
+  assert.equal(
+    a.records.find((r) => r.type === "browser.state").tab.passkey_refused,
+    "example.com",
+    "the phone can explain a refused passkey",
   );
   assert.equal(a.frames()[0].streamId, opened.streamId);
   assert.equal(Buffer.from(a.frames()[0].data, "base64").toString(), "jpeg-1");
