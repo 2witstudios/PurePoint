@@ -55,6 +55,28 @@ import Foundation
             let terminal = try JSONDecoder().decode(AgentInventory.self, from: Data(json.utf8)).machines[0].agents[0]
             precondition(terminal.sidebarStatus(available: true).label == status, "Use terminal phase when turn activity is unavailable")
         }
+        let layoutJSON = #"""
+          {"machines":[{"id":"m","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,
+            "agents":[
+              {"id":"a","name":"Alpha","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":false},
+              {"id":"b","name":"Beta","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":false},
+              {"id":"c","name":"Gamma","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false},
+              {"id":"d","name":"Delta","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":false},
+              {"id":"e","name":"Echo","agentType":"terminal","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false}],
+            "projects":[{"id":"/repo","name":"Repo","available":true,"workspaces":[
+              {"id":"ws-gone","worktreeId":null,"panes":[["dead"]]},
+              {"id":"ws-d","worktreeId":null,"panes":[["d"]]},
+              {"id":"ws-c","worktreeId":"w","panes":[["c",""],["e","dead"],[null]]},
+              {"id":"ws-files","worktreeId":null,"panes":[[""]]},
+              {"id":"ws-b","worktreeId":null,"panes":[["b"]]}]}]}]}
+          """#
+        let layoutMachine = try JSONDecoder().decode(AgentInventory.self, from: Data(layoutJSON.utf8)).machines[0]
+        let sidebar = WorkspaceSidebarRow.rows(saved: layoutMachine.registeredProjects?[0].workspaces, agents: layoutMachine.agents)
+        precondition(sidebar[nil]?.map(\.id) == ["ws-d", "ws-b", "agent:a"], "Saved workspace order first, unplaced agents after")
+        let split = sidebar["w"]?.first
+        precondition(split?.agents.map(\.id) == ["c", "e"] && split?.panes == 3 && split?.tabs == 4, "One row per workspace; departed agents' tabs are not counted")
+        let unsaved = WorkspaceSidebarRow.rows(saved: nil, agents: layoutMachine.agents)
+        precondition(unsaved[nil]?.map(\.primary.id) == ["a", "b", "d"], "Without a saved layout, agents keep inventory order")
         let exact = WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "machine", agent: "agent"), machines: inventory.machines)
         precondition(exact == WorkspaceLocation(host: "bridge", machine: "machine", project: "/repo", worktree: "w"))
         precondition(WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "other", agent: "agent"), machines: inventory.machines) == nil)

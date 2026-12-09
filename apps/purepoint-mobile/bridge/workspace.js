@@ -151,16 +151,57 @@ const inventoryWorktree = (w) => ({
   agentIds: w.agent_ids,
 });
 
+/** Projects whose saved layouts one metadata read loads; more keep the agent list. */
+const maxLayoutReads = 64;
+
+/**
+ * Each available project's saved workspaces, so the phone lists rows in the desktop's
+ * order with its pane and tab counts. The reads run beside the projects and worktrees
+ * queries (one stage, each shorter than a daemon request), from the agents inventory's
+ * project list. A layout that can't be read leaves its project without `workspaces`,
+ * and the phone falls back to listing agents.
+ */
+async function savedWorkspaces(machine, projects, signal) {
+  const rows = Array.isArray(projects)
+    ? projects.filter((p) => p?.available === true).slice(0, maxLayoutReads)
+    : [];
+  const entries = await Promise.all(
+    rows.map(async (project) => {
+      try {
+        const workspaces = await workspaceLayout({
+          projectId: project.project_root,
+          request: (ipc) =>
+            daemonRequest(machine.socket, ipc, {
+              signal,
+              timeout: 2500,
+              maxFrameBytes: 6 * 1024 * 1024,
+            }),
+        }).summaries();
+        return [project.project_root, workspaces];
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return new Map(
+    /** @type {[string, unknown][]} */ (
+      entries.filter(Boolean)
+    ),
+  );
+}
+
 /** Metadata failures preserve the independent agents projection. */
 export async function projectMetadata(
   machine,
   { signal = undefined, agentsInventory = undefined } = {},
 ) {
   const query = (kind) => readInventory(machine, kind, { signal });
-  const [projects, worktrees] = await Promise.allSettled([
+  const [projects, worktrees, layouts] = await Promise.allSettled([
     query("projects"),
     query("worktrees"),
+    savedWorkspaces(machine, agentsInventory?.projects, signal),
   ]);
+  const saved = layouts.status === "fulfilled" ? layouts.value : new Map();
   const projectRows =
     projects.status === "fulfilled" ? projects.value.projects : [];
   const availability = new Map(
@@ -203,7 +244,11 @@ export async function projectMetadata(
       : knownUnavailable
         ? `Unavailable projects: ${unavailable.map((p) => p.name || p.project_root).join(", ")}.`
         : "Project metadata incomplete or unsupported; refresh to retry",
-    projects: projectRows.map(inventoryProject),
+    projects: projectRows.map((p) =>
+      saved.has(p.project_root)
+        ? { ...inventoryProject(p), workspaces: saved.get(p.project_root) }
+        : inventoryProject(p),
+    ),
     worktrees:
       worktrees.status === "fulfilled"
         ? worktrees.value.worktrees.map(inventoryWorktree)

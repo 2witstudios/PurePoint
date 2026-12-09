@@ -448,7 +448,10 @@ import UserNotifications
         // Resolve its position again in case a reorder finished during the scoped read.
         var current = machines[index]
         guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
-        current.registeredProjects?[currentProjectIndex] = scoped.project
+        var reviewed = scoped.project
+        // The scoped reply carries no saved layout; keep the fleet's until the next refresh.
+        if reviewed.workspaces == nil { reviewed.workspaces = current.registeredProjects?[currentProjectIndex].workspaces }
+        current.registeredProjects?[currentProjectIndex] = reviewed
         let scopedAgentIds = Set(scoped.agents.map(\.id))
         current.agents.removeAll { $0.projectRoot == project || scopedAgentIds.contains($0.id) }
         current.agents.append(contentsOf: scoped.agents)

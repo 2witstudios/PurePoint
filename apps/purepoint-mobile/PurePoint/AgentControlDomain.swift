@@ -373,6 +373,60 @@ struct WorkspaceProject: Codable, Identifiable, Sendable {
     let name: String
     let available: Bool
     let error: String?
+    /// The machine's saved workspaces in sidebar order. Older bridges, and a layout that
+    /// couldn't be read, send none: the sidebar then lists agents.
+    var workspaces: [SavedWorkspace]? = nil
+}
+
+/// One saved workspace as the bridge summarizes it: each pane's tabs in order, as an agent
+/// ID, `nil` for an empty tab, or `""` for any other tab (a file, a browser).
+struct SavedWorkspace: Codable, Equatable, Sendable {
+    let id: String
+    let worktreeId: String?
+    let panes: [[String?]]
+}
+
+/// One sidebar row, as the desktop draws it: a workspace named after its first agent, with
+/// the pane and tab counts when it holds more than one.
+struct WorkspaceSidebarRow: Identifiable {
+    let id: String
+    /// The workspace's live agents in tab order; the first names the row and opens on tap.
+    let agents: [ControlledAgent]
+    let panes: Int
+    let tabs: Int
+    var primary: ControlledAgent { agents[0] }
+    /// The agent whose status the row shows: one asking for attention, else the first.
+    func statusAgent(available: Bool, now: Date = .now) -> ControlledAgent {
+        agents.first { ["Permission", "Question", "Error"].contains($0.sidebarStatus(available: available, now: now).label) }
+            ?? primary
+    }
+
+    /// Rows for one project's agents, keyed by worktree (`nil` for the project root). Saved
+    /// workspaces come first in their saved order, dropping tabs whose agent is gone (as the
+    /// desktop does); agents no workspace holds follow as rows of their own.
+    static func rows(saved: [SavedWorkspace]?, agents: [ControlledAgent]) -> [String?: [Self]] {
+        let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var claimed = Set<String>()
+        var rows: [String?: [Self]] = [:]
+        for workspace in saved ?? [] {
+            var members: [ControlledAgent] = []
+            let panes = workspace.panes.map { tabs in
+                tabs.filter { tab in
+                    guard let id = tab, !id.isEmpty else { return true }
+                    guard let agent = byID[id], claimed.insert(id).inserted else { return false }
+                    members.append(agent)
+                    return true
+                }
+            }.filter { !$0.isEmpty }
+            guard let first = members.first else { continue }
+            rows[first.worktreeId, default: []].append(
+                Self(id: workspace.id, agents: members, panes: panes.count, tabs: panes.reduce(0) { $0 + $1.count }))
+        }
+        for agent in agents where !claimed.contains(agent.id) {
+            rows[agent.worktreeId, default: []].append(Self(id: "agent:" + agent.id, agents: [agent], panes: 1, tabs: 1))
+        }
+        return rows
+    }
 }
 struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let projectId: String

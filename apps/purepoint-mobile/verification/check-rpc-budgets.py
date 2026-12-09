@@ -21,6 +21,11 @@ inspection_stages = inspection.count("await daemonRequest(")
 assert inspection_stages == 2, "Review health and agents inventory sequence"
 metadata = workspace.split("export async function projectMetadata", 1)[1].split("const complete", 1)[0]
 assert 'Promise.allSettled([' in metadata and 'query("projects")' in metadata and 'query("worktrees")' in metadata
+# Saved layouts load in the same stage, each read shorter than a daemon request.
+assert "savedWorkspaces(machine, agentsInventory?.projects, signal)" in metadata.split("Promise.allSettled([", 1)[1].split("]);", 1)[0]
+saved_layouts = workspace.split("async function savedWorkspaces", 1)[1].split("export async function projectMetadata", 1)[0]
+assert int(re.search(r"timeout: (\d+)", saved_layouts)[1]) < int(re.search(r"timeout = (\d+)", daemon)[1])
+assert saved_layouts.count("await ") == 2 and "Promise.all(" in saved_layouts, "Review saved layout reads: one parallel stage"
 batches = (limit + batch - 1) // batch
 fleet_ms = batches * (inspection_stages + 1) * request_ms
 # Missing an agents-specific case uses the generic 35-second deadline.

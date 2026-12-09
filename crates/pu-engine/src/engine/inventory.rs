@@ -857,6 +857,10 @@ impl Engine {
                     AgentQueryState::Broken
                 } else if agent.suspended {
                     AgentQueryState::Suspended
+                } else if agent.mode.is_chat() && agent.status.is_alive() {
+                    // A ready chat is a running agent even while its subprocess is
+                    // lazy: it has no terminal session to observe.
+                    AgentQueryState::Running
                 } else {
                     AgentQueryState::Unknown
                 };
@@ -1891,6 +1895,40 @@ mod tests {
         assert_eq!(summary.summary.agents, 4);
         assert!(summary.agents.is_empty());
         assert!(summary.worktrees.is_empty());
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_ready_chat_agent_without_a_session_should_report_it_running() {
+        let (engine, live_id, tmp) = crate::test_helpers::init_and_spawn().await;
+        let root = tmp.path().join("project").canonical().unwrap();
+        let mut m = manifest::read_manifest(&root).unwrap();
+        let source = m.agents[&live_id].clone();
+        let mut chat = source.clone();
+        chat.id = "ag-chat".into();
+        chat.agent_type = "claude".into();
+        chat.mode = pu_core::types::AgentMode::Chat;
+        chat.pid = None;
+        m.agents.insert(chat.id.clone(), chat);
+        let mut stopped = source.clone();
+        stopped.id = "ag-chat-stopped".into();
+        stopped.mode = pu_core::types::AgentMode::Chat;
+        stopped.status = AgentStatus::Broken;
+        m.agents.insert(stopped.id.clone(), stopped);
+        let mut parked = source;
+        parked.id = "ag-chat-suspended".into();
+        parked.mode = pu_core::types::AgentMode::Chat;
+        parked.suspended = true;
+        m.agents.insert(parked.id.clone(), parked);
+        manifest::write_manifest(&root, &m).unwrap();
+
+        let report = inventory(&engine, InventoryKind::Agents).await;
+        let state = |id: &str| report.agents.iter().find(|a| a.id == id).unwrap().state;
+        assert_eq!(state("ag-chat"), AgentQueryState::Running);
+        assert_eq!(state("ag-chat-stopped"), AgentQueryState::Broken);
+        assert_eq!(state("ag-chat-suspended"), AgentQueryState::Suspended);
+        assert_eq!(report.summary.running, 2);
+        assert_eq!(report.summary.running_ai_agents, 1);
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
