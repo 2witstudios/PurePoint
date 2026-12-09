@@ -18,6 +18,7 @@ pub mod opencode_sidecar;
 pub mod os;
 pub mod output_buffer;
 pub mod perf;
+pub mod principal;
 pub mod pty_manager;
 pub mod read_source;
 pub mod screen;
