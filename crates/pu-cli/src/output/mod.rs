@@ -303,6 +303,12 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ShuttingDown => {
             system::print_shutting_down();
         }
+        Response::RecoverRunResult { agent_id, runs } => {
+            print!(
+                "{}",
+                crate::commands::recover::format_result(agent_id, runs)
+            );
+        }
         Response::Error { code, message } => {
             system::print_error(code, message);
         }

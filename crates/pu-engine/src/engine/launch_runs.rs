@@ -156,6 +156,49 @@ impl Engine {
         }
     }
 
+    /// `RecoverRun` (C12, Rev 2.2.3): settle `agent_id`'s `unknown` runs
+    /// with the same sweep restart reconciliation uses (C14).
+    pub(super) async fn handle_recover_run(
+        &self,
+        agent_id: &str,
+        mark_interrupted: bool,
+    ) -> Response {
+        let Some(state) = self.engine_state.get() else {
+            return Response::Error {
+                code: "STATE_ERROR".into(),
+                message: "this daemon keeps no run state".into(),
+            };
+        };
+        let outcomes = match state
+            .recover(agent_id, mark_interrupted, Arc::new(LocalSweeper))
+            .await
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => return state_error(&error),
+        };
+        let runs = outcomes
+            .into_iter()
+            .map(|(run_id, outcome, released)| {
+                let lifecycle = if released { "interrupted" } else { "unknown" };
+                mirror(&self.run_states, agent_id, &run_id, lifecycle, None);
+                let (sweep, detail) = match outcome {
+                    SweepOutcome::Confirmed => ("confirmed", None),
+                    SweepOutcome::Uncertain(why) => ("uncertain", Some(why)),
+                };
+                pu_core::protocol::RecoveredRun {
+                    run_id,
+                    sweep: sweep.into(),
+                    detail,
+                    lifecycle: lifecycle.into(),
+                }
+            })
+            .collect();
+        Response::RecoverRunResult {
+            agent_id: agent_id.into(),
+            runs,
+        }
+    }
+
     /// What a launch outside the engine (a chat's host process) needs to
     /// become a run; `None` when the daemon keeps no durable state.
     pub(crate) fn run_launcher(&self) -> Option<RunLauncher> {

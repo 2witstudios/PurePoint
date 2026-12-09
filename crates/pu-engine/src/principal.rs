@@ -64,6 +64,8 @@ request_classes! {
     admin: [
         // Daemon lifecycle.
         Shutdown,
+        // Releasing runs a dead daemon left (C12): local only.
+        RecoverRun,
         // Project registry edits.
         AddProject,
         Init,

@@ -484,3 +484,17 @@ pub struct AgentHealth {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub chat_fallback_reason: Option<String>,
 }
+
+/// One `unknown` run [`super::Request::RecoverRun`] looked at (C12): what the
+/// sweep found (`confirmed` gone or `uncertain`, with why), and where it left
+/// the run (`interrupted`, released; or still `unknown`, holding capacity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecoveredRun {
+    pub run_id: String,
+    pub sweep: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail: Option<String>,
+    pub lifecycle: String,
+}

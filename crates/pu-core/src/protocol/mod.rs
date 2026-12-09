@@ -761,6 +761,17 @@ pub enum Request {
         input: crate::git_hook::GitHookInput,
     },
     Shutdown,
+    /// Settle an agent's `unknown` runs (C12, Rev 2.2.3; local admin only):
+    /// sweep each one again; a run the sweep confirms gone is marked
+    /// `interrupted` and frees its capacity. With `mark_interrupted` every
+    /// one is marked `interrupted` whatever the sweep found. Additive: an
+    /// older daemon answers `PARSE_ERROR`.
+    RecoverRun {
+        agent_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mark_interrupted: bool,
+    },
     Diff {
         project_root: String,
         #[serde(default)]
@@ -1267,6 +1278,11 @@ pub enum Response {
     },
     Ok,
     ShuttingDown,
+    /// What [`Request::RecoverRun`] did to each of the agent's `unknown` runs.
+    RecoverRunResult {
+        agent_id: String,
+        runs: Vec<RecoveredRun>,
+    },
     Error {
         code: String,
         message: String,

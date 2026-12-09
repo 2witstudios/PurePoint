@@ -804,6 +804,10 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
+            Request::RecoverRun {
+                agent_id,
+                mark_interrupted,
+            } => self.handle_recover_run(&agent_id, mark_interrupted).await,
             Request::Status {
                 project_root,
                 agent_id,

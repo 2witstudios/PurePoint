@@ -18,6 +18,7 @@
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
+| [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
 | [`pu daemon`](#daemon) | Start, stop or supervise the daemon |
 | [`pu pulse`](#pulse) | Workspace overview at a glance |
 | [`pu diff`](#diff) | Show git diffs across worktrees |
@@ -227,6 +228,14 @@ Check daemon health.
 
 ```sh
 pu health [--json]
+```
+
+## recover
+
+Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.
+
+```sh
+pu recover <agent-id> [--mark-interrupted] [--json]
 ```
 
 ## daemon

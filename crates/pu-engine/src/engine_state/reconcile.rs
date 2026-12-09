@@ -156,6 +156,25 @@ impl EngineState {
         agent_id: &str,
         sweeper: Arc<dyn RunSweeper>,
     ) -> Result<Vec<(String, SweepOutcome)>, StateError> {
+        Ok(self
+            .recover(agent_id, true, sweeper)
+            .await?
+            .into_iter()
+            .map(|(run_id, outcome, _)| (run_id, outcome))
+            .collect())
+    }
+
+    /// `pu recover <agent>` (Rev 2.2.3): sweep each of the agent's `unknown`
+    /// runs again. One the sweep confirms gone, or every one when
+    /// `mark_interrupted`, is marked `interrupted` and frees its capacity;
+    /// the rest stay `unknown`. Returns each run, its sweep and whether it
+    /// was marked.
+    pub async fn recover(
+        &self,
+        agent_id: &str,
+        mark_interrupted: bool,
+        sweeper: Arc<dyn RunSweeper>,
+    ) -> Result<Vec<(String, SweepOutcome, bool)>, StateError> {
         let agent = agent_id.to_string();
         let unknown = self
             .call(move |conn| {
@@ -168,8 +187,11 @@ impl EngineState {
         let mut outcomes = Vec::with_capacity(unknown.len());
         for run in unknown {
             let outcome = sweep(&sweeper, &run).await;
-            self.set_stage(&run.run_id, RunStage::Interrupted).await?;
-            outcomes.push((run.run_id, outcome));
+            let release = mark_interrupted || outcome == SweepOutcome::Confirmed;
+            if release {
+                self.set_stage(&run.run_id, RunStage::Interrupted).await?;
+            }
+            outcomes.push((run.run_id, outcome, release));
         }
         Ok(outcomes)
     }

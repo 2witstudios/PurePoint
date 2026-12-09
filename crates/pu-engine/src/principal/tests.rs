@@ -65,6 +65,7 @@ fn admin_samples() -> Vec<Request> {
     let root = "/nonexistent/mesh-ops";
     [
         json!({"type": "shutdown"}),
+        json!({"type": "recover_run", "agent_id": "ag-x", "mark_interrupted": true}),
         json!({"type": "add_project", "project_root": root, "scope": "s"}),
         json!({"type": "init", "project_root": root}),
         json!({"type": "reopen_project", "project_root": root}),

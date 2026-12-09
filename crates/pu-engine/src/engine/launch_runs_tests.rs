@@ -371,6 +371,68 @@ async fn given_restart_after_a_crash_should_kill_the_left_run_and_mark_it_interr
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn given_recover_run_should_release_unknown_runs_and_free_their_capacity() {
+    let home = TempDir::new().unwrap();
+    // A run a crashed daemon left starting, with no process recorded: where
+    // the sweep cannot search for its marker (macOS) the restart leaves it
+    // unknown, holding capacity.
+    let run_id = {
+        let before = EngineState::open(home.path(), "none", None, Limits::default()).unwrap();
+        let LaunchAccepted::New { run_id, .. } = before
+            .accept_launch(Launch {
+                principal: "local".into(),
+                op_id: None,
+                kind: "spawn".into(),
+                payload_digest: "d".into(),
+                window_id: None,
+                agent_id: "ag-left".into(),
+                source_commit: None,
+            })
+            .await
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        before.mark_starting(&run_id).await.unwrap();
+        run_id
+    };
+    let engine = Engine::new();
+    let report = engine.init_engine_state(home.path()).await.unwrap();
+    let left_unknown = report.unknown.iter().any(|(id, _)| *id == run_id);
+    assert_eq!(left_unknown, cfg!(target_os = "macos"), "{report:?}");
+
+    let recovered = engine
+        .handle_request(Request::RecoverRun {
+            agent_id: "ag-left".into(),
+            mark_interrupted: true,
+        })
+        .await;
+    let Response::RecoverRunResult { agent_id, runs } = recovered else {
+        panic!("{recovered:?}")
+    };
+    assert_eq!(agent_id, "ag-left");
+    assert_eq!(runs.len(), usize::from(left_unknown));
+    assert!(
+        runs.iter()
+            .all(|run| run.lifecycle == "interrupted" && run.run_id == run_id)
+    );
+    let state = engine.engine_state().unwrap();
+    let run = state.run(&run_id).await.unwrap().unwrap();
+    assert_eq!(run.stage, RunStage::Interrupted);
+    assert!(!run.holds_reservation);
+    assert_eq!(state.live_runs().await.unwrap(), 0, "its capacity is free");
+
+    // Nothing left to recover.
+    let again = engine
+        .handle_request(Request::RecoverRun {
+            agent_id: "ag-left".into(),
+            mark_interrupted: false,
+        })
+        .await;
+    assert!(matches!(again, Response::RecoverRunResult { runs, .. } if runs.is_empty()));
+}
+
 #[test]
 fn given_run_with_no_recorded_process_should_be_confirmed_only_where_its_marker_is_searchable() {
     let run = RunRecord {

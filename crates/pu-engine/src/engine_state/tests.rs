@@ -580,6 +580,28 @@ async fn given_restart_should_reconcile_each_stage_per_c12() {
         RunStage::Unknown
     );
 
+    // A recover without --mark-interrupted releases it only once the sweep
+    // confirms it gone.
+    sweeper.alive.lock().unwrap().push(alive.clone());
+    let kept = after
+        .recover("ag-alive", false, sweeper.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        vec![(
+            alive.clone(),
+            SweepOutcome::Uncertain("still running".into()),
+            false
+        )]
+    );
+    assert_eq!(
+        after.run(&alive).await.unwrap().unwrap().stage,
+        RunStage::Unknown
+    );
+    assert_eq!(after.live_runs().await.unwrap(), 1);
+    sweeper.alive.lock().unwrap().clear();
+
     // Only the explicit recover releases it, after a sweep.
     let outcomes = after
         .recover_mark_interrupted("ag-alive", sweeper.clone())

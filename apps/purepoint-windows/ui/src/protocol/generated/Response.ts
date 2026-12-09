@@ -16,6 +16,7 @@ import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
+import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
@@ -338,4 +339,5 @@ export type Response =
   | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
+  | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

@@ -393,6 +393,20 @@ enum Commands {
         #[command(subcommand)]
         action: commands::push::PushAction,
     },
+    /// Release an agent's runs left `unknown` by a daemon that died (C12)
+    ///
+    /// Sweeps each run again and marks the ones confirmed gone `interrupted`,
+    /// freeing their capacity. Local only.
+    Recover {
+        /// Agent ID
+        agent_id: String,
+        /// Mark every unknown run interrupted, whatever the sweep finds
+        #[arg(long)]
+        mark_interrupted: bool,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Check daemon health
     Health {
         /// Output as JSON
@@ -1290,6 +1304,11 @@ async fn async_main() {
             tail,
             json,
         } => commands::logs::run(&socket, &agent_id, tail, json).await,
+        Commands::Recover {
+            agent_id,
+            mark_interrupted,
+            json,
+        } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
