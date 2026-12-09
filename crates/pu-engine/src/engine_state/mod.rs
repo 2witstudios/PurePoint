@@ -172,6 +172,8 @@ pub(crate) struct Faults {
     pub(crate) mark_running: std::sync::atomic::AtomicBool,
     /// The next `begin_delivery` fails.
     pub(crate) begin_delivery: std::sync::atomic::AtomicBool,
+    /// The next sequenced input stops after this many bytes.
+    pub(crate) partial_input: std::sync::Mutex<Option<usize>>,
 }
 
 /// `<home>/state/engine.db`.

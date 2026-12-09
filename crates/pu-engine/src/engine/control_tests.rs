@@ -737,3 +737,54 @@ async fn given_an_unrecordable_delivery_should_refuse_a_peer_and_let_local_throu
     assert!(occurrences(&agent, "local-unrecorded", 1).await >= 1);
     assert_eq!(occurrences(&agent, "peer-unrecorded", 0).await, 0);
 }
+
+/// P0 gate A5: a sequenced input that stops part-way is recorded with its
+/// partial ack and the sequence advances, so a retry of the same seq and
+/// digest gets that ack and nothing is typed twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_partial_sequenced_input_should_ack_its_retry_as_partial_without_retyping() {
+    let agent = agent().await;
+    let state = agent.engine.engine_state().unwrap().clone();
+    let writer = agent
+        .engine
+        .open_writer(&agent.agent_id, &agent.run_id, 0)
+        .await
+        .unwrap();
+
+    *state.faults.partial_input.lock().unwrap() = Some(5);
+    let failed = agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 1, "pmark-full"))
+        .await
+        .unwrap_err();
+    assert!(matches!(failed, ControlError::Io(_)), "{failed}");
+
+    let retry = agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 1, "pmark-full"))
+        .await
+        .unwrap();
+    assert_eq!(
+        retry,
+        InputAck {
+            seq: 1,
+            written: 5,
+            partial: true
+        },
+        "the retry gets the recorded partial ack"
+    );
+
+    // The next seq is 2: the partial "pmark" is finished by "-tail".
+    let next = agent
+        .engine
+        .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 2, "-tail"))
+        .await
+        .unwrap();
+    assert_eq!(next.seq, 2);
+    assert!(occurrences(&agent, "pmark-tail", 1).await >= 1);
+    assert_eq!(
+        occurrences(&agent, "pmark-full", 0).await,
+        0,
+        "never re-typed"
+    );
+}

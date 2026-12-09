@@ -52,6 +52,9 @@ pub struct SequencedInput {
 pub struct InputAck {
     pub seq: u64,
     pub written: usize,
+    /// Only `written` bytes went out (`partial{written_bytes}`, C13); the
+    /// rest was never written and is never retried.
+    pub partial: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -270,17 +273,63 @@ impl Engine {
                 got: input.seq,
             });
         }
-        self.write_user_input(agent_id, &pty, &input.data).await?;
-        let ack = InputAck {
-            seq: input.seq,
-            written: input.data.len(),
+        let written = self.write_sequenced(agent_id, &pty, &input.data).await;
+        let ack = match &written {
+            Ok(()) => InputAck {
+                seq: input.seq,
+                written: input.data.len(),
+                partial: false,
+            },
+            // Some of it may have reached the terminal: the partial ack is
+            // recorded and the sequence advances before the error returns,
+            // so a retry gets this ack and nothing is typed twice (P0 gate
+            // A5). A write that provably never started can be retried.
+            Err(error) => match partial_of(error) {
+                Some(partial) if partial.written > 0 || partial.in_flight => InputAck {
+                    seq: input.seq,
+                    written: partial.written,
+                    partial: true,
+                },
+                _ => return Err(written.unwrap_err().into()),
+            },
         };
         if writer.window.len() == WRITER_WINDOW {
             writer.window.pop_front();
         }
         writer.window.push_back((input.seq, input.digest, ack));
         writer.next_seq += 1;
+        written?;
         Ok(ack)
+    }
+
+    /// The terminal write behind [`Self::sequenced_input`]. Tests can make
+    /// it stop part-way.
+    async fn write_sequenced(
+        &self,
+        agent_id: &str,
+        pty: &crate::pty_manager::Pty,
+        data: &[u8],
+    ) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(state) = self.engine_state()
+            && let Some(cut) = state
+                .faults
+                .partial_input
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        {
+            let cut = cut.min(data.len());
+            self.write_user_input(agent_id, pty, &data[..cut]).await?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                crate::pty_manager::PartialWrite {
+                    written: cut,
+                    in_flight: false,
+                },
+            ));
+        }
+        self.write_user_input(agent_id, pty, data).await
     }
 
     /// A discrete state change that names the revision it was made against
@@ -293,6 +342,14 @@ impl Engine {
             Err(ControlError::StaleRevision(view))
         }
     }
+}
+
+/// The [`crate::pty_manager::PartialWrite`] inside `error`, if any.
+fn partial_of(error: &std::io::Error) -> Option<crate::pty_manager::PartialWrite> {
+    error
+        .get_ref()?
+        .downcast_ref::<crate::pty_manager::PartialWrite>()
+        .copied()
 }
 
 #[cfg(test)]
