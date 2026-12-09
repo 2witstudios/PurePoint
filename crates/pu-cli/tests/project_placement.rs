@@ -210,10 +210,13 @@ fn source(tmp: &Path) -> String {
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "init"]);
     git(tmp, &["clone", "-q", "--bare", "src-work", "src.git"]);
-    format!(
-        "file://{}",
-        tmp.join("src.git").canonical().unwrap().display()
-    )
+    file_url(&tmp.join("src.git").canonical().unwrap())
+}
+/// `path` as the `file:///…` URL the daemon reports (forward slashes, and
+/// `file:///C:/…` on Windows), so tests compare equal on every platform.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("file:///{}", path.trim_start_matches('/'))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

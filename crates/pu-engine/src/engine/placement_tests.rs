@@ -286,6 +286,13 @@ async fn given_an_unregistered_root_should_refuse_it() {
 
 // --- Clone (C5) ---
 
+/// `path` as the `file:///…` URL the daemon reports (forward slashes, and
+/// `file:///C:/…` on Windows), so tests compare equal on every platform.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("file:///{}", path.trim_start_matches('/'))
+}
+
 /// A bare repository with one commit on `main`, as a `file://` URL so git
 /// uses its transport (and reports progress) rather than a local copy.
 fn source_repo(tmp: &Path) -> (PathBuf, String) {
@@ -298,7 +305,7 @@ fn source_repo(tmp: &Path) -> (PathBuf, String) {
     git(&work, &["commit", "-q", "-m", "init"]);
     git(tmp, &["clone", "-q", "--bare", "source-work", "source.git"]);
     let bare = tmp.join("source.git").canonical().unwrap();
-    let url = format!("file://{}", bare.display());
+    let url = file_url(&bare);
     (bare, url)
 }
 
@@ -416,7 +423,7 @@ async fn given_a_non_empty_destination_should_refuse_with_dest_exists_and_keep_i
 async fn given_a_failed_clone_should_remove_only_what_it_created_and_register_nothing() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = Engine::new();
-    let missing = format!("file://{}/missing.git", tmp.path().display());
+    let missing = file_url(&tmp.path().join("missing.git"));
     let created = tmp.path().join("new-parent");
     let given = tmp.path().join("given-empty");
     std::fs::create_dir_all(&given).unwrap();
