@@ -43,6 +43,7 @@ struct ChatMarkdownView: View, Equatable {
         ChatPerf.measure("ChatMarkdownView.==") { lhs.text == rhs.text && lhs.agentNames == rhs.agentNames }
     }
     var body: some View {
+        let _ = ChatPerf.event("ChatMarkdownView.body")
         Group {
             if let scopedDocument {
                 blocksView(scopedDocument.blocks)

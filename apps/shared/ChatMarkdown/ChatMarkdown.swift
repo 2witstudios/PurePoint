@@ -18,10 +18,20 @@ nonisolated enum ChatPerf {
     static let signposter: OSSignposter =
         isEnabled ? OSSignposter(subsystem: "dev.purepoint.chat", category: .pointsOfInterest) : .disabled
 
+    /// Every name measured or marked while counting, by how often: what re-evaluates during a
+    /// scroll in the perf UI tests (PERF-NAV-7). Off, each call takes one lock.
+    private static let counter = ChatPerfCounter()
+
+    static func startCounting() { counter.start() }
+
+    /// The counts since `startCounting`, which stops.
+    static func stopCounting() -> [String: Int] { counter.stop() }
+
     /// Runs `work` inside a `name` interval.
     @inline(__always)
     static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
         guard isEnabled else { return try work() }
+        counter.note(name)
         let state = signposter.beginInterval(name, id: signposter.makeSignpostID())
         defer { signposter.endInterval(name, state) }
         return try work()
@@ -31,6 +41,7 @@ nonisolated enum ChatPerf {
     @inline(__always)
     static func measure<T>(_ name: StaticString, count: Int, _ work: () throws -> T) rethrows -> T {
         guard isEnabled else { return try work() }
+        counter.note(name)
         let state = signposter.beginInterval(name, id: signposter.makeSignpostID(), "\(count)")
         defer { signposter.endInterval(name, state) }
         return try work()
@@ -40,7 +51,29 @@ nonisolated enum ChatPerf {
     @inline(__always)
     static func event(_ name: StaticString) {
         guard isEnabled else { return }
+        counter.note(name)
         signposter.emitEvent(name)
+    }
+}
+
+nonisolated final class ChatPerfCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int]?
+
+    func start() { lock.withLock { counts = [:] } }
+
+    func stop() -> [String: Int] {
+        lock.withLock {
+            defer { counts = nil }
+            return counts ?? [:]
+        }
+    }
+
+    func note(_ name: StaticString) {
+        lock.withLock {
+            guard counts != nil else { return }
+            counts?["\(name)", default: 0] += 1
+        }
     }
 }
 

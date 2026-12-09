@@ -471,11 +471,13 @@ private struct AgentChatModernScrollTracking: ViewModifier {
                     contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
                     offsetY: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
             } action: { old, geometry in
+                ChatPerf.event("scroll.geometry")
                 if let offset = tracking.geometryChanged(from: old, to: geometry) {
                     position.scrollTo(y: offset)
                 }
             }
             .onScrollPhaseChange { oldPhase, phase, context in
+                ChatPerf.event("scroll.phase")
                 if phase == .tracking || phase == .interacting {
                     tracking.scrollBegan()
                 }
@@ -907,6 +909,7 @@ private struct AgentChatMessageActions: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
+        let _ = ChatPerf.event("row.messageActions.body")
         // A user message's Copy button sits below its bubble (`AgentChatUserBubble`).
         VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
             content
