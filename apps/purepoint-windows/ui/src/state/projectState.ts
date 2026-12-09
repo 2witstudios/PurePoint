@@ -72,6 +72,7 @@ import { RemoteLayoutSaver } from './remoteLayoutSaver';
 import { resolveSpawnTarget } from './spawnTargetResolver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
 import { spawnMode } from '../model/conversation.ts';
+import { type ProjectIdentity, groupKey } from '../model/projectGroup.ts';
 
 // MARK: - Seams
 
@@ -136,6 +137,11 @@ export interface ProjectStateFields {
    * tabs with unsaved edits. Nothing is watched until the daemon is back.
    */
   readonly isUnavailable: boolean;
+  /**
+   * This checkout's git identity, once its daemon reports it (MESH-PROJ.1). Null until then, and
+   * always from a daemon older than the identity fields.
+   */
+  readonly identity: ProjectIdentity | null;
 }
 
 import { type MachineHome, spawnHomeRequest } from './machineHome.ts';
@@ -260,6 +266,7 @@ export class ProjectState {
       hasLoadedWorktrees: false,
       worktreeMigrationRequired: false,
       isUnavailable: false,
+      identity: null,
     }));
   }
 
@@ -306,6 +313,32 @@ export class ProjectState {
     this.store.setState({ hasLoadedWorktrees: true });
   }
 
+  get identity(): ProjectIdentity | null {
+    return this.store.getState().identity;
+  }
+
+  /**
+   * The project this checkout belongs to: its project ID, or its own key when its daemon reports
+   * none (RF-6). `projectId` stays the checkout's address.
+   */
+  get groupKey(): string {
+    return groupKey({ projectId: this.projectId, identity: this.identity });
+  }
+
+  /**
+   * Takes a fresh identity report, writing only a change. A changed `origin` moves the checkout to
+   * its new project on the next build, and its checkout-level state (keyed by `projectId`) goes
+   * with it (D-H17). A report that names no project ID (a transient git error, or an entry without
+   * identity fields) keeps the last-known identity, so a checkout never drops out of its project
+   * for one bad read; only a different ID moves it.
+   */
+  applyIdentity(next: ProjectIdentity | null): void {
+    if ((next?.projectId ?? null) === null && (this.identity?.projectId ?? null) !== null) return;
+    if (JSON.stringify(next) !== JSON.stringify(this.identity)) {
+      this.store.setState({ identity: next });
+    }
+  }
+
   /** What the sidebar reads (WIN-6.5's `ProjectSnapshot`). */
   snapshot(): ProjectSnapshot {
     const s = this.store.getState();
@@ -319,6 +352,7 @@ export class ProjectState {
       isUnavailable: s.isUnavailable,
       channelUnread: this.channel.unreadCount,
       layoutError: this.registry?.layoutErrorsByProject[this.projectId] ?? null,
+      identity: s.identity,
     };
   }
 
@@ -1020,6 +1054,14 @@ export class ProjectState {
     }
     this.merge(filteredRoot, filteredWorktrees);
     this.reconcile();
+  }
+
+  /**
+   * Shows the worktrees a computer last reported until it answers (its snapshot, MESH-TREE.1);
+   * the next status replaces them.
+   */
+  restoreWorktrees(worktrees: readonly WorktreeModel[]): void {
+    this.store.setState({ worktrees });
   }
 
   /** Replace only what changed, so unchanged lists keep their identity for subscribers. */

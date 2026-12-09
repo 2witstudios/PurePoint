@@ -171,20 +171,123 @@ describe('AppState project management', () => {
     expect(isTooBroadProjectRoot('C:\\Users\\meet', 'C:\\Users\\me')).toBe(false);
   });
 
-  it('moves a project and saves the order, reverting when the save fails', async () => {
-    const { app, requests } = setup(() => ({ type: 'error', code: 'X', message: 'no' }));
+  it('moves a whole project by its ID and keeps the order on this PC', () => {
+    const { app, requests, storage } = setup();
     for (const root of ['C:\\a', 'C:\\b', 'C:\\c']) app.openProject(root);
     app.applyLocalProjects(['C:\\a', 'C:\\b', 'C:\\c']);
-    app.moveProject(app.projects[2] as ProjectState, 0);
-    expect(app.projects.map((p) => p.projectRoot)).toEqual(['C:\\c', 'C:\\a', 'C:\\b']);
-    await tick();
-    await tick();
-    expect(requests[0]).toEqual({
-      type: 'reorder_projects',
-      project_roots: ['C:\\c', 'C:\\a', 'C:\\b'],
+    const [a, b, c] = app.projectGroups.map((group) => group.id);
+    if (a === undefined || b === undefined || c === undefined) throw new Error('missing groups');
+    requests.length = 0;
+
+    app.moveProjectGroup(c, 0);
+    expect(app.projectGroups.map((group) => group.id)).toEqual([c, a, b]);
+    app.moveProjectGroupBefore(a, null);
+    expect(app.projectGroups.map((group) => group.id)).toEqual([c, b, a]);
+    // The order is this client's: saved locally, and the daemon is not asked to reorder.
+    expect(JSON.parse(storage.map.get('PurePointProjectGroupOrder') ?? '[]')).toEqual([c, b, a]);
+    expect(requests.filter((request) => request.type === 'reorder_projects')).toEqual([]);
+  });
+});
+
+describe('AppState project identities (MESH-PROJ.1)', () => {
+  const inventory =
+    (projects: readonly Record<string, unknown>[]): ((request: Request) => Response) =>
+    (request) =>
+      (request.type === 'inventory'
+        ? { type: 'inventory', project_root: null, projects, worktrees: [] }
+        : { type: 'ok' }) as Response;
+
+  it('applies the identities a push carries without asking the inventory', () => {
+    const { app, requests } = setup();
+    app.handleProjectsChanged({
+      projects: ['C:\\a', 'C:\\b'],
+      identities: [
+        { project_root: 'C:\\a', project_id: 'p-repo', remote_key: 'github.com/o/repo' },
+        { project_root: 'C:\\b', project_id: 'p-repo', remote_key: 'github.com/o/repo' },
+      ],
     });
-    expect(app.daemonError).toBeNull();
-    expect(app.projects.map((p) => p.projectRoot)).toEqual(['C:\\a', 'C:\\b', 'C:\\c']);
+    expect(app.projectGroups.map((group) => [group.id, group.checkouts.length])).toEqual([
+      ['p-repo', 2],
+    ]);
+    expect(requests.some((request) => request.type === 'inventory')).toBe(false);
+  });
+
+  it('regroups on an identity-only push with the same roots', () => {
+    const { app } = setup();
+    const push = (b: string) => {
+      app.handleProjectsChanged({
+        projects: ['C:\\a', 'C:\\b'],
+        identities: [
+          { project_root: 'C:\\a', project_id: 'p-repo' },
+          { project_root: 'C:\\b', project_id: b },
+        ],
+      });
+    };
+    push('p-repo');
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    const revision = app.store.getState().projectRevision;
+    push('p-fork');
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo', 'p-fork']);
+    expect(app.store.getState().projectRevision).toBeGreaterThan(revision);
+  });
+
+  it('reads identities from the inventory when a push has none (an older daemon)', async () => {
+    const { app, requests } = setup(
+      inventory([
+        { project_root: 'C:\\a', name: 'a', available: true, project_id: 'p-repo' },
+        { project_root: 'C:\\b', name: 'b', available: true, project_id: 'p-repo' },
+      ]),
+    );
+    app.handleProjectsChanged({ projects: ['C:\\a', 'C:\\b'] });
+    await tick();
+    expect(requests).toContainEqual({ type: 'inventory', kind: 'projects' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+  });
+
+  it('keeps one project per ProjectKey when no identity is reported anywhere', async () => {
+    const { app } = setup(
+      inventory([
+        { project_root: 'C:\\a', name: 'a', available: true },
+        { project_root: 'C:\\b', name: 'b', available: true },
+      ]),
+    );
+    app.handleProjectsChanged({ projects: ['C:\\a', 'C:\\b'] });
+    await tick();
+    expect(app.projectGroups.map((group) => group.id)).toEqual(
+      app.projects.map((project) => project.projectId),
+    );
+  });
+
+  it('keeps the last-known identity of a root a report leaves out', () => {
+    const { app } = setup();
+    app.handleProjectsChanged({
+      projects: ['C:\\a'],
+      identities: [{ project_root: 'C:\\a', project_id: 'p-repo' }],
+    });
+    app.handleProjectsChanged({ projects: ['C:\\a'], identities: [] });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+  });
+
+  it('keeps a checkout in its project when a report names no project ID', () => {
+    const { app } = setup();
+    const push = (entry: Record<string, string>) => {
+      app.handleProjectsChanged({
+        projects: ['C:\\a', 'C:\\b'],
+        identities: [
+          { project_root: 'C:\\a', project_id: 'p-repo' },
+          { project_root: 'C:\\b', ...entry },
+        ],
+      });
+    };
+    push({ project_id: 'p-repo' });
+    // A transient git error, then an entry with no identity fields at all.
+    push({ git_identity_error: 'index.lock exists' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    push({});
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    // A different ID still moves it (origin changed).
+    push({ project_id: 'p-fork' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo', 'p-fork']);
   });
 });
 
@@ -488,7 +591,6 @@ describe('AppState machines', () => {
           },
           hideProject: () => {},
           removeProject: () => Promise.resolve(),
-          moveProject: () => {},
           client: { send: () => Promise.reject(new Error('no daemon')) },
           startDaemon: () => {},
           showHiddenProjects: () => {},
@@ -768,5 +870,206 @@ describe('AppState agent signals (WIN-7.7)', () => {
     expect(app.signalAlertAgents(NOW).foreground).not.toBeNull();
     const agent = app.signalAlertAgents(NOW).agents[0];
     expect(agent !== undefined && app.openSignal(agent, NOW + 60_000)).toBe(false);
+  });
+});
+
+const { buildSidebarTree, selectionFor, sidebarRowPresentation, LOCAL_COMPUTER_NAME } =
+  await import('../model/sidebarOutline');
+const { groupPrimary } = await import('../model/projectGroup');
+
+describe('AppState pinned project rows and Local health (#449)', () => {
+  type MachineConnectionState = import('../model/sidebarItem').MachineConnectionState;
+  type ProjectIdentity = import('../model/projectGroup').ProjectIdentity;
+  type SidebarNode = import('../model/sidebarItem').SidebarNode;
+  type CheckoutHealth = import('../model/projectGroup').CheckoutHealth;
+
+  const RUNNING: MachineConnectionState = { kind: 'connected', daemon: { kind: 'running' } };
+  const repo = (projectId: string, remoteKey: string): ProjectIdentity => ({
+    projectId,
+    remoteKey,
+    remoteUrl: null,
+    defaultBranch: 'main',
+    currentBranch: 'main',
+    head: null,
+    gitIdentityError: null,
+  });
+
+  /** A computer whose connection state and checkouts the test sets. */
+  function liveMachine(machine: Machine, projects: ProjectState[]) {
+    const live = { state: RUNNING, projects };
+    const state: MachineState = {
+      machine,
+      get projects() {
+        return live.projects;
+      },
+      snapshot: () => ({
+        id: machine.id,
+        name: machine.name,
+        sshHost: machine.sshHost,
+        state: live.state,
+        statusText: '',
+        actionError: null,
+        isStartingDaemon: false,
+        hiddenProjectCount: 0,
+        hiddenCountRevision: 0,
+        hasLoadedProjects: true,
+        projects: live.projects.map((project) => project.snapshot()),
+      }),
+      update: () => {},
+      connect: () => {},
+      disconnect: () => {},
+      hideProject: () => {},
+      removeProject: () => Promise.resolve(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+      startDaemon: () => {},
+      showHiddenProjects: () => {},
+      dismissError: () => {},
+      openProject: () => Promise.resolve(),
+    };
+    return { state, live };
+  }
+
+  it('given a project row selection, should keep its checkout through offline and regroup', async () => {
+    // No Local checkout: alpha sorts first, so it is the primary when the row is selected.
+    const { ProjectState: Project } = await import('./projectState');
+    const send = () => Promise.resolve({ type: 'ok' } as const);
+    const alphaCheckout = new Project({
+      projectRoot: '/srv/pp',
+      machineId: 'a1',
+      client: { send },
+    });
+    const zetaCheckout = new Project({
+      projectRoot: '/home/pp',
+      machineId: 'z1',
+      client: { send },
+    });
+    alphaCheckout.applyIdentity(repo('p-pp', 'github.com/o/pp'));
+    zetaCheckout.applyIdentity(repo('p-pp', 'github.com/o/pp'));
+    const alpha = liveMachine({ id: 'a1', name: 'alpha', sshHost: 'a' }, [alphaCheckout]);
+    const zeta = liveMachine({ id: 'z1', name: 'zeta', sshHost: 'z' }, [zetaCheckout]);
+    const app = new AppState({
+      storage: memoryStorage(),
+      client: { send },
+      startProject: () => undefined,
+      followsLocalDaemon: false,
+    });
+    app.store.setState({ machines: [alpha.state, zeta.state] });
+
+    const [row] = buildSidebarTree([], app.machineSnapshots(), {});
+    if (row === undefined) throw new Error('missing project row');
+    const selection = selectionFor(row);
+    expect(selection).toEqual({
+      kind: 'projectGroup',
+      id: 'p-pp',
+      checkout: alphaCheckout.projectId,
+    });
+    app.updateActiveProject(selection);
+    expect(app.activeProjectRoot).toBe(alphaCheckout.projectId);
+    expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)).toBeNull();
+
+    // alpha goes offline: the project's primary moves to zeta, the selection does not, and the
+    // action says why it cannot run.
+    alpha.live.state = { kind: 'offline', reason: 'Connection refused' };
+    const group = app.projectGroups.find((candidate) => candidate.id === 'p-pp');
+    expect(group === undefined ? null : groupPrimary(group)?.projectId).toBe(
+      zetaCheckout.projectId,
+    );
+    expect(app.projectState(alphaCheckout.projectId)).toBe(alphaCheckout);
+    expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)).toBe(
+      'alpha is offline: Connection refused',
+    );
+
+    // alpha comes back with a new origin, so its checkout leaves the project: still the target.
+    alpha.live.state = RUNNING;
+    alphaCheckout.applyIdentity(repo('p-forkforkforkfork', 'github.com/me/fork'));
+    expect(app.projectState(alphaCheckout.projectId)).toBe(alphaCheckout);
+    expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)).toBeNull();
+
+    // The checkout is gone: the action is disabled with the reason, never retargeted.
+    alpha.live.projects = [];
+    expect(app.projectState(alphaCheckout.projectId)).toBeNull();
+    expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)).toContain('gone');
+  });
+
+  it('given the local daemon lost and back mid-session, should grey the Local checkouts and recover', () => {
+    const { app } = setup();
+    app.openProject('C:\\repo');
+    const localRow = (health: CheckoutHealth) => {
+      const machine = {
+        id: 'local',
+        name: LOCAL_COMPUTER_NAME,
+        sshHost: '',
+        isLocal: true,
+        localHealth: health,
+        state: RUNNING,
+        statusText: 'This computer',
+        actionError: null,
+        isStartingDaemon: false,
+        hiddenProjectCount: 0,
+        hiddenCountRevision: 0,
+        hasLoadedProjects: true,
+        projects: app.projectSnapshots(),
+      };
+      const [group] = buildSidebarTree([], [machine], {});
+      const row: SidebarNode | undefined = group?.children[0];
+      if (row === undefined) throw new Error('missing Local checkout');
+      return sidebarRowPresentation(row, true);
+    };
+
+    app.handleDaemonState({ state: 'connected', pid: 1, launched: true });
+    expect(app.localDaemonHealth).toEqual({ kind: 'online' });
+    expect(localRow(app.localDaemonHealth).isDimmed ?? false).toBe(false);
+    expect(app.pinnedCheckoutUnavailableReason('C:\\repo')).toBeNull();
+
+    // The daemon dies: a request finds it gone and the connection reports it.
+    app.handleDaemonState({ state: 'failed', kind: 'not_running', message: 'not running' });
+    const lost = localRow(app.localDaemonHealth);
+    expect(lost.isDimmed).toBe(true);
+    expect(lost.accessibilityLabel).toContain('Windows: Daemon stopped');
+    expect(app.pinnedCheckoutUnavailableReason('C:\\repo')).toBe('Windows: Daemon stopped');
+    // A restart under way keeps it greyed until the daemon answers.
+    app.handleDaemonState({ state: 'starting' });
+    expect(app.localDaemonHealth).toEqual({ kind: 'unavailable', reason: 'Daemon stopped' });
+
+    app.handleDaemonState({ state: 'connected', pid: 2, launched: true });
+    expect(app.localDaemonHealth).toEqual({ kind: 'online' });
+    expect(localRow(app.localDaemonHealth).isDimmed ?? false).toBe(false);
+    expect(app.pinnedCheckoutUnavailableReason('C:\\repo')).toBeNull();
+  });
+
+  it('given an outdated local daemon, should grey the Local checkouts as needing an update', () => {
+    const { app } = setup();
+    app.handleDaemonState({
+      state: 'incompatible',
+      daemonVersion: 1,
+      appVersion: 2,
+      message: 'Update the daemon',
+    });
+    expect(app.localDaemonHealth).toEqual({ kind: 'unavailable', reason: 'Needs update' });
+  });
+
+  it('given a machine removed from the registry, should forget its snapshot', async () => {
+    const machines: Machine[] = [
+      { id: 'm1', name: 'Box', sshHost: 'box' },
+      { id: 'm2', name: 'Gone', sshHost: 'gone' },
+    ];
+    const retained: string[][] = [];
+    const app = new AppState({
+      machines: {
+        displayPath: 'machines.json',
+        load: () => Promise.resolve([...machines]),
+        add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
+        remove: () => Promise.resolve(),
+        isUserDisconnected: () => true,
+        makeState: (machine) => liveMachine(machine, []).state,
+        retainSnapshots: (ids) => retained.push([...ids]),
+      },
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    machines.splice(1, 1);
+    await app.reloadMachines();
+    expect(retained.at(-1)).toEqual(['m1']);
   });
 });

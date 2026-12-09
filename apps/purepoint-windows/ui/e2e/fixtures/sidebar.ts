@@ -1,11 +1,20 @@
 // The sidebar outline's rows (WIN-7.2), by the stable test ids the outline gives them:
-// `sidebar-row-<kind>-<name>` (a project by its folder name, a worktree by its name, an agent's
-// workspace by its title), and an agent's workspace row also by `data-agent-id`.
+// `sidebar-row-<kind>-<name>` (a project by its repository or folder name, a checkout by its
+// branch, a worktree by its name, an agent's workspace by its title), and an agent's workspace row
+// also by `data-agent-id`.
 
 import { $, browser, expect } from '@wdio/globals';
 
 export function projectRow(name: string) {
   return $(`[data-testid="sidebar-row-project-${name}"]`);
+}
+
+/**
+ * The project's first checkout row (Local first), where its own actions live (MESH-TREE.1): the
+ * row right after the open project row, so a later project's checkouts never match.
+ */
+export function checkoutRow(projectName: string) {
+  return $(`[data-testid="sidebar-row-project-${projectName}"] + [data-kind="project"]`);
 }
 
 export function worktreeRow(name: string) {

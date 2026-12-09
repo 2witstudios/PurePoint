@@ -17,6 +17,7 @@ import {
   projectIsRemote,
   projectName,
 } from './sidebarItem.ts';
+import { type ProjectGroup, unreachableReason } from './projectGroup.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -52,8 +53,25 @@ export type SidebarMenuAction =
   | { readonly kind: 'retryLayout'; readonly projectId: string }
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
-  | { readonly kind: 'moveProjectUp'; readonly projectId: string }
-  | { readonly kind: 'moveProjectDown'; readonly projectId: string };
+  /** Projects move whole, by project ID, in this client's order (D-H18). */
+  | { readonly kind: 'moveProjectUp'; readonly groupId: string }
+  | { readonly kind: 'moveProjectDown'; readonly groupId: string };
+
+/** Whether the daemon carries the action out, so it waits for a reachable computer. */
+export function needsLiveDaemon(action: SidebarMenuAction): boolean {
+  switch (action.kind) {
+    case 'killWorkspace':
+    case 'killWorktreeAgents':
+    case 'deleteWorktree':
+    case 'killAllProjectAgents':
+    case 'removeProject':
+    case 'startDaemon':
+    case 'renameWorkspace':
+      return true;
+    default:
+      return false;
+  }
+}
 
 /** One line of a sidebar menu. */
 export type SidebarMenuEntry =
@@ -77,16 +95,17 @@ const SEPARATOR: SidebarMenuEntry = { type: 'separator' };
  * "Machine", no Point Guard folders, nothing unsaved).
  */
 export interface SidebarMenuContext {
-  /** `AppState.siblingProjects(of:)`: the project ids listed beside this project, in order. */
-  readonly siblingProjectIds?: (project: ProjectSnapshot) => readonly string[];
+  /**
+   * The IDs of the projects the sidebar shows, in this client's order: Move Up/Down step among
+   * these, so a project the location filter hides is not a place to step to.
+   */
+  readonly projectGroupIds?: () => readonly string[];
   /** The name of the machine a remote project lives on. */
   readonly machineName?: (project: ProjectSnapshot) => string | null;
   /** `AppState.isPointGuardFolder(_:)`. */
   readonly isPointGuardFolder?: (root: string) => boolean;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
   readonly unsavedFileNames?: (project: ProjectSnapshot) => readonly string[];
-  /** `MachineState.unsavedFileNames`: unsaved files across a machine's projects. */
-  readonly machineUnsavedFileNames?: (machine: MachineSnapshot) => readonly string[];
 }
 
 /** A row's context menu, top to bottom. Empty for rows without one. */
@@ -94,18 +113,67 @@ export function contextMenu(
   node: SidebarNode,
   context: SidebarMenuContext = {},
 ): SidebarMenuEntry[] {
+  let entries: SidebarMenuEntry[];
   switch (node.kind) {
     case 'workspace':
-      return workspaceMenu(node.workspace);
+      entries = workspaceMenu(node.workspace);
+      break;
     case 'worktree':
-      return worktreeMenu(node.worktree, node.projectId);
+      entries = worktreeMenu(node.worktree, node.projectId);
+      break;
     case 'project':
-      return projectMenu(node.project, context);
+      entries = projectMenu(node.project, context);
+      break;
+    case 'projectGroup':
+      return projectGroupMenu(node.group, context);
     case 'machine':
       return machineMenu(node.machine);
     case 'sectionHeader':
+    case 'addProjectPrompt':
       return [];
   }
+  const location = node.location ?? null;
+  const reason = unreachableReason(location);
+  const machineId = location?.machineId ?? null;
+  if (location === null || reason === null || machineId === null) return entries;
+  const unreachableEntries = unreachable(entries, reason, machineId);
+  // A computer the user disconnected is one click from back (MESH-TREE.1).
+  if (location.health.kind !== 'disconnected') return unreachableEntries;
+  return [
+    item(`Connect ${location.name}`, { kind: 'connectMachine', machineId }),
+    ...unreachableEntries,
+  ];
+}
+
+/**
+ * `entries` for a row whose computer cannot be reached: every action its daemon carries out is
+ * disabled, under a first line that says why.
+ */
+export function unreachable(
+  entries: readonly SidebarMenuEntry[],
+  reason: string,
+  machineId: string,
+): SidebarMenuEntry[] {
+  return [
+    item(reason, { kind: 'showConnectionLog', machineId }, false),
+    SEPARATOR,
+    ...entries.map((entry) =>
+      entry.type === 'action' && needsLiveDaemon(entry.action)
+        ? { ...entry, isEnabled: false }
+        : entry,
+    ),
+  ];
+}
+
+/** A project row's menu: moving the whole project among the others (by project ID). */
+function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): SidebarMenuEntry[] {
+  const ids = context.projectGroupIds?.() ?? [];
+  const index = ids.indexOf(group.id);
+  if (ids.length < 2 || index === -1) return [];
+  return [
+    item('Move Up', { kind: 'moveProjectUp', groupId: group.id }, index > 0),
+    item('Move Down', { kind: 'moveProjectDown', groupId: group.id }, index < ids.length - 1),
+  ];
 }
 
 export interface SidebarAccessibilityAction {
@@ -236,15 +304,6 @@ function projectMenu(project: ProjectSnapshot, context: SidebarMenuContext): Sid
   if (isRemote && project.layoutError !== null) {
     entries.push(item('Retry Layout', { kind: 'retryLayout', projectId }));
   }
-  const siblings = context.siblingProjectIds?.(project) ?? null;
-  const index = siblings?.indexOf(projectId) ?? -1;
-  if (siblings !== null && siblings.length > 1 && index !== -1) {
-    entries.push(item('Move Up', { kind: 'moveProjectUp', projectId }, index > 0));
-    entries.push(
-      item('Move Down', { kind: 'moveProjectDown', projectId }, index < siblings.length - 1),
-    );
-    entries.push(SEPARATOR);
-  }
   if (isRemote) {
     // Hiding is this device's choice; removing changes the machine for every device.
     entries.push(item(`Hide on This ${SIDEBAR_DEVICE}…`, { kind: 'hideProject', projectId }));
@@ -295,14 +354,6 @@ function unsavedFileNames(
 }
 
 export const sidebarConfirmation = {
-  disconnect(machine: MachineSnapshot, unsaved: readonly string[]): SidebarConfirmation {
-    return confirmation(
-      `Disconnect ${machine.name}?`,
-      'Its projects close in PurePoint until you connect again.' + unsavedWarning(unsaved),
-      'Disconnect',
-    );
-  },
-
   /** `unsaved` is `MachineState.unsavedFileNames` across the machine's projects. */
   removeMachine(machine: MachineSnapshot, unsaved: readonly string[] = []): SidebarConfirmation {
     return confirmation(

@@ -32,10 +32,11 @@ extension SidebarMenuAction {
         switch self {
         // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .moveProjectUp, .moveProjectDown, .startDaemon, .renameWorkspace:
+            .startDaemon, .renameWorkspace:
             true
+        // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
-            .removeMachine, .retryLayout, .hideProject:
+            .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
             false
         }
     }
@@ -56,10 +57,36 @@ enum SidebarMenus {
         case .workspace(let workspace): entries = workspaceMenu(workspace)
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .project(let project): entries = projectMenu(project)
+        case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
         case .machine(let machine): return machineMenu(machine)
-        case .sectionHeader, .localMachine: return []
+        case .sectionHeader, .localMachine, .addProjectPrompt: return []
+        }
+        if let location = node.location, let reason = location.unreachableReason {
+            let unreachableEntries = unreachable(entries, reason: reason)
+            // A computer the user disconnected is one click from back (MESH-TREE.1).
+            guard location.health == .disconnected else { return unreachableEntries }
+            return [.action("Connect \(location.name)", .connectMachine)] + unreachableEntries
         }
         return node.owner?.isProvisional == true ? awaitingDaemon(entries) : entries
+    }
+
+    /// `entries` for a row whose computer cannot be reached: every action its daemon carries
+    /// out is disabled, under a first line that says why.
+    static func unreachable(_ entries: [SidebarMenuEntry], reason: String) -> [SidebarMenuEntry] {
+        [.action(reason, .showConnectionLog, isEnabled: false), .separator] + awaitingDaemon(entries)
+    }
+
+    /// A project row's menu: moving the whole project among the others (by project ID).
+    /// Moves step among the projects `shown` (the location filter may hide others).
+    private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
+        guard let groups = shown.isEmpty ? group.primary?.appState?.projectGroups.map(\.id) : shown,
+            groups.count > 1, let index = groups.firstIndex(of: group.id),
+            !group.checkouts.allSatisfy(\.project.isProvisional)
+        else { return [] }
+        return [
+            .action("Move Up", .moveProjectUp, isEnabled: index > 0),
+            .action("Move Down", .moveProjectDown, isEnabled: index < groups.count - 1),
+        ]
     }
 
     /// `entries` for a row drawn before the daemon confirmed its project (PERF-LAUNCH-1):
@@ -150,13 +177,6 @@ enum SidebarMenus {
         if project.isRemote, project.registry?.layoutErrorsByProject[project.projectId] != nil {
             entries.append(.action("Retry Layout", .retryLayout))
         }
-        if let siblings = project.appState?.siblingProjects(of: project), siblings.count > 1,
-            let index = siblings.firstIndex(where: { $0 === project })
-        {
-            entries.append(.action("Move Up", .moveProjectUp, isEnabled: index > 0))
-            entries.append(.action("Move Down", .moveProjectDown, isEnabled: index < siblings.count - 1))
-            entries.append(.separator)
-        }
         if project.isRemote {
             // Hiding is this device's choice; removing changes the machine for every device.
             entries.append(.action("Hide on This \(sidebarDevice)\u{2026}", .hideProject))
@@ -192,13 +212,6 @@ struct SidebarConfirmation: Equatable {
 
 @MainActor
 extension SidebarConfirmation {
-    static func disconnect(_ machine: MachineState, unsaved: [String]) -> SidebarConfirmation {
-        SidebarConfirmation(
-            title: "Disconnect \(machine.machine.name)?",
-            message: "Its projects close in PurePoint until you connect again." + unsavedWarning(unsaved),
-            confirmTitle: "Disconnect")
-    }
-
     static func removeMachine(_ machine: MachineState) -> SidebarConfirmation {
         SidebarConfirmation(
             title: "Remove \(machine.machine.name)?",

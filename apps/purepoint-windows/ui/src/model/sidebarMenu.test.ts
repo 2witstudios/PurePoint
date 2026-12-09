@@ -35,10 +35,16 @@ describe('SidebarMenuModelTests', () => {
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [single] });
-    const projectRow = row(nodes[0]);
-    const worktreeRow = row(projectRow.children[0]);
+    const groupRow = row(nodes[0]);
+    const checkoutRow = row(groupRow.children[0]);
+    const worktreeRow = row(groupRow.children[1]);
 
-    expect(titles(contextMenu(projectRow))).toEqual([
+    // The project row only orders projects, and only when there is more than one.
+    expect(titles(contextMenu(groupRow))).toEqual([]);
+    expect(
+      titles(contextMenu(groupRow, { projectGroupIds: () => [project.projectId, 'other'] })),
+    ).toEqual(['Move Up', 'Move Down']);
+    expect(titles(contextMenu(checkoutRow))).toEqual([
       'Kill All Agents (1)',
       '-',
       ...remoteProjectActions,
@@ -83,33 +89,35 @@ describe('SidebarMenuModelTests', () => {
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {
     const project = makeProject('/tmp/dead', { worktreeCount: 1, status: 'broken' });
     const nodes = buildSidebarTree([project], [], {});
-    expect(titles(contextMenu(row(nodes[0])))).toEqual(remoteProjectActions);
-    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual([
+    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual(remoteProjectActions);
+    expect(titles(contextMenu(row(nodes[0]?.children[1])))).toEqual([
       'Remove Locally Only…',
       'Remove Locally and From GitHub…',
     ]);
   });
 
-  it('givenAProjectDropShouldMoveItOnlyWithinItsOwnSection', () => {
+  it('givenAProjectDropShouldMoveItOnlyAmongTheProjects', () => {
     const a = makeProject('/tmp/a');
     const b = makeProject('/tmp/b');
     const c = makeProject('/tmp/c');
     const machine = makeMachine('m');
     const roots = buildSidebarTree([a, b, c], [machine], {});
+    // Projects without a project ID are grouped by their legacy key.
     const drop = (id: string, parent: SidebarNode | null, index: number) => {
       const result = projectDrop(id, parent, index, roots);
-      return result === null ? null : `${result.project.projectRoot}@${String(result.index)}`;
+      return result === null ? null : `${result.groupId}>${result.before ?? 'end'}`;
     };
 
-    // Dropping before the first row moves to the top; past the last local row moves to the end.
-    expect(drop(c.projectId, null, 0)).toBe('/tmp/c@0');
-    expect(drop(a.projectId, null, 3)).toBe('/tmp/a@2');
-    expect(drop(a.projectId, null, 2)).toBe('/tmp/a@1');
-    // Its own place, below the local projects, or under a machine it isn't on: no move.
+    // Dropping before the first row moves to the top; past the last project moves to the end.
+    expect(drop(c.projectId, null, 0)).toBe(`${c.projectId}>${a.projectId}`);
+    expect(drop(a.projectId, null, 3)).toBe(`${a.projectId}>end`);
+    expect(drop(a.projectId, null, 2)).toBe(`${a.projectId}>${c.projectId}`);
+    // Its own place, below the projects, or inside any row: no move.
     expect(drop(a.projectId, null, 0)).toBeNull();
     expect(drop(a.projectId, null, 1)).toBeNull();
     expect(drop(a.projectId, null, 4)).toBeNull();
     expect(drop(a.projectId, row(roots[4]), 0)).toBeNull();
+    expect(drop(a.projectId, row(roots[1]), 0)).toBeNull();
   });
 
   // Not in the Swift suite: the entries carry descriptors naming their targets (WIN-7.8 wiring).
@@ -117,7 +125,7 @@ describe('SidebarMenuModelTests', () => {
     const project = makeProject('/tmp/targets', { worktreeCount: 1 });
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const nodes = buildSidebarTree([project], [], { [project.projectId]: [single] });
-    const worktreeRow = row(nodes[0]?.children[0]);
+    const worktreeRow = row(nodes[0]?.children[1]);
 
     expect(contextMenu(row(worktreeRow.children[0]))[2]).toEqual({
       type: 'action',
@@ -134,11 +142,11 @@ describe('SidebarMenuModelTests', () => {
       },
     });
     expect(
-      contextMenu(row(nodes[0]), { siblingProjectIds: () => [project.projectId, 'other'] }),
+      contextMenu(row(nodes[0]), { projectGroupIds: () => [project.projectId, 'other'] }),
     ).toContainEqual({
       type: 'action',
       title: 'Move Up',
-      action: { kind: 'moveProjectUp', projectId: project.projectId },
+      action: { kind: 'moveProjectUp', groupId: project.projectId },
       isEnabled: false,
     });
   });

@@ -60,6 +60,10 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Prevents feedback loops during programmatic selection changes.
     private var suppressSelectionCallback = false
 
+    /// While the location filter hides rows, the tree is not the whole tree: their closed
+    /// state is kept rather than pruned.
+    private var isFiltered = false
+
     /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and a rebuild
     /// that adds, removes or moves rows reloads, so the answer is kept here and replayed.
     private let expansionStore: SidebarExpansionStore
@@ -136,10 +140,11 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     // MARK: - Data Rebuild
 
-    /// Rebuild the node tree from AppState projects, then a MACHINES section with each
-    /// machine's projects nested under it.
+    /// Rebuild the node tree: one row per project (by project ID) with its checkouts, then the
+    /// Computers section (D-H18).
     func rebuildNodes(
-        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil
+        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil,
+        order: [String] = [], filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online
     ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
         // `lastRenderState` is untouched, so the next update after the edit rebuilds.
@@ -147,12 +152,17 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            localName: localName, localHome: localHome, now: now)
+            localName: localName, localHome: localHome, order: order, filter: filter, localHealth: localHealth,
+            now: now)
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
+        isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
 
         let nextNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName,
+            localHome: localHome, order: order, filter: filter, localHealth: localHealth, now: now)
+        // Rows the machine-first tree saved closed stay closed under their new keys.
+        expansionStore.migrate(SidebarTree.migrationRows(nextNodes))
         let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)
         let change = SidebarTree.change(from: rowSnapshots, to: nextSnapshots)
         rowSnapshots = nextSnapshots
@@ -217,7 +227,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         // under it has simply not loaded yet, and recording that as the whole tree would
         // erase the saved state of rows that have not arrived — a project's worktrees load
         // after its row, a machine's projects after its inventory answers.
-        guard isTreeSettled else { return }
+        guard isTreeSettled, !isFiltered else { return }
         expansionStore.record(liveClosed)
     }
 

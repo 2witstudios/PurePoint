@@ -43,8 +43,30 @@ export type WorkspaceEvent = EventSource & {
   workspace: string | null;
 } & Pick<WorkspaceEventResponse, 'command'>;
 
-/** `projects-changed`: the local daemon's registered project roots, in registry order. */
-export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'>;
+/**
+ * One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1). Shaped exactly as
+ * the generated binding `ProjectIdentityEntry` (protocol/generated), which replaces this once
+ * MESH-PROJ.1 is merged.
+ */
+export type ProjectIdentityEntry = {
+  project_root: string;
+  project_id?: string | null;
+  remote_key?: string | null;
+  remote_url?: string | null;
+  default_branch?: string | null;
+  current_branch?: string | null;
+  head?: string | null;
+  git_identity_error?: string | null;
+};
+
+/**
+ * `projects-changed`: the local daemon's registered project roots, in registry order, with each
+ * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none). Defined
+ * here until the generated bindings name the field.
+ */
+export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'> & {
+  readonly identities?: Array<ProjectIdentityEntry> | null;
+};
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 

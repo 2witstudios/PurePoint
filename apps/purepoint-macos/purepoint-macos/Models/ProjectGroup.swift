@@ -1,0 +1,397 @@
+import Foundation
+
+// Projects keyed by project ID (RF-6, MESH-PROJ.2). A project is its git remote: every
+// checkout whose daemon reports the same project ID is one project, whichever computer it is
+// on. Each checkout keeps its `ProjectKey` (machine, root) as the address its daemon calls use,
+// and as the key its checkout-level UI state (layouts, workspaces, drafts, selection) is saved
+// under. Only project-level state (order, the project row's expansion) moves to the project ID.
+
+// MARK: - Identity
+
+/// A checkout's git identity as its daemon reports it (MESH-PROJ.1). Every field is optional:
+/// a daemon older than the identity fields reports none, and the checkout then groups by its
+/// legacy `ProjectKey`.
+nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
+    /// `p-…` from the remote key, or `l-…` for a repository with no identifying remote.
+    var projectId: String?
+    /// The normalized remote, e.g. `github.com/2witstudios/purepoint`.
+    var remoteKey: String?
+    /// The identifying remote's URL with credentials stripped.
+    var remoteURL: String?
+    var defaultBranch: String?
+    /// Nil when HEAD is detached.
+    var currentBranch: String?
+    /// HEAD's full SHA.
+    var head: String?
+    /// Why the identity could not be read; the checkout stays available.
+    var gitIdentityError: String?
+
+    init(
+        projectId: String? = nil, remoteKey: String? = nil, remoteURL: String? = nil, defaultBranch: String? = nil,
+        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil
+    ) {
+        self.projectId = projectId
+        self.remoteKey = remoteKey
+        self.remoteURL = remoteURL
+        self.defaultBranch = defaultBranch
+        self.currentBranch = currentBranch
+        self.head = head
+        self.gitIdentityError = gitIdentityError
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case head
+        case projectId = "project_id"
+        case remoteKey = "remote_key"
+        case remoteURL = "remote_url"
+        case defaultBranch = "default_branch"
+        case currentBranch = "current_branch"
+        case gitIdentityError = "git_identity_error"
+    }
+
+    /// Lenient, like Swift's `try?` per field: a field of the wrong type reads as absent, so
+    /// one bad value never loses the report it came in (the project list, an inventory entry).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+        self.init(
+            projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
+            defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
+            gitIdentityError: field(.gitIdentityError))
+    }
+
+    /// Whether the daemon reported anything at all — false from a daemon older than MESH-PROJ.1.
+    var isReported: Bool { self != ProjectIdentity() }
+
+    /// The repository's name: the remote key's last path component (D-H15).
+    var repositoryName: String? {
+        guard let remoteKey else { return nil }
+        let name = remoteKey.split(separator: "/").last.map(String.init)
+        return name?.isEmpty == false ? name : nil
+    }
+
+    /// What a checkout row is titled: its branch, or the short head when detached.
+    var branchTitle: String? {
+        if let currentBranch, !currentBranch.isEmpty { return currentBranch }
+        if let head, !head.isEmpty { return "detached at " + String(head.prefix(7)) }
+        return nil
+    }
+}
+
+// MARK: - Location
+
+/// Where a checkout lives and runs. "Local" is the computer you are looking from (D-H12).
+nonisolated struct CheckoutLocation: Hashable, Sendable {
+    enum Health: Hashable, Sendable {
+        case online
+        case connecting
+        case offline(String?)
+        case needsAttention(String)
+        /// The user disconnected it: its last-known checkouts stay, greyed, with a Connect action.
+        case disconnected
+        /// Reachable over SSH but not answering for its checkouts: "Daemon stopped", "Needs
+        /// update", or "Not connected yet" (shown from its last snapshot since launch).
+        case unavailable(String)
+    }
+
+    /// Nil for this computer.
+    let machineId: UUID?
+    /// The computer's name; for this computer, its own name (the badge still says "Local").
+    let name: String
+    var health: Health = .online
+
+    static func local(name: String) -> CheckoutLocation { CheckoutLocation(machineId: nil, name: name) }
+
+    var isLocal: Bool { machineId == nil }
+
+    /// The trailing badge: `Local` here, the computer's name elsewhere.
+    var badge: String { isLocal ? "Local" : name }
+
+    var isReachable: Bool { health == .online }
+
+    /// Why actions that need this checkout's daemon are unavailable, or nil when they are not.
+    var unreachableReason: String? {
+        switch health {
+        case .online: return nil
+        case .connecting: return "\(name) is connecting"
+        case .offline(let detail): return "\(name) is offline" + (detail.map { ": " + $0 } ?? "")
+        case .needsAttention(let detail): return "\(name) needs attention: " + detail
+        case .disconnected: return "\(name): Disconnected"
+        case .unavailable(let reason): return "\(name): " + reason
+        }
+    }
+
+    /// Local first, then by computer name (D-H19).
+    static func precedes(_ a: CheckoutLocation, _ b: CheckoutLocation) -> Bool {
+        if a.isLocal != b.isLocal { return a.isLocal }
+        let order = a.name.localizedStandardCompare(b.name)
+        if order != .orderedSame { return order == .orderedAscending }
+        return (a.machineId?.uuidString ?? "") < (b.machineId?.uuidString ?? "")
+    }
+}
+
+@MainActor
+extension CheckoutLocation {
+    /// A machine's checkouts as its connection stands now.
+    static func machine(_ machine: MachineState) -> CheckoutLocation {
+        let health: Health
+        // Each state its own reason. Rows seeded from the last snapshot read "Not connected yet"
+        // until the computer's first live inventory, whatever the link is doing meanwhile.
+        switch machine.state {
+        case .connected(.stopped): health = .unavailable("Daemon stopped")
+        case .connected(.incompatible): health = .unavailable("Needs update")
+        case .disconnected: health = .disconnected
+        case _ where machine.showsSnapshot: health = .unavailable("Not connected yet")
+        case .connected(.running): health = .online
+        case .connecting, .waitingForNetwork: health = .connecting
+        case .offline: health = .offline(machine.state.offlineDescription)
+        }
+        return CheckoutLocation(machineId: machine.machine.id, name: machine.machine.name, health: health)
+    }
+}
+
+// MARK: - Location filter
+
+/// The sidebar header's location filter (D-H18): every location, this computer, or one other.
+nonisolated enum SidebarLocationFilter: Hashable, Sendable, RawRepresentable {
+    case all
+    case local
+    case machine(UUID)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "local": self = .local
+        default: self = UUID(uuidString: rawValue).map { .machine($0) } ?? .all
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .all: "all"
+        case .local: "local"
+        case .machine(let id): id.uuidString.lowercased()
+        }
+    }
+
+    func includes(_ location: CheckoutLocation) -> Bool {
+        switch self {
+        case .all: true
+        case .local: location.isLocal
+        case .machine(let id): location.machineId == id
+        }
+    }
+
+    /// The filter as it applies to the computers that exist: one naming a computer that was
+    /// removed shows everything rather than an empty tree.
+    func resolved(machineIds: [UUID]) -> SidebarLocationFilter {
+        if case .machine(let id) = self, !machineIds.contains(id) { return .all }
+        return self
+    }
+}
+
+// MARK: - Groups
+
+/// One checkout of a project: a registered root on one computer, with its worktrees.
+@MainActor
+struct ProjectCheckout {
+    let project: ProjectState
+    let location: CheckoutLocation
+}
+
+/// One project: every checkout reporting the same project ID (or, from an older daemon, the
+/// one checkout its legacy key names).
+@MainActor
+struct ProjectGroup {
+    /// The project ID, or the legacy `ProjectKey.id` when its daemon reports no identity.
+    let id: String
+    let name: String
+    let remoteKey: String?
+    /// Main checkouts, Local first, then by computer name.
+    let checkouts: [ProjectCheckout]
+
+    /// The checkout that speaks for the project when the project row itself is chosen: the
+    /// first reachable one, Local first.
+    var primary: ProjectState? {
+        (checkouts.first { $0.location.isReachable } ?? checkouts.first)?.project
+    }
+
+    /// A repository with no identifying remote (D-H16).
+    var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(ProjectGrouping.localOnlyPrefix) }
+
+    /// The keys this project's rows and order were saved under before projects had IDs.
+    var legacyKeys: [String] { checkouts.map(\.project.key.id) }
+}
+
+@MainActor
+enum ProjectGrouping {
+    static let localOnlyPrefix = "l-"
+
+    /// The key a checkout groups by: its project ID, else its legacy key (older daemons).
+    nonisolated static func groupKey(identity: ProjectIdentity?, key: ProjectKey) -> String {
+        if let id = identity?.projectId, !id.isEmpty { return id }
+        return key.id
+    }
+
+    /// A project's new place: just before `before`, or at the end when nil.
+    struct Placement: Equatable { let before: String? }
+
+    /// Where a one-place move of `groupId` among the projects `shown` lands, as the project it
+    /// goes just before in the full order `all` (nil: the end). Nil when there is no neighbour
+    /// that way. Projects `shown` leaves out keep their places.
+    nonisolated static func stepTarget(_ groupId: String, step: Int, shown: [String], all: [String])
+        -> Placement?
+    {
+        guard let index = shown.firstIndex(of: groupId), shown.indices.contains(index + step) else { return nil }
+        let neighbour = shown[index + step]
+        if step < 0 { return Placement(before: neighbour) }
+        let others = all.filter { $0 != groupId }
+        guard let at = others.firstIndex(of: neighbour) else { return nil }
+        return Placement(before: others.indices.contains(at + 1) ? others[at + 1] : nil)
+    }
+
+    /// Every checkout grouped into projects. Groups are in `order` (project IDs, or legacy
+    /// keys saved before the migration); groups `order` does not list follow in the order
+    /// their first checkout was given. Checkouts are Local first, then by computer name.
+    static func groups(_ checkouts: [ProjectCheckout], order: [String] = []) -> [ProjectGroup] {
+        var keys: [String] = []
+        var byKey: [String: [ProjectCheckout]] = [:]
+        for checkout in checkouts {
+            let key = checkout.project.groupKey
+            if byKey[key] == nil { keys.append(key) }
+            byKey[key, default: []].append(checkout)
+        }
+        let groups = keys.map { key -> ProjectGroup in
+            let members = byKey[key, default: []].enumerated().sorted { a, b in
+                if a.element.location != b.element.location {
+                    return CheckoutLocation.precedes(a.element.location, b.element.location)
+                }
+                return a.offset < b.offset
+            }.map(\.element)
+            let identity = members.lazy.compactMap(\.project.identity).first { $0.remoteKey != nil }
+            let name = identity?.repositoryName ?? members.first?.project.projectName ?? key
+            return ProjectGroup(id: key, name: name, remoteKey: identity?.remoteKey, checkouts: members)
+        }
+        return sorted(groups, by: order)
+    }
+
+    /// `groups` in `order`. A group's place is the earliest of its project ID and the legacy
+    /// keys of its checkouts, so an order saved before the migration still applies.
+    static func sorted(_ groups: [ProjectGroup], by order: [String]) -> [ProjectGroup] {
+        var rank: [String: Int] = [:]
+        for (index, key) in order.enumerated() where rank[key] == nil { rank[key] = index }
+        func place(_ group: ProjectGroup) -> Int {
+            ([group.id] + group.legacyKeys).compactMap { rank[$0] }.min() ?? Int.max
+        }
+        return groups.enumerated().sorted { a, b in
+            let l = place(a.element)
+            let r = place(b.element)
+            return l != r ? l < r : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// The groups a location filter keeps, each with only its checkouts at that location.
+    static func filtered(_ groups: [ProjectGroup], by filter: SidebarLocationFilter) -> [ProjectGroup] {
+        guard filter != .all else { return groups }
+        return groups.compactMap { group in
+            let kept = group.checkouts.filter { filter.includes($0.location) }
+            guard !kept.isEmpty else { return nil }
+            return ProjectGroup(id: group.id, name: group.name, remoteKey: group.remoteKey, checkouts: kept)
+        }
+    }
+}
+
+// MARK: - Order
+
+/// Project order, by project ID, on this client (D-H18: order is per client until a hub syncs
+/// it). Before the first move the order is the one each daemon saved — local projects, then
+/// each computer's — so nothing changes on upgrade.
+@MainActor
+final class ProjectGroupOrderStore {
+    private(set) var order: [String]
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = ProjectGroupOrderStore.storageKey) {
+        self.defaults = defaults
+        self.key = key
+        order = defaults.stringArray(forKey: key) ?? []
+    }
+
+    /// Moves `groupId` to `index` among `groups` (as shown, unfiltered) and saves the result,
+    /// written in project IDs. Returns false when nothing moved.
+    @discardableResult
+    func move(_ groupId: String, to index: Int, in groups: [ProjectGroup]) -> Bool {
+        guard let next = ProjectOrder.moving(groupId, to: index, in: groups.map(\.id), root: { $0 }) else {
+            return false
+        }
+        order = Self.merged(next, into: order, groups: groups)
+        defaults.set(order, forKey: key)
+        return true
+    }
+
+    /// `shown` (the projects on screen, in their new order) written into `saved`: each shown
+    /// project takes the next slot a shown project held, so the keys of projects not on screen
+    /// now (a computer that is offline) keep their places. Shown projects `saved` never held
+    /// go after it, in their new order.
+    nonisolated static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
+        var owner: [String: String] = [:]
+        for group in groups {
+            for key in [group.id] + group.legacyKeys { owner[key] = group.id }
+        }
+        var slotted: Set<String> = []
+        var result: [String] = []
+        var next = shown.makeIterator()
+        var placed = 0
+        for key in saved {
+            guard let id = owner[key] else {
+                result.append(key)
+                continue
+            }
+            // A project saved under its ID and a legacy key holds one slot.
+            guard slotted.insert(id).inserted, let item = next.next() else { continue }
+            result.append(item)
+            placed += 1
+        }
+        return result + shown.dropFirst(placed)
+    }
+
+    nonisolated static let storageKey = "PurePointProjectGroupOrder"
+}
+
+// MARK: - Expansion migration
+
+/// Carries the rows the user closed in the machine-first tree over to the project-first one.
+///
+/// A project row closed under its machine closes its project; a worktree row closed under its
+/// project stays closed under its checkout. Each closed legacy key applies to each of its new
+/// rows once, including a checkout that joins its project later: after that the user's own
+/// choice stands, even though the legacy keys are left readable (one release) for a downgrade.
+/// Only closed legacy keys are tracked, so the bookkeeping never outgrows the legacy set.
+nonisolated enum SidebarExpansionMigration {
+    /// One row in the new tree with the keys it was saved under before.
+    struct Row: Equatable {
+        let rowKey: String
+        let legacyRowKeys: [String]
+    }
+
+    /// The new row keys to record as closed, and the (row, closed legacy key) pairs applied
+    /// now. Running it again with its own output changes nothing.
+    static func migrate(
+        rows: [Row], legacyClosed: Set<String>, alreadyMigrated: Set<String>
+    ) -> (closed: Set<String>, migrated: Set<String>) {
+        var closed: Set<String> = []
+        var migrated: Set<String> = []
+        for row in rows {
+            for legacy in row.legacyRowKeys where legacyClosed.contains(legacy) {
+                let pair = applied(row.rowKey, legacy)
+                guard !alreadyMigrated.contains(pair) else { continue }
+                migrated.insert(pair)
+                closed.insert(row.rowKey)
+            }
+        }
+        return (closed, migrated)
+    }
+
+    /// How one applied (row, legacy key) pair is recorded.
+    static func applied(_ rowKey: String, _ legacyKey: String) -> String { rowKey + "\u{1F}" + legacyKey }
+}

@@ -13,7 +13,8 @@ extension SidebarOutlineViewController {
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .localMachine:
+        case .localMachine, .addProjectPrompt:
+            // The launcher at this computer's Home, whose Add Project… registers a folder here.
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif
@@ -21,7 +22,7 @@ extension SidebarOutlineViewController {
             #if os(macOS)
             if machine.state.isDaemonRunning { onShowMachinePalette?(machine) }
             #endif
-        case .sectionHeader:
+        case .sectionHeader, .projectGroup:
             break
         }
     }
@@ -30,6 +31,12 @@ extension SidebarOutlineViewController {
     func perform(_ action: SidebarMenuAction, on node: SidebarNode) {
         switch (action, node.kind) {
         case (.connectMachine, .machine(let machine)):
+            machine.connect()
+        case (.connectMachine, _):
+            // From a disconnected computer's checkout, agent or terminal row.
+            guard let id = node.location?.machineId,
+                let machine = node.owner?.appState?.machines.first(where: { $0.machine.id == id })
+            else { return }
             machine.connect()
         case (.disconnectMachine, .machine(let machine)):
             confirmDisconnect(machine)
@@ -71,11 +78,11 @@ extension SidebarOutlineViewController {
             showConfirmation(.removeProject(project)) {
                 self.onRemoveProject?(project)
             }
-        case (.moveProjectUp, .project(let project)), (.moveProjectDown, .project(let project)):
-            guard let appState = project.appState,
-                let index = appState.siblingProjects(of: project).firstIndex(where: { $0 === project })
-            else { return }
-            appState.moveProject(project, to: index + (action == .moveProjectUp ? -1 : 1))
+        case (.moveProjectUp, .projectGroup(let group)), (.moveProjectDown, .projectGroup(let group)):
+            // Projects move whole, by project ID; this client keeps the order (D-H18).
+            guard let appState = group.primary?.appState else { return }
+            let shown = node.shownGroupIds.isEmpty ? appState.projectGroups.map(\.id) : node.shownGroupIds
+            appState.moveProjectGroup(group.id, step: action == .moveProjectUp ? -1 : 1, among: shown)
         default:
             break
         }
@@ -86,15 +93,10 @@ extension SidebarOutlineViewController {
         if machine.isConnectedOrConnecting { confirmDisconnect(machine) } else { machine.connect() }
     }
 
+    /// Nothing is discarded any more (checkouts and their tabs stay, greyed), so a disconnect
+    /// needs no confirmation.
     func confirmDisconnect(_ machine: MachineState) {
-        let unsaved = machine.unsavedFileNames
-        guard !unsaved.isEmpty else {
-            machine.disconnect(remember: true)
-            return
-        }
-        showConfirmation(.disconnect(machine, unsaved: unsaved)) {
-            machine.disconnect(remember: true)
-        }
+        machine.disconnect(remember: true)
     }
 
     func confirmRemove(_ machine: MachineState) {

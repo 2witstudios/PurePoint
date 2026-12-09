@@ -110,7 +110,8 @@ struct SidebarFooter: View {
             actionLabel("New", shortcut: "⌘N", icon: "plus")
         }
         .buttonStyle(SidebarButtonStyle(filled: true, navigation: false))
-        .help("New (⌘N)")
+        .disabled(pinnedReason != nil)
+        .help(pinnedReason ?? "New (⌘N)")
         .accessibilityLabel("New")
     }
 
@@ -131,6 +132,12 @@ struct SidebarFooter: View {
     private var debugAddMachine: DebugAddMachinePresenter { .shared }
     #endif
 
+    /// Why New cannot act on a project row's pinned checkout, or nil.
+    private var pinnedReason: String? {
+        guard case .projectGroup(_, let checkout) = selection else { return nil }
+        return appState.pinnedCheckoutUnavailableReason(checkout)
+    }
+
     private var activeProject: ProjectState? {
         switch selection {
         case .workspace(let id):
@@ -139,6 +146,9 @@ struct SidebarFooter: View {
             return appState.projectState(forWorktreeId: id, inProject: projectId)
         case .project(let projectId), .channel(let projectId):
             return appState.projectState(forId: projectId)
+        case .projectGroup(_, let checkout):
+            // The checkout pinned at selection, never the project's primary now (MESH-TREE.1).
+            return appState.projectState(forId: checkout)
         default:
             return appState.projects.first
         }
@@ -169,7 +179,7 @@ struct SidebarFooter: View {
             appState.newPointGuardTab()
             return
         }
-        guard let project = activeProject else { return }
+        guard pinnedReason == nil, let project = activeProject else { return }
         let sel = selection
         let destination = project.worktreePaletteDestination(selection: sel)
         let hub = appState.agentsHubState

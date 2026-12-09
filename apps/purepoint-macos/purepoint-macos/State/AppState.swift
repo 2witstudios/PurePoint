@@ -152,10 +152,22 @@ final class AppState {
     @ObservationIgnored private var localDaemonReady: Task<Void, Error>?
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
-    /// The local daemon's project order as last reported.
-    @ObservationIgnored private var localProjectOrder: [String] = []
-    @ObservationIgnored private lazy var localOrderSaver = ProjectOrderSaver(endpoint: .local)
     #endif
+    /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
+    /// observable to the sidebar.
+    @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
+    /// This computer's daemon as the Local checkouts show it, from the live connection to it:
+    /// online while the project subscription is up, "Daemon stopped" when it could not be
+    /// started or is lost mid-session (stopped, crashed, restarting) until it is back. The
+    /// iPad has no Local and leaves it online.
+    private(set) var localDaemonHealth: CheckoutLocation.Health = .online
+
+    /// The live connection to this computer's daemon came up (true) or was lost (false).
+    func noteLocalDaemonConnection(_ connected: Bool) {
+        let health: CheckoutLocation.Health = connected ? .online : .unavailable("Daemon stopped")
+        if localDaemonHealth != health { localDaemonHealth = health }
+    }
+    private(set) var projectGroupOrderRevision = 0
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
@@ -407,34 +419,6 @@ final class AppState {
         return false
     }
 
-    // MARK: - Project Order
-
-    /// The projects listed beside `project`: the local ones, or its machine's.
-    func siblingProjects(of project: ProjectState) -> [ProjectState] {
-        guard let machineId = project.key.machineId else { return projects }
-        return machines.first { $0.machine.id == machineId }?.projects ?? []
-    }
-
-    /// Move a project to `index` among its siblings. The order is saved on the machine that
-    /// owns the project, so every device lists it the same way.
-    func moveProject(_ project: ProjectState, to index: Int) {
-        if let machine = machine(for: project) {
-            machine.moveProject(root: project.projectRoot, to: index)
-            return
-        }
-        #if os(macOS)
-        guard let next = ProjectOrder.moving(project.projectRoot, to: index, in: projects) else { return }
-        projects = next
-        // On success the daemon pushes the new order to every device following it.
-        localOrderSaver.save(next.map(\.projectRoot)) { [weak self] in
-            guard let self else { return }
-            // The order visibly springs back, which says enough.
-            self.reportBackground("Could not save the project order.", context: "project order")
-            self.sortLocalProjects(by: self.localProjectOrder)
-        }
-        #endif
-    }
-
     /// Open the projects this Mac shows. With a root (`--project-root`) only that one; otherwise
     /// the local daemon's registered projects, followed from then on, so a project added or
     /// removed on any device, or with `pu projects`, is added or removed here too.
@@ -493,10 +477,17 @@ final class AppState {
         let ready = Task { try await DaemonLifecycle.ensureDaemon() }
         localDaemonReady = ready
         Task { [weak self] in
-            _ = try? await ready.value
+            do {
+                try await ready.value
+            } catch {
+                // The Local checkouts grey with the reason until the daemon answers (MESH-TREE.1).
+                self?.noteLocalDaemonConnection(false)
+            }
             // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
             Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
-            await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
+            await subscription.start(
+                onChange: { [weak self] roots, identities in self?.applyLocalProjects(roots, identities: identities) },
+                onConnection: { [weak self] connected in self?.noteLocalDaemonConnection(connected) })
         }
     }
 
@@ -526,7 +517,7 @@ final class AppState {
                 owner ?? project.root, resumingSuspendedAgents: resumesOnFirstLocalList, fromRegistry: true,
                 lastSession: project)
         }
-        if localOrderSaver.pending == 0 { sortLocalProjects(by: launch.map(\.root)) }
+        sortLocalProjects(by: launch.map(\.root))
     }
     #endif
 
@@ -578,7 +569,7 @@ final class AppState {
     #endif
 
     /// Match the sidebar to the owning daemon's authoritative registry.
-    func applyLocalProjects(_ roots: [String]) {
+    func applyLocalProjects(_ roots: [String], identities: [String: ProjectIdentity]? = nil) {
         #if os(macOS)
         let registered = Set(roots)
         for project in projects {
@@ -596,12 +587,87 @@ final class AppState {
             let owner = pointGuardProjects.keys.first { canonicalRoot(of: $0) == root }
             openProject(owner ?? root, resumingSuspendedAgents: resuming, fromRegistry: true)
         }
-        // The daemon's list is in its saved order, which every device shows, unless it may
-        // predate a move this Mac is still saving.
-        localProjectOrder = roots
-        if localOrderSaver.pending == 0 { sortLocalProjects(by: roots) }
+        // The daemon's list is in its saved order. Projects are shown in this client's order by
+        // project ID (`projectGroupOrder`), which starts from this one.
+        sortLocalProjects(by: roots)
         lastLocalProjects = registered
+        // An identity-aware push (MESH-PROJ.1) carries each root's git identity; an older one names roots only,
+        // and the inventory (which then has none either) is read in case it does.
+        if let identities {
+            applyLocalIdentities(identities)
+        } else if localProjectsSubscription != nil {
+            // Only while following the daemon: a list applied any other way has no daemon to ask.
+            Task { [weak self] in await self?.refreshLocalIdentities() }
+        }
         #endif
+    }
+
+    #if os(macOS)
+    /// Reads each local project's git identity (MESH-PROJ.1) from the local daemon.
+    func refreshLocalIdentities() async {
+        guard case .inventory(let report)? = try? await DaemonEndpoint.local.makeClient().send(.inventory(kind: "projects")),
+            report.projectRoot == nil
+        else { return }
+        applyLocalIdentities(report.identitiesByRoot)
+    }
+    #endif
+
+    /// Gives each local project the identity the daemon reported for its (canonical) root. A
+    /// root the report leaves out keeps its last-known identity.
+    func applyLocalIdentities(_ identities: [String: ProjectIdentity]) {
+        for project in projects {
+            #if os(macOS)
+            let root = canonicalRoot(of: project.projectRoot)
+            #else
+            let root = project.projectRoot
+            #endif
+            guard let identity = identities[root] ?? identities[project.projectRoot] else { continue }
+            project.applyIdentity(identity)
+        }
+    }
+
+    // MARK: - Projects by project ID (RF-6)
+
+    /// Every checkout this app shows, where it lives: local projects, then each computer's.
+    var projectCheckouts: [ProjectCheckout] {
+        let local = CheckoutLocation.local(name: localMachineName)
+        return projects.map { ProjectCheckout(project: $0, location: local) }
+            + machines.flatMap { machine in
+                let location = CheckoutLocation.machine(machine)
+                return machine.projects.map { ProjectCheckout(project: $0, location: location) }
+            }
+    }
+
+    /// The sidebar's projects, one per project ID, in this client's order.
+    var projectGroups: [ProjectGroup] {
+        ProjectGrouping.groups(projectCheckouts, order: projectGroupOrder.order)
+    }
+
+    /// The project a group row stands for, by its project ID.
+    func projectGroup(id: String) -> ProjectGroup? {
+        projectGroups.first { $0.id == id }
+    }
+
+    /// Move a whole project, every checkout with it, to `index` among the projects. The order
+    /// is this client's (D-H18) until a hub syncs it.
+    func moveProjectGroup(_ groupId: String, to index: Int) {
+        if projectGroupOrder.move(groupId, to: index, in: projectGroups) { projectGroupOrderRevision += 1 }
+    }
+
+    /// Move a whole project to just before another (nil: to the end), as a drop places it.
+    /// Works from the full list, so a drop made while the location filter hides some
+    /// projects keeps the hidden ones where they were.
+    func moveProjectGroup(_ groupId: String, before target: String?) {
+        let others = projectGroups.map(\.id).filter { $0 != groupId }
+        moveProjectGroup(groupId, to: target.flatMap { others.firstIndex(of: $0) } ?? others.count)
+    }
+
+    /// Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`,
+    /// past the neighbour there; projects the location filter hides keep their places.
+    func moveProjectGroup(_ groupId: String, step: Int, among shown: [String]) {
+        guard let target = ProjectGrouping.stepTarget(groupId, step: step, shown: shown, all: projectGroups.map(\.id))
+        else { return }
+        moveProjectGroup(groupId, before: target.before)
     }
 
     #if os(macOS)
@@ -685,9 +751,11 @@ final class AppState {
         // Remove machines no longer in the registry (CLI remove or another instance).
         // KeepUnsaved preserves projects with unsaved tabs as unavailable.
         let registeredIds = Set(registered.map(\.id))
+        // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
+        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds)
         let removed = machines.filter { !registeredIds.contains($0.machine.id) }
         for state in removed {
-            state.disconnect(keepUnsaved: true)
+            state.disconnect(keepUnsaved: true, forgetting: true)
             machines.removeAll { $0 === state }
             if let active = activeProjectRoot, ProjectKey(id: active).machineId == state.machine.id {
                 activeProjectRoot = projects.first?.projectRoot
@@ -745,7 +813,7 @@ final class AppState {
     /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
     /// projects and agents on the machine are untouched.
     func removeMachine(_ state: MachineState) {
-        state.disconnect()
+        state.disconnect(forgetting: true)
         machines.removeAll { $0 === state }
         let id = state.machine.id
         let name = state.machine.name
@@ -787,6 +855,10 @@ final class AppState {
             root = projectId ?? projectState(forWorktreeId: id)?.projectId
         case .project(let root), .channel(let root):
             if activeProjectRoot != root { activeProjectRoot = root }
+            return
+        case .projectGroup(_, let checkout):
+            // A project row speaks through the checkout pinned when it was selected.
+            if activeProjectRoot != checkout { activeProjectRoot = checkout }
             return
         case .environment(let machineId):
             let home = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
@@ -930,6 +1002,26 @@ final class AppState {
     }
 
     func projectState(forRoot root: String) -> ProjectState? { projectState(forId: root) }
+
+    /// Why the checkout a project row was pinned to cannot take an action now, or nil when it
+    /// can: it left the project's computers, or its computer cannot answer.
+    func pinnedCheckoutUnavailableReason(_ checkout: String) -> String? {
+        guard let project = projectState(forId: checkout) else {
+            return "The checkout this project row acted on is gone. Select the project again."
+        }
+        if let machineId = ProjectKey(id: checkout).machineId {
+            if let machine = machines.first(where: { $0.machine.id == machineId }),
+                let reason = CheckoutLocation.machine(machine).unreachableReason
+            {
+                return reason
+            }
+        } else {
+            var local = CheckoutLocation.local(name: localMachineName ?? "This computer")
+            local.health = localDaemonHealth
+            if let reason = local.unreachableReason { return reason }
+        }
+        return project.isUnavailable ? "\(project.projectName) is unavailable." : nil
+    }
 
     func projectState(forWorkspace workspaceId: String, registry: WorkspaceRegistry) -> ProjectState? {
         registry.projectRoot(forWorkspace: workspaceId).flatMap { projectState(forId: $0) }

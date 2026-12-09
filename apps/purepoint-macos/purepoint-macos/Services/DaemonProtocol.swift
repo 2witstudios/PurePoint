@@ -305,7 +305,9 @@ nonisolated enum DaemonRequest: Encodable {
     case shutdown
     /// The daemon's registered projects; no project root means all of them.
     case inventory(kind: String, projectRoot: String? = nil)
-    /// Save the order of the daemon's registered projects, which every client shows (protocol 14).
+    /// Save the order of the daemon's registered projects (protocol 14). The project-first
+    /// sidebar keeps its own order by project ID (D-H18) and only reads the daemon's as the
+    /// first-run order; the request stays for the wire contract (the iPhone app until MESH-TREE.3).
     case reorderProjects(projectRoots: [String])
     // File and git access confined to registered projects (machines.md, protocol 9).
     case fsList(path: String, recursive: Bool = false, includeHidden: Bool = true, maxEntries: Int = 20_000)
@@ -767,7 +769,9 @@ nonisolated enum DaemonResponse: Decodable {
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
-    case projectsChanged(projects: [String])
+    /// The registered roots, with each root's git identity from a daemon that reports it (nil from
+    /// an older one, whose clients then read identity from the inventory).
+    case projectsChanged(projects: [String], identities: [String: ProjectIdentity]?)
     case statusReport(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case resync
     case ptySize(cols: Int, rows: Int, ownerClientId: String?)
@@ -860,7 +864,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "projects_subscribed":
             self = .projectsSubscribed
         case "projects_changed":
-            self = .projectsChanged(projects: try ProjectsChangedPayload(from: decoder).projects)
+            let payload = try ProjectsChangedPayload(from: decoder)
+            self = .projectsChanged(projects: payload.projects, identities: payload.identitiesByRoot)
         case "status_report":
             let p = try StatusReportPayload(from: decoder)
             self = .statusReport(worktrees: p.worktrees, agents: p.agents)
@@ -1284,6 +1289,45 @@ private nonisolated struct ProjectRemovedPayload: Decodable {
 
 private nonisolated struct ProjectsChangedPayload: Decodable {
     let projects: [String]
+    /// Each root's git identity, in `projects` order (MESH-PROJ.1); older daemons omit it.
+    let identities: [ProjectIdentityEntryPayload]?
+
+    enum CodingKeys: String, CodingKey { case projects, identities }
+
+    /// An unreadable `identities` list, or entry, is dropped rather than losing the roots.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projects = try c.decode([String].self, forKey: .projects)
+        identities = ((try? c.decodeIfPresent([Lenient<ProjectIdentityEntryPayload>].self, forKey: .identities)) ?? nil)?
+            .compactMap(\.value)
+    }
+
+    var identitiesByRoot: [String: ProjectIdentity]? {
+        identities.map { entries in
+            Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+}
+
+/// One root's git identity in the registry push: `project_root` beside the flat identity fields.
+private nonisolated struct ProjectIdentityEntryPayload: Decodable {
+    let projectRoot: String
+    let identity: ProjectIdentity
+
+    enum CodingKeys: String, CodingKey {
+        case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        projectRoot = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .projectRoot)
+        identity = try ProjectIdentity(from: decoder)
+    }
+}
+
+/// One element of a list that decodes to nil instead of failing the list.
+private nonisolated struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 private nonisolated struct HealthReportPayload: Decodable {
@@ -1424,10 +1468,37 @@ nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {
     let name: String
     let available: Bool
     let error: String?
+    /// The checkout's git identity (MESH-PROJ.1); every field absent from an older daemon.
+    var identity = ProjectIdentity()
+
+    init(projectRoot: String, name: String, available: Bool, error: String?, identity: ProjectIdentity = ProjectIdentity()) {
+        self.projectRoot = projectRoot
+        self.name = name
+        self.available = available
+        self.error = error
+        self.identity = identity
+    }
 
     enum CodingKeys: String, CodingKey {
         case name, available, error
         case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectRoot = try container.decode(String.self, forKey: .projectRoot)
+        name = try container.decode(String.self, forKey: .name)
+        available = try container.decode(Bool.self, forKey: .available)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        // The identity fields sit beside the others on the same entry.
+        identity = try ProjectIdentity(from: decoder)
+    }
+}
+
+extension InventoryReportPayload {
+    /// Each reported root's identity, for `ProjectState.applyIdentity`.
+    var identitiesByRoot: [String: ProjectIdentity] {
+        Dictionary(projects.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
     }
 }
 

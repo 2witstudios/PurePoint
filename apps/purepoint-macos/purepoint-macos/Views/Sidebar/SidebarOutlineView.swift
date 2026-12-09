@@ -10,6 +10,8 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
     var registry: WorkspaceRegistry
     var viewCache: TerminalViewCache
     var compact = false
+    /// The sidebar header's location filter, kept per window (D-H18).
+    var locationFilter: SidebarLocationFilter = .all
     var onOutlineViewReady: ((NSOutlineView) -> Void)?
 
     func makeNSViewController(context: Context) -> SidebarOutlineViewController {
@@ -29,9 +31,11 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         vc.workspacesByProject = registry.workspacesByProject
 
         // Rebuild tree when data changes
+        _ = appState.projectGroupOrderRevision
         vc.rebuildNodes(
             projects: appState.projects, machines: appState.machines,
-            localName: appState.localMachineName, localHome: appState.localMachineHome)
+            localName: appState.localMachineName, localHome: appState.localMachineHome,
+            order: appState.projectGroupOrder.order, filter: locationFilter, localHealth: appState.localDaemonHealth)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
         vc.setCompact(compact)

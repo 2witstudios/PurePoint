@@ -73,14 +73,14 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         controller.rebuildNodes(projects: [project])
 
         let menu = controller.makeMenu(
-            SidebarMenus.contextMenu(for: controller.projectNodes[0].children[0]),
-            key: key(controller.projectNodes[0].children[0]))
+            SidebarMenus.contextMenu(for: controller.projectNodes[0].children[1]),
+            key: key(controller.projectNodes[0].children[1]))
         let groups = menu.children.compactMap { $0 as? UIMenu }
         #expect(groups.map { $0.children.compactMap { ($0 as? UIAction)?.title } } == [
             ["Kill All Agents (1)"], ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"],
         ])
         let config = controller.collectionView(
-            controller.outlineView, contextMenuConfigurationForItemsAt: [IndexPath(item: 1, section: 0)], point: .zero)
+            controller.outlineView, contextMenuConfigurationForItemsAt: [IndexPath(item: 2, section: 0)], point: .zero)
         #expect(config != nil)
     }
 
@@ -99,7 +99,7 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         var renamed: [(String, String)] = []
         controller.onRenameAgent = { _, agentId, name in renamed.append((agentId, name)) }
 
-        controller.beginRename(controller.projectNodes[0].children[0].children[0])
+        controller.beginRename(controller.projectNodes[0].children[1].children[0])
         let field = try #require(controller.editingTextField)
         #expect(field.text == "agent-0")
         #expect(InlineRenameFocus.isActive)
@@ -107,7 +107,8 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         // A refresh mid-rename waits for the rename to end.
         project.worktrees.append(makeWorktree("1"))
         controller.rebuildNodes(projects: [project])
-        #expect(controller.projectNodes[0].children.count == 1)
+        // The main checkout and the one worktree.
+        #expect(controller.projectNodes[0].children.count == 2)
 
         field.text = "  reviewer  "
         controller.textFieldDidEndEditing(field)
@@ -116,7 +117,7 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         #expect(renamed.map(\.1) == ["reviewer"])
         #expect(controller.editingTextField == nil)
         #expect(!InlineRenameFocus.isActive)
-        #expect(controller.projectNodes[0].children.count == 2)
+        #expect(controller.projectNodes[0].children.count == 3)
     }
 
     @Test func givenAnEscapedRenameShouldKeepTheName() throws {
@@ -128,14 +129,14 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         var renamed = 0
         controller.onRenameAgent = { _, _, _ in renamed += 1 }
 
-        controller.beginRename(controller.projectNodes[0].children[0].children[0])
+        controller.beginRename(controller.projectNodes[0].children[1].children[0])
         let field = try #require(controller.editingTextField)
         field.text = "other"
         field.onCancel?()
 
         #expect(renamed == 0)
         #expect(controller.editingTextField == nil)
-        let cell = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 2, section: 0)) as? SidebarRowCell)
+        let cell = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 3, section: 0)) as? SidebarRowCell)
         #expect(cell.nameLabel?.text == "agent-0")
     }
 }

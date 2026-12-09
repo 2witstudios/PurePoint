@@ -114,7 +114,9 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
       return { kind: 'removeProject', projectId: node.project.projectId };
     case 'machine':
       return { kind: 'removeMachine', machineId: node.machine.id };
+    case 'projectGroup':
     case 'sectionHeader':
+    case 'addProjectPrompt':
       return null;
   }
 }
@@ -212,14 +214,14 @@ export function performSidebarMenuAction(
     }
     case 'moveProjectUp':
     case 'moveProjectDown': {
-      const project = findProject(nodes, action.projectId);
-      const siblings =
-        project === null ? null : (menuContext?.siblingProjectIds?.(project) ?? null);
-      const index = siblings?.indexOf(action.projectId) ?? -1;
-      if (index === -1) return;
-      callbacks.onMoveProject?.(
-        action.projectId,
-        index + (action.kind === 'moveProjectUp' ? -1 : 1),
+      // Projects move whole, by project ID, among the ones the location filter shows; this client
+      // keeps the order (D-H18).
+      const shown = menuContext?.projectGroupIds?.() ?? [];
+      if (!shown.includes(action.groupId)) return;
+      callbacks.onStepProjectGroup?.(
+        action.groupId,
+        action.kind === 'moveProjectUp' ? -1 : 1,
+        shown,
       );
       return;
     }
@@ -234,14 +236,10 @@ export function toggleConnection(machineId: string, context: SidebarActionContex
   else context.callbacks.onConnectMachine?.(machineId);
 }
 
-/** Swift `confirmDisconnect(_:)`: asks only when unsaved files would be dropped. */
+/**
+ * Swift `confirmDisconnect(_:)`: nothing is discarded any more (checkouts and their tabs stay,
+ * greyed), so a disconnect needs no confirmation.
+ */
 function confirmDisconnect(machineId: string, context: SidebarActionContext): void {
-  const machine = findMachine(context.nodes, machineId);
-  if (machine === null) return;
-  const unsaved = context.menuContext?.machineUnsavedFileNames?.(machine) ?? [];
-  const disconnect = () => {
-    context.callbacks.onDisconnectMachine?.(machineId);
-  };
-  if (unsaved.length === 0) disconnect();
-  else context.confirm(sidebarConfirmation.disconnect(machine, unsaved), disconnect);
+  context.callbacks.onDisconnectMachine?.(machineId);
 }

@@ -18,6 +18,24 @@ final class ProjectState: Identifiable {
     var homeInfo: MachineHomeInfo?
     var isMachineHome: Bool { homeInfo != nil }
     var projectName: String { isMachineHome ? "Home" : ProjectKey.name(ofRoot: projectRoot) }
+    /// This checkout's git identity, once its daemon reports it (MESH-PROJ.1). Nil until then,
+    /// and always from a daemon older than the identity fields.
+    var identity: ProjectIdentity?
+    /// The project this checkout belongs to: its project ID, or its own key when its daemon
+    /// reports none (RF-6). `projectId` above stays the checkout's address.
+    var groupKey: String { ProjectGrouping.groupKey(identity: identity, key: key) }
+
+    /// Takes a fresh identity report, writing only a change so observers are not woken for
+    /// nothing. A changed `origin` moves the checkout to its new project on the next build,
+    /// and its checkout-level state (keyed by `projectId`) goes with it (D-H17).
+    /// A report that names no project ID (a transient git error, or an entry without identity
+    /// fields) keeps the last-known identity, so a checkout never drops out of its project
+    /// for one bad read; only a different ID moves it.
+    func applyIdentity(_ next: ProjectIdentity?) {
+        let reported = next?.isReported == true ? next : nil
+        if reported?.projectId == nil, identity?.projectId != nil { return }
+        if identity != reported { identity = reported }
+    }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
     @ObservationIgnored let endpoint: DaemonEndpoint

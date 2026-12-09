@@ -1,7 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/ProjectOrder.swift (WIN-6.5).
 //
-// The sidebar's project order. Each machine's daemon saves the order of its projects so every
-// device lists them the same way; these helpers apply it to the rows on screen.
+// The order of the local daemon's registered roots, applied to the project states. The sidebar's
+// own project order is by project ID and kept on this client (`ProjectGroup.ts`, D-H18); moving a
+// project no longer reorders a daemon's roots.
 
 /** `items` with the one rooted at `root` moved to `index`, or null when nothing moves. */
 export function movingProject<T>(
@@ -41,46 +42,4 @@ export function sortedByProjectOrder<T>(
       return l !== r ? l - r : left.offset - right.offset;
     })
     .map(({ element }) => element);
-}
-
-/**
- * Sends one daemon's project order (`reorder_projects`) and answers whether the daemon replied
- * with `project_order`. WIN-7.8 supplies it from the daemon client.
- */
-export type ProjectOrderSend = (projectRoots: readonly string[]) => Promise<boolean>;
-
-/**
- * Saves one daemon's project order. Moves are sent one at a time, in the order they were made, so
- * the daemon always ends up with the last one; each send carries the full order.
- */
-export class ProjectOrderSaver {
-  private last: Promise<void> = Promise.resolve();
-  private pendingCount = 0;
-
-  constructor(private readonly send: ProjectOrderSend) {}
-
-  /**
-   * Moves sent but not yet answered. While any are, a project list pushed or fetched from the
-   * daemon may predate them, so its order must not replace the one on screen.
-   */
-  get pending(): number {
-    return this.pendingCount;
-  }
-
-  save(roots: readonly string[], failed: () => void): Promise<void> {
-    const previous = this.last;
-    this.pendingCount += 1;
-    const next = previous.then(async () => {
-      let ok: boolean;
-      try {
-        ok = await this.send(roots);
-      } catch {
-        ok = false;
-      }
-      this.pendingCount -= 1;
-      if (!ok) failed();
-    });
-    this.last = next;
-    return next;
-  }
 }

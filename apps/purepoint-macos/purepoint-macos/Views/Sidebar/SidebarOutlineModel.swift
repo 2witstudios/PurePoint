@@ -14,6 +14,11 @@ struct SidebarRenderState: Equatable {
     let localName: String?
     let localHome: ProjectRenderState?
     let machines: [MachineRenderState]
+    /// Project order by project ID, and the location filter: both reshape the tree.
+    var order: [String] = []
+    var filter: SidebarLocationFilter = .all
+    /// This computer's daemon, which greys the Local checkouts when it is stopped.
+    var localHealth: CheckoutLocation.Health = .online
 
     struct MachineRenderState: Equatable {
         let id: UUID
@@ -26,6 +31,7 @@ struct SidebarRenderState: Equatable {
         let projects: [ProjectRenderState]
         let home: ProjectRenderState?
         let hasLoadedProjects: Bool
+        let showsSnapshot: Bool
     }
 
     struct ProjectRenderState: Equatable {
@@ -35,6 +41,9 @@ struct SidebarRenderState: Equatable {
         let layoutError: String?
         let migrationMessage: String?
         let projectRoot: String
+        /// What the checkout reported of its git identity: which project it joins, and the
+        /// branch its row is titled by.
+        var identity: ProjectIdentity?
         let rootWorkspaces: [WorkspaceRenderState]
         let worktrees: [WorktreeRenderState]
         /// A project whose snapshot has not been read shows no worktrees yet, which is not a
@@ -76,7 +85,8 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
+        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -87,11 +97,12 @@ extension SidebarRenderState {
                 statusText: machine.statusText, actionError: machine.actionError,
                 isStartingDaemon: machine.isStartingDaemon, hiddenRevision: machine.hiddenCountRevision,
                 projects: machine.projects.map(render), home: machine.homeWorkspace.map(render),
-                hasLoadedProjects: machine.hasLoadedProjects)
+                hasLoadedProjects: machine.hasLoadedProjects, showsSnapshot: machine.showsSnapshot)
         }
         return SidebarRenderState(
             projects: projects.map(render),
-            localName: localName, localHome: localHome.map(render), machines: machineStates)
+            localName: localName, localHome: localHome.map(render), machines: machineStates,
+            order: order, filter: filter, localHealth: localHealth)
     }
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
@@ -158,6 +169,7 @@ extension SidebarRenderState {
             layoutError: project.isRemote ? project.registry?.layoutErrorsByProject[project.projectId] : nil,
             migrationMessage: project.worktreeMigrationMessage,
             projectRoot: project.projectId,
+            identity: project.identity,
             rootWorkspaces: rootWorkspaces,
             worktrees: worktrees,
             hasLoadedWorktrees: project.hasLoadedWorktrees,
@@ -171,72 +183,116 @@ extension SidebarRenderState {
 
 @MainActor
 enum SidebarTree {
+    /// The project-first tree (D-H18, D-H19): one row per project, holding one row per
+    /// checkout — each main checkout by its branch, each worktree by its branch, every one
+    /// with its location badge — then the Computers section, which holds each computer's
+    /// Home sessions. Machines are not a level of the project tree.
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
+        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> [SidebarNode] {
-        func children(projects: [ProjectState], home: ProjectState?, parentKey: String?) -> [SidebarNode] {
-            let rootSessions = home.map { project in
-                (workspacesByProject[project.projectId] ?? []).map { workspace in
-                    SidebarNode(
-                        kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: parentKey),
-                        workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now))
-                }
-            } ?? []
-            return rootSessions + projects.map {
-                SidebarNode.projectNode($0, workspaces: workspacesByProject[$0.projectId] ?? [], parentKey: parentKey, now: now)
+        var local = CheckoutLocation.local(name: localName ?? "This computer")
+        local.health = localHealth
+        let checkouts = projects.map { ProjectCheckout(project: $0, location: local) }
+            + machines.flatMap { machine in
+                let location = CheckoutLocation.machine(machine)
+                return machine.projects.map { ProjectCheckout(project: $0, location: location) }
+            }
+        let allGroups = ProjectGrouping.groups(checkouts, order: order)
+        let shown = ProjectGrouping.filtered(allGroups, by: filter.resolved(machineIds: machines.map(\.machine.id)))
+
+        var nodes = shown.map { projectGroupNode($0, workspacesByProject: workspacesByProject, now: now) }
+        let shownIds = shown.map(\.id)
+        for node in nodes { node.shownGroupIds = shownIds }
+        if allGroups.isEmpty {
+            nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
+        }
+
+        func homeSessions(_ home: ProjectState?, under key: String, location: CheckoutLocation) -> [SidebarNode] {
+            guard let home else { return [] }
+            return (workspacesByProject[home.projectId] ?? []).map { workspace in
+                SidebarNode(
+                    kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: key),
+                    workspaceState: SidebarRenderState.workspace(workspace, in: home, now: now), location: location)
             }
         }
 
-        var nodes: [SidebarNode] = []
-        if localName != nil || !machines.isEmpty { nodes.append(SidebarNode.sectionHeaderNode("Environments")) }
+        guard localName != nil || !machines.isEmpty else { return nodes }
+        nodes.append(SidebarNode.sectionHeaderNode("Computers"))
         if let localName {
             let key = SidebarNode.rowKey("machine", "local")
             nodes.append(SidebarNode(
                 kind: .localMachine(name: localName, home: localHome), rowKey: key,
-                children: children(projects: projects, home: localHome, parentKey: key)))
-        } else {
-            nodes.insert(contentsOf: children(projects: projects, home: nil, parentKey: nil), at: 0)
+                children: homeSessions(localHome, under: key, location: local)))
         }
-        for machine in machines {
+        // This computer first, then the others by name (D-H18).
+        let others = machines.enumerated().sorted { a, b in
+            let order = a.element.machine.name.localizedStandardCompare(b.element.machine.name)
+            return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
+        }.map(\.element)
+        for machine in others {
             let key = SidebarNode.machineKey(machine.machine.id)
             nodes.append(SidebarNode(
                 kind: .machine(machine), rowKey: key,
-                children: children(projects: machine.projects, home: machine.homeWorkspace, parentKey: key)))
+                children: homeSessions(machine.homeWorkspace, under: key, location: .machine(machine))))
         }
         return nodes
     }
 
-    /// Where a dragged project lands when dropped at `childIndex` under `parent` (nil for the
-    /// top level): the project and its index among its siblings once it's moved, or nil when
-    /// the drop is outside its own section or would leave it where it is. A project only
-    /// moves among its own section: the local projects, or one machine's.
+    /// A project row: its main checkouts (Local first, then by computer name), then each
+    /// checkout's worktrees in the same location order, so the same branch at two locations
+    /// is two rows with Local first (D-H19).
+    static func projectGroupNode(
+        _ group: ProjectGroup, workspacesByProject: [String: [Workspace]], now: Date = Date()
+    ) -> SidebarNode {
+        var mains: [SidebarNode] = []
+        var worktrees: [SidebarNode] = []
+        for checkout in group.checkouts {
+            let rows = SidebarNode.checkoutNodes(
+                checkout.project, workspaces: workspacesByProject[checkout.project.projectId] ?? [],
+                location: checkout.location, now: now)
+            mains.append(rows.main)
+            worktrees += rows.worktrees
+        }
+        // The machine-first tree's project row for each checkout: closing it closed the project.
+        let legacy = group.checkouts.map {
+            SidebarNode.rowKey("project", $0.project.projectId, under: SidebarNode.legacyMachineKey($0.location))
+        }
+        return SidebarNode(
+            kind: .projectGroup(group), rowKey: SidebarNode.projectGroupRowKey(group.id), children: mains + worktrees,
+            legacyRowKeys: legacy)
+    }
+
+    /// Where a dragged project lands when dropped at `childIndex` among the top-level rows:
+    /// the project ID it then sits before (nil for the end of the list), or nil when the drop
+    /// is not among the projects or would leave it where it is. Projects move whole, by
+    /// project ID; checkouts are ordered, not dragged.
     static func projectDrop(
-        projectId: String, parent: SidebarNode?, childIndex: Int, roots: [SidebarNode]
-    ) -> (project: ProjectState, index: Int)? {
-        let siblings: [SidebarNode]
-        if let parent {
-            switch parent.kind {
-            case .machine, .localMachine: siblings = parent.children
-            default: return nil
+        groupId: String, parent: SidebarNode?, childIndex: Int, roots: [SidebarNode]
+    ) -> (groupId: String, before: String?)? {
+        guard parent == nil else { return nil }
+        let groups = roots.prefix { if case .projectGroup = $0.kind { true } else { false } }
+            .compactMap { node -> ProjectGroup? in
+                if case .projectGroup(let group) = node.kind { group } else { nil }
             }
-        } else {
-            // Local projects lead the top level, ahead of the Machines section.
-            siblings = Array(roots.prefix { if case .project = $0.kind { true } else { false } })
-        }
-        let projects = siblings.compactMap { node -> ProjectState? in
-            if case .project(let project) = node.kind { project } else { nil }
-        }
-        let homeRows = siblings.count - projects.count
-        let destination = childIndex - homeRows
-        guard destination >= 0, destination <= projects.count,
-            let from = projects.firstIndex(where: { $0.projectId == projectId }),
+        guard childIndex >= 0, childIndex <= groups.count,
+            let from = groups.firstIndex(where: { $0.id == groupId }),
             // As Move Up/Down: a project awaiting the daemon is not reordered (PERF-LAUNCH-1).
-            !projects[from].isProvisional
+            !groups[from].checkouts.allSatisfy(\.project.isProvisional),
+            // `childIndex` counts the dragged row, which leaves its old place first.
+            childIndex != from, childIndex != from + 1
         else { return nil }
-        // `childIndex` counts the dragged row, which leaves its old place first.
-        let to = destination > from ? destination - 1 : destination
-        return to == from ? nil : (projects[from], to)
+        return (groupId, childIndex < groups.count ? groups[childIndex].id : nil)
+    }
+
+    /// The rows in the tree that were saved under other keys before projects had IDs.
+    static func migrationRows(_ nodes: [SidebarNode]) -> [SidebarExpansionMigration.Row] {
+        nodes.flatMap { node -> [SidebarExpansionMigration.Row] in
+            let own = node.legacyRowKeys.isEmpty
+                ? [] : [SidebarExpansionMigration.Row(rowKey: node.rowKey, legacyRowKeys: node.legacyRowKeys)]
+            return own + migrationRows(node.children)
+        }
     }
 
     /// Whether every row in the tree holds all the rows it will ever hold. `false` while a
@@ -255,9 +311,9 @@ enum SidebarTree {
                 return false
             case .machine(let machine) where !machine.reportsCompleteProjects:
                 return false
-            case .project, .machine, .localMachine:
+            case .projectGroup, .project, .machine, .localMachine:
                 return isSettled(node.children)
-            case .worktree, .workspace, .sectionHeader:
+            case .worktree, .workspace, .sectionHeader, .addProjectPrompt:
                 return true
             }
         }
@@ -306,10 +362,11 @@ enum SidebarTree {
         return find(in: nodes, chain: []) ?? []
     }
 
-    /// Local projects and every machine's projects, in sidebar order.
+    /// Every checkout and Home in the tree, in sidebar order.
     static func allProjects(in nodes: [SidebarNode]) -> [ProjectState] {
         nodes.flatMap { node -> [ProjectState] in
             switch node.kind {
+            case .projectGroup: return allProjects(in: node.children)
             case .project(let p): return [p]
             case .machine(let machine): return [machine.homeWorkspace].compactMap { $0 } + allProjects(in: node.children)
             case .localMachine(_, let home): return [home].compactMap { $0 } + allProjects(in: node.children)
@@ -332,20 +389,24 @@ enum SidebarTree {
     /// actions hold the rest) — but it addresses nothing in the detail view.
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
-        case .sectionHeader: return false
-        case .project, .worktree, .workspace, .machine, .localMachine: return true
+        case .sectionHeader, .addProjectPrompt: return false
+        case .projectGroup, .project, .worktree, .workspace, .machine, .localMachine: return true
         }
     }
 
     /// What selecting a row tells the rest of the app; `nil` for rows that report nothing.
     static func selection(for node: SidebarNode) -> SidebarSelection? {
         switch node.kind {
+        case .projectGroup(let group):
+            // Pinned now: the row acts on this checkout until it is selected again.
+            guard let checkout = group.primary?.projectId else { return nil }
+            return .projectGroup(group.id, checkout: checkout)
         case .project(let p): return .project(p.projectId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
         case .localMachine: return .environment(nil)
         case .machine(let machine): return .environment(machine.id)
-        case .sectionHeader: return nil
+        case .sectionHeader, .addProjectPrompt: return nil
         }
     }
 
@@ -354,6 +415,7 @@ enum SidebarTree {
         switch selection {
         case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
         case .environment(let id): return SidebarNode.machineID(id)
+        case .projectGroup(let id, _): return SidebarNode.projectGroupID(id)
         case .nav, nil: return nil
         }
     }
@@ -493,6 +555,18 @@ struct SidebarRowPresentation: Equatable {
         let value: Int
     }
 
+    /// A checkout's trailing location badge: `Local`, or the computer's name (D-H12).
+    struct Badge: Equatable {
+        let symbol: String
+        let text: String
+
+        init(_ location: CheckoutLocation) {
+            // Every computer is a desktop or server today; providers (Sprite) bring a cloud icon.
+            symbol = "desktopcomputer"
+            text = location.badge
+        }
+    }
+
     var title: String
     var glyph: SidebarGlyph?
     var nameTone: SidebarTone = .primary
@@ -501,6 +575,9 @@ struct SidebarRowPresentation: Equatable {
     var notes: [Note] = []
     var counts: [Count] = []
     var unreadCount = 0
+    var badge: Badge?
+    /// The row's computer cannot be reached: drawn greyed with its last-known state.
+    var isDimmed = false
     var warning: String?
     var tooltip: String?
     var accessibilityLabel: String
@@ -515,6 +592,14 @@ struct SidebarRowPresentation: Equatable {
 
     static func projectIsProminent(hasChildren: Bool, unread: Int) -> Bool {
         hasChildren || unread > 0
+    }
+
+    /// Greys a row whose computer cannot be reached and says why; it is never hidden.
+    mutating func applyHealth(_ location: CheckoutLocation?) {
+        guard let reason = location?.unreachableReason else { return }
+        isDimmed = true
+        tooltip = (tooltip.map { $0 + "\n" } ?? "") + reason + ". Shown as last known."
+        accessibilityLabel += ", " + reason
     }
 
     static func displayBranch(_ branch: String) -> String {
@@ -581,12 +666,48 @@ extension SidebarNode {
     func presentation(isExpanded: Bool) -> SidebarRowPresentation {
         var row: SidebarRowPresentation
         switch kind {
+        case .projectGroup(let group):
+            let unread = group.checkouts.reduce(0) { $0 + $1.project.channel.unreadCount }
+            // Every project holds its main checkouts; it is prominent once anything else is in it.
+            let hasContent = children.contains { node in
+                if case .project = node.kind { !node.children.isEmpty } else { true }
+            }
+            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: hasContent, unread: unread)
+            // "No remote" only when a daemon reported the identity; an older one reports none.
+            let hasNoRemote = group.remoteKey == nil
+                && group.checkouts.contains(where: { $0.project.identity?.projectId != nil })
+            row = SidebarRowPresentation(
+                title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
+                // Open, each checkout row shows its own count; collapsed, the project row sums them.
+                unreadCount: isExpanded ? 0 : unread,
+                tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
+                accessibilityLabel: group.name + ", project")
+            if !group.checkouts.contains(where: \.location.isReachable),
+                let reason = group.checkouts.first?.location.unreachableReason
+            {
+                // No checkout can be reached: the project is greyed like its rows, and says why.
+                row.isDimmed = true
+                row.tooltip = [row.tooltip, reason].compactMap { $0 }.joined(separator: "\n")
+                row.accessibilityLabel += ", " + reason
+            }
+            if hasNoRemote {
+                // A repository with no identifying remote (D-H16); a Publish action comes later.
+                row.notes.append(.init(text: "No remote", tone: .quiet))
+                row.accessibilityLabel += ", no remote"
+            }
+            let count = group.checkouts.count
+            if count > 1 { row.accessibilityLabel += ", \(count) checkouts" }
+            if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
         case .project(let project):
             let unread = project.channel.unreadCount
-            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: unread)
+            let branch = project.identity?.branchTitle ?? project.projectName
             row = SidebarRowPresentation(
-                title: project.projectName, glyph: .project,
-                nameSize: 13, nameIsMedium: prominent, unreadCount: unread, accessibilityLabel: project.projectName)
+                title: branch, glyph: .worktree, unreadCount: unread, tooltip: project.projectRoot,
+                accessibilityLabel: branch)
+            if let location { row.badge = .init(location) }
+            if let error = project.identity?.gitIdentityError {
+                row.tooltip = project.projectRoot + "\n" + "Git identity unavailable: " + error
+            }
             if project.isUnavailable {
                 row.notes.append(.init(text: "Unavailable", tone: .quiet))
                 row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
@@ -617,6 +738,7 @@ extension SidebarNode {
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
                 tooltip: worktree.branch, accessibilityLabel: worktree.branch)
+            if let location { row.badge = .init(location) }
             if !isExpanded, !worktree.agents.isEmpty {
                 row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
                 row.accessibilityLabel += ", \(worktree.agents.count) agents"
@@ -633,6 +755,7 @@ extension SidebarNode {
                 row.tooltip = state.description + " (last session's status; waiting for the daemon)"
                 row.accessibilityLabel += ", waiting for daemon"
             }
+            row.applyHealth(location)
             return row
         case .machine(let machine):
             var details = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
@@ -645,8 +768,13 @@ extension SidebarNode {
         case .localMachine(let name, _):
             row = SidebarRowPresentation(
                 title: name, glyph: .machine, nameSize: 13, nameIsMedium: true,
-                notes: [.init(text: "(this machine)", tone: .quiet)],
-                accessibilityLabel: "\(name) (this machine)")
+                notes: [.init(text: "(this computer)", tone: .quiet)],
+                accessibilityLabel: "\(name) (this computer)")
+        case .addProjectPrompt:
+            return SidebarRowPresentation(
+                title: "No projects yet", nameTone: .quiet,
+                tooltip: "Add Project\u{2026} registers a folder on this computer.",
+                accessibilityLabel: "No projects yet. Add Project")
         case .sectionHeader(let title):
             return SidebarRowPresentation(
                 title: title, nameTone: .quiet, nameSize: 11, nameIsMedium: true, accessibilityLabel: title)
@@ -655,6 +783,8 @@ extension SidebarNode {
             row.notes.append(.needsYou)
             row.accessibilityLabel += ", Needs you"
         }
+        if let badge = row.badge { row.accessibilityLabel += ", " + badge.text }
+        row.applyHealth(location)
         return row
     }
 }

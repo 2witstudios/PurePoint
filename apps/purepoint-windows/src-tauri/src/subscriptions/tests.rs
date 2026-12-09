@@ -485,7 +485,7 @@ async fn given_projects_stream_should_resubscribe_after_a_restart() {
     );
 
     let projects = |event: SubscriptionEvent| match event {
-        SubscriptionEvent::Projects { projects } => projects,
+        SubscriptionEvent::Projects { projects, .. } => projects,
         other => panic!("{other:?}"),
     };
     assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
@@ -526,11 +526,23 @@ fn given_events_should_serialize_as_the_front_end_reads_them() {
     );
     let projects = SubscriptionEvent::Projects {
         projects: vec!["C:\\p".into()],
+        identities: None,
     };
     assert_eq!(projects.name(), "projects-changed");
     assert_eq!(
         serde_json::to_value(&projects).unwrap(),
         serde_json::json!({"projects": ["C:\\p"]})
+    );
+    let identified = SubscriptionEvent::Projects {
+        projects: vec!["C:\\p".into()],
+        identities: Some(vec![
+            serde_json::json!({"project_root": "C:\\p", "project_id": "g1"}),
+        ]),
+    };
+    assert_eq!(
+        serde_json::to_value(&identified).unwrap(),
+        serde_json::json!({"projects": ["C:\\p"],
+            "identities": [{"project_root": "C:\\p", "project_id": "g1"}]})
     );
     let state = SubscriptionEvent::State(StateChange {
         kind: SubscriptionKind::Status,
@@ -1038,4 +1050,23 @@ mod gated {
         assert!(!local.is_remote());
         assert!(local.failure_counts());
     }
+}
+
+#[test]
+fn given_a_projects_push_should_read_only_its_identities() {
+    use super::projects::identities;
+    let push = br#"{"type":"projects_changed","projects":["/a"],"identities":[{"project_root":"/a","project_id":"g"}]}"#;
+    assert_eq!(
+        identities(push),
+        Some(vec![
+            serde_json::json!({"project_root": "/a", "project_id": "g"})
+        ])
+    );
+    let alias =
+        br#"{"type":"projects_changed","projects":["/a"],"entries":[{"project_root":"/a"}]}"#;
+    assert_eq!(identities(alias), None);
+    assert_eq!(
+        identities(br#"{"type":"projects_changed","projects":["/a"]}"#),
+        None
+    );
 }

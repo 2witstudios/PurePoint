@@ -71,7 +71,11 @@ class SidebarOutlineViewController: UIViewController {
     /// A rename chosen from a context menu, started once the menu has gone.
     var pendingRenameKey: String?
     /// The latest input that arrived mid-rename, applied when the rename ends.
-    var deferredRebuild: (projects: [ProjectState], machines: [MachineState])?
+    var deferredRebuild: (
+        projects: [ProjectState], machines: [MachineState], order: [String], filter: SidebarLocationFilter
+    )?
+    /// While the location filter hides rows, their closed state is kept rather than pruned.
+    var isFiltered = false
 
     init(expansionStore: SidebarExpansionStore) {
         self.expansionStore = expansionStore
@@ -129,23 +133,32 @@ class SidebarOutlineViewController: UIViewController {
 
     // MARK: - Data Rebuild
 
-    /// Rebuild the node tree from AppState projects, then a MACHINES section with each
-    /// machine's projects nested under it.
-    func rebuildNodes(projects: [ProjectState], machines: [MachineState] = []) {
+    /// Rebuild the node tree: one row per project (by project ID) with its checkouts, then the
+    /// Computers section (D-H18). The iPad has no local checkout, so every badge names a
+    /// computer (D-H12).
+    func rebuildNodes(
+        projects: [ProjectState], machines: [MachineState] = [], order: [String] = [],
+        filter: SidebarLocationFilter = .all
+    ) {
         // Reconfiguring mid-rename would rebuild the row holding the field. The input is kept
         // and applied once the rename ends.
         guard editingTextField == nil else {
-            deferredRebuild = (projects, machines)
+            deferredRebuild = (projects, machines, order, filter)
             return
         }
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
+            filter: filter, now: now)
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
+        isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
 
         let nextNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
+            filter: filter, now: now)
+        // Rows the machine-first tree saved closed stay closed under their new keys.
+        expansionStore.migrate(SidebarTree.migrationRows(nextNodes))
         let nextSnapshots = SidebarTree.rowSnapshots(nextNodes)
         let change = SidebarTree.change(from: rowSnapshots, to: nextSnapshots)
         rowSnapshots = nextSnapshots
@@ -202,7 +215,8 @@ class SidebarOutlineViewController: UIViewController {
     /// empty row before then has simply not answered yet. See `SidebarTree.isSettled(_:)`.
     private func restoreExpansionState() {
         let expansion = SidebarTree.expansion(projectNodes, closedRowKeys: expansionStore.closedRowKeys)
-        guard SidebarTree.isSettled(projectNodes) else { return }
+        // A filtered tree is not the whole tree: the hidden rows keep their closed state.
+        guard SidebarTree.isSettled(projectNodes), !isFiltered else { return }
         expansionStore.record(expansion.closed)
     }
 

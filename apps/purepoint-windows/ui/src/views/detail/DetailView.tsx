@@ -110,6 +110,24 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
         <ProjectChannelView key={project.projectId} project={project} />
       );
     }
+    case 'projectGroup': {
+      // A project shows the checkout pinned when it was selected (RF-6), never whichever is
+      // primary now; one that left the project says so.
+      const project = app.projectState(selection.checkout);
+      return project === null ? (
+        <ScreenPlaceholder
+          icon="folder.fill"
+          title={app.pinnedCheckoutUnavailableReason(selection.checkout) ?? 'Project'}
+        />
+      ) : (
+        <ProjectDetailView
+          project={project}
+          onSelectWorktree={(worktreeId) => {
+            app.setPendingWorktreeDestination({ projectId: project.projectId, worktreeId });
+          }}
+        />
+      );
+    }
     case 'project': {
       const project = app.projectState(selection.id);
       return project === null ? (
