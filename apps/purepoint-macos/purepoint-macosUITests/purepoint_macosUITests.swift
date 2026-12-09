@@ -34,11 +34,13 @@ final class purepoint_macosUITests: XCTestCase {
 
     @MainActor
     func testFreshCodexShowsAndOpensPaneControls() throws {
+        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: false)
     }
 
     @MainActor
     func testExistingCodexShowsAndRestoresPaneControls() throws {
+        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: true)
     }
 
@@ -95,6 +97,15 @@ final class purepoint_macosUITests: XCTestCase {
             }
             XCTAssertTrue(topRows.contains { abs($0.redComponent - background.redComponent) > 0.03 },
                           "Expected the separator across the top of the footer at column \(column)")
+        }
+    }
+
+    /// Test quarantine (AOPS-3): skips a known-flaky test, named by its issue code, unless the
+    /// run sets PU_RUN_QUARANTINED=1 (the nightly Build & Test passes it as
+    /// TEST_RUNNER_PU_RUN_QUARANTINED).
+    private func skipIfQuarantined(_ reason: String) throws {
+        if ProcessInfo.processInfo.environment["PU_RUN_QUARANTINED"] != "1" {
+            throw XCTSkip(reason)
         }
     }
 
