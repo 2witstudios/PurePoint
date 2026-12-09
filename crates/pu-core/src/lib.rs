@@ -40,3 +40,5 @@ mod ts_export;
 pub mod engine_binary;
 #[cfg(windows)]
 pub mod win_security;
+
+fn  aops_scratch_fmt_break( ){}
