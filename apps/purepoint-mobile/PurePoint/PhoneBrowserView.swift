@@ -216,6 +216,18 @@ import UIKit
         ])
     }
 
+    /// Types what the person pasted into the page, while this phone drives.
+    func paste(_ strings: [String]) {
+        guard drivingMine else { return }
+        guard let text = PhoneBrowserPaste.text(from: strings) else {
+            if strings.first.map({ $0.utf8.count > PhoneBrowserPaste.maxBytes }) == true {
+                show(notice: PhoneBrowserPaste.tooLong)
+            }
+            return
+        }
+        input(.text(text))
+    }
+
     /// Input goes one request at a time, in order; scrolls queued behind a slow request merge.
     func input(_ event: BrowserInputEvent) {
         guard drivingMine else { return }
@@ -389,6 +401,15 @@ struct PhoneBrowserView: View {
                     .font(.footnote).foregroundStyle(Theme.ink)
                 Spacer()
                 if mine {
+                    // The canvas has no edit menu: paste a password or code copied elsewhere.
+                    // PasteButton reads the clipboard only on this tap, without a prompt.
+                    PasteButton(payloadType: String.self) { strings in
+                        Task { @MainActor in session.paste(strings) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.capsule)
+                    .tint(Theme.muted)
+                    .accessibilityLabel("Paste into the page")
                     Button("Hand Back") { session.handBack() }
                         .buttonStyle(.bordered).tint(Theme.muted)
                 } else {
