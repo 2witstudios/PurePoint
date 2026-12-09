@@ -1,5 +1,5 @@
 //! Port of `Services/PointGuardTailnet.swift`: the app discovers this PC's tailnet IPv4 and
-//! passes it to the bridge as `PI_MOBILE_HOST`, as the Mac does.
+//! passes it to the bridge as `PI_MOBILE_HOSTS`, as the Mac does.
 //!
 //! An address is used only when a live interface holds it and the installed Tailscale CLI
 //! reports exactly that one address (`tailscale ip -4`). The CLI is looked up at its fixed

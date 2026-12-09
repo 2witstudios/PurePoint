@@ -45,6 +45,8 @@ describe('point guard service', () => {
     expect(invoke).toHaveBeenLastCalledWith('pointguard_chat_connection', undefined);
     await pointGuardBackend.validateFolder('C:\\x');
     expect(invoke).toHaveBeenLastCalledWith('pointguard_validate_folder', { path: 'C:\\x' });
+    await pointGuardBackend.setAllowsLAN(false);
+    expect(invoke).toHaveBeenLastCalledWith('pointguard_set_allows_lan', { allowed: false });
   });
 
   it('forwards pointguard-state payloads', async () => {
