@@ -15,6 +15,7 @@ mod inventory;
 mod machine_home;
 mod point_guard;
 mod pty_operations;
+mod push;
 pub(crate) mod workspace_context;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
@@ -106,6 +107,7 @@ pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
+    push: Arc<crate::push::PushService>,
     native_sources: Arc<crate::signals::NativeSources>,
     project_registry_path: Option<std::path::PathBuf>,
     project_registry_updates: Arc<Mutex<()>>,
@@ -280,6 +282,12 @@ fn resolve_catalog_executable(
 
 impl Engine {
     /// Keep browser profiles and screenshots in `dir` instead of `~/.pu/browser`.
+    /// Keep push devices in `dir` instead of `~/.pu/push`.
+    pub fn with_push_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.push = Arc::new(crate::push::PushService::new(Some(dir)));
+        self
+    }
+
     pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
         self
@@ -294,6 +302,9 @@ impl Engine {
         Self {
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            push: Arc::new(crate::push::PushService::new(
+                pu_core::paths::global_pu_dir().ok().map(|d| d.join("push")),
+            )),
             trigger_epoch: pu_core::id::session_id(),
             native_sources: Arc::default(),
             project_registry_path: None,
@@ -678,6 +689,10 @@ impl Engine {
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,
+            Request::PushRegister { device } => self.handle_push_register(device),
+            Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
+            Request::PushDevices => self.handle_push_devices(),
+            Request::PushTest { device_id } => self.handle_push_test(&device_id).await,
             Request::OpenMachineHome => self.handle_open_machine_home().await,
             Request::SpawnMachineHome {
                 scope,

@@ -15,6 +15,7 @@ import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
@@ -334,6 +335,8 @@ export type Response =
       stderr_base64: string;
       truncated: boolean;
     }
+  | { type: 'push_devices'; devices: Array<PushDeviceSummary> }
+  | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
   | { type: 'error'; code: string; message: string };

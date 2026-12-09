@@ -740,6 +740,54 @@ fn given_protocol_version_should_be_current() {
     assert_eq!(PROTOCOL_VERSION, 23);
 }
 
+#[test]
+fn given_a_minimal_push_registration_should_default_to_questions_permissions_and_previews() {
+    let request: Request = serde_json::from_str(
+        r#"{"type":"push_register","device":{"device_id":"device-0001","label":"iPad","relay":"https://r","ticket":"pt1.x","preview_key":"k"}}"#,
+    )
+    .unwrap();
+    let Request::PushRegister { device } = request else {
+        panic!("expected push_register");
+    };
+    assert_eq!(
+        device.kinds,
+        PushKinds {
+            question: true,
+            permission: true,
+            finished: false,
+            error: false
+        }
+    );
+    assert!(device.previews);
+    assert_eq!(device.host_tag, "");
+    let kinds: PushKinds = serde_json::from_str(r#"{"error":true}"#).unwrap();
+    assert_eq!(
+        kinds,
+        PushKinds {
+            question: true,
+            permission: true,
+            finished: false,
+            error: true
+        }
+    );
+    for json in [
+        r#"{"type":"push_devices"}"#,
+        r#"{"type":"push_unregister","device_id":"device-0001"}"#,
+        r#"{"type":"push_test","device_id":"device-0001"}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::from_str::<serde_json::Value>(json).unwrap()
+        );
+    }
+    let response: Response =
+        serde_json::from_str(r#"{"type":"push_test_result","result":"sent"}"#).unwrap();
+    assert!(
+        matches!(response, Response::PushTestResult { ref result, reason: None } if result == "sent")
+    );
+}
+
 // --- Workspace commands ---
 
 fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {

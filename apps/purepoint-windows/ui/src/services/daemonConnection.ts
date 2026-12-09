@@ -379,6 +379,8 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   channel_message: passthrough(),
   inventory: passthrough(),
   agent_resolved: passthrough(),
+  push_devices: passthrough(),
+  push_test_result: passthrough(),
   project_order: (o) => ({
     type: 'project_order',
     project_roots: at(o, 'project_roots', strings, '$'),

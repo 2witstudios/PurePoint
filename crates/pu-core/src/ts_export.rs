@@ -58,6 +58,10 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"logs","agent_id":"ag-abc"}"#,
     r#"{"type":"diff","project_root":"/test"}"#,
     r#"{"type":"reorder_projects","project_roots":["/b","/a"]}"#,
+    r#"{"type":"push_register","device":{"device_id":"device-0001","label":"iPad","relay":"https://relay.example","ticket":"pt1.x","preview_key":"E75P6uryBMf9M1j8nAByGIHRdCeBKCJ+xnTzf3/pe20=","host_tag":"mac-1","kinds":{"question":true,"permission":true,"finished":false,"error":true},"previews":true}}"#,
+    r#"{"type":"push_unregister","device_id":"device-0001"}"#,
+    r#"{"type":"push_devices"}"#,
+    r#"{"type":"push_test","device_id":"device-0001"}"#,
     r#"{"type":"kill","project_root":"/test","target":"all"}"#,
     r#"{"type":"kill","project_root":"/test","target":{"agent":"ag-1"},"exclude":["ag-2"]}"#,
     r#"{"type":"suspend","project_root":"/test","target":{"agent":"ag-1"}}"#,
@@ -114,6 +118,8 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
         r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":23,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
+        r#"{"type":"push_devices","devices":[{"device_id":"device-0001","label":"iPad","relay":"https://relay.example","kinds":{"question":true,"permission":true,"finished":false,"error":false},"previews":true,"registered_at_ms":1,"last_result":"sent"}]}"#.into(),
+        r#"{"type":"push_test_result","result":"gone","reason":"Unregistered"}"#.into(),
         r#"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-1","status":"running"}"#.into(),
         format!(
             r#"{{"type":"status_report","worktrees":[{{"id":"wt-1","name":"fix","path":"/tmp/wt","branch":"pu/fix","baseBranch":"main","status":"active","agents":{{"ag-1":{agent_entry}}},"createdAt":"2026-03-01T00:00:00Z"}}],"agents":[{report}]}}"#

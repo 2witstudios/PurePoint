@@ -10,6 +10,7 @@ import type { GitHookInput } from './GitHookInput';
 import type { InventoryKind } from './InventoryKind';
 import type { KillTarget } from './KillTarget';
 import type { Mention } from './Mention';
+import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
 import type { SpawnPlacement } from './SpawnPlacement';
@@ -70,6 +71,10 @@ export type Request =
     }
   | { type: 'resolve_agent'; agent_id: string; project_root?: string | null }
   | { type: 'reorder_projects'; project_roots: Array<string> }
+  | { type: 'push_register'; device: PushDeviceRegistration }
+  | { type: 'push_unregister'; device_id: string }
+  | { type: 'push_devices' }
+  | { type: 'push_test'; device_id: string }
   | { type: 'health' }
   | { type: 'open_machine_home' }
   | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }
