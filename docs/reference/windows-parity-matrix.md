@@ -40,6 +40,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentChat/ChatFuzzyMatch.swift` | 59 | `ui/src/model/agentChatComposer.ts`, `ui/src/views/palette/paletteFilter.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/ChatImagePicker.swift` | 97 | `ui/src/services/attachmentImport.ts`, `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/ChatRegexHighlighter.swift` | 220 | `ui/src/views/chat/ChatMarkdown.tsx`, `ui/src/services/codeHighlight.ts` | WIN-8.16 | ported | — |
+| `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
+| `apps/shared/Browser/BrowserInput.swift` | 89 | `ui/src/model/browser.ts`, `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser tab info and input events, moved from `Services/DaemonProtocol+Browser.swift`. |
 | `apps/shared/ChatMarkdown/ChatBubble.swift` | 120 | `ui/src/views/chat/pointGuardParts.tsx`, `ui/src/views/chat/AgentChatTranscript.tsx` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdown.swift` | 336 | `ui/src/model/chatMarkdown.ts` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdownView.swift` | 280 | `ui/src/views/chat/ChatMarkdown.tsx` | WIN-9.6 | ported | — |
@@ -204,7 +206,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Agents/AgentsHubView.swift` | 877 | `ui/src/views/agents/AgentsHubView.tsx`, `ui/src/views/agents/hubComponents.tsx` (rows, cards, sheet), `ui/src/views/agents/agents.css` | WIN-8.7 | ported | — |
 | `Views/Agents/PromptCreationSheet.swift` | 125 | `ui/src/views/agents/PromptCreationSheet.tsx` | WIN-8.7 | ported | — |
 | `Views/Agents/SwarmCreationSheet.swift` | 144 | `ui/src/views/agents/SwarmCreationSheet.tsx` | WIN-8.7 | ported | — |
-| `Views/Browser/BrowserCanvas+iOS.swift` | 182 | — | — | excluded | `+iOS` file (iPad touch and UIKit input). |
 | `Views/Browser/BrowserCanvas.swift` | 219 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/model/browser.ts` | WIN-7.4 | ported | — |
 | `Views/Browser/BrowserPaneView.swift` | 170 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/views/browser/browser.css` | WIN-7.4 | ported | — |
 | `Views/Channel/ChannelComposer+iOS.swift` | 330 | — | — | excluded | `+iOS` file (iPad build only) |
