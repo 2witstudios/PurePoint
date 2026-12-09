@@ -169,21 +169,6 @@ async fn given_an_unreadable_remote_should_refuse_with_invalid_remote_and_add_no
 }
 
 #[tokio::test]
-async fn given_a_tokened_url_that_fails_should_never_echo_the_token() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let engine = Engine::new();
-    let (root, _) = setup(&tmp, &engine).await;
-    // Port 9 on loopback refuses at once.
-    let url = "https://user:ghp_PUBLISHSECRET42@127.0.0.1:9/o/r.git";
-
-    let response = engine.handle_request(publish(&root, url, false)).await;
-
-    assert_eq!(error_code(&response), pu_core::protocol::INVALID_REMOTE);
-    let json = serde_json::to_string(&response).unwrap();
-    assert!(!json.contains("PUBLISHSECRET"), "{json}");
-}
-
-#[tokio::test]
 async fn given_command_or_option_urls_should_refuse_them_without_running_them() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = Engine::new();
@@ -444,21 +429,6 @@ async fn given_a_failed_clone_should_remove_only_what_it_created_and_register_no
     assert!(given.is_dir(), "a folder it was given stays");
     assert_eq!(std::fs::read_dir(&given).unwrap().count(), 0);
     assert!(engine.registered_projects().is_empty());
-}
-
-#[tokio::test]
-async fn given_a_tokened_url_that_fails_the_clone_error_never_echoes_the_token() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let engine = Engine::new();
-    let url = "https://user:ghp_CLONESECRET9@127.0.0.1:9/o/r.git";
-
-    let response = engine
-        .handle_request(clone_request("c6", url, &tmp.path().join("r")))
-        .await;
-
-    assert_eq!(error_code(&response), pu_core::protocol::NETWORK);
-    let json = serde_json::to_string(&response).unwrap();
-    assert!(!json.contains("CLONESECRET"), "{json}");
 }
 
 #[tokio::test]
@@ -975,4 +945,197 @@ async fn given_allow_local_base_with_a_reachable_newer_remote_should_use_the_sho
         tracking,
         "nothing was fetched"
     );
+}
+
+// --- PF gate review fixes ---
+
+const NO_CREDENTIALS: &str =
+    "remove the credentials from the URL; this computer's git credential helper is used";
+
+#[tokio::test]
+async fn given_a_url_with_a_password_or_token_publish_should_refuse_it_and_add_nothing() {
+    // D-H29: the credential never reaches .git/config or the process table.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _) = setup(&tmp, &engine).await;
+    for url in [
+        "https://user:ghp_PUBLISHSECRET42@127.0.0.1:9/o/r.git",
+        "https://ghp_PUBLISHSECRET42@github.com/o/r.git",
+    ] {
+        let response = engine.handle_request(publish(&root, url, true)).await;
+
+        assert_eq!(error_code(&response), pu_core::protocol::INVALID_REMOTE);
+        let Response::Error { message, .. } = &response else {
+            unreachable!()
+        };
+        assert_eq!(message, NO_CREDENTIALS);
+        assert!(!serde_json::to_string(&response).unwrap().contains("SECRET"));
+        assert_eq!(git(Path::new(&root), &["remote"]), "", "nothing added");
+    }
+    // A bare SSH login is no credential: it gets as far as git.
+    let response = engine
+        .handle_request(publish(&root, "ssh://git@127.0.0.1:9/o/r.git", false))
+        .await;
+    assert!(
+        !serde_json::to_string(&response)
+            .unwrap()
+            .contains(NO_CREDENTIALS),
+        "{response:?}"
+    );
+}
+
+#[tokio::test]
+async fn given_a_url_with_a_password_or_token_clone_should_refuse_it_and_create_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let dest = tmp.path().join("new").join("r");
+    for url in [
+        "https://user:ghp_CLONESECRET9@127.0.0.1:9/o/r.git",
+        "https://ghp_CLONESECRET9@github.com/o/r.git",
+    ] {
+        let response = engine.handle_request(clone_request("c6", url, &dest)).await;
+
+        assert_eq!(error_code(&response), pu_core::protocol::INVALID_REMOTE);
+        let Response::Error { message, .. } = &response else {
+            unreachable!()
+        };
+        assert_eq!(message, NO_CREDENTIALS);
+        assert!(!serde_json::to_string(&response).unwrap().contains("SECRET"));
+        assert!(!tmp.path().join("new").exists(), "nothing created");
+    }
+    assert!(engine.registered_projects().is_empty());
+}
+
+#[tokio::test]
+async fn given_fetch_base_the_new_branch_should_not_track_the_base() {
+    // Review finding 1: a remote-tracking start point must not become the
+    // pu/* branch's upstream, for an empty worktree or a spawn.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _, _) = behind_remote(&tmp, &engine).await;
+
+    let created = engine
+        .handle_request(create(&root, "fresh", true, false))
+        .await;
+    let Response::CreateWorktreeResult { worktree_id } = created else {
+        panic!("{created:?}")
+    };
+    let spawned = engine
+        .handle_request(terminal_spawn(
+            &root,
+            "fresh-spawn",
+            Some("main"),
+            true,
+            false,
+        ))
+        .await;
+    let spawned = spawned_worktree(&spawned);
+
+    let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
+    for id in [&worktree_id, &spawned] {
+        let path = Path::new(&manifest.worktrees[id].path);
+        let upstream = std::process::Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "@{u}"])
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(
+            !upstream.status.success(),
+            "{id} tracks {}",
+            String::from_utf8_lossy(&upstream.stdout)
+        );
+        let branch = git(path, &["branch", "--show-current"]);
+        let merge = std::process::Command::new("git")
+            .args(["config", &format!("branch.{branch}.merge")])
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "{branch} has a merge config");
+    }
+}
+
+#[tokio::test]
+async fn given_two_clones_into_one_new_parent_a_failed_one_should_leave_its_sibling() {
+    // Review finding 3: a failed clone removes its own destination and only
+    // the ancestors it created that are still empty.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (_, url) = source_repo(tmp.path());
+    let parent = tmp.path().join("new").join("src");
+    let good = parent.join("a");
+    let bad = parent.join("b");
+    let missing = file_url(&tmp.path().join("missing.git"));
+
+    let (good_dir, bad_dir) = (good.to_string_lossy(), bad.to_string_lossy());
+    let (ok, failed) = tokio::join!(
+        engine.clone_project("ca", &url, &good_dir, None),
+        engine.clone_project("cb", &missing, &bad_dir, None),
+    );
+
+    let Response::CloneProjectResult { project_root, .. } = ok else {
+        panic!("{ok:?}")
+    };
+    assert!(matches!(failed, Response::Error { .. }), "{failed:?}");
+    assert!(
+        Path::new(&project_root).join("README.md").exists(),
+        "sibling kept"
+    );
+    assert!(!bad.exists(), "the failed clone's own folder is gone");
+    assert!(parent.exists(), "a shared ancestor still in use stays");
+
+    // Alone, a failed clone removes every ancestor it created (all empty).
+    let lone = tmp.path().join("lone").join("deep").join("r");
+    let failed = engine
+        .clone_project("cc", &missing, &lone.to_string_lossy(), None)
+        .await;
+    assert!(matches!(failed, Response::Error { .. }), "{failed:?}");
+    assert!(!tmp.path().join("lone").exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_quiet_clone_should_send_a_keepalive_progress_at_least_every_30_seconds() {
+    // Review finding 6: a client's idle timeout must never see a running
+    // clone go quiet. Time is paused, so a minute passes at once while the
+    // server never answers.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (url, server) = silent_git_server().await;
+    let dest = tmp.path().join("quiet").join("repo");
+    let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let clone = tokio::spawn({
+        let engine = engine.clone();
+        let dest = dest.clone();
+        async move {
+            engine
+                .clone_project("ck", &url, &dest.to_string_lossy(), Some(sink))
+                .await
+        }
+    });
+    let mut at = Vec::new();
+    while at.len() < 3 {
+        let update = updates.recv().await.expect("progress");
+        assert!(
+            matches!(update, Response::CloneProgress { .. }),
+            "{update:?}"
+        );
+        at.push(tokio::time::Instant::now());
+    }
+    for pair in at.windows(2) {
+        assert!(
+            pair[1] - pair[0] <= std::time::Duration::from_secs(30),
+            "{:?} without a frame",
+            pair[1] - pair[0]
+        );
+    }
+    assert!(
+        at[2] - at[0] >= std::time::Duration::from_secs(30),
+        "keep-alives, not a burst of progress"
+    );
+    engine
+        .handle_request(Request::CancelClone {
+            request_id: "ck".into(),
+        })
+        .await;
+    let _ = clone.await;
+    server.abort();
 }

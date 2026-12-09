@@ -166,8 +166,9 @@ async fn given_a_tokened_remote_that_fails_the_cli_should_never_print_the_token(
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        // D-H29: refused before git ever sees it.
         assert!(
-            text.contains("INVALID_REMOTE") || text.contains("127.0.0.1"),
+            text.contains("remove the credentials from the URL"),
             "{text}"
         );
         assert!(!text.contains("CLISECRET"), "{text}");

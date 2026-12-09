@@ -63,11 +63,8 @@ impl Engine {
             );
         }
         let url = remote_url.trim();
-        if !valid_remote_url(url) {
-            return Self::inventory_error(
-                protocol::INVALID_REMOTE,
-                format!("{} is not a git remote URL", redact_credentials(url, url)),
-            );
+        if let Some(refusal) = remote_url_refusal(url) {
+            return refusal;
         }
         let root = Path::new(project_root);
         let redact = |text: &str| redact_credentials(text.trim(), url);
@@ -220,11 +217,8 @@ impl Engine {
         progress: Option<CloneProgressSink>,
     ) -> Response {
         let url = remote_url.trim();
-        if !valid_remote_url(url) {
-            return Self::inventory_error(
-                protocol::INVALID_REMOTE,
-                format!("{} is not a git remote URL", redact_credentials(url, url)),
-            );
+        if let Some(refusal) = remote_url_refusal(url) {
+            return refusal;
         }
         let dest = PathBuf::from(dest_dir);
         if !dest.is_absolute() {
@@ -402,11 +396,37 @@ impl Drop for CloneEntry {
     }
 }
 
-/// What a clone may undo: the topmost folder it created, or the contents of
-/// an empty folder it was given.
+/// Why publish or clone must not hand `url` to git, if it must not: git
+/// cannot parse it, or it carries a password or token (D-H29), which would
+/// reach `.git/config` and the process table. This computer's own
+/// credential helper signs in instead.
+fn remote_url_refusal(url: &str) -> Option<Response> {
+    if !valid_remote_url(url) {
+        return Some(Engine::inventory_error(
+            protocol::INVALID_REMOTE,
+            format!("{} is not a git remote URL", redact_credentials(url, url)),
+        ));
+    }
+    pu_core::git_identity::carries_credentials(url).then(|| {
+        Engine::inventory_error(
+            protocol::INVALID_REMOTE,
+            "remove the credentials from the URL; this computer's git credential helper is used"
+                .into(),
+        )
+    })
+}
+
+/// What a clone may undo: `dest` and the missing ancestors it created
+/// (`created`, `dest`'s parent first), or the contents of an empty folder it
+/// was given (`created` empty and `given_empty`).
 struct Placement {
     dest: PathBuf,
-    created: Option<PathBuf>,
+    /// Whether `dest` itself was made by this clone.
+    made_dest: bool,
+    /// Ancestors of `dest` that were missing, nearest first. Another
+    /// operation may be using them by the time the clone fails: they are
+    /// only ever removed while empty.
+    created_ancestors: Vec<PathBuf>,
 }
 
 impl Placement {
@@ -425,7 +445,8 @@ impl Placement {
                     }
                     return Ok(Self {
                         dest,
-                        created: None,
+                        made_dest: false,
+                        created_ancestors: Vec::new(),
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -437,29 +458,39 @@ impl Placement {
                 }
                 Err(error) => return Err(io_error(&error)),
             }
-            let mut top = dest.clone();
-            while let Some(parent) = top.parent() {
-                if parent.exists() {
-                    break;
-                }
-                top = parent.to_path_buf();
-            }
+            let created_ancestors = dest
+                .ancestors()
+                .skip(1)
+                .take_while(|ancestor| !ancestor.exists())
+                .map(Path::to_path_buf)
+                .collect();
             std::fs::create_dir_all(&dest).map_err(|error| io_error(&error))?;
             Ok(Self {
                 dest,
-                created: Some(top),
+                made_dest: true,
+                created_ancestors,
             })
         })
         .await
         .unwrap_or_else(|error| Err(Engine::inventory_error("INTERNAL_ERROR", error.to_string())))
     }
 
+    /// Removes what the clone made: `dest` (it was missing or empty, so all
+    /// in it is the clone's), then each created ancestor, bottom-up, while it
+    /// is empty. Never a recursive removal above `dest`: a concurrent clone
+    /// or the person may have put something beside it meanwhile.
     async fn undo(self) {
-        let _ = tokio::task::spawn_blocking(move || match &self.created {
-            Some(top) => {
-                let _ = std::fs::remove_dir_all(top);
+        let _ = tokio::task::spawn_blocking(move || match self.made_dest {
+            true => {
+                let _ = std::fs::remove_dir_all(&self.dest);
+                for ancestor in &self.created_ancestors {
+                    // Fails, and stops, at the first one that is not empty.
+                    if std::fs::remove_dir(ancestor).is_err() {
+                        break;
+                    }
+                }
             }
-            None => {
+            false => {
                 if let Ok(entries) = std::fs::read_dir(&self.dest) {
                     for entry in entries.flatten() {
                         let path = entry.path();
@@ -484,6 +515,12 @@ fn io_error(error: &std::io::Error) -> Response {
     };
     Engine::inventory_error(code, error.to_string())
 }
+
+/// The longest a running clone goes without a `CloneProgress` frame. git
+/// can stay quiet for minutes (a server counting a large repository, 1% of
+/// a big pack on a slow link), and a client that times the stream out would
+/// cancel a healthy clone.
+const CLONE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum CloneOutcome {
     Done,
@@ -512,6 +549,7 @@ async fn run_clone(
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let mut parser = ProgressParser::default();
     let mut buffer = [0u8; 4096];
+    let mut quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
     loop {
         tokio::select! {
             changed = cancel.changed() => {
@@ -525,9 +563,16 @@ async fn run_clone(
                 Ok(n) => {
                     for (phase, percent) in parser.feed(&buffer[..n]) {
                         send(phase, percent);
+                        quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
                     }
                 }
             },
+            () = tokio::time::sleep_until(quiet_until) => {
+                // Keep-alive: the latest progress again (Connecting before any).
+                let (phase, percent) = parser.last.unwrap_or((ClonePhase::Connecting, None));
+                send(phase, percent);
+                quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+            }
         }
     }
     let status = tokio::select! {

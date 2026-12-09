@@ -423,6 +423,31 @@ fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> &'a str {
     }
 }
 
+/// Whether `url` carries a password or token in its userinfo (D-H29):
+/// `user:secret@` on any scheme, and any userinfo on a scheme other than SSH
+/// and git, where a bare "user" may be a token (`https://TOKEN@host`, as
+/// D-H21 reads it). A bare SSH login (`git@host:o/r`, `ssh://user@host/r`)
+/// is not one. A remote helper's address is judged the same way.
+pub fn carries_credentials(url: &str) -> bool {
+    let url = url.trim();
+    if let Some((_, address)) = split_transport(url) {
+        return carries_credentials(address);
+    }
+    if let Some((scheme, rest)) = split_scheme(url) {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (userinfo, _) = split_userinfo(&rest[..end]);
+        return userinfo.is_some_and(|info| {
+            !info.is_empty() && (info.contains(':') || !Scheme::parse(scheme).keeps_user())
+        });
+    }
+    if is_windows_drive_path(url) || url.starts_with(['/', '\\', '.', '~']) {
+        return false;
+    }
+    split_scp(url)
+        .and_then(|(userinfo, _, _)| userinfo)
+        .is_some_and(|info| info.contains(':'))
+}
+
 /// `url` safe to store, log and send (D-H21): passwords removed from
 /// userinfo, all userinfo removed on every scheme but SSH and git (where a
 /// "user" may be a token), queries and fragments removed; a remote helper's
