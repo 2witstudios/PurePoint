@@ -442,7 +442,7 @@ async fn push(envelope: &Envelope, hosts: &[String]) -> Result<(), CliError> {
 /// Run `pu <args>` on `host` over SSH with `input` on its stdin; its stdout.
 async fn ssh_exchange(host: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
     use tokio::io::AsyncWriteExt as _;
-    let mut child = tokio::process::Command::new("ssh")
+    let mut child = tokio::process::Command::from(pu_core::process::command("ssh"))
         .arg("-T")
         .arg(host)
         .arg("pu")

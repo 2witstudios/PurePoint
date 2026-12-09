@@ -105,6 +105,20 @@ fn admin_samples() -> Vec<Request> {
                "request": health()}),
         json!({"type": "evaluate_hook_gate", "project_root": root, "worktree_path": root,
                "git_dir": root, "input": {"phase": "pre_push", "updates": ""}}),
+        // Mesh membership and policy (MESH-ROOT): local admin only.
+        json!({"type": "mesh_create", "name": "home"}),
+        json!({"type": "mesh_status"}),
+        json!({"type": "mesh_sign", "request": {"request": {
+            "member_id": "m-x", "kind": "computer", "name": "n", "spki_der_b64": "",
+            "nonce": "n", "issued_at": 0}, "sig": ""}}),
+        json!({"type": "mesh_join"}),
+        json!({"type": "mesh_leave"}),
+        json!({"type": "mesh_policy_apply", "envelope": {
+            "format": 1, "alg": "ES256", "policy": {}, "sig": ""}}),
+        json!({"type": "mesh_grant"}),
+        json!({"type": "mesh_revoke", "member": "m-x"}),
+        json!({"type": "mesh_admin_import", "root_key_b64": ""}),
+        json!({"type": "mesh_recover", "recovery_key": ""}),
     ]
     .into_iter()
     .map(request)
