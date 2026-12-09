@@ -864,3 +864,108 @@ async fn given_a_spawn_with_fetch_base_and_a_dead_remote_should_answer_worktree_
     assert!(manifest.worktrees.is_empty());
     assert!(manifest.all_agents().is_empty());
 }
+
+fn terminal_spawn(
+    root: &str,
+    name: &str,
+    base: Option<&str>,
+    fetch_base: bool,
+    allow_local_base: bool,
+) -> Request {
+    serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "terminal", "prompt": "",
+        "name": name, "base": base, "command": "true",
+        "fetch_base": fetch_base, "allow_local_base": allow_local_base,
+    }))
+    .unwrap()
+}
+
+fn spawned_worktree(response: &Response) -> String {
+    let Response::SpawnResult {
+        worktree_id: Some(worktree_id),
+        ..
+    } = response
+    else {
+        panic!("{response:?}")
+    };
+    worktree_id.clone()
+}
+
+#[tokio::test]
+async fn given_a_nested_spawn_the_fetch_flags_are_ignored_and_never_fail_it() {
+    // C6 Rev 2.1 (a): WorktreeFetchFailed is only a top-level reply; a
+    // nested spawn branches from its parent and never fetches.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, bare, _) = behind_remote(&tmp, &engine).await;
+    let parent = engine
+        .handle_request(create(&root, "parent", false, false))
+        .await;
+    let Response::CreateWorktreeResult {
+        worktree_id: parent,
+    } = parent
+    else {
+        panic!("{parent:?}")
+    };
+    let parent_tip = worktree_head(&root, &parent);
+    std::fs::remove_dir_all(&bare).unwrap();
+
+    for (name, fetch, local) in [("child-a", true, false), ("child-b", true, true)] {
+        let response = engine
+            .handle_request(Request::NestedWorktree {
+                project_root: root.clone(),
+                parent_worktree_id: parent.clone(),
+                request: Box::new(terminal_spawn(&root, name, None, fetch, local)),
+            })
+            .await;
+        let child = spawned_worktree(&response);
+        assert_eq!(worktree_head(&root, &child), parent_tip, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn given_allow_local_base_with_a_reachable_newer_remote_should_use_the_shown_local_tip() {
+    // C6 Rev 2.1 (b): "Use local <base> at <sha>" sends fetch_base false and
+    // allow_local_base true; the worktree starts at that sha and nothing is
+    // fetched, even though the remote is reachable and ahead.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _, remote_tip) = behind_remote(&tmp, &engine).await;
+    let shown = git(Path::new(&root), &["rev-parse", "main"]);
+    let tracking = git(Path::new(&root), &["rev-parse", "refs/remotes/origin/main"]);
+    assert_ne!(shown, remote_tip);
+
+    let created = engine
+        .handle_request(create(&root, "use-local", false, true))
+        .await;
+    let Response::CreateWorktreeResult { worktree_id } = created else {
+        panic!("{created:?}")
+    };
+    assert_eq!(worktree_head(&root, &worktree_id), shown);
+
+    let spawned = engine
+        .handle_request(terminal_spawn(
+            &root,
+            "use-local-spawn",
+            Some("main"),
+            false,
+            true,
+        ))
+        .await;
+    assert_eq!(worktree_head(&root, &spawned_worktree(&spawned)), shown);
+
+    // Overrides fetch_base too.
+    let both = engine
+        .handle_request(create(&root, "use-local-both", true, true))
+        .await;
+    let Response::CreateWorktreeResult { worktree_id } = both else {
+        panic!("{both:?}")
+    };
+    assert_eq!(worktree_head(&root, &worktree_id), shown);
+
+    assert_eq!(
+        git(Path::new(&root), &["rev-parse", "refs/remotes/origin/main"]),
+        tracking,
+        "nothing was fetched"
+    );
+}
