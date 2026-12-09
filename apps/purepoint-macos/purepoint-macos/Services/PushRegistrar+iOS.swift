@@ -60,6 +60,14 @@ import UserNotifications
         registeredMachines.contains(machineID) && PushSettings.load(defaults).wantsPush
     }
 
+    /// Whether the push is about the agent the person is looking at.
+    func isOnScreen(_ route: PushRoute) -> Bool {
+        guard let appState, let id = UUID(uuidString: route.hostTag),
+            appState.machines.contains(where: { $0.id == id })
+        else { return false }
+        return appState.focusedAgentId == route.agentID
+    }
+
     /// A tapped push: show its agent, connecting the machine first when it is not.
     func open(_ route: PushRoute) {
         guard let appState, let id = UUID(uuidString: route.hostTag),

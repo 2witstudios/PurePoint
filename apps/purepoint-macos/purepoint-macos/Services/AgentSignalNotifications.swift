@@ -136,6 +136,21 @@ import UserNotifications
         }
     }
 
+    #if os(iOS)
+    /// A push arriving while the app is open: shown, unless it is about the agent on screen
+    /// (PUSH-4.3). Local alerts keep their behaviour: not shown while the app is open.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let route = PushRoute(userInfo: notification.request.content.userInfo)
+        Task { @MainActor in
+            guard let route else { return completionHandler([]) }
+            completionHandler(PushRegistrar.shared.isOnScreen(route) ? [] : [.banner, .list, .sound])
+        }
+    }
+    #endif
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
