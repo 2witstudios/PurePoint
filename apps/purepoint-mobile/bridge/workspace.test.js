@@ -804,6 +804,7 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
   const identity = {
     project_id: "p-abcdefghijklmnop",
     remote_key: "github.com/2witstudios/purepoint",
+    repo_name: "PurePoint",
     remote_url: "https://github.com/2witstudios/purepoint.git",
     default_branch: "main",
     current_branch: "main",
@@ -819,6 +820,7 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
   assert.deepEqual(metadata.projects[0].identity, {
     projectId: "p-abcdefghijklmnop",
     remoteKey: "github.com/2witstudios/purepoint",
+    repoName: "PurePoint",
     remoteUrl: "https://github.com/2witstudios/purepoint.git",
     defaultBranch: "main",
     currentBranch: "main",
@@ -827,7 +829,7 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
   assert.equal(metadata.projects[0].id, "/registered");
   assert.equal(metadata.worktrees[0].projectId, "/registered");
   assert.equal(metadata.worktrees[0].gitProjectId, "p-abcdefghijklmnop");
-  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key/);
+  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key|repo_name/);
 
   // An older daemon reports none: no identity key at all, so the phone groups as before.
   f.inventory((request, reply) => reply);
