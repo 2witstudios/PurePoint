@@ -1,0 +1,131 @@
+use super::*;
+use crate::mesh::root::{MemberCert, MemberKind, MeshRoot};
+
+fn peer(id: &str, kind: MemberKind, serial: &str) -> MemberCert {
+    MemberCert {
+        member_id: id.into(),
+        kind,
+        mesh_id: "x-test".into(),
+        serial: serial.into(),
+        spki: Vec::new(),
+        expires_at: i64::MAX,
+    }
+}
+
+fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
+    RosterEntry {
+        id: id.into(),
+        kind,
+        name: id.into(),
+        cert_serial: serial.into(),
+        admin,
+    }
+}
+
+fn policy() -> Policy {
+    let mut policy = Policy::initial("x-test", entry("m-admin", MemberKind::Computer, "01", true), 100);
+    policy.members.push(entry("m-two", MemberKind::Computer, "02", false));
+    policy.members.push(entry("d-phone", MemberKind::Device, "03", false));
+    policy
+}
+
+#[test]
+fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unknown_formats() {
+    let root = MeshRoot::generate().unwrap();
+    let mut policy = policy();
+    policy.mesh_id = root.mesh_id().into();
+    let envelope = policy.sign(&root).unwrap();
+    assert_eq!(envelope.verify(root.spki(), root.mesh_id()).unwrap(), policy);
+
+    let mut tampered = envelope.clone();
+    tampered.policy["version"] = serde_json::json!(9);
+    assert!(tampered.verify(root.spki(), root.mesh_id()).is_err());
+
+    let other = MeshRoot::generate().unwrap();
+    assert!(envelope.verify(other.spki(), root.mesh_id()).is_err());
+    assert!(envelope.verify(root.spki(), other.mesh_id()).is_err());
+
+    assert!(envelope.verify_newer(root.spki(), root.mesh_id(), Some(1)).is_err(), "same version");
+    assert!(envelope.verify_newer(root.spki(), root.mesh_id(), Some(2)).is_err(), "rollback");
+    let next = policy.next(200).sign(&root).unwrap();
+    assert_eq!(next.verify_newer(root.spki(), root.mesh_id(), Some(1)).unwrap().version, 2);
+
+    for (format, alg) in [(2, ALG), (FORMAT, "ES384")] {
+        let mut unknown = envelope.clone();
+        unknown.format = format;
+        unknown.alg = alg.into();
+        assert!(unknown.verify(root.spki(), root.mesh_id()).is_err());
+    }
+}
+
+#[test]
+fn given_the_initial_policy_should_allow_only_default_reads_between_computers() {
+    let policy = policy();
+    let local = LocalRestrictions::default();
+    let two = peer("m-two", MemberKind::Computer, "02");
+    for op in DEFAULT_READS {
+        assert_eq!(authorize(&policy, &local, &two, "m-admin", op, None, 0), Decision::Allowed);
+    }
+    assert_eq!(authorize(&policy, &local, &two, "m-admin", "spawn", None, 0), Decision::NotGranted);
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    assert_eq!(authorize(&policy, &local, &phone, "m-two", "status", None, 0), Decision::NotGranted);
+    let admin = peer("m-admin", MemberKind::Computer, "01");
+    assert_eq!(authorize(&policy, &local, &admin, "m-two", "spawn", None, 0), Decision::Allowed);
+}
+
+#[test]
+fn given_a_grant_should_honour_its_target_ops_projects_and_expiry() {
+    let mut policy = policy();
+    policy.grants.push(Grant {
+        from: ALL_DEVICES.into(),
+        to: "m-two".into(),
+        ops: vec!["spawn".into()],
+        projects: Some(vec!["p-one".into()]),
+        expires_at: Some(1_000),
+    });
+    let local = LocalRestrictions::default();
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    let call = |to, op, project, now| authorize(&policy, &local, &phone, to, op, project, now);
+    assert_eq!(call("m-two", "spawn", Some("p-one"), 10), Decision::Allowed);
+    assert_eq!(call("m-two", "spawn", Some("p-two"), 10), Decision::NotGranted);
+    assert_eq!(call("m-two", "spawn", None, 10), Decision::NotGranted);
+    assert_eq!(call("m-admin", "spawn", Some("p-one"), 10), Decision::NotGranted);
+    assert_eq!(call("m-two", "kill", Some("p-one"), 10), Decision::NotGranted);
+    assert_eq!(call("m-two", "spawn", Some("p-one"), 1_000), Decision::NotGranted);
+}
+
+#[test]
+fn given_a_local_deny_should_narrow_even_an_admin_and_never_widen() {
+    let policy = policy();
+    let local = LocalRestrictions {
+        deny: vec![Deny {
+            from: Some("m-admin".into()),
+            ops: Some(vec!["spawn".into()]),
+            projects: None,
+        }],
+    };
+    let admin = peer("m-admin", MemberKind::Computer, "01");
+    assert_eq!(authorize(&policy, &local, &admin, "m-two", "spawn", None, 0), Decision::NotGranted);
+    assert_eq!(authorize(&policy, &local, &admin, "m-two", "kill", None, 0), Decision::Allowed);
+}
+
+#[test]
+fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
+    let mut policy = policy();
+    policy.revoked.push(Revoked {
+        id: Some("m-two".into()),
+        cert_serial: None,
+        at: 5,
+        reason: "lost".into(),
+    });
+    let local = LocalRestrictions::default();
+    let two = peer("m-two", MemberKind::Computer, "02");
+    assert_eq!(authorize(&policy, &local, &two, "m-admin", "status", None, 0), Decision::Revoked);
+    // A certificate this (possibly stale) roster does not know: reads only.
+    let newcomer = peer("m-new", MemberKind::Computer, "09");
+    assert_eq!(authorize(&policy, &local, &newcomer, "m-admin", "status", None, 0), Decision::Allowed);
+    assert_eq!(authorize(&policy, &local, &newcomer, "m-admin", "spawn", None, 0), Decision::NotGranted);
+    // A reissued certificate for a known ID is not the rostered one.
+    let reissued = peer("m-admin", MemberKind::Computer, "99");
+    assert_eq!(authorize(&policy, &local, &reissued, "m-two", "spawn", None, 0), Decision::NotGranted);
+}
