@@ -182,9 +182,10 @@ describe('Sidebar menus', () => {
     expect(await projectOrder()).toEqual(['e2e-project', 'second-project']);
 
     // The project row's menu offers the order entries: the top project cannot move up.
+    // The fixture repository has no remote, so Publish comes first (MESH-PROJ.3).
     await projectRow('e2e-project').click({ button: 'right' });
     const titles = await menuTitles();
-    expect(titles).toEqual(['Move Up (off)', 'Move Down']);
+    expect(titles).toEqual(['Publish…', '---', 'Move Up (off)', 'Move Down']);
     await browser.keys(['Escape']);
     await expect(menu()).not.toBeExisting({ wait: 5000 });
 
