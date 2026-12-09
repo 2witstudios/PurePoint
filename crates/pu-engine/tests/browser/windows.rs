@@ -221,6 +221,7 @@ async fn daemon(home: &Path, socket: &Path) -> (tokio::process::Child, Client) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "MESH-ISSUE.14: flaky on Windows CI (browser process timing), fails and passes on main"]
 async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_private_profile() {
     let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser (set PU_BROWSER)");
