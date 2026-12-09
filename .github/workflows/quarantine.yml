@@ -183,3 +183,55 @@ jobs:
           path: apps/purepoint-windows/ui/e2e/artifacts
           if-no-files-found: warn
           retention-days: 7
+
+  # A quarantined test that fails here has a new failure to read (a diagnostic, or a sign the
+  # flake is still live). The job is already red; this makes it hard to miss: an error on the
+  # run page and a comment on the one open tracking issue (opened if there is none), which the
+  # issue-triage lane picks up. Pull-request runs of this workflow only validate it.
+  report:
+    name: Report quarantined failures
+    needs: [find, rust, rust-coverage, vitest, e2e]
+    if: always() && github.event_name != 'pull_request' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: quarantine-rust-*
+          path: ${{ runner.temp }}/reports
+      - name: Raise the failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          TITLE="Nightly quarantine: a quarantined test failed"
+          {
+            echo "Run: $RUN_URL ($GITHUB_EVENT_NAME, ${GITHUB_SHA::8})"
+            echo
+            echo "Failed jobs:"
+            echo "$RESULTS" | python3 -c 'import json, sys
+          for job, need in json.load(sys.stdin).items():
+              if need["result"] == "failure":
+                  print(f"- {job}")'
+            echo
+            echo "Rust tests that did not pass (see the job log for each failure message and diagnostic):"
+            python3 - "$RUNNER_TEMP/reports" <<'PY'
+          import json, sys
+          from pathlib import Path
+          for report in sorted(Path(sys.argv[1]).glob("**/*.json")):
+              for test, state in sorted(json.loads(report.read_text()).items()):
+                  if state == "failed":
+                      print(f"- {test} ({report.stem.removeprefix('quarantine-')})")
+          PY
+          } > body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+          grep '^- ' body.md | sed 's/^- /::error::Quarantined failure: /'
+          ISSUE=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md
+          fi

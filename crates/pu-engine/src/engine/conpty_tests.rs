@@ -25,7 +25,52 @@ impl Viewer {
     }
 }
 
+/// MESH-ISSUE.7: the test process's whole process tree when a ConPTY test times out, so the
+/// nightly's next failure shows which of pwsh and conhost were alive and using CPU. The
+/// agent root's subtree is its kill-on-close job. Windows PowerShell, not the pwsh under test.
+async fn process_report(agent_root: u32) -> String {
+    const SCRIPT: &str = r#"
+        $all = @(Get-CimInstance Win32_Process)
+        $children = @{}
+        foreach ($p in $all) { $children[[uint32]$p.ParentProcessId] += @($p) }
+        $root = [uint32]$env:PU_DIAG_ROOT
+        $seen = @{}
+        function Show([uint32]$id, [int]$depth) {
+            foreach ($p in $children[$id]) {
+                if ($seen.ContainsKey($p.ProcessId)) { continue }
+                $seen[$p.ProcessId] = $true
+                $cpu = [math]::Round(($p.UserModeTime + $p.KernelModeTime) / 10000)
+                $mark = if ($p.ProcessId -eq $root) { '  <- agent root (its subtree is the job)' } else { '' }
+                '{0}{1} pid={2} cpu={3}ms started={4:HH:mm:ss.fff}{5}' -f ('  ' * $depth), $p.Name, $p.ProcessId, $cpu, $p.CreationDate, $mark
+                Show $p.ProcessId ($depth + 1)
+            }
+        }
+        "now {0:HH:mm:ss.fff}; agent root {1} alive: {2}" -f (Get-Date), $root, [bool]($all | Where-Object ProcessId -eq $root)
+        "test process $env:PU_DIAG_TEST and its descendants:"
+        Show ([uint32]$env:PU_DIAG_TEST) 1
+    "#;
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let powershell =
+        std::path::Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let run = tokio::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("PU_DIAG_TEST", std::process::id().to_string())
+        .env("PU_DIAG_ROOT", agent_root.to_string())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(20), run).await {
+        Ok(Ok(out)) => format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Ok(Err(error)) => format!("process report could not start: {error}"),
+        Err(_) => "process report timed out after 20 s".into(),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "MESH-ISSUE.7: pwsh under ConPTY prints nothing in time on loaded Windows runners"]
 async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = Engine::new();
@@ -47,6 +92,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         })
         .await
         .unwrap();
+    let agent_root = session.pid;
     engine.sessions.lock().await.insert(id.clone(), session);
 
     let (buffer, pty, _exit) = engine.get_attach_handles(&id).await.unwrap();
@@ -75,14 +121,17 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         size_rx: &mut tokio::sync::broadcast::Receiver<super::PtySize>,
         viewer: &mut Viewer,
         needle: &str,
+        agent_root: u32,
     ) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while !viewer.screen().contains(needle) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "never saw {needle:?}; screen:\n{}",
-                viewer.screen()
-            );
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "never saw {needle:?}; screen:\n{}\n{}",
+                    viewer.screen(),
+                    process_report(agent_root).await
+                );
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
             let update = engine
                 .attachment_update(id, buffer, &mut viewer.cursor, size_rx, None)
@@ -105,6 +154,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         &mut size_rx,
         &mut viewer,
         "pu-attach-marker",
+        agent_root,
     )
     .await;
 
@@ -120,6 +170,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         &mut size_rx,
         &mut viewer,
         "got=ping-from-attach",
+        agent_root,
     )
     .await;
     pump_until(
@@ -129,6 +180,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         &mut size_rx,
         &mut viewer,
         "SIZE=80x24",
+        agent_root,
     )
     .await;
 
@@ -146,6 +198,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
         &mut size_rx,
         &mut viewer,
         "SIZE=120x40",
+        agent_root,
     )
     .await;
     assert!(
@@ -167,6 +220,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
 /// grandchildren (one attached to the pseudoconsole, one in a hidden window of
 /// its own, one under cmd) leaves no process from that tree.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "MESH-ISSUE.7: pwsh under ConPTY prints nothing in time on loaded Windows runners"]
 async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_after_kill() {
     use base64::Engine as _;
     use pu_core::protocol::{KillTarget, Request, Response};
@@ -233,9 +287,11 @@ async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_a
                 .read_all();
             panic!(
                 "grandchildren never started: {:?}
+{}
 {}",
                 tree.iter().map(|p| (&p.name, p.pid)).collect::<Vec<_>>(),
-                String::from_utf8_lossy(&output)
+                String::from_utf8_lossy(&output),
+                process_report(root_pid).await
             );
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
