@@ -3,17 +3,11 @@ import { once } from 'node:events';
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow, agentRowSelector } from '../fixtures/sidebar.ts';
-import { quarantined } from '../../src/test/quarantine.ts';
-
-// WebView2 158.0.4370.61 keeps the connecting overlay past 30 s; #460 fixes it.
-const itUnlessMesh5 = quarantined('MESH-ISSUE.5: browser start on WebView2 .61 needs #460')
-  ? it.skip
-  : it;
 
 describe('Project Browser on this PC', () => {
   const fixture = DaemonFixture.existing();
 
-  itUnlessMesh5('renders a local page in the browser pane', async () => {
+  it('renders a local page in the browser pane', async () => {
     // Use an unusual solid color so the test can distinguish the page's JPEG
     // from a blank frame, a connecting overlay, or an error page.
     const page = createServer((_request, response) => {
