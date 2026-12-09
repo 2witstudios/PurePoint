@@ -529,7 +529,11 @@ describe('AgentChatView: transcript', () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(toggle).toHaveTextContent('21s');
+    // useNow starts its interval in a passive effect, which may not have run yet under load;
+    // its first tick (a real setTimeout) then reads the advanced Date (MESH-ISSUE.3).
+    await waitFor(() => {
+      expect(toggle).toHaveTextContent('21s');
+    });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     const nested = within(card).getByTestId('agent-chat-subagent');
