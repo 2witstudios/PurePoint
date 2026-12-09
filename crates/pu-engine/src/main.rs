@@ -158,10 +158,15 @@ async fn main() {
     };
 
     // OpenCode actions ACP cannot reach go through `opencode serve`.
-    server.engine().register_action_route(
-        "opencode",
-        std::sync::Arc::new(pu_engine::opencode_route::OpencodeRoute::default()),
-    );
+    // Its sidecars are daemon-owned processes: the guardian kills them with
+    // the daemon (C14 Rev 2.2.5).
+    let opencode = pu_engine::opencode_route::OpencodeRoute::default();
+    if let Some(state) = server.engine().engine_state() {
+        opencode.sidecars().record_in(state.clone());
+    }
+    server
+        .engine()
+        .register_action_route("opencode", std::sync::Arc::new(opencode));
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();

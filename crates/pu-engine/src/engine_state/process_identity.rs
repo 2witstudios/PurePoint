@@ -32,6 +32,21 @@ impl ProcessIdentity {
         }
     }
 
+    /// The identity of a process that makes itself a session (or group)
+    /// leader at start, once it has: until then it shows its parent's group
+    /// and session, which must never be recorded as its own.
+    pub async fn capture_leader(pid: u32) -> Option<Self> {
+        for _ in 0..100 {
+            match Self::capture(pid) {
+                Some(Self::Unix { pgid, .. }) if pgid != pid => {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+                identity => return identity,
+            }
+        }
+        Self::capture(pid)
+    }
+
     /// The identity of the live process `pid`, or `None` if there is none (or
     /// it cannot be read).
     pub fn capture(pid: u32) -> Option<Self> {

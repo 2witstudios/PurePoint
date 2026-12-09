@@ -321,6 +321,84 @@ async fn given_daemon_killed_should_have_the_guardian_kill_the_whole_run_tree() 
     .await;
 }
 
+/// C14 proof (Rev 2.2.5): the OpenCode sidecar is not a run and takes no
+/// capacity, but it is daemon-owned under the same lifetime. A real sidecar,
+/// recorded the way the daemon records it, and a child of it that ignores
+/// HUP and TERM die within 3 s of the daemon, killed by the real guardian.
+/// The stand-in daemon is a plain process: a sidecar starts only behind an
+/// OpenCode chat, which this test cannot run. The sidecar's stdin stays open
+/// (the test holds it), so only the guardian can end it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_daemon_killed_should_have_the_guardian_kill_its_opencode_sidecar() {
+    use pu_engine::engine_state::{EngineState, Limits};
+    use pu_engine::opencode_sidecar::{SidecarLaunch, Sidecars};
+
+    let home = TempDir::new().unwrap();
+    let marks = home.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let worktree = home.path().join("worktree");
+    std::fs::create_dir(&worktree).unwrap();
+    let state = EngineState::open(home.path(), "tree-sweep", None, Limits::default()).unwrap();
+    let sidecars = Sidecars::default();
+    sidecars.record_in(state.clone());
+
+    let child_mark = marks.join("sidecar_child");
+    let script = format!(
+        "(trap '' HUP TERM; sleep 120 & echo $! > {child}; wait) & \
+         echo '{{\"url\":\"http://127.0.0.1:9\"}}'; trap '' HUP TERM; exec cat > /dev/null",
+        child = child_mark.display(),
+    );
+    let launch = SidecarLaunch {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "opencode".into()],
+        env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+        env_remove: Vec::new(),
+    };
+    let sidecar = sidecars.get(&worktree, &launch).await.unwrap();
+    let sidecar_pid = sidecar.pid().unwrap();
+    let owned = state.owned_processes().await.unwrap();
+    assert_eq!(owned.len(), 1, "{owned:?}");
+    assert_eq!(owned[0].1, "opencode_sidecar");
+    let mut pids = wait_for_pids(&[child_mark]).await;
+    pids.push(sidecar_pid);
+    assert!(pids.iter().all(|pid| alive(*pid)), "{pids:?}");
+
+    let mut daemon = std::process::Command::new("sleep")
+        .arg("120")
+        .spawn()
+        .unwrap();
+    let args = pu_engine::guardian::Args {
+        daemon_pid: daemon.id(),
+        database: state.path().to_path_buf(),
+        incarnation_id: state.incarnation().incarnation_id.clone(),
+    };
+    let mut guardian = std::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+        .args(args.to_command_line())
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The guardian reads the database as it starts and then every 500 ms.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let killed = std::time::Instant::now();
+    while pids.iter().any(|pid| alive(*pid)) && killed.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let left: Vec<u32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
+    for pid in &left {
+        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+    }
+    let _ = guardian.wait();
+    assert!(left.is_empty(), "outlived the daemon: {left:?} of {pids:?}");
+    eprintln!("sidecar gone {:?} after the daemon died", killed.elapsed());
+
+    // A sidecar the daemon shuts down itself is no longer tracked.
+    sidecar.shutdown().await;
+    assert!(state.owned_processes().await.unwrap().is_empty());
+}
+
 /// C14 proof (cgroup): in a delegated cgroup v2, the run's leaf takes
 /// everything with it within 2 s, including a double-forked descendant that
 /// cleared its environment. Skipped, by name, where no cgroup is delegated.

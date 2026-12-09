@@ -66,6 +66,16 @@ const MIGRATIONS: &[&str] = &[
          opened_at INTEGER NOT NULL,
          closes_at INTEGER NOT NULL
      );",
+    // 2: C14 Rev 2.2.5. Processes the daemon owns that are not runs (the
+    // OpenCode sidecar): never counted against capacity, but the guardian
+    // kills them with the daemon like any run.
+    "CREATE TABLE owned_processes (
+         process_key      TEXT PRIMARY KEY,
+         incarnation_id   TEXT NOT NULL REFERENCES incarnations (incarnation_id),
+         kind             TEXT NOT NULL,
+         process_identity TEXT NOT NULL,
+         created_at       INTEGER NOT NULL
+     );",
 ];
 
 /// The schema version this daemon writes.

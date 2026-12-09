@@ -192,9 +192,14 @@ fn live_runs(database: &Path, incarnation_id: &str) -> rusqlite::Result<LiveRuns
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::from_millis(200))?;
+    // Daemon-owned processes that are not runs (the OpenCode sidecar, Rev
+    // 2.2.5) share the runs' lifetime and are swept the same way.
     let mut statement = conn.prepare(
         "SELECT run_id, process_identity FROM runs
-         WHERE incarnation_id = ?1 AND stage IN ('starting', 'running')",
+         WHERE incarnation_id = ?1 AND stage IN ('starting', 'running')
+         UNION ALL
+         SELECT process_key, process_identity FROM owned_processes
+         WHERE incarnation_id = ?1",
     )?;
     let rows = statement.query_map([incarnation_id], |row| {
         let identity: Option<String> = row.get(1)?;

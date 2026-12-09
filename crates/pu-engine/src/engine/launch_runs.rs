@@ -300,21 +300,6 @@ impl RunLauncher {
     }
 }
 
-/// The run's process identity once its root leads its own process group (a
-/// PTY child calls `setsid`, a chat's host process is spawned into a new
-/// group): until then it shows the daemon's process group and session.
-async fn capture_identity(pid: u32) -> Option<ProcessIdentity> {
-    for _ in 0..100 {
-        match ProcessIdentity::capture(pid) {
-            Some(ProcessIdentity::Unix { pgid, .. }) if pgid != pid => {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-            identity => return identity,
-        }
-    }
-    ProcessIdentity::capture(pid)
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -405,7 +390,7 @@ impl RunGuard {
         self.settled = true;
         let (state, run_states) = (self.state.clone(), Arc::clone(&self.run_states));
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
-        match capture_identity(pid).await {
+        match ProcessIdentity::capture_leader(pid).await {
             Some(identity) => {
                 state
                     .mark_running(&run_id, identity)
