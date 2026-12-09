@@ -387,3 +387,49 @@ async fn given_pu_projects_clone_into_a_non_empty_folder_should_fail_with_dest_e
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("DEST_EXISTS"), "{text}");
 }
+
+// --- Fetch-first spawn (C6) ---
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_pu_spawn_fetch_with_a_dead_remote_should_fail_and_offer_the_local_base() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let daemon = daemon(tmp.path());
+    let url = source(tmp.path());
+    git(tmp.path(), &["clone", "-q", &url, "app"]);
+    let root = tmp.path().join("app").canonical().unwrap();
+    let init = pu(&daemon.socket, &root, &["init", "--json"]).await;
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let local = git(&root, &["rev-parse", "main"]);
+    std::fs::remove_dir_all(tmp.path().join("src.git")).unwrap();
+
+    let output = pu(
+        &daemon.socket,
+        &root,
+        &[
+            "spawn",
+            "--fetch",
+            "--name",
+            "fetchy",
+            "--base",
+            "main",
+            "--terminal",
+            "--command",
+            "true",
+        ],
+    )
+    .await;
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("could not fetch main"), "{stderr}");
+    assert!(
+        stderr.contains("--allow-local-base") && stderr.contains(&local),
+        "{stderr}"
+    );
+    let manifest = pu_core::manifest::read_manifest(&root).unwrap();
+    assert!(manifest.worktrees.is_empty());
+}

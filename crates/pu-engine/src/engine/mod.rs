@@ -75,6 +75,9 @@ pub(super) struct SpawnParams {
     placement: Option<pu_core::types::SpawnPlacement>,
     /// Chat or terminal; unset uses the configured mode or capability-based default.
     mode: Option<pu_core::types::AgentMode>,
+    /// Fetch the base before creating a new worktree (C6): the request's
+    /// `fetch_base` unless `allow_local_base` overrides it.
+    fetch_base: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -798,10 +801,19 @@ impl Engine {
                 project_root,
                 name,
                 base,
-                ..
+                fetch_base,
+                allow_local_base,
             } => {
-                self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
-                    .await
+                // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+                let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
+                self.handle_create_worktree(
+                    &project_root,
+                    name,
+                    base,
+                    parent_worktree_id,
+                    fetch_base,
+                )
+                .await
             }
             Request::NestedWorktree { .. } => unreachable!("validated above"),
             Request::Kill {
@@ -1365,11 +1377,14 @@ impl Engine {
             placement,
             mode,
             prefer_chat: _,
-            ..
+            fetch_base,
+            allow_local_base,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
         };
+        // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+        let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
         self.handle_spawn(SpawnParams {
             project_root,
             prompt,
@@ -1387,6 +1402,7 @@ impl Engine {
             trigger,
             placement,
             mode,
+            fetch_base,
         })
         .await
     }

@@ -634,3 +634,233 @@ fn given_git_failure_messages_should_map_to_the_contract_codes() {
         assert_eq!(classify_clone_failure(message), code, "{message}");
     }
 }
+
+// --- Fetch-first worktrees (C6, Rev 2.1) ---
+
+/// A registered checkout cloned from a bare remote, plus a second clone that
+/// pushes a commit the first has not fetched. Returns (root, bare, new tip).
+async fn behind_remote(tmp: &tempfile::TempDir, engine: &Engine) -> (String, PathBuf, String) {
+    use pu_core::canon::CanonicalPath as _;
+    let (bare, url) = source_repo(tmp.path());
+    git(tmp.path(), &["clone", "-q", &url, "app"]);
+    let root = tmp
+        .path()
+        .join("app")
+        .canonical()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let response = engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    assert!(
+        matches!(response, Response::InitResult { .. }),
+        "{response:?}"
+    );
+    git(tmp.path(), &["clone", "-q", &url, "other"]);
+    let other = tmp.path().join("other");
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    let tip = git(&other, &["rev-parse", "HEAD"]);
+    (root, bare, tip)
+}
+
+fn create(root: &str, name: &str, fetch_base: bool, allow_local_base: bool) -> Request {
+    Request::CreateWorktree {
+        project_root: root.into(),
+        name: Some(name.into()),
+        base: Some("main".into()),
+        fetch_base,
+        allow_local_base,
+    }
+}
+
+fn worktree_head(root: &str, id: &str) -> String {
+    let manifest = pu_core::manifest::read_manifest(Path::new(root)).unwrap();
+    git(
+        Path::new(&manifest.worktrees[id].path),
+        &["rev-parse", "HEAD"],
+    )
+}
+
+fn worktree_count(root: &str) -> usize {
+    pu_core::manifest::read_manifest(Path::new(root))
+        .unwrap()
+        .worktrees
+        .len()
+}
+
+#[tokio::test]
+async fn given_fetch_base_a_new_worktree_should_start_at_the_remote_tip_not_the_stale_local_one() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _, tip) = behind_remote(&tmp, &engine).await;
+    let local = git(Path::new(&root), &["rev-parse", "main"]);
+    assert_ne!(local, tip);
+
+    let fetched = engine
+        .handle_request(create(&root, "fresh", true, false))
+        .await;
+    let plain = engine
+        .handle_request(create(&root, "plain", false, false))
+        .await;
+
+    let Response::CreateWorktreeResult { worktree_id: fresh } = fetched else {
+        panic!("{fetched:?}")
+    };
+    let Response::CreateWorktreeResult { worktree_id: plain } = plain else {
+        panic!("{plain:?}")
+    };
+    assert_eq!(worktree_head(&root, &fresh), tip);
+    assert_eq!(
+        worktree_head(&root, &plain),
+        local,
+        "without the flag nothing changes"
+    );
+    let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
+    assert_eq!(
+        manifest.worktrees[&fresh].base_branch.as_deref(),
+        Some("main")
+    );
+    assert_eq!(
+        git(Path::new(&root), &["rev-parse", "main"]),
+        local,
+        "local main is untouched"
+    );
+}
+
+#[tokio::test]
+async fn given_a_failed_fetch_should_answer_worktree_fetch_failed_with_the_local_tip_and_create_nothing()
+ {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, bare, _) = behind_remote(&tmp, &engine).await;
+    let local = git(Path::new(&root), &["rev-parse", "main"]);
+    std::fs::remove_dir_all(&bare).unwrap();
+
+    let response = engine
+        .handle_request(create(&root, "offline", true, false))
+        .await;
+
+    let Response::WorktreeFetchFailed {
+        project_root,
+        base,
+        reason,
+        local_tip,
+    } = response
+    else {
+        panic!("{response:?}")
+    };
+    assert_eq!(project_root, root);
+    assert_eq!(base, "main");
+    assert!(!reason.is_empty());
+    assert_eq!(local_tip.as_deref(), Some(local.as_str()));
+    assert_eq!(worktree_count(&root), 0);
+    assert!(
+        git(Path::new(&root), &["branch", "--list", "pu/offline"]).is_empty(),
+        "no branch was made"
+    );
+}
+
+#[tokio::test]
+async fn given_allow_local_base_should_use_the_local_tip_without_fetching_even_with_fetch_base() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, bare, _) = behind_remote(&tmp, &engine).await;
+    let local = git(Path::new(&root), &["rev-parse", "main"]);
+    std::fs::remove_dir_all(&bare).unwrap();
+
+    // Rev 2.1: clients send fetch_base false with allow_local_base; true
+    // with it must not fetch either.
+    for (name, fetch) in [("local-a", false), ("local-b", true)] {
+        let response = engine
+            .handle_request(create(&root, name, fetch, true))
+            .await;
+        let Response::CreateWorktreeResult { worktree_id } = response else {
+            panic!("{response:?}")
+        };
+        assert_eq!(worktree_head(&root, &worktree_id), local);
+    }
+}
+
+#[tokio::test]
+async fn given_no_remote_fetch_base_should_fail_with_a_reason_and_create_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, _) = setup(&tmp, &engine).await;
+
+    let response = engine
+        .handle_request(create(&root, "lonely", true, false))
+        .await;
+
+    assert!(
+        matches!(&response, Response::WorktreeFetchFailed { reason, local_tip: Some(_), .. }
+            if reason.contains("no remote")),
+        "{response:?}"
+    );
+    assert_eq!(worktree_count(&root), 0);
+}
+
+#[tokio::test]
+async fn given_a_nested_worktree_the_fetch_flags_are_ignored() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, bare, _) = behind_remote(&tmp, &engine).await;
+    let parent = engine
+        .handle_request(create(&root, "parent", false, false))
+        .await;
+    let Response::CreateWorktreeResult {
+        worktree_id: parent,
+    } = parent
+    else {
+        panic!("{parent:?}")
+    };
+    std::fs::remove_dir_all(&bare).unwrap();
+
+    let nested = engine
+        .handle_request(Request::NestedWorktree {
+            project_root: root.clone(),
+            parent_worktree_id: parent.clone(),
+            request: Box::new(Request::CreateWorktree {
+                project_root: root.clone(),
+                name: Some("child".into()),
+                base: None,
+                fetch_base: true,
+                allow_local_base: false,
+            }),
+        })
+        .await;
+
+    assert!(
+        matches!(nested, Response::CreateWorktreeResult { .. }),
+        "a nested worktree never fetches, so a dead remote does not matter: {nested:?}"
+    );
+}
+
+#[tokio::test]
+async fn given_a_spawn_with_fetch_base_and_a_dead_remote_should_answer_worktree_fetch_failed() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = Engine::new();
+    let (root, bare, _) = behind_remote(&tmp, &engine).await;
+    std::fs::remove_dir_all(&bare).unwrap();
+
+    let response = engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "agent": "claude", "prompt": "",
+                "name": "fetchy", "base": "main", "fetch_base": true,
+            }))
+            .unwrap(),
+        )
+        .await;
+
+    assert!(
+        matches!(response, Response::WorktreeFetchFailed { ref base, .. } if base == "main"),
+        "{response:?}"
+    );
+    let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
+    assert!(manifest.worktrees.is_empty());
+    assert!(manifest.all_agents().is_empty());
+}

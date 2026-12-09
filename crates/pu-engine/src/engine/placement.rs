@@ -311,6 +311,81 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// C6: fetch `base` from the project's identifying remote and return the
+    /// remote-tracking ref to branch from. On failure, the
+    /// `WorktreeFetchFailed` reply (nothing has been created), with the
+    /// local base's commit for the explicit "Use local" retry.
+    pub(super) async fn fetch_worktree_base(
+        &self,
+        project_root: &str,
+        base: &str,
+    ) -> Result<String, Response> {
+        let root = Path::new(project_root);
+        let branch = base.strip_prefix("refs/heads/").unwrap_or(base);
+        let local_tip = local_git(
+            &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")],
+            root,
+        )
+        .await
+        .ok()
+        .filter(|tip| !tip.is_empty());
+        let failed = |reason: String| Response::WorktreeFetchFailed {
+            project_root: project_root.to_owned(),
+            base: base.to_owned(),
+            reason: redact_credentials(reason.trim(), ""),
+            local_tip: local_tip.clone(),
+        };
+        let is_commit = branch.len() >= 40 && branch.bytes().all(|b| b.is_ascii_hexdigit());
+        if is_commit {
+            return Err(failed(format!(
+                "{branch} is a commit, not a branch: there is nothing to fetch"
+            )));
+        }
+        let valid = !branch.starts_with('-')
+            && local_git(&["check-ref-format", "--branch", branch], root)
+                .await
+                .is_ok();
+        if !valid {
+            return Err(failed(format!("{branch} is not a branch name")));
+        }
+        let Some(remote) = self.identifying_remote_name(project_root).await else {
+            return Err(failed("this project has no remote to fetch from".into()));
+        };
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let refspec = format!("+refs/heads/{branch}:{tracking}");
+        match remote_git_output(&["fetch", "--no-tags", "--", &remote, &refspec], root).await {
+            Ok(output) if output.status.success() => Ok(tracking),
+            Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).into_owned())),
+            Err(error) => Err(failed(error.to_string())),
+        }
+    }
+
+    /// The identifying remote's name (D-H17), as git reads the config:
+    /// `origin`, else the only remote, else the remote the default branch
+    /// tracks.
+    async fn identifying_remote_name(&self, project_root: &str) -> Option<String> {
+        let root = Path::new(project_root);
+        let names = local_git(&["remote"], root).await.ok()?;
+        let names: Vec<&str> = names
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.contains(&"origin") {
+            return Some("origin".into());
+        }
+        if let [only] = names.as_slice() {
+            return Some((*only).to_owned());
+        }
+        let default = self.git_identity(project_root).await.default_branch?;
+        let tracked = local_git(&["config", &format!("branch.{default}.remote")], root)
+            .await
+            .ok()?;
+        names.contains(&tracked.as_str()).then_some(tracked)
+    }
+}
+
 fn cancelled_error() -> Response {
     Engine::inventory_error(protocol::CANCELLED, "clone cancelled".into())
 }

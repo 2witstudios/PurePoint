@@ -35,6 +35,28 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
             }
             Err(CliError::DaemonError { code, message })
         }
+        Response::WorktreeFetchFailed {
+            ref base,
+            ref reason,
+            ref local_tip,
+            ..
+        } => {
+            if json {
+                print_response(&resp, true)?;
+            }
+            let hint = local_tip
+                .as_deref()
+                .map(|tip| {
+                    format!(
+                        "; run again with --allow-local-base to start from local {base} at {tip}"
+                    )
+                })
+                .unwrap_or_default();
+            Err(CliError::DaemonError {
+                code: "WORKTREE_FETCH_FAILED".into(),
+                message: format!("could not fetch {base}: {reason}{hint}"),
+            })
+        }
         other => Ok(other),
     }
 }

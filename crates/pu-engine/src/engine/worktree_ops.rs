@@ -14,6 +14,9 @@ use super::Engine;
 
 pub(super) struct WorktreeBase {
     pub branch: String,
+    /// What to branch from when it is not `branch` itself: the
+    /// remote-tracking ref a fetch-first creation fetched (C6).
+    pub start: Option<String>,
     pub pinned_commit: Option<String>,
     pub parent_worktree_id: Option<String>,
     pub _parent_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
@@ -80,6 +83,7 @@ impl Engine {
         project_root: &str,
         base: Option<String>,
         parent_worktree_id: Option<String>,
+        fetch_base: bool,
     ) -> Result<WorktreeBase, Response> {
         let root_path = Path::new(project_root);
         let Some(parent_id) = parent_worktree_id else {
@@ -89,8 +93,15 @@ impl Engine {
                     .await
                     .unwrap_or_else(|_| "HEAD".into()),
             };
+            // C6: a nested worktree never fetches; this is a top-level one.
+            let start = if fetch_base {
+                Some(self.fetch_worktree_base(project_root, &branch).await?)
+            } else {
+                None
+            };
             return Ok(WorktreeBase {
                 branch,
+                start,
                 pinned_commit: None,
                 parent_worktree_id: None,
                 _parent_activity: None,
@@ -151,6 +162,7 @@ impl Engine {
             })?;
         Ok(WorktreeBase {
             branch: parent.branch.clone(),
+            start: None,
             pinned_commit: Some(commit),
             parent_worktree_id: Some(parent_id),
             _parent_activity: Some(guard),
@@ -163,6 +175,7 @@ impl Engine {
         name: Option<String>,
         base: Option<String>,
         parent_worktree_id: Option<String>,
+        fetch_base: bool,
     ) -> Response {
         let _activity = self.lock_project(project_root).await;
         if let Some(error) = self.project_removed(project_root) {
@@ -202,11 +215,12 @@ impl Engine {
 
         let WorktreeBase {
             branch: base_branch,
+            start,
             pinned_commit,
             parent_worktree_id,
             _parent_activity,
         } = match self
-            .resolve_worktree_base(project_root, base, parent_worktree_id)
+            .resolve_worktree_base(project_root, base, parent_worktree_id, fetch_base)
             .await
         {
             Ok(base) => base,
@@ -222,7 +236,7 @@ impl Engine {
                 root_path,
                 &wt_path,
                 &branch,
-                &base_branch,
+                start.as_deref().unwrap_or(&base_branch),
                 pinned_commit.as_deref(),
             )
             .await
