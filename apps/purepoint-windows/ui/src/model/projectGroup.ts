@@ -31,7 +31,18 @@ export interface ProjectIdentity {
   readonly head: string | null;
   /** Why the identity could not be read; the checkout stays available. */
   readonly gitIdentityError: string | null;
+  /**
+   * The repository's name in its original case, from the remote's path (C1 Rev 2.1.2). Only set
+   * when reported, so an identity without it compares equal to one from an older daemon.
+   */
+  readonly repoName?: string;
 }
+
+/**
+ * The identity fields as a report carries them: the generated `ProjectGitIdentity`, with C1 Rev
+ * 2.1.2's `repo_name` until the daemon lane generates it.
+ */
+export type ProjectIdentityReport = ProjectGitIdentity & { readonly repo_name?: string | null };
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -41,7 +52,7 @@ function text(value: unknown): string | null {
  * The identity a report carries (an inventory entry, the registry push, a publish or clone
  * result), or null when its daemon reports none (older). Every field is optional-nullable.
  */
-export function identityFromWire(entry: ProjectGitIdentity): ProjectIdentity | null {
+export function identityFromWire(entry: ProjectIdentityReport): ProjectIdentity | null {
   const identity: ProjectIdentity = {
     projectId: text(entry.project_id),
     remoteKey: text(entry.remote_key),
@@ -51,12 +62,14 @@ export function identityFromWire(entry: ProjectGitIdentity): ProjectIdentity | n
     head: text(entry.head),
     gitIdentityError: text(entry.git_identity_error),
   };
-  return Object.values(identity).some((value) => value !== null) ? identity : null;
+  if (!Object.values(identity).some((value) => value !== null)) return null;
+  const repoName = text(entry.repo_name);
+  return repoName === null ? identity : { ...identity, repoName };
 }
 
 /** Each reported root's identity, from an inventory report's project entries. */
 export function identitiesByRoot(
-  entries: readonly (ProjectGitIdentity & { readonly project_root: string })[],
+  entries: readonly (ProjectIdentityReport & { readonly project_root: string })[],
 ): Map<string, ProjectIdentity | null> {
   const identities = new Map<string, ProjectIdentity | null>();
   for (const entry of entries) {
@@ -67,8 +80,13 @@ export function identitiesByRoot(
   return identities;
 }
 
-/** The repository's name: the remote key's last path component (D-H15). */
+/**
+ * The repository's name, what a project row is titled: the daemon's `repo_name` in its original
+ * case (C1 Rev 2.1.2), else the (lowercased) remote key's last path component (D-H15), as an older
+ * daemon reports it.
+ */
 export function repositoryName(identity: ProjectIdentity | null | undefined): string | null {
+  if (identity?.repoName !== undefined && identity.repoName !== '') return identity.repoName;
   const name = identity?.remoteKey?.split('/').at(-1) ?? '';
   return name === '' ? null : name;
 }
