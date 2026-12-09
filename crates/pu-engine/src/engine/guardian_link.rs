@@ -12,6 +12,10 @@ use super::Engine;
 pub(crate) struct GuardianLink {
     required: AtomicBool,
     down: AtomicBool,
+    /// This incarnation's delegated cgroup base, when runs get leaves (C14,
+    /// mechanism `cgroup`; Linux with a delegated cgroup v2 only).
+    #[cfg(unix)]
+    pub(super) delegation: std::sync::OnceLock<crate::guardian::cgroup::Delegation>,
 }
 
 impl GuardianLink {

@@ -44,6 +44,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
             env_remove: vec![],
             cols: 80,
             rows: 24,
+            cgroup_procs: None,
         })
         .await
         .unwrap();
@@ -285,6 +286,7 @@ async fn given_shutdown_or_drop_should_end_every_agent_tree() {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap()

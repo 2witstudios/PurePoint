@@ -611,7 +611,8 @@ impl Engine {
                 return error;
             }
         }
-        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        let mut spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,

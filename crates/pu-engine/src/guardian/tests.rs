@@ -67,12 +67,33 @@ fn given_a_known_pid_reused_by_another_process_should_not_match_it() {
 
 #[test]
 fn given_own_group_or_session_should_never_sweep_it() {
-    let table = vec![entry(200, 1, 50, 60, 1), entry(201, 1, 50, 60, 2)];
+    // The root (50, already gone) led group and session 50.
+    let table = vec![entry(200, 1, 50, 50, 1), entry(201, 1, 50, 50, 2)];
     let mut run = RunTree::new("r-x");
+    run.root = Some((50, 0));
     run.pgid = Some(50);
-    run.sid = Some(60);
-    assert!(sweep::members(&run, &table, UID, &[50, 60], None).is_empty());
+    run.sid = Some(50);
+    assert!(sweep::members(&run, &table, UID, &[50], None).is_empty());
     assert_eq!(sweep::members(&run, &table, UID, &[], None).len(), 2);
+}
+
+#[test]
+fn given_group_and_session_recorded_before_setsid_should_never_sweep_them() {
+    // The root (200) was identified before it called setsid, so it recorded
+    // the daemon's group and session (50): a terminal and everything in it.
+    let table = vec![
+        entry(50, 1, 50, 50, 1),     // the shell that started the daemon
+        entry(51, 50, 50, 50, 2),    // the daemon's sibling in that session
+        entry(200, 60, 200, 200, 9), // the root, a leader by now
+    ];
+    let run = RunTree {
+        root: Some((200, 9)),
+        pgid: Some(50),
+        sid: Some(50),
+        ..RunTree::new("r-1")
+    };
+    let found = sweep::members(&run, &table, UID, &[], None);
+    assert_eq!(found, HashSet::from([(200, 9)]));
 }
 
 #[test]

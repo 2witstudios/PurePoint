@@ -23,9 +23,11 @@ use crate::engine_state::RUN_ID_ENV;
 
 type RunStates = Arc<std::sync::Mutex<HashMap<String, AgentRunState>>>;
 
-/// The process-tree lifetime mechanism in force before MESH-RUN's guardian:
-/// Windows agents already run in a kill-on-close job object; elsewhere nothing
-/// outlives-proofs a run yet, and status says so.
+/// The lifetime mechanism of a daemon started without the guardian
+/// ([`Engine::init_engine_state`], used by tests and embedders): Windows agents
+/// still run in a kill-on-close job object; elsewhere nothing keeps a run from
+/// outliving the daemon, and status says so. The daemon itself starts with
+/// [`Engine::init_engine_state_guarded`].
 pub(crate) fn lifetime_mechanism() -> &'static str {
     if cfg!(windows) { "job" } else { "none" }
 }
@@ -55,9 +57,27 @@ impl Engine {
     ) -> Result<ReconcileReport, StateError> {
         #[cfg(unix)]
         {
+            use crate::guardian::cgroup;
+            let delegated = cgroup::delegated();
+            let mechanism = if delegated.is_some() {
+                cgroup::MECHANISM
+            } else {
+                "tree-sweep"
+            };
             let report = self
-                .open_engine_state(home, Limits::default(), "tree-sweep")
+                .open_engine_state(home, Limits::default(), mechanism)
                 .await?;
+            if let (Some(own), Some(state)) = (delegated, self.engine_state.get()) {
+                match cgroup::Delegation::create(&own, &state.incarnation().incarnation_id) {
+                    Ok(delegation) => {
+                        let _ = self.guardian.delegation.set(delegation);
+                    }
+                    Err(error) => tracing::warn!(
+                        %error,
+                        "could not create this daemon's cgroup base; runs fall back to tree-sweep"
+                    ),
+                }
+            }
             self.start_guardian(engine_exe).await;
             Ok(report)
         }
@@ -157,16 +177,53 @@ impl Engine {
                 message: format!("launch of {agent_id} matched an earlier operation"),
             });
         };
-        let guard = RunGuard {
+        #[cfg(unix)]
+        let leaf = self
+            .guardian
+            .delegation
+            .get()
+            .map(|delegation| delegation.leaf(&run_id));
+        let mut guard = RunGuard {
             state: state.clone(),
             run_states: Arc::clone(&self.run_states),
             agent_id: agent_id.into(),
             run_id,
             settled: false,
+            #[cfg(unix)]
+            leaf: None,
         };
+        #[cfg(unix)]
+        match leaf {
+            Some(Ok(leaf)) => {
+                guard.leaf = Some((leaf.dir, Arc::new(leaf.procs)));
+            }
+            // Dropping the guard records the run as failed.
+            Some(Err(error)) => {
+                return Err(Response::Error {
+                    code: "SPAWN_FAILED".into(),
+                    message: format!("could not create the run's cgroup: {error}"),
+                });
+            }
+            None => {}
+        }
         guard.mirror("accepted", true);
         Ok(Some(guard))
     }
+}
+
+/// The run's process identity once the PTY child has made itself a session
+/// leader: until it calls `setsid` it still shows the daemon's process group
+/// and session, which must never be recorded as the run's.
+async fn capture_identity(pid: u32) -> Option<ProcessIdentity> {
+    for _ in 0..100 {
+        match ProcessIdentity::capture(pid) {
+            Some(ProcessIdentity::Unix { sid, .. }) if sid != pid => {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            identity => return identity,
+        }
+    }
+    ProcessIdentity::capture(pid)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -181,9 +238,35 @@ pub(super) struct RunGuard {
     agent_id: String,
     run_id: String,
     settled: bool,
+    /// The run's cgroup leaf and its open `cgroup.procs` (mechanism `cgroup`).
+    #[cfg(unix)]
+    leaf: Option<(std::path::PathBuf, Arc<std::fs::File>)>,
 }
 
 impl RunGuard {
+    /// The run's `cgroup.procs` for the child to join before exec, if the run
+    /// has a cgroup leaf (C14).
+    pub(super) fn cgroup_procs(&self) -> Option<Arc<std::fs::File>> {
+        #[cfg(unix)]
+        {
+            self.leaf.as_ref().map(|(_, procs)| Arc::clone(procs))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    fn leaf_dir(&self) -> Option<std::path::PathBuf> {
+        self.leaf.as_ref().map(|(dir, _)| dir.clone())
+    }
+
+    #[cfg(not(unix))]
+    fn leaf_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Give the launched process its `PU_RUN_ID`.
     pub(super) fn set_env(&self, env: &mut Vec<(String, String)>) {
         env.retain(|(key, _)| key != RUN_ID_ENV);
@@ -229,7 +312,7 @@ impl RunGuard {
         self.settled = true;
         let (state, run_states) = (self.state.clone(), Arc::clone(&self.run_states));
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
-        match ProcessIdentity::capture(pid) {
+        match capture_identity(pid).await {
             Some(identity) => {
                 state
                     .mark_running(&run_id, identity)
@@ -241,11 +324,15 @@ impl RunGuard {
                 tracing::warn!(%agent_id, %run_id, pid, "run's process was gone before it was identified")
             }
         }
+        let leaf = self.leaf_dir();
         tokio::spawn(watch_exit(
-            state,
-            run_states,
-            agent_id,
-            run_id,
+            RunExit {
+                state,
+                run_states,
+                agent_id,
+                run_id,
+                leaf,
+            },
             pid,
             exit_rx,
             shutdown_killed,
@@ -260,6 +347,9 @@ impl Drop for RunGuard {
             return;
         }
         self.mirror("failed", false);
+        if let Some(dir) = self.leaf_dir() {
+            let _ = std::fs::remove_dir(dir);
+        }
         let (state, run_id) = (self.state.clone(), self.run_id.clone());
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -292,13 +382,20 @@ fn mirror(
     entry.lifecycle = Some(lifecycle.to_string());
 }
 
-/// C12 step 6. A process the daemon killed on its way down is `interrupted`;
-/// any other exit is `exited` with its code.
-async fn watch_exit(
+/// What [`watch_exit`] settles once the run's process exits.
+struct RunExit {
     state: EngineState,
     run_states: RunStates,
     agent_id: String,
     run_id: String,
+    /// The run's cgroup leaf, removed if empty.
+    leaf: Option<std::path::PathBuf>,
+}
+
+/// C12 step 6. A process the daemon killed on its way down is `interrupted`;
+/// any other exit is `exited` with its code.
+async fn watch_exit(
+    run: RunExit,
     pid: u32,
     mut exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
@@ -308,7 +405,19 @@ async fn watch_exit(
             break;
         }
     }
+    let RunExit {
+        state,
+        run_states,
+        agent_id,
+        run_id,
+        leaf,
+    } = run;
     let code = *exit_rx.borrow();
+    // An empty leaf goes with its run; one its descendants still hold stays
+    // for the guardian or the next daemon to sweep.
+    if let Some(dir) = leaf {
+        let _ = std::fs::remove_dir(dir);
+    }
     let killed_by_shutdown = shutdown_killed
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -354,6 +463,12 @@ fn sweep_run(run: &RunRecord) -> SweepOutcome {
     use crate::guardian::{sweep, table};
 
     let mut tree = sweep::RunTree::new(run.run_id.clone());
+    let recorded_cgroup = match &run.process_identity {
+        Some(ProcessIdentity::Unix { cgroup, .. }) => cgroup.as_deref(),
+        _ => None,
+    };
+    tree.cgroup =
+        crate::guardian::cgroup::existing_leaf(recorded_cgroup, &run.incarnation_id, &run.run_id);
     match &run.process_identity {
         Some(ProcessIdentity::Unix {
             pid,
@@ -369,8 +484,9 @@ fn sweep_run(run: &RunRecord) -> SweepOutcome {
         Some(ProcessIdentity::Windows { .. }) => {
             return SweepOutcome::Uncertain("the run was recorded on another platform".into());
         }
-        // Started but never identified: only its marker can find it.
-        None if !table::ENVIRONMENT_READABLE => {
+        // Started but never identified: only its leaf or its marker can
+        // find it.
+        None if tree.cgroup.is_none() && !table::ENVIRONMENT_READABLE => {
             return SweepOutcome::Uncertain(
                 "no process was recorded for the run, and this platform cannot \
                  search other processes' environments for it"
@@ -379,12 +495,11 @@ fn sweep_run(run: &RunRecord) -> SweepOutcome {
         }
         None => {}
     }
-    let left = sweep::kill(
-        &[tree],
-        sweep::current_uid(),
-        &sweep::own_ids(),
-        crate::guardian::SWEEP_DEADLINE,
-    );
+    let leaf = tree.cgroup.clone();
+    let left = crate::guardian::kill_runs(&[tree], sweep::current_uid(), &sweep::own_ids());
+    if let Some(dir) = leaf.filter(|dir| dir.exists()) {
+        return SweepOutcome::Uncertain(format!("its cgroup {} is not empty", dir.display()));
+    }
     if left.is_empty() {
         SweepOutcome::Confirmed
     } else {

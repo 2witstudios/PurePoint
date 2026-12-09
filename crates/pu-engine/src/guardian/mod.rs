@@ -9,6 +9,7 @@
 //! those runs (tree-sweep, with the `PU_RUN_ID` environment sweep) and exits.
 //! Windows needs none of this: each run is in a kill-on-close job.
 
+pub mod cgroup;
 pub mod sweep;
 pub mod table;
 
@@ -64,12 +65,16 @@ impl Args {
 /// The guardian's whole life. Returns when the daemon is gone and its runs
 /// have been swept.
 pub fn run(args: &Args) {
+    // The daemon's group and session, read while it lives: whatever started
+    // the daemon (a terminal, a test runner) is there, and no run is.
+    let daemon_ids = sweep::group_and_session_of(args.daemon_pid);
     // Its own session: a signal to the daemon's group or session, or the
     // daemon's terminal closing, never reaches the guardian.
     // SAFETY: no arguments; fails harmlessly if already a session leader.
     unsafe { libc::setsid() };
+    let mut own = sweep::own_ids();
+    own.extend(daemon_ids);
     let uid = sweep::current_uid();
-    let own = sweep::own_ids();
     let mut runs: HashMap<String, RunTree> = HashMap::new();
     let mut watch = DaemonWatch::new(args.daemon_pid);
     loop {
@@ -82,13 +87,39 @@ pub fn run(args: &Args) {
     // environment sweep finds processes no scan saw.
     refresh(&mut runs, &args.database, &args.incarnation_id, uid, &own);
     let trees: Vec<RunTree> = runs.into_values().collect();
-    let left = sweep::kill(&trees, uid, &own, SWEEP_DEADLINE);
+    let left = kill_runs(&trees, uid, &own);
     if !left.is_empty() {
         eprintln!(
             "pu-engine guardian: {} processes survived the sweep",
             left.len()
         );
     }
+}
+
+/// Kill each run's cgroup leaf where it has one (mechanism `cgroup`), then
+/// tree-sweep every run, which also catches anything a leaf could not hold.
+/// Returns the processes still alive.
+pub fn kill_runs(
+    trees: &[RunTree],
+    uid: u32,
+    own: &[u32],
+) -> std::collections::HashSet<sweep::Member> {
+    let deadline = std::time::Instant::now() + SWEEP_DEADLINE;
+    for dir in trees.iter().filter_map(|tree| tree.cgroup.as_deref()) {
+        if !cgroup::kill(dir, deadline) {
+            eprintln!("pu-engine guardian: {} was not emptied", dir.display());
+        }
+    }
+    let left = sweep::kill(
+        trees,
+        uid,
+        own,
+        deadline.saturating_duration_since(std::time::Instant::now()),
+    );
+    for dir in trees.iter().filter_map(|tree| tree.cgroup.as_deref()) {
+        cgroup::remove_if_empty(dir);
+    }
+    left
 }
 
 /// Read the incarnation's live runs, then extend each run's known members
@@ -109,18 +140,24 @@ fn refresh(
     for (run_id, identity) in live {
         let tree = runs
             .entry(run_id.clone())
-            .or_insert_with(|| RunTree::new(run_id));
+            .or_insert_with(|| RunTree::new(run_id.clone()));
+        let mut recorded_cgroup = None;
         if let Some(ProcessIdentity::Unix {
             pid,
             start_time,
             pgid,
             sid,
-            ..
+            cgroup,
         }) = identity
         {
             tree.root = Some((pid, start_time));
             tree.pgid = Some(pgid);
             tree.sid = Some(sid);
+            recorded_cgroup = cgroup;
+        }
+        if tree.cgroup.is_none() {
+            tree.cgroup =
+                cgroup::existing_leaf(recorded_cgroup.as_deref(), incarnation_id, &run_id);
         }
     }
     let table = table::snapshot();

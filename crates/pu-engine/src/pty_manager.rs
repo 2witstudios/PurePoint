@@ -323,6 +323,9 @@ pub struct SpawnConfig {
     pub env_remove: Vec<String>,
     pub cols: u16,
     pub rows: u16,
+    /// A run's cgroup leaf (`cgroup.procs`, open for writing): the child
+    /// joins it before exec (C14, Linux). `None` everywhere else.
+    pub cgroup_procs: Option<std::sync::Arc<std::fs::File>>,
 }
 
 /// Variables an agent never inherits from the daemon. A daemon started
@@ -355,6 +358,7 @@ impl SpawnConfig {
             env_remove,
             cols: 120,
             rows: 40,
+            cgroup_procs: None,
         }
     }
 }
@@ -506,6 +510,7 @@ impl NativePtyHost {
             })
             .collect::<Result<Vec<_>, std::io::Error>>()?;
 
+        let cgroup_fd = config.cgroup_procs.as_ref().map(|file| file.as_raw_fd());
         let (exit_tx, exit_rx) = watch::channel(None);
 
         // Fork — safe because:
@@ -527,6 +532,14 @@ impl NativePtyHost {
                     }
                     if libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0) < 0 {
                         libc::_exit(1);
+                    }
+
+                    // Join the run's cgroup leaf ("0" is the writer itself)
+                    // before anything else can be started (C14).
+                    if let Some(fd) = cgroup_fd
+                        && libc::write(fd, b"0".as_ptr().cast(), 1) != 1
+                    {
+                        libc::_exit(125);
                     }
 
                     // Dup slave fd to stdin/stdout/stderr
@@ -910,6 +923,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -948,6 +962,7 @@ mod tests {
                 env_remove: vec!["HOME".into()],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -970,6 +985,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -997,6 +1013,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1024,6 +1041,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1046,6 +1064,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1072,6 +1091,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1103,6 +1123,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1127,6 +1148,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1166,6 +1188,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1195,6 +1218,7 @@ mod tests {
             env_remove: vec![],
             cols: 80,
             rows: 24,
+            cgroup_procs: None,
         }
     }
 
@@ -1352,6 +1376,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1410,6 +1435,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();

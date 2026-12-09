@@ -30,6 +30,8 @@ pub struct RunTree {
     pub sid: Option<u32>,
     /// Members found by earlier scans.
     pub known: HashSet<Member>,
+    /// The run's cgroup leaf (mechanism `cgroup`, Linux), killed first.
+    pub cgroup: Option<std::path::PathBuf>,
 }
 
 impl RunTree {
@@ -40,6 +42,7 @@ impl RunTree {
             pgid: None,
             sid: None,
             known: HashSet::new(),
+            cgroup: None,
         }
     }
 }
@@ -60,8 +63,12 @@ pub fn members(
     env: Option<&dyn Fn(u32) -> Option<String>>,
 ) -> HashSet<Member> {
     let live = |entry: &&Entry| !entry.zombie && entry.uid == uid && !own.contains(&entry.pid);
-    let pgid = usable(run.pgid, own);
-    let sid = usable(run.sid, own);
+    // A run's root is the leader of its own session and process group (the
+    // PTY child calls setsid). An ID that is not the root's pid was recorded
+    // before that call and names the daemon's group or session: never use it.
+    let root_pid = run.root.map(|(pid, _)| pid);
+    let pgid = usable(run.pgid.filter(|id| Some(*id) == root_pid), own);
+    let sid = usable(run.sid.filter(|id| Some(*id) == root_pid), own);
     let mut found: HashSet<Member> = table
         .iter()
         .filter(live)
@@ -124,6 +131,22 @@ fn signal(members: &HashSet<Member>, table: &[Entry], signal: libc::c_int) {
 }
 
 /// This process's own pid, group and session: never swept.
+/// The process group and session of `pid` (for the guardian: the daemon's,
+/// which are never a run's), read while it is alive.
+pub fn group_and_session_of(pid: u32) -> Vec<u32> {
+    // SAFETY: no pointer arguments; failures return -1, filtered out.
+    let ids = unsafe {
+        [
+            libc::getpgid(pid as libc::pid_t),
+            libc::getsid(pid as libc::pid_t),
+        ]
+    };
+    ids.into_iter()
+        .filter(|id| *id > 0)
+        .map(|id| id as u32)
+        .collect()
+}
+
 pub fn own_ids() -> Vec<u32> {
     // SAFETY: no pointer arguments.
     unsafe {

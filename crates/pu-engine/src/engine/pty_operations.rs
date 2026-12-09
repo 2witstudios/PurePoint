@@ -706,6 +706,7 @@ mod tests {
                     env_remove: vec![],
                     cols: 120,
                     rows: 40,
+                    cgroup_procs: None,
                 })
                 .await
                 .unwrap();
@@ -878,6 +879,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 120,
                 rows: 40,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
