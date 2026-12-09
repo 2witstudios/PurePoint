@@ -109,6 +109,27 @@ fn given_guardian_command_line_should_parse_back() {
     assert_eq!(Args::parse(&["guardian".into()]), None);
 }
 
+/// Starts a command in a session (and group) of its own, as every run is.
+trait OwnSession {
+    fn own_session(&mut self) -> &mut Self;
+}
+
+impl OwnSession for Command {
+    fn own_session(&mut self) -> &mut Self {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: setsid(2) is async-signal-safe.
+        unsafe {
+            self.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+}
+
 /// Reap a child in the background, as init would for an orphan.
 fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || child.wait());
@@ -136,8 +157,6 @@ fn wait_for(mut condition: impl FnMut() -> bool, what: &str) {
 /// does not expose other processes' environments; see the C14 gap.)
 #[test]
 fn given_run_with_children_should_kill_every_process_the_platform_can_find() {
-    use std::os::unix::process::CommandExt as _;
-
     let run_id = format!("r-test{}", std::process::id());
     let script = if cfg!(target_os = "linux") {
         "sleep 60 & perl -MPOSIX -e 'fork and exit; POSIX::setsid(); \
@@ -148,8 +167,8 @@ fn given_run_with_children_should_kill_every_process_the_platform_can_find() {
     let root = Command::new("sh")
         .args(["-c", script])
         .env(crate::engine_state::RUN_ID_ENV, &run_id)
-        .process_group(0)
         .stdin(Stdio::null())
+        .own_session()
         .spawn()
         .unwrap();
     let root_pid = root.id();
@@ -158,7 +177,7 @@ fn given_run_with_children_should_kill_every_process_the_platform_can_find() {
         let stranger = Command::new("sleep")
             .arg("60")
             .env(crate::engine_state::RUN_ID_ENV, &run_id)
-            .process_group(0)
+            .own_session()
             .spawn()
             .unwrap();
         reap(stranger);

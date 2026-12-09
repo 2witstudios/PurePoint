@@ -23,6 +23,11 @@ async fn main() {
             eprintln!("usage: pu-engine guardian --daemon-pid N --database PATH --incarnation ID");
             std::process::exit(2);
         };
+        // Its stderr is the daemon's log: sweep refusals are logged there.
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init();
         pu_engine::guardian::run(&guardian);
         std::process::exit(0);
     }

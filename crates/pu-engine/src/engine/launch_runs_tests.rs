@@ -322,12 +322,20 @@ async fn given_restart_after_a_crash_should_kill_the_left_run_and_mark_it_interr
     use std::os::unix::process::CommandExt as _;
 
     let home = TempDir::new().unwrap();
-    // A run a crashed daemon left running: its own process group, like a PTY agent.
-    let mut child = std::process::Command::new("sleep")
-        .arg("60")
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    // A run a crashed daemon left running: its own session, like a PTY agent.
+    let mut child = std::process::Command::new("sleep");
+    child.arg("60");
+    // SAFETY: setsid(2) is async-signal-safe.
+    unsafe {
+        child.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = child.spawn().unwrap();
     let identity = ProcessIdentity::capture(child.id()).unwrap();
     // Reap it when it dies, as init would for an orphan.
     let reaper = std::thread::spawn(move || child.wait());
@@ -369,6 +377,116 @@ async fn given_restart_after_a_crash_should_kill_the_left_run_and_mark_it_interr
         engine.run_state("ag-left").lifecycle.as_deref(),
         Some("interrupted")
     );
+}
+
+/// Whether our child `pid` is still running: neither exited nor stopped.
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    let mut status = 0;
+    // SAFETY: `status` outlives the call; WNOHANG never blocks.
+    let changed = unsafe {
+        libc::waitpid(
+            pid as libc::pid_t,
+            &mut status,
+            libc::WNOHANG | libc::WUNTRACED,
+        )
+    };
+    changed == 0
+}
+
+/// Regression (the session-kill bug): a run identified before its setsid
+/// recorded the daemon's group and session, here the test runner's. Neither
+/// the sweep nor reconcile may signal anything in the caller's group or
+/// session: not a bystander there, and not the recorded root either.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_run_recorded_with_the_callers_group_and_session_should_signal_neither() {
+    use crate::guardian::sweep;
+
+    // Both inherit the test runner's process group and session.
+    let mut root = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let identity = ProcessIdentity::capture(root.id()).unwrap();
+    let ProcessIdentity::Unix {
+        pid,
+        start_time,
+        pgid,
+        sid,
+        ..
+    } = identity.clone()
+    else {
+        unreachable!()
+    };
+    let caller = sweep::own_ids();
+    assert!(
+        caller.contains(&pgid) && caller.contains(&sid),
+        "{caller:?}"
+    );
+
+    // The sweep, as the daemon and the guardian run it.
+    let tree = sweep::RunTree {
+        root: Some((pid, start_time)),
+        pgid: Some(pgid),
+        sid: Some(sid),
+        ..sweep::RunTree::new("r-callers")
+    };
+    let left = crate::guardian::kill_runs(&[tree], sweep::current_uid(), &caller);
+    assert!(left.is_empty(), "the root is not a member: {left:?}");
+    assert!(running(root.id()), "the sweep signalled the root");
+    assert!(running(bystander.id()), "the sweep signalled a bystander");
+
+    // Reconcile, on the next start, of a run recorded with that identity.
+    let home = TempDir::new().unwrap();
+    let run_id = {
+        let before = EngineState::open(home.path(), "none", None, Limits::default()).unwrap();
+        let LaunchAccepted::New { run_id, .. } = before
+            .accept_launch(Launch {
+                principal: "local".into(),
+                op_id: None,
+                kind: "spawn".into(),
+                payload_digest: "d".into(),
+                window_id: None,
+                agent_id: "ag-callers".into(),
+                source_commit: None,
+            })
+            .await
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        before.mark_starting(&run_id).await.unwrap();
+        before.mark_running(&run_id, identity).await.unwrap();
+        run_id
+    };
+    let engine = Engine::new();
+    let report = engine.init_engine_state(home.path()).await.unwrap();
+    assert!(running(root.id()), "reconcile signalled the root");
+    assert!(running(bystander.id()), "reconcile signalled a bystander");
+    let run = engine
+        .engine_state()
+        .unwrap()
+        .run(&run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    // Its recorded root is alive and was refused: the run stays unknown,
+    // never confirmed gone.
+    assert_eq!(run.stage, RunStage::Unknown, "{report:?}");
+    assert!(
+        report.unknown.iter().any(|(id, _)| *id == run_id),
+        "{report:?}"
+    );
+
+    for child in [&mut root, &mut bystander] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

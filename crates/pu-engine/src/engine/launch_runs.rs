@@ -593,6 +593,11 @@ fn sweep_run(run: &RunRecord) -> SweepOutcome {
     if let Some(dir) = leaf.filter(|dir| dir.exists()) {
         return SweepOutcome::Uncertain(format!("its cgroup {} is not empty", dir.display()));
     }
+    // A root the sweep refused (it sits in the daemon's own group or
+    // session) is still running: never confirm such a run gone.
+    if let Some(identity) = run.process_identity.as_ref().filter(|id| id.is_alive()) {
+        return SweepOutcome::Uncertain(format!("its process {} is still running", identity.pid()));
+    }
     if left.is_empty() {
         SweepOutcome::Confirmed
     } else {

@@ -4743,7 +4743,18 @@ fn join_cgroup_before_exec(command: &mut Command, procs: Arc<std::fs::File>) {
 /// cannot be put there it is not run at all.
 #[cfg(unix)]
 pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
-    command.process_group(0);
+    // Its own session and process group, like a PTY agent: a run never
+    // shares the daemon's, and the sweep refuses any process that does.
+    // SAFETY: setsid(2) is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     Ok((command.spawn()?, ()))
 }
 

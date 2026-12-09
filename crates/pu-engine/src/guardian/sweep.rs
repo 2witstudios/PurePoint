@@ -9,7 +9,9 @@
 //!
 //! Killing stops every member, kills it, and scans again, until a scan finds
 //! no live member. Members are matched by pid plus start time, never by pid
-//! alone. Documented gap: a descendant that clears its environment and leaves
+//! alone. A process in the sweeper's own group or session, or (for the
+//! guardian) the daemon's, is never a member and never signalled, whatever
+//! a run recorded: every run leads a session of its own. Documented gap: a descendant that clears its environment and leaves
 //! the session and process group between two scans can survive.
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +55,15 @@ fn usable(id: Option<u32>, own: &[u32]) -> Option<u32> {
     id.filter(|id| *id > 1 && !own.contains(id))
 }
 
+/// Whether `entry` is in a group or session in `own`: the sweeper's own and,
+/// for the guardian, the daemon's. Every run leads a session of its own, so
+/// such a process is never a run's, whatever a run recorded. The sweep never
+/// counts it as a member and never signals it (a hard invariant, not an
+/// ordering).
+pub fn protected(entry: &Entry, own: &[u32]) -> bool {
+    own.contains(&entry.pgid) || own.contains(&entry.sid)
+}
+
 /// The run's live members in `table`. `env` reads a process's `PU_RUN_ID`;
 /// pass `None` to skip the environment (the periodic scan does).
 pub fn members(
@@ -62,7 +73,9 @@ pub fn members(
     own: &[u32],
     env: Option<&dyn Fn(u32) -> Option<String>>,
 ) -> HashSet<Member> {
-    let live = |entry: &&Entry| !entry.zombie && entry.uid == uid && !own.contains(&entry.pid);
+    let live = |entry: &&Entry| {
+        !entry.zombie && entry.uid == uid && !own.contains(&entry.pid) && !protected(entry, own)
+    };
     // A run's root is the leader of its own session and process group (the
     // PTY child calls setsid). An ID that is not the root's pid was recorded
     // before that call and names the daemon's group or session: never use it.
@@ -104,6 +117,7 @@ pub fn members(
 pub fn kill(runs: &[RunTree], uid: u32, own: &[u32], deadline: Duration) -> HashSet<Member> {
     let env = |pid| table::run_id_of(pid);
     let until = Instant::now() + deadline;
+    log_refusals(runs, &table::snapshot(), own);
     loop {
         let table = table::snapshot();
         let alive: HashSet<Member> = runs
@@ -113,16 +127,54 @@ pub fn kill(runs: &[RunTree], uid: u32, own: &[u32], deadline: Duration) -> Hash
         if alive.is_empty() || Instant::now() >= until {
             return alive;
         }
-        signal(&alive, &table, libc::SIGSTOP);
-        signal(&alive, &table, libc::SIGKILL);
+        signal(&alive, &table, own, libc::SIGSTOP);
+        signal(&alive, &table, own, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Send `signal` to each member still running as that same process.
-fn signal(members: &HashSet<Member>, table: &[Entry], signal: libc::c_int) {
+/// Log each run whose recorded group, session or root names a group or
+/// session in `own`: the sweep refuses those.
+fn log_refusals(runs: &[RunTree], table: &[Entry], own: &[u32]) {
+    for run in runs {
+        for (what, id) in [("process group", run.pgid), ("session", run.sid)] {
+            if let Some(id) = id.filter(|id| own.contains(id)) {
+                tracing::warn!(
+                    run_id = %run.run_id,
+                    id,
+                    "sweep refused the run's recorded {what}: it is the sweeper's or the daemon's own"
+                );
+            }
+        }
+        let root = table
+            .iter()
+            .find(|entry| Some((entry.pid, entry.start_time)) == run.root);
+        if let Some(root) = root.filter(|root| protected(root, own)) {
+            tracing::warn!(
+                run_id = %run.run_id,
+                pid = root.pid,
+                pgid = root.pgid,
+                sid = root.sid,
+                "sweep refused the run's root: it is in the sweeper's or the daemon's own group or session"
+            );
+        }
+    }
+}
+
+/// Send `signal` to each member still running as that same process, never
+/// to one in a group or session in `own`.
+fn signal(members: &HashSet<Member>, table: &[Entry], own: &[u32], signal: libc::c_int) {
     for entry in table {
         if members.contains(&(entry.pid, entry.start_time)) {
+            if protected(entry, own) {
+                tracing::warn!(
+                    pid = entry.pid,
+                    pgid = entry.pgid,
+                    sid = entry.sid,
+                    "sweep refused to signal a process in its own or the daemon's group or session"
+                );
+                continue;
+            }
             // SAFETY: no pointer arguments; the pid was matched with its start
             // time in this scan.
             unsafe { libc::kill(entry.pid as libc::pid_t, signal) };
