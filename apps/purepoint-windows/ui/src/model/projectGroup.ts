@@ -6,6 +6,7 @@
 // checkout-level UI state (layouts, workspaces, drafts, selection) is saved under. Only
 // project-level state (order, the project row's expansion) moves to the project ID.
 
+import type { UpstreamStatus as UpstreamStatusWire } from '../protocol';
 import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
 import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
@@ -47,8 +48,8 @@ export interface ProjectIdentityWire {
   readonly current_branch?: string | null;
   readonly head?: string | null;
   readonly git_identity_error?: string | null;
-  /** C16: `{ upstream_ref, ahead, behind, fetched_at_ms? }`, read leniently. */
-  readonly upstream?: unknown;
+  /** C16: the generated `UpstreamStatus`, read leniently by `upstreamFromWire`. */
+  readonly upstream?: UpstreamStatusWire | null;
 }
 
 function text(value: unknown): string | null {
