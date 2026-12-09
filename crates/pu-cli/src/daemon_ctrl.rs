@@ -324,7 +324,7 @@ pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), Cl
         // which an older daemon leaves out).
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 19..=22,
+            protocol_version: 19..PROJECT_IDENTITY_PROTOCOL,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
