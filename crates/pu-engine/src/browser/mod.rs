@@ -771,6 +771,10 @@ impl BrowserManager {
                 )
             })?;
         let pid = launched.child.id();
+        #[cfg(windows)]
+        if let Err(error) = platform::record_browser(&profile, &launched.child, &executable) {
+            tracing::warn!(%error, "could not record the browser for its profile's next reuse");
+        }
         let mut child = Some(launched.child);
         let cdp = Cdp::start(launched.reader, launched.writer);
         let events = cdp.subscribe();
