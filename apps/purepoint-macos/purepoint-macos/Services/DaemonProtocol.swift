@@ -1287,16 +1287,20 @@ private nonisolated struct ProjectRemovedPayload: Decodable {
 
 private nonisolated struct ProjectsChangedPayload: Decodable {
     let projects: [String]
+    /// Each root's inventory entry with its identity fields, in `projects` order (protocol 22).
+    let entries: [ProjectIdentityEntryPayload]?
+    /// The same under its pre-ruling name, read only when `entries` is absent.
     let identities: [ProjectIdentityEntryPayload]?
 
     var identitiesByRoot: [String: ProjectIdentity]? {
-        identities.map { entries in
+        (entries ?? identities).map { entries in
             Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
         }
     }
 }
 
-/// One root's git identity in the registry push: `project_root` beside the flat identity fields.
+/// One root's git identity in the registry push: `project_root` beside the flat identity fields
+/// (the push's `ProjectInventoryEntry`; its other fields are not needed here).
 private nonisolated struct ProjectIdentityEntryPayload: Decodable {
     let projectRoot: String
     let identity: ProjectIdentity
