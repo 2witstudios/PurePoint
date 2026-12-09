@@ -10,8 +10,11 @@ this platform, or one the scan cannot resolve, fails the run instead of looking 
 
   python3 scripts/quarantined-rust-tests.py          # list them
   python3 scripts/quarantined-rust-tests.py --run    # run them
+  … --run --report <file.json>      # one platform of the nightly: compiled-out tests are absent
+  … --check-reports <dir>           # fail any test no platform's report ran
 """
 
+import json
 import re
 import subprocess
 import sys
@@ -63,17 +66,36 @@ def ignored_tests(crate):
 
 
 def resolve(names, listed):
-    """Map each quarantined fn name to its one exact test path; collect the problems."""
-    paths, problems = [], []
+    """Map each quarantined fn name to its exact test path.
+
+    Returns (paths, absent names, problems): a name with no ignored test on this
+    platform is absent (compiled out here); one naming several tests is a problem.
+    """
+    paths, absent, problems = [], [], []
     for name in names:
         matches = sorted({path for path in listed if path.rsplit("::", 1)[-1] == name})
         if not matches:
-            problems.append(f"{name}: not compiled on this platform, so it did not run")
+            absent.append(name)
         elif len(matches) > len([n for n in names if n == name]):
             problems.append(f"{name}: ambiguous, also names {matches}; rename the test")
         else:
             paths.extend(matches)
-    return sorted(set(paths)), problems
+    return sorted(set(paths)), absent, problems
+
+
+def option(argv, flag):
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+def check_reports(tests, directory):
+    """Fail any quarantined test that no platform's run compiled (the nightly's last job)."""
+    ran = set()
+    for report in Path(directory).glob("**/*.json"):
+        ran |= {key for key, state in json.loads(report.read_text()).items() if state != "absent"}
+    missing = [f"{crate}: {name}" for crate, name, _ in tests if f"{crate}::{name}" not in ran]
+    for test in missing:
+        print("QUARANTINE: not compiled on any nightly platform, so it never ran:", test)
+    return 1 if missing else 0
 
 
 def main(argv):
@@ -82,13 +104,22 @@ def main(argv):
         print(f"{code}\t{crate}\t{name}")
     if not tests:
         print("No quarantined Rust tests.")
+    if "--check-reports" in argv:
+        return check_reports(tests, option(argv, "--check-reports"))
     if "--run" not in argv:
         return 0
-    problems = []
+    # With --report, a test compiled out on this platform is recorded as absent rather
+    # than failed: the nightly runs each platform and --check-reports requires one run.
+    report_path = option(argv, "--report")
+    states, problems = {}, []
     for crate in sorted({crate for crate, _, _ in tests}):
         names = [name for c, name, _ in tests if c == crate]
-        paths, unresolved = resolve(names, ignored_tests(crate))
+        paths, absent, unresolved = resolve(names, ignored_tests(crate))
         problems += [f"{crate}: {problem}" for problem in unresolved]
+        for name in absent:
+            states[f"{crate}::{name}"] = "absent"
+            if report_path is None:
+                problems.append(f"{crate}: {name}: not compiled on this platform, so it did not run")
         if not paths:
             continue
         command = ["cargo", "test", "-p", crate, "--", "--ignored", "--exact", *paths]
@@ -97,8 +128,12 @@ def main(argv):
         sys.stdout.write(run.stdout)
         sys.stderr.write(run.stderr)
         for path in paths:
-            if f"test {path} ... ok" not in run.stdout:
+            passed = f"test {path} ... ok" in run.stdout
+            states[f"{crate}::{path.rsplit('::', 1)[-1]}"] = "ok" if passed else "failed"
+            if not passed:
                 problems.append(f"{crate}: {path} did not pass")
+    if report_path:
+        Path(report_path).write_text(json.dumps(states, indent=2, sort_keys=True))
     for problem in problems:
         print("QUARANTINE:", problem)
     return 1 if problems else 0
