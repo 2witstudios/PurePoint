@@ -68,6 +68,7 @@ fn read_identity(
     root: &Path,
     install_id: &str,
     global_config: Option<&GitConfig>,
+    home: Option<&Path>,
 ) -> (ProjectGitIdentity, WatchSet) {
     let canonical_root = root.to_string_lossy().into_owned();
     let mut identity = ProjectGitIdentity::default();
@@ -111,7 +112,7 @@ fn read_identity(
                         let config_dir = dirs.common_dir.clone();
                         merged
                             .entries
-                            .extend(with_includes(repository, &config_dir, None, 0).entries);
+                            .extend(with_includes(repository, &config_dir, home, 0).entries);
                         merged
                     })
                     .map_err(|e| e.to_string()),
@@ -326,6 +327,21 @@ fn remote_default_branch(dirs: &GitDirs, remote: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Where Apple, Homebrew, distribution and Git for Windows builds keep the
+/// system config. A given git reads only its own; reading all of them can
+/// apply a stale file's `insteadOf` (documented).
+#[cfg(not(windows))]
+const SYSTEM_CONFIGS: &[&str] = &[
+    "/etc/gitconfig",
+    "/opt/homebrew/etc/gitconfig",
+    "/usr/local/etc/gitconfig",
+];
+#[cfg(windows)]
+const SYSTEM_CONFIGS: &[&str] = &[
+    r"C:\Program Files\Git\etc\gitconfig",
+    r"C:\ProgramData\Git\config",
+];
+
 /// How deep `include.path` is followed, as git's own limit.
 const MAX_INCLUDE_DEPTH: usize = 10;
 
@@ -337,18 +353,17 @@ const MAX_INCLUDE_DEPTH: usize = 10;
 fn global_config(home: Option<&Path>) -> Option<GitConfig> {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let mut files: Vec<PathBuf> = Vec::new();
-    if env("GIT_CONFIG_NOSYSTEM").is_none() {
+    // A git boolean: unset, empty, 0, false, no or off read the system file.
+    let no_system = env("GIT_CONFIG_NOSYSTEM").is_some_and(|value| {
+        !matches!(
+            value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    });
+    if !no_system {
         match env("GIT_CONFIG_SYSTEM") {
             Some(path) => files.push(path.into()),
-            // Where Apple, Homebrew and distribution builds of git look.
-            None => files.extend(
-                [
-                    "/etc/gitconfig",
-                    "/opt/homebrew/etc/gitconfig",
-                    "/usr/local/etc/gitconfig",
-                ]
-                .map(PathBuf::from),
-            ),
+            None => files.extend(SYSTEM_CONFIGS.iter().map(PathBuf::from)),
         }
     }
     match env("GIT_CONFIG_GLOBAL") {
@@ -485,7 +500,7 @@ impl Engine {
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || {
             let global = global_config(home.as_deref());
-            read_identity(&root, &install_id, global.as_ref())
+            read_identity(&root, &install_id, global.as_ref(), home.as_deref())
         })
         .await
         .unwrap_or_else(|_| {
@@ -560,7 +575,7 @@ impl Engine {
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (identity, watch) = self.read_identity_blocking(root).await;
-        let watcher = arm_watch(self.watch_context(), root.to_owned(), watch);
+        let watcher = arm_watch(self.watch_context(), root.to_owned(), watch).map(|a| a.watcher);
         let replaced = self.git_identities.entries.lock().unwrap().insert(
             root.to_owned(),
             Cached {
@@ -632,7 +647,7 @@ impl WatchContext {
         );
         move || {
             let global = global_config(home.as_deref());
-            read_identity(&path, &install_id, global.as_ref())
+            read_identity(&path, &install_id, global.as_ref(), home.as_deref())
         }
     }
 }
@@ -642,16 +657,13 @@ impl WatchContext {
 /// `head` alone, pushes the project list. When the re-read finds new places
 /// to watch (`git init`, a first fetch creating `refs/remotes`), the watch is
 /// re-armed. `None` when nothing could be watched.
-fn arm_watch(
-    context: WatchContext,
-    root: String,
-    watch: WatchSet,
-) -> Option<Box<dyn notify::Watcher + Send>> {
+fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Armed> {
     use notify::Watcher;
     if watch.dirs.is_empty() {
         return None;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    let kick = tx.clone();
     let watched = watch.dirs.clone();
     let handler = move |event: notify::Result<notify::Event>| {
         let relevant = match &event {
@@ -695,7 +707,15 @@ fn arm_watch(
             let rearm = next_watch != watch;
             let replacement = rearm
                 .then(|| arm_watch(context.clone(), root.clone(), next_watch))
-                .flatten();
+                .flatten()
+                .map(|armed| {
+                    // A change made while this read ran (queued on this
+                    // watch, now being replaced) is re-read on the new one.
+                    if rx.try_recv().is_ok() {
+                        let _ = armed.kick.try_send(());
+                    }
+                    armed.watcher
+                });
             let (pushed, old_watcher) = {
                 let mut entries = identities.entries.lock().unwrap();
                 let Some(cached) = entries.get_mut(&root) else {
@@ -722,7 +742,17 @@ fn arm_watch(
             }
         }
     });
-    Some(Box::new(watcher))
+    Some(Armed {
+        watcher: Box::new(watcher),
+        kick,
+    })
+}
+
+/// A started watch: its watcher, and a way to queue one refresh on it. Drop
+/// `kick` once used, or the watch's task outlives its watcher.
+struct Armed {
+    watcher: Box<dyn notify::Watcher + Send>,
+    kick: tokio::sync::mpsc::Sender<()>,
 }
 
 #[cfg(test)]

@@ -288,7 +288,7 @@ async fn given_packed_refs_should_resolve_head() {
     let dir = repo(&tmp.path().join("repo"));
     git(&dir, &["pack-refs", "--all"]);
     assert!(!dir.join(".git/refs/heads/main").exists());
-    let (identity, _) = read_identity(&dir, "install", None);
+    let (identity, _) = read_identity(&dir, "install", None, None);
     assert_eq!(
         identity.head.as_deref(),
         Some(git(&dir, &["rev-parse", "HEAD"]).as_str())
@@ -437,7 +437,7 @@ async fn given_a_removed_project_should_forget_its_identity_and_watch() {
         matches!(response, Response::ProjectRemoved { .. }),
         "{response:?}"
     );
-    inventory(&engine, InventoryKind::Projects).await;
+    // Removal itself forgets it, before any inventory or subscriber.
     assert!(engine.cached_git_identity(&root).is_none());
 }
 
@@ -654,9 +654,9 @@ async fn given_a_local_path_remote_should_share_an_id_here_but_not_across_instal
     for dir in [&first, &second] {
         git(dir, &["remote", "add", "origin", &bare.to_string_lossy()]);
     }
-    let (a, _) = read_identity(&first, "install-1", None);
-    let (b, _) = read_identity(&second, "install-1", None);
-    let (elsewhere, _) = read_identity(&first, "install-2", None);
+    let (a, _) = read_identity(&first, "install-1", None, None);
+    let (b, _) = read_identity(&second, "install-1", None, None);
+    let (elsewhere, _) = read_identity(&first, "install-2", None, None);
     assert!(a.remote_key.as_deref().unwrap().starts_with("file:"));
     assert!(a.project_id.as_deref().unwrap().starts_with("l-"), "{a:?}");
     assert_eq!(
@@ -674,7 +674,7 @@ async fn given_a_reftable_repository_should_report_an_error_not_a_bogus_branch()
     let tmp = tempfile::tempdir().unwrap();
     let dir = repo(&tmp.path().join("repo"));
     std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
-    let (identity, _) = read_identity(&dir, "install", None);
+    let (identity, _) = read_identity(&dir, "install", None, None);
     assert_eq!(identity.current_branch, None);
     assert_eq!(identity.head, None);
     assert!(
@@ -759,4 +759,21 @@ async fn given_a_token_in_any_scheme_should_never_reach_inventory_push_or_error(
         assert!(!shown.contains(TOKEN), "{form}: {shown}");
         assert!(!shown.contains("u:"), "{form}: userinfo kept in {shown}");
     }
+}
+
+#[tokio::test]
+async fn given_a_repository_include_under_home_should_apply_its_instead_of() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("urls.inc"),
+        "[url \"https://github.com/\"]\n\tinsteadOf = gh:\n",
+    )
+    .unwrap();
+    let dir = repo(&tmp.path().join("repo"));
+    git(&dir, &["config", "include.path", "~/urls.inc"]);
+    git(&dir, &["remote", "add", "origin", "gh:o/r"]);
+    let (identity, _) = read_identity(&dir, "install", None, Some(&home));
+    assert_eq!(identity.remote_key.as_deref(), Some("github.com/o/r"));
 }
