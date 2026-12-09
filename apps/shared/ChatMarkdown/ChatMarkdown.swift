@@ -78,8 +78,69 @@ nonisolated struct ChatMarkdownDocument: Sendable {
 actor ChatMarkdownPreparation {
     nonisolated static let shared = ChatMarkdownPreparation()
     func prepare(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
-        ChatMarkdown.document(source, agentNames: agentNames)
+        let cache = ChatMarkdownDocumentCache.shared
+        if let cached = cache.document(for: source, agentNames: agentNames) { return cached }
+        let document = ChatMarkdown.document(source, agentNames: agentNames)
+        // A cancelled parse stops part way: keep only whole documents.
+        if !Task.isCancelled { cache.store(document, for: source, agentNames: agentNames) }
+        return document
     }
+}
+
+/// Parsed documents by source and agent roster, shared by every Markdown view, so a reply drawn
+/// again (a chat switched back to, a page of history revealed) shows its Markdown in the first
+/// frame instead of its plain text followed by a parse and a second layout. Least recently used
+/// documents go first once the sources held pass `costLimit` characters. Safe from any thread.
+nonisolated final class ChatMarkdownDocumentCache: @unchecked Sendable {
+    static let shared = ChatMarkdownDocumentCache()
+    /// About a dozen long chats' worth of replies.
+    static let defaultCostLimit = 1_000_000
+
+    private struct Key: Hashable {
+        let source: String
+        let agentNames: [String: String]
+    }
+
+    let costLimit: Int
+    private let lock = NSLock()
+    private var entries: [Key: (document: ChatMarkdownDocument, used: UInt64)] = [:]
+    private var clock: UInt64 = 0
+    private var cost = 0
+
+    init(costLimit: Int = ChatMarkdownDocumentCache.defaultCostLimit) {
+        self.costLimit = max(1, costLimit)
+    }
+
+    var count: Int { lock.withLock { entries.count } }
+    /// Characters of source held.
+    var heldCost: Int { lock.withLock { cost } }
+
+    func document(for source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument? {
+        let key = Key(source: source, agentNames: agentNames)
+        return lock.withLock {
+            guard let entry = entries[key] else { return nil }
+            clock += 1
+            entries[key] = (entry.document, clock)
+            return entry.document
+        }
+    }
+
+    func store(_ document: ChatMarkdownDocument, for source: String, agentNames: [String: String] = [:]) {
+        let key = Key(source: source, agentNames: agentNames)
+        lock.withLock {
+            clock += 1
+            if entries.updateValue((document, clock), forKey: key) == nil { cost += Self.cost(key) }
+            guard cost > costLimit else { return }
+            // Evict down to three quarters, so a full cache does not sort on every store.
+            for (old, _) in entries.sorted(by: { $0.value.used < $1.value.used }) where cost > costLimit * 3 / 4 {
+                guard old != key else { continue }
+                entries[old] = nil
+                cost -= Self.cost(old)
+            }
+        }
+    }
+
+    private static func cost(_ key: Key) -> Int { max(1, key.source.utf8.count) }
 }
 
 /// The caller supplies only the roster belonging to this conversation.

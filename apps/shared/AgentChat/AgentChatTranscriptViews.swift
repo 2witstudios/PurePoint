@@ -42,9 +42,12 @@ struct AgentChatTranscriptItems: View {
     /// Draw only the newest rows of a long conversation (PERF-NAV-7); nil draws every row. Pass
     /// the same window to `AgentChatTranscript` so older rows page in near the top.
     var window: AgentChatTranscriptWindow? = nil
+    /// The grouping, kept by the conversation so a chat drawn again does not regroup its items;
+    /// nil keeps it in this view.
+    var cache: AgentChatTranscriptCache? = nil
     let context: AgentChatTranscriptContext
     /// Not observed: refilling it during `body` does not invalidate the view.
-    @State private var cache = AgentChatTranscriptCache()
+    @State private var ownCache = AgentChatTranscriptCache()
     /// The latest context, for the rewind and fork actions of rows SwiftUI skipped: their closures
     /// were made by an earlier body. Not observed, like the cache.
     @State private var live = AgentChatTranscriptLiveContext()
@@ -62,7 +65,7 @@ struct AgentChatTranscriptItems: View {
         live.context = context
         let live = self.live
         let undo = $undo
-        let rows = cache.rows(for: items, projectRoot: context.projectRoot)
+        let rows = (cache ?? ownCache).rows(for: items, projectRoot: context.projectRoot)
         let drawn = window?.visible(rows) ?? rows[...]
         return Group {
             ForEach(drawn) { row in
