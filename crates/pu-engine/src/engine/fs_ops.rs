@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use pu_core::manifest;
 use pu_core::protocol::{FsEntry, Request, Response};
+use pu_core::worktree_layout::WorktreeLayout;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::Engine;
@@ -132,27 +133,28 @@ pub(crate) async fn is_trusted_worktree(project_root: &str, path: &Path) -> bool
 
 fn is_trusted_worktree_path(project_root: &str, path: &Path) -> bool {
     let root = Path::new(project_root);
-    let (Ok(project), Ok(dir)) = (
-        root.canonical(),
-        pu_core::paths::pu_dir(root).join("worktrees").canonical(),
-    ) else {
+    let Ok(project) = root.canonical() else {
         return false;
     };
+    let homes = WorktreeLayout::for_project(root).canonical_homes();
     let home = pu_core::paths::home_dir().ok();
-    trusted_worktree(path, &dir, &project, home.as_deref()).is_some()
+    trusted_worktree(path, &homes, &project, home.as_deref()).is_some()
 }
 
 /// A manifest worktree path is trusted only where the daemon creates
-/// worktrees: strictly inside `<root>/.pu/worktrees/` (canonicalized), and
-/// never `/` or an ancestor of the project root or `$HOME`.
+/// worktrees: strictly inside one of the project's managed worktree homes
+/// (canonicalized; see `WorktreeLayout`), and never `/` or an ancestor of
+/// the project root or `$HOME`.
 fn trusted_worktree(
     worktree: &Path,
-    worktrees_dir: &Path,
+    worktree_homes: &[PathBuf],
     project: &Path,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
     let canonical = worktree.canonical().ok()?;
-    let inside = canonical.starts_with(worktrees_dir) && canonical != worktrees_dir;
+    let inside = worktree_homes
+        .iter()
+        .any(|dir| canonical.starts_with(dir) && &canonical != dir);
     let too_broad = canonical.parent().is_none()
         || project.starts_with(&canonical)
         || home.is_some_and(|home| home.starts_with(&canonical));
@@ -182,14 +184,13 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
         if is_too_broad_project_root(&canonical, home) {
             continue;
         }
-        let worktrees_dir = pu_core::paths::pu_dir(root)
-            .join("worktrees")
-            .canonical()
-            .ok();
-        if let (Some(worktrees_dir), Ok(m)) = (worktrees_dir, manifest::read_manifest(root)) {
-            roots.extend(m.worktrees.values().filter_map(|wt| {
-                trusted_worktree(Path::new(&wt.path), &worktrees_dir, &canonical, home)
-            }));
+        let homes = WorktreeLayout::for_project(root).canonical_homes();
+        if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
+            roots.extend(
+                m.worktrees.values().filter_map(|wt| {
+                    trusted_worktree(Path::new(&wt.path), &homes, &canonical, home)
+                }),
+            );
         }
         roots.push(canonical);
     }

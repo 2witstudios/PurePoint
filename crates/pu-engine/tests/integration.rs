@@ -595,7 +595,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
             panic!("expected worktree");
         };
         let branch_ref = format!("refs/heads/pu/{name}");
-        let path = pu_core::paths::worktree_path(&root, &worktree_id);
+        let path = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id);
         fixture_git(&root, &["push", "origin", &branch_ref]);
         let published = fixture_git(remote.path(), &["show-ref", "--verify", &branch_ref]);
         std::fs::write(path.join("unsaved.txt"), b"local work").unwrap();
@@ -667,7 +667,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         other => panic!("expected CreateWorktreeResult, got {other:?}"),
     };
 
-    let wt_path = pu_core::paths::worktree_path(&project_path, &wt_id);
+    let wt_path = pu_core::worktree_layout::new_worktree_path(&project_path, &wt_id);
     assert!(wt_path.exists());
 
     let remote = bare_fixture_remote(&project_path);
