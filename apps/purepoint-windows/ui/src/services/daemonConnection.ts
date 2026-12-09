@@ -579,6 +579,13 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   agent_resolved: passthrough(),
   push_devices: passthrough(),
   push_test_result: passthrough(),
+  // Protocol 24 (C4 to C6): the publish, clone and fetch-first flows read these with their own
+  // decoders above.
+  publish_project_result: passthrough(),
+  suggested_clone_dir: passthrough(),
+  clone_progress: passthrough(),
+  clone_project_result: passthrough(),
+  worktree_fetch_failed: passthrough(),
   project_order: (o) => ({
     type: 'project_order',
     project_roots: at(o, 'project_roots', strings, '$'),
