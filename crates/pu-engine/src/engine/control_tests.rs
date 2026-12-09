@@ -702,3 +702,38 @@ async fn given_a_delivery_waiting_on_the_screen_should_not_block_resize_input_or
     );
     waiting.abort();
 }
+
+/// P0 gate A4: a delivery whose record cannot be written is refused for any
+/// principal but the local one, and nothing reaches the agent; a local
+/// delivery still goes ahead.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_an_unrecordable_delivery_should_refuse_a_peer_and_let_local_through() {
+    let agent = agent().await;
+    let state = agent.engine.engine_state().unwrap().clone();
+    let deliverer = agent.engine.deliverer();
+    let fail_next = || {
+        state
+            .faults
+            .begin_delivery
+            .store(true, std::sync::atomic::Ordering::SeqCst)
+    };
+
+    fail_next();
+    let refused = deliverer
+        .deliver_as("peer:m-peer", &agent.agent_id, "peer-unrecorded")
+        .await;
+    assert!(
+        matches!(refused, Err(crate::delivery::DeliveryError::NotRecorded(_))),
+        "{refused:?}"
+    );
+
+    fail_next();
+    assert!(
+        deliverer
+            .deliver_as("local", &agent.agent_id, "local-unrecorded")
+            .await
+            .unwrap()
+    );
+    assert!(occurrences(&agent, "local-unrecorded", 1).await >= 1);
+    assert_eq!(occurrences(&agent, "peer-unrecorded", 0).await, 0);
+}

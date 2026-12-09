@@ -170,6 +170,8 @@ impl std::fmt::Debug for EngineState {
 pub(crate) struct Faults {
     /// The next `mark_running` fails as if the disk were full.
     pub(crate) mark_running: std::sync::atomic::AtomicBool,
+    /// The next `begin_delivery` fails.
+    pub(crate) begin_delivery: std::sync::atomic::AtomicBool,
 }
 
 /// `<home>/state/engine.db`.

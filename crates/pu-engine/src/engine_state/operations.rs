@@ -221,17 +221,31 @@ pub(crate) fn compact(conn: &Connection, now: i64) -> Result<usize, StateError> 
 impl super::EngineState {
     /// Record a local text delivery to `agent_id` before it is attempted
     /// (C13). Returns its operation ID.
-    pub async fn begin_delivery(&self, agent_id: &str, text: &str) -> Result<String, StateError> {
+    pub async fn begin_delivery(
+        &self,
+        principal: &str,
+        agent_id: &str,
+        text: &str,
+    ) -> Result<String, StateError> {
+        #[cfg(test)]
+        if self
+            .faults
+            .begin_delivery
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StateError::Closed);
+        }
         use sha2::{Digest as _, Sha256};
         let digest: String = Sha256::digest(format!("{agent_id}\n{text}"))
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
         let ttl = self.receipt_ttl_ms();
+        let principal = principal.to_string();
         self.call(move |conn| {
             match begin(
                 conn,
-                "local",
+                &principal,
                 None,
                 "deliver_text",
                 &digest,
@@ -250,11 +264,12 @@ impl super::EngineState {
     /// `not_delivered`. Nothing is ever replayed from this record.
     pub async fn finish_delivery(
         &self,
+        principal: &str,
         op_id: &str,
         state: OpState,
         result: Value,
     ) -> Result<(), StateError> {
-        self.finish_operation("local", op_id, state, Some(result))
+        self.finish_operation(principal, op_id, state, Some(result))
             .await
     }
 }

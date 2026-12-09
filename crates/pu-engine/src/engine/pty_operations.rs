@@ -618,22 +618,42 @@ impl Deliverer {
     /// and a loud error if it fails; others get the plain chunked write.
     /// Returns `Ok(false)` if the agent has no session.
     pub(super) async fn deliver(&self, agent_id: &str, text: &str) -> Result<bool, DeliveryError> {
+        self.deliver_as("local", agent_id, text).await
+    }
+
+    /// [`Self::deliver`] on behalf of `principal` (its key: `local`, or
+    /// `peer:<member>`). A delivery is recorded before it is attempted; if
+    /// the record cannot be written, a local delivery goes ahead (logged)
+    /// and any other principal's is refused (P0 gate A4).
+    pub(crate) async fn deliver_as(
+        &self,
+        principal: &str,
+        agent_id: &str,
+        text: &str,
+    ) -> Result<bool, DeliveryError> {
         // A discrete delivery is a durable operation (C13): recorded before
         // it is attempted, and settled as written, partial or unknown.
         let receipt = match &self.state {
-            Some(state) => state
-                .begin_delivery(agent_id, text)
-                .await
-                .inspect_err(|error| {
+            Some(state) => match state.begin_delivery(principal, agent_id, text).await {
+                Ok(op_id) => Some(op_id),
+                Err(error) if principal == "local" => {
                     tracing::warn!(agent_id, %error, "could not record the delivery");
-                })
-                .ok(),
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(agent_id, principal, %error, "delivery refused: it could not be recorded");
+                    return Err(DeliveryError::NotRecorded(error.to_string()));
+                }
+            },
             None => None,
         };
         let delivered = self.deliver_unrecorded(agent_id, text).await;
         if let (Some(state), Some(op_id)) = (&self.state, receipt) {
             let (outcome, result) = delivery_outcome(&delivered);
-            if let Err(error) = state.finish_delivery(&op_id, outcome, result).await {
+            if let Err(error) = state
+                .finish_delivery(principal, &op_id, outcome, result)
+                .await
+            {
                 tracing::warn!(agent_id, %error, "could not settle the delivery record");
             }
         }
