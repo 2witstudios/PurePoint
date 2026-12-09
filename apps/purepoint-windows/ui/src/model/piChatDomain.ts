@@ -225,7 +225,7 @@ export function endpointHostClass(endpoint: string): HostClass | null {
   return host === '' ? null : hostClass(host);
 }
 
-/** A Point Guard chat address: ws or wss, `/v1`, loopback or the tailnet (`PiConnectionAddress`). */
+/** A Point Guard chat address: ws or wss, `/v1`, a host the shared address rule accepts (`PiConnectionAddress.url`). */
 export function piConnectionURL(input: string): URL | null {
   let url: URL;
   try {
@@ -246,28 +246,8 @@ export function piConnectionURL(input: string): URL | null {
     url.pathname !== '/v1'
   )
     return null;
-  const labels = host.split('.');
-  const numericIPv4 =
-    labels.length === 4 &&
-    labels.every((l) => /^\d{1,3}$/.test(l) && (l === '0' || !l.startsWith('0')));
-  const [first, second] = numericIPv4 ? labels.map(Number) : [];
-  const tailnetIPv4 =
-    numericIPv4 &&
-    first === 100 &&
-    second !== undefined &&
-    second >= 64 &&
-    second <= 127 &&
-    labels.every((l) => Number(l) <= 255);
-  const allowed =
-    tailnetIPv4 ||
-    host === '127.0.0.1' ||
-    host === 'localhost' ||
-    host === '[::1]' ||
-    host === '::1' ||
-    host.startsWith('fd7a:115c:a1e0:') ||
-    host.startsWith('[fd7a:115c:a1e0:') ||
-    host.endsWith('.ts.net');
-  return allowed ? url : null;
+  // The shared address rule (LANP-1), judged on the host as written.
+  return endpointHostClass(input.trim()) === null ? null : url;
 }
 
 /** The canonical endpoint text (the Swift `url.absoluteString`), or null. */

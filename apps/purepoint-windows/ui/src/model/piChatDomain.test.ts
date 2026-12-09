@@ -82,14 +82,19 @@ describe('makeComposerPayload', () => {
 });
 
 describe('addresses and pairing', () => {
-  it('given chat addresses should accept loopback and the tailnet only', () => {
+  it('given chat addresses should accept loopback, the tailnet, private networks and .local (LANP-1)', () => {
     expect(piEndpoint(' ws://127.0.0.1:8787/v1 ')).toBe('ws://127.0.0.1:8787/v1');
+    expect(piEndpoint('wss://192.168.1.20:8787/v1')).toBe('wss://192.168.1.20:8787/v1');
+    expect(piEndpoint('wss://studio.local:8787/v1')).toBe('wss://studio.local:8787/v1');
     expect(piEndpoint('wss://100.100.1.2:8787/v1')).toBe('wss://100.100.1.2:8787/v1');
     expect(piEndpoint('wss://host.tail1234.ts.net/v1')).toBe('wss://host.tail1234.ts.net/v1');
     expect(piEndpoint('ws://[::1]:9/v1')).toBe('ws://[::1]:9/v1');
     for (const bad of [
       'http://127.0.0.1:1/v1',
       'ws://8.8.8.8:1/v1',
+      'ws://10.0.1:1/v1',
+      'ws://169.254.3.4:1/v1',
+      'ws://[::ffff:192.168.1.2]:1/v1',
       'ws://100.128.0.1:1/v1',
       'ws://100.064.0.1:1/v1',
       'ws://127.0.0.1:1/v2',
