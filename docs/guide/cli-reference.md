@@ -128,6 +128,8 @@ pu status [--agent <id>] [--json]
 
 Without `--agent`, status also names the computer: its machine ID (`machine_id` in JSON) and, on this computer, where its key is kept (`machine_key_backend`: `secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment reports `machine_identity_error` instead.
 
+In JSON, each agent also carries its current run, when the daemon keeps one: `run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`, `interrupted` or `unknown`), `control_epoch`, `session_revision` and `lifetime_mechanism` (`job` on Windows, `none` elsewhere until the guardian lands). An `unknown` run is one a restarted daemon could not confirm had stopped; it keeps its place against the run limit.
+
 ## bench
 
 Suspend (bench) agents. Pauses the agent process.

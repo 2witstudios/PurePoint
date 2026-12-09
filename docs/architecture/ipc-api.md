@@ -52,6 +52,8 @@ A managed hook uses `evaluate_hook_gate` with the project root, worktree root, G
   - Read-only configuration and definitions: `get_config`, `list_templates`, `get_template`, `list_agent_defs`, `get_agent_def`, `list_swarm_defs`, `get_swarm_def`, `list_schedules`, `get_schedule`, `list_triggers`, `get_trigger`.
   - Files and git, confined to registered projects (MACH-007): `fs_list`, `fs_stat`, `fs_read`, `fs_write`, `fs_delete`, `subscribe_fs`, `attach_file`, `git_exec`. These carry the most risk on the operation surface; mesh grants must name them explicitly.
 
+! [IPC-007] New failure modes are new `Error` code strings, not a protocol bump (Hub mesh C15): `CAPACITY` (a launch beyond `max_runs` live runs), `OP_CONFLICT` (an operation ID reused with a different request, or a write in a closed operation window), and, for the per-agent command boundary and mesh control, `STALE_EPOCH`, `STALE_RUN`, `STALE_WRITER`, `STALE_REVISION`, `SEQ_GAP`, `SEQ_CONFLICT` and `GUARDIAN_DOWN`. The strings live in `pu-engine/src/engine_state` (`codes`). `AgentStatusReport` gains the optional, flattened `run_id`, `control_epoch`, `session_revision`, `lifecycle` and `lifetime_mechanism` (DAEMON-010), omitted when the daemon keeps no run for the agent.
+
 ## Open Questions
 
 ? [IPC-003] Should the API be split into tiers or kept as one service?
