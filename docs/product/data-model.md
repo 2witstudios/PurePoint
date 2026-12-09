@@ -160,6 +160,7 @@ GlobalAgentSettings (~/.pu/agent-settings.yaml):
 ProjectGitIdentity (all optional; absent from daemons older than v23):
   project_id: "p-" + base32(SHA-256(remote_key))[..16]
               | "l-" + base32(SHA-256("<install id>\n<canonical root>"))[..16]  (no remote)
+              | "l-" + base32(SHA-256("<install id>\n<remote_key>"))[..16]  (local-path remote)
   remote_key: normalized identifying remote, e.g. "github.com/2witstudios/purepoint"
   remote_url: identifying remote URL, credentials stripped
   default_branch, current_branch (None when detached), head (full SHA)

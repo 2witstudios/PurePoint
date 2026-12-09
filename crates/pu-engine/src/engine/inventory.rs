@@ -346,14 +346,19 @@ impl Engine {
         root: &str,
         explicit: bool,
     ) -> Result<(), Response> {
+        // A read that starts after this point is as good as our own: a
+        // client that saw the registration may have made it already.
+        let since = self.git_identity_generation();
         self.register_project_entry(root, explicit).await?;
         let path = PathBuf::from(root);
         if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
             let canonical = canonical.to_string_lossy().into_owned();
             if self.registered_projects().contains(&canonical) {
-                let before = self.cached_git_identity(&canonical);
-                let after = self.refresh_git_identity(&canonical).await;
-                if before.is_some_and(|before| before != after) {
+                let (before, after) = self.refresh_git_identity_since(&canonical, since).await;
+                // As the watch: a new head alone is not pushed.
+                if before
+                    .is_some_and(|before| !super::git_identity::same_except_head(&before, &after))
+                {
                     let _ = self.projects_changed.send(());
                 }
             }

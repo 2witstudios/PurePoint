@@ -611,3 +611,77 @@ fn given_only_the_head_moving_should_not_count_as_an_identity_change() {
         &on(Some("topic"), "a")
     ));
 }
+
+#[test]
+fn given_a_project_inside_a_folder_named_refs_should_ignore_index_writes() {
+    let root = Path::new("/work/refs/app");
+    let dirs = vec![
+        (root.to_path_buf(), notify::RecursiveMode::NonRecursive),
+        (root.join(".git"), notify::RecursiveMode::NonRecursive),
+        (root.join(".git/refs"), notify::RecursiveMode::NonRecursive),
+        (
+            root.join(".git/refs/heads"),
+            notify::RecursiveMode::Recursive,
+        ),
+    ];
+    for noise in [
+        ".git/index",
+        ".git/ORIG_HEAD",
+        ".git/FETCH_HEAD",
+        "src/main.rs",
+    ] {
+        assert!(!is_identity_change(&root.join(noise), &dirs), "{noise}");
+    }
+    for change in [
+        ".git",
+        ".git/HEAD",
+        ".git/config.lock",
+        ".git/packed-refs",
+        ".git/refs/remotes",
+        ".git/refs/heads/topic/x",
+    ] {
+        assert!(is_identity_change(&root.join(change), &dirs), "{change}");
+    }
+}
+
+#[tokio::test]
+async fn given_a_local_path_remote_should_share_an_id_here_but_not_across_installs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("bare.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    let (first, second) = (repo(&tmp.path().join("a")), repo(&tmp.path().join("b")));
+    for dir in [&first, &second] {
+        git(dir, &["remote", "add", "origin", &bare.to_string_lossy()]);
+    }
+    let (a, _) = read_identity(&first, "install-1", None);
+    let (b, _) = read_identity(&second, "install-1", None);
+    let (elsewhere, _) = read_identity(&first, "install-2", None);
+    assert!(a.remote_key.as_deref().unwrap().starts_with("file:"));
+    assert!(a.project_id.as_deref().unwrap().starts_with("l-"), "{a:?}");
+    assert_eq!(
+        a.project_id, b.project_id,
+        "one repository on this computer"
+    );
+    assert_ne!(
+        a.project_id, elsewhere.project_id,
+        "the same path on another computer is another repository"
+    );
+}
+
+#[tokio::test]
+async fn given_a_reftable_repository_should_report_an_error_not_a_bogus_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(&tmp.path().join("repo"));
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+    let (identity, _) = read_identity(&dir, "install", None);
+    assert_eq!(identity.current_branch, None);
+    assert_eq!(identity.head, None);
+    assert!(
+        identity
+            .git_identity_error
+            .as_deref()
+            .is_some_and(|e| e.contains("reftable")),
+        "{identity:?}"
+    );
+}

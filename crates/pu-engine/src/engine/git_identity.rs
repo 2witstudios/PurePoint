@@ -32,10 +32,17 @@ const MAX_SYMREF_DEPTH: usize = 5;
 #[derive(Default)]
 pub(super) struct GitIdentities {
     entries: Mutex<HashMap<String, Cached>>,
+    /// One read of a root at a time, so a registration and a client's
+    /// cache miss share a read instead of racing two.
+    reading: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Counts reads; a [`Cached`] records the one it came from.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 struct Cached {
     identity: ProjectGitIdentity,
+    /// The [`GitIdentities::generation`] its read started at.
+    read: u64,
     /// Dropping it stops the watch and ends the refresh task.
     _watcher: Option<Box<dyn notify::Watcher + Send>>,
 }
@@ -49,7 +56,7 @@ struct GitDirs {
 }
 
 /// What the identity was read from, to watch.
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Clone)]
 struct WatchSet {
     dirs: Vec<(PathBuf, notify::RecursiveMode)>,
 }
@@ -80,8 +87,15 @@ fn read_identity(
                     .dirs
                     .push((dirs.common_dir.clone(), notify::RecursiveMode::NonRecursive));
             }
-            for refs in ["refs/heads", "refs/remotes"] {
-                let dir = dirs.common_dir.join(refs);
+            // `refs` itself, so a first fetch creating `refs/remotes` re-arms.
+            let refs = dirs.common_dir.join("refs");
+            if refs.is_dir() {
+                watch
+                    .dirs
+                    .push((refs.clone(), notify::RecursiveMode::NonRecursive));
+            }
+            for branches in ["heads", "remotes"] {
+                let dir = refs.join(branches);
                 if dir.is_dir() {
                     watch.dirs.push((dir, notify::RecursiveMode::Recursive));
                 }
@@ -131,6 +145,10 @@ fn read_identity(
         }
     }
     identity.project_id = Some(match &identity.remote_key {
+        // A path names a repository on this computer only: the same path on
+        // another computer may hold another repository (D-H16), so the ID is
+        // scoped to this install. Checkouts of it here still share one ID.
+        Some(key) if is_local_key(key) => gid::local_project_id(install_id, key),
         Some(key) => gid::project_id(key),
         None => gid::local_project_id(install_id, &canonical_root),
     });
@@ -211,6 +229,15 @@ fn is_object_id(text: &str) -> bool {
 }
 
 /// Current branch (None when detached) and head commit.
+/// A remote key naming a path on this computer (`file:…`, or a helper's
+/// `<transport>::file:…`).
+fn is_local_key(key: &str) -> bool {
+    key.starts_with("file:") || key.contains("::file:")
+}
+
+/// Where reftable keeps `HEAD`, which `.git/HEAD` then only points at.
+const REFTABLE_PLACEHOLDER: &str = "refs/heads/.invalid";
+
 fn read_head(dirs: &GitDirs, identity: &mut ProjectGitIdentity, errors: &mut Vec<String>) {
     let head = match std::fs::read_to_string(dirs.git_dir.join("HEAD")) {
         Ok(head) => head,
@@ -222,6 +249,10 @@ fn read_head(dirs: &GitDirs, identity: &mut ProjectGitIdentity, errors: &mut Vec
     let head = head.trim();
     if let Some(target) = head.strip_prefix("ref:") {
         let target = target.trim();
+        if target == REFTABLE_PLACEHOLDER {
+            errors.push("reftable refs are not read".to_owned());
+            return;
+        }
         identity.current_branch = target.strip_prefix("refs/heads/").map(str::to_owned);
         // An unborn branch has no commit yet: head stays None.
         identity.head = resolve_ref(dirs, target, 0);
@@ -316,7 +347,7 @@ fn global_config(home: Option<&Path>) -> Option<GitConfig> {
 
 /// Whether two identities differ only in `head`: a commit on the same
 /// branch, or a move while detached (a rebase step). Neither is pushed.
-fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
+pub(super) fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
     ProjectGitIdentity {
         head: None,
         ..a.clone()
@@ -328,6 +359,36 @@ fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
 
 /// Whether a changed path can change the identity: HEAD, config,
 /// packed-refs, gitdir links or anything under `refs/`.
+/// Whether a change at `path` can change the identity. Judged relative to
+/// the watched directory it is in (`dirs`), so a folder named `refs` in the
+/// project's own location does not count; outside them, by its name.
+fn is_identity_change(path: &Path, dirs: &[(PathBuf, notify::RecursiveMode)]) -> bool {
+    let within = dirs
+        .iter()
+        .filter_map(|(dir, _)| Some((dir, path.strip_prefix(dir).ok()?)))
+        // A watched directory itself is judged as an entry of its parent.
+        .filter(|(_, relative)| !relative.as_os_str().is_empty())
+        .max_by_key(|(dir, _)| dir.as_os_str().len());
+    match within {
+        // Under `refs`: every change is a branch, remote or remote HEAD.
+        Some((dir, _)) if is_refs_dir(dir) => true,
+        Some((_, relative)) => relative.components().count() == 1 && is_identity_path(relative),
+        None => is_identity_path(path),
+    }
+}
+
+/// `refs`, `refs/heads` or `refs/remotes` of a git directory.
+fn is_refs_dir(dir: &Path) -> bool {
+    fn name(dir: Option<&Path>) -> Option<&str> {
+        dir?.file_name()?.to_str()
+    }
+    match name(Some(dir)) {
+        Some("refs") => true,
+        Some("heads" | "remotes") => name(dir.parent()) == Some("refs"),
+        _ => false,
+    }
+}
+
 fn is_identity_path(path: &Path) -> bool {
     let relevant_name = path
         .file_name()
@@ -379,6 +440,7 @@ impl Engine {
     }
 
     /// The cached identity of `root`, if it has been read.
+    #[cfg(test)]
     pub(super) fn cached_git_identity(&self, root: &str) -> Option<ProjectGitIdentity> {
         self.git_identities
             .entries
@@ -399,22 +461,58 @@ impl Engine {
         if !registered {
             return self.read_identity_blocking(root).await.0;
         }
-        self.refresh_git_identity(root).await
+        // Any read, even one that finished while this waited, will do.
+        self.refresh_git_identity_since(root, 0).await.1
+    }
+
+    /// The generation to pass to [`Self::refresh_git_identity_since`] for
+    /// "a read that starts after now".
+    pub(super) fn git_identity_generation(&self) -> u64 {
+        self.git_identities
+            .generation
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Reads `root` again, caches it and (re)starts its watch. Returns the
     /// identity.
-    pub(super) async fn refresh_git_identity(&self, root: &str) -> ProjectGitIdentity {
+    /// `root`'s identity from a read that started at generation `since` or
+    /// later, reading (and re-arming its watch) only when there is none.
+    /// Returns the identity cached before, when this read replaced it.
+    pub(super) async fn refresh_git_identity_since(
+        &self,
+        root: &str,
+        since: u64,
+    ) -> (Option<ProjectGitIdentity>, ProjectGitIdentity) {
+        let lock = self
+            .git_identities
+            .reading
+            .lock()
+            .unwrap()
+            .entry(root.to_owned())
+            .or_default()
+            .clone();
+        let _reading = lock.lock().await;
+        let before = match self.git_identities.entries.lock().unwrap().get(root) {
+            Some(cached) if cached.read >= since => return (None, cached.identity.clone()),
+            Some(cached) => Some(cached.identity.clone()),
+            None => None,
+        };
+        let read = self
+            .git_identities
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (identity, watch) = self.read_identity_blocking(root).await;
         let watcher = arm_watch(self.watch_context(), root.to_owned(), watch);
-        self.git_identities.entries.lock().unwrap().insert(
+        let replaced = self.git_identities.entries.lock().unwrap().insert(
             root.to_owned(),
             Cached {
                 identity: identity.clone(),
+                read,
                 _watcher: watcher,
             },
         );
-        identity
+        drop(replaced);
+        (before, identity)
     }
 
     /// Drops the cached identity, and with it the watch, of every root not
@@ -422,6 +520,11 @@ impl Engine {
     pub(super) fn forget_unregistered_git_identities(&self, registered: &[String]) {
         self.git_identities
             .entries
+            .lock()
+            .unwrap()
+            .retain(|root, _| registered.contains(root));
+        self.git_identities
+            .reading
             .lock()
             .unwrap()
             .retain(|root, _| registered.contains(root));
@@ -437,6 +540,10 @@ impl Engine {
                 .collect()
         };
         drop(dropped);
+        let mut reading = self.git_identities.reading.lock().unwrap();
+        for root in roots {
+            reading.remove(root);
+        }
     }
 
     fn watch_context(&self) -> WatchContext {
@@ -487,11 +594,13 @@ fn arm_watch(
         return None;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    let watched = watch.dirs.clone();
     let handler = move |event: notify::Result<notify::Event>| {
         let relevant = match &event {
             Ok(event) => {
                 !matches!(event.kind, notify::EventKind::Access(_))
-                    && (event.need_rescan() || event.paths.iter().any(|p| is_identity_path(p)))
+                    && (event.need_rescan()
+                        || event.paths.iter().any(|p| is_identity_change(p, &watched)))
             }
             Err(_) => true,
         };
