@@ -42,6 +42,9 @@ pub trait PtyHandle: Send + Sync {
 /// Shared handle to an agent's terminal, cheap to clone out of the session lock.
 pub type Pty = Arc<dyn PtyHandle>;
 
+mod command_boundary;
+pub use command_boundary::PartialWrite;
+
 /// Unix PTY master.
 #[cfg(unix)]
 struct UnixPty {
@@ -430,7 +433,7 @@ impl NativePtyHost {
             tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx, lookup))
                 .await
                 .map_err(std::io::Error::other)??;
-        let pty: Pty = conpty.clone();
+        let pty = command_boundary::SerializedPty::wrap(conpty.clone())?;
         Ok(AgentHandle {
             project_root: None,
             cwd,
@@ -575,6 +578,9 @@ impl NativePtyHost {
                 let read_buf = buffer.clone();
                 let reader = master.reader()?;
                 tokio::task::spawn_blocking(move || pump_output(reader, &read_buf));
+                // Every write and resize from here on goes through the agent's
+                // command boundary (C13).
+                let master = command_boundary::SerializedPty::wrap(master)?;
 
                 // Spawn wait task: waitpid → exit channel
                 let child_pid = child;
