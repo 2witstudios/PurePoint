@@ -10,10 +10,11 @@ const device = {
 /** Three machines: a v22 one, a v21 one and one that is offline. */
 function fleet() {
   const sent = [];
-  const versions = { local: 22, old: 21 };
+  const versions = { local: 22, newer: 23, old: 21 };
   const daemons = {
     machines: async () => [
       { id: "local", socket: "local.sock" },
+      { id: "newer", socket: "newer.sock" },
       { id: "old", socket: "old.sock" },
       { id: "gone", socket: "gone.sock" },
     ],
@@ -35,8 +36,9 @@ test("given a paired phone, push.register should register it on every v22 machin
     { deviceId: "3f2a-uuid", daemons, request });
   assert.equal(reply.device_id, "phone-3f2a-uuid");
   assert.deepEqual(reply.machines.map((m) => [m.machine, m.result]),
-    [["local", "ok"], ["old", "unsupported"], ["gone", "failed"]]);
-  assert.equal(sent.length, 1);
+    [["local", "ok"], ["newer", "ok"], ["old", "unsupported"], ["gone", "failed"]]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].frame.device.host_tag, `${prefix}/newer`);
   assert.equal(sent[0].frame.type, "push_register");
   // The phone cannot choose the device it registers or the machine tag.
   assert.equal(sent[0].frame.device.device_id, "phone-3f2a-uuid");
@@ -48,7 +50,10 @@ test("given a paired phone, push.register should register it on every v22 machin
 test("given a revoked or unregistering phone, unregisterPush should remove only that phone", async () => {
   const { daemons, request, sent } = fleet();
   await unregisterPush("3f2a-uuid", { daemons, request });
-  assert.deepEqual(sent.map((s) => s.frame), [{ type: "push_unregister", device_id: "phone-3f2a-uuid" }]);
+  assert.deepEqual(sent.map((s) => s.frame), [
+    { type: "push_unregister", device_id: "phone-3f2a-uuid" },
+    { type: "push_unregister", device_id: "phone-3f2a-uuid" },
+  ]);
 });
 
 test("given no paired identity or a bad registration, push should refuse", async () => {
