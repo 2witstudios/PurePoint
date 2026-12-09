@@ -156,6 +156,24 @@ struct ProjectGroupTests {
         }?.projectRoot == "/Users/me/pp")
     }
 
+    @Test func givenEveryCheckoutUnreachableShouldGreyTheProjectRowAndSayWhy() throws {
+        let remote = checkout("/srv/pp", machine: UUID())
+        let studio = machine("studio", state: .offline("Connection refused"), projects: [remote])
+        let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:], localName: "Mac")
+        let row = try #require(nodes.first).presentation(isExpanded: true)
+        #expect(row.isDimmed)
+        #expect(row.tooltip?.contains("studio is offline: Connection refused") == true)
+        #expect(row.accessibilityLabel.contains("studio is offline"))
+    }
+
+    @Test func givenADaemonReportingNoIdentityShouldNotClaimTheProjectHasNoRemote() throws {
+        let legacy = checkout("/src/app", identity: nil)
+        let nodes = SidebarTree.build(projects: [legacy], machines: [], workspacesByProject: [:])
+        let row = try #require(nodes.first).presentation(isExpanded: true)
+        #expect(row.tooltip != "No remote")
+        #expect(!row.notes.contains(.init(text: "No remote", tone: .quiet)))
+    }
+
     @Test func givenARepositoryWithNoRemoteShouldShowItOnceWithANoRemoteNote() throws {
         let local = checkout("/src/scratch", identity: ProjectIdentity(projectId: "l-scratchscratchsc", currentBranch: "main"))
         let nodes = SidebarTree.build(projects: [local], machines: [], workspacesByProject: [:])
@@ -190,6 +208,33 @@ struct ProjectGroupTests {
         #expect(ProjectGrouping.stepTarget("p-b", step: 1, shown: shown, all: all) == P(before: nil))
         #expect(ProjectGrouping.stepTarget("p-a", step: -1, shown: shown, all: all) == nil)
         #expect(ProjectGrouping.stepTarget("p-c", step: 1, shown: shown, all: all) == nil)
+    }
+
+    @Test func givenAReportWithoutAProjectIDShouldKeepTheCheckoutInItsProject() {
+        let project = checkout("/srv/pp", machine: UUID())
+        #expect(project.groupKey == repo.projectId)
+        // A transient git error, then an entry with no identity fields at all.
+        project.applyIdentity(ProjectIdentity(gitIdentityError: "index.lock exists"))
+        #expect(project.groupKey == repo.projectId)
+        project.applyIdentity(nil)
+        #expect(project.groupKey == repo.projectId)
+        // A different ID still moves it (origin changed).
+        project.applyIdentity(ProjectIdentity(projectId: "p-forkforkforkfork", remoteKey: "github.com/me/fork"))
+        #expect(project.groupKey == "p-forkforkforkfork")
+    }
+
+    @Test func givenAMoveWhileAComputerIsOfflineShouldKeepItsProjectsInPlace() {
+        // Saved: a, offline, b, c. Shown (offline hidden): a, b, c. Move c to the top.
+        let groups = ProjectGrouping.groups([
+            ProjectCheckout(project: checkout("/a", identity: ProjectIdentity(projectId: "p-a")), location: .local(name: "Mac")),
+            ProjectCheckout(project: checkout("/b", identity: ProjectIdentity(projectId: "p-b")), location: .local(name: "Mac")),
+            ProjectCheckout(project: checkout("/c", identity: ProjectIdentity(projectId: "p-c")), location: .local(name: "Mac")),
+        ], order: ["p-a", "p-offline", "p-b", "p-c"])
+        #expect(ProjectGroupOrderStore.merged(["p-c", "p-a", "p-b"], into: ["p-a", "p-offline", "p-b", "p-c"], groups: groups)
+            == ["p-c", "p-offline", "p-a", "p-b"])
+        // A project saved under a legacy key takes that slot; one never saved goes last.
+        #expect(ProjectGroupOrderStore.merged(["p-b", "p-a", "p-new"], into: ["/a", "p-offline", "p-b"], groups: groups)
+            == ["p-b", "p-offline", "p-a", "p-new"])
     }
 
     // MARK: - Tree (MESH-TREE.1)
@@ -363,11 +408,25 @@ struct ProjectGroupTests {
         let first = SidebarExpansionMigration.migrate(
             rows: rows, legacyClosed: ["machine:x/project:%2Fa"], alreadyMigrated: [])
         #expect(first.closed == ["project:p-a"])
-        #expect(first.migrated == ["project:p-a", "project:p-b"])
+        // Only closed legacy keys are tracked: open rows (p-b) and rows without legacy keys add nothing.
+        #expect(first.migrated == [SidebarExpansionMigration.applied("project:p-a", "machine:x/project:%2Fa")])
         let again = SidebarExpansionMigration.migrate(
             rows: rows, legacyClosed: ["machine:x/project:%2Fa"], alreadyMigrated: first.migrated)
         #expect(again.closed.isEmpty)
         #expect(again.migrated.isEmpty)
+    }
+
+    @Test func givenACheckoutJoiningItsProjectLaterShouldStillApplyItsClosedLegacyState() throws {
+        // The local checkout of /a (open before) loads first; computer M's (closed before) joins later.
+        let local = "machine:local/project:%2Fa"
+        let remote = "machine:m/project:%2Fa"
+        let first = SidebarExpansionMigration.migrate(
+            rows: [.init(rowKey: "project:p-a", legacyRowKeys: [local])], legacyClosed: [remote], alreadyMigrated: [])
+        #expect(first.closed.isEmpty && first.migrated.isEmpty)
+        let joined = SidebarExpansionMigration.migrate(
+            rows: [.init(rowKey: "project:p-a", legacyRowKeys: [local, remote])], legacyClosed: [remote],
+            alreadyMigrated: first.migrated)
+        #expect(joined.closed == ["project:p-a"])
     }
 
     @Test func givenAStoreFromTheMachineFirstTreeShouldKeepTheOldKeysReadableAndMigrateIdempotently() throws {

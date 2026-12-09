@@ -18,7 +18,8 @@ final class SidebarExpansionStore {
     /// The rows closed in the machine-first tree, copied once before the project-first tree
     /// first recorded anything, and left readable for one release (MESH-PROJ.2).
     private(set) var legacyClosedRowKeys: Set<String>
-    /// New rows that have taken their legacy state; from then on the user's choice stands.
+    /// The (new row, closed legacy key) pairs already applied; from then on the user's choice
+    /// stands (`SidebarExpansionMigration.applied`).
     private(set) var migratedRowKeys: Set<String>
 
     init(defaults: UserDefaults = .standard, key: String = SidebarExpansionStore.storageKey) {
@@ -32,7 +33,8 @@ final class SidebarExpansionStore {
         migratedRowKeys = Set(defaults.stringArray(forKey: key + Self.migratedSuffix) ?? [])
     }
 
-    /// Closes the new rows whose machine-first rows were closed, once per row. Idempotent.
+    /// Closes the new rows whose machine-first rows were closed, once per row and legacy key.
+    /// Idempotent.
     func migrate(_ rows: [SidebarExpansionMigration.Row]) {
         let result = SidebarExpansionMigration.migrate(
             rows: rows, legacyClosed: legacyClosedRowKeys, alreadyMigrated: migratedRowKeys)

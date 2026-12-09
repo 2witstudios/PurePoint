@@ -305,7 +305,9 @@ nonisolated enum DaemonRequest: Encodable {
     case shutdown
     /// The daemon's registered projects; no project root means all of them.
     case inventory(kind: String, projectRoot: String? = nil)
-    /// Save the order of the daemon's registered projects, which every client shows (protocol 14).
+    /// Save the order of the daemon's registered projects (protocol 14). The project-first
+    /// sidebar keeps its own order by project ID (D-H18) and only reads the daemon's as the
+    /// first-run order; the request stays for the wire contract (the iPhone app until MESH-TREE.3).
     case reorderProjects(projectRoots: [String])
     // File and git access confined to registered projects (machines.md, protocol 9).
     case fsList(path: String, recursive: Bool = false, includeHidden: Bool = true, maxEntries: Int = 20_000)
@@ -1290,6 +1292,16 @@ private nonisolated struct ProjectsChangedPayload: Decodable {
     /// Each root's git identity, in `projects` order (MESH-PROJ.1); older daemons omit it.
     let identities: [ProjectIdentityEntryPayload]?
 
+    enum CodingKeys: String, CodingKey { case projects, identities }
+
+    /// An unreadable `identities` list, or entry, is dropped rather than losing the roots.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projects = try c.decode([String].self, forKey: .projects)
+        identities = ((try? c.decodeIfPresent([Lenient<ProjectIdentityEntryPayload>].self, forKey: .identities)) ?? nil)?
+            .compactMap(\.value)
+    }
+
     var identitiesByRoot: [String: ProjectIdentity]? {
         identities.map { entries in
             Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
@@ -1310,6 +1322,12 @@ private nonisolated struct ProjectIdentityEntryPayload: Decodable {
         projectRoot = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .projectRoot)
         identity = try ProjectIdentity(from: decoder)
     }
+}
+
+/// One element of a list that decodes to nil instead of failing the list.
+private nonisolated struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 private nonisolated struct HealthReportPayload: Decodable {

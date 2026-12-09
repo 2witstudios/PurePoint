@@ -666,12 +666,24 @@ extension SidebarNode {
                 if case .project = node.kind { !node.children.isEmpty } else { true }
             }
             let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: hasContent, unread: unread)
+            // "No remote" only when a daemon reported the identity; an older one reports none.
+            let hasNoRemote = group.remoteKey == nil
+                && group.checkouts.contains(where: { $0.project.identity?.projectId != nil })
             row = SidebarRowPresentation(
                 title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
                 // Open, each checkout row shows its own count; collapsed, the project row sums them.
                 unreadCount: isExpanded ? 0 : unread,
-                tooltip: group.remoteKey ?? "No remote", accessibilityLabel: group.name + ", project")
-            if group.remoteKey == nil, group.checkouts.contains(where: { $0.project.identity?.projectId != nil }) {
+                tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
+                accessibilityLabel: group.name + ", project")
+            if !group.checkouts.contains(where: \.location.isReachable),
+                let reason = group.checkouts.first?.location.unreachableReason
+            {
+                // No checkout can be reached: the project is greyed like its rows, and says why.
+                row.isDimmed = true
+                row.tooltip = [row.tooltip, reason].compactMap { $0 }.joined(separator: "\n")
+                row.accessibilityLabel += ", " + reason
+            }
+            if hasNoRemote {
                 // A repository with no identifying remote (D-H16); a Publish action comes later.
                 row.notes.append(.init(text: "No remote", tone: .quiet))
                 row.accessibilityLabel += ", no remote"

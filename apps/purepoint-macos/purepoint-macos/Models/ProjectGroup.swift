@@ -49,6 +49,17 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Decodable {
         case gitIdentityError = "git_identity_error"
     }
 
+    /// Lenient, like Swift's `try?` per field: a field of the wrong type reads as absent, so
+    /// one bad value never loses the report it came in (the project list, an inventory entry).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+        self.init(
+            projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
+            defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
+            gitIdentityError: field(.gitIdentityError))
+    }
+
     /// Whether the daemon reported anything at all — false from a daemon older than MESH-PROJ.1.
     var isReported: Bool { self != ProjectIdentity() }
 
@@ -302,12 +313,35 @@ final class ProjectGroupOrderStore {
         guard let next = ProjectOrder.moving(groupId, to: index, in: groups.map(\.id), root: { $0 }) else {
             return false
         }
-        // Keys of projects not on screen now (a computer that is offline) keep their place
-        // after the ones shown, so they return where they were.
-        let shown = Set(groups.flatMap { [$0.id] + $0.legacyKeys })
-        order = next + order.filter { !shown.contains($0) }
+        order = Self.merged(next, into: order, groups: groups)
         defaults.set(order, forKey: key)
         return true
+    }
+
+    /// `shown` (the projects on screen, in their new order) written into `saved`: each shown
+    /// project takes the next slot a shown project held, so the keys of projects not on screen
+    /// now (a computer that is offline) keep their places. Shown projects `saved` never held
+    /// go after it, in their new order.
+    nonisolated static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
+        var owner: [String: String] = [:]
+        for group in groups {
+            for key in [group.id] + group.legacyKeys { owner[key] = group.id }
+        }
+        var slotted: Set<String> = []
+        var result: [String] = []
+        var next = shown.makeIterator()
+        var placed = 0
+        for key in saved {
+            guard let id = owner[key] else {
+                result.append(key)
+                continue
+            }
+            // A project saved under its ID and a legacy key holds one slot.
+            guard slotted.insert(id).inserted, let item = next.next() else { continue }
+            result.append(item)
+            placed += 1
+        }
+        return result + shown.dropFirst(placed)
     }
 
     nonisolated static let storageKey = "PurePointProjectGroupOrder"
@@ -318,9 +352,10 @@ final class ProjectGroupOrderStore {
 /// Carries the rows the user closed in the machine-first tree over to the project-first one.
 ///
 /// A project row closed under its machine closes its project; a worktree row closed under its
-/// project stays closed under its checkout. Each new row takes the legacy state once: after
-/// that the user's own choice stands, even though the legacy keys are left readable (one
-/// release) for a downgrade.
+/// project stays closed under its checkout. Each closed legacy key applies to each of its new
+/// rows once, including a checkout that joins its project later: after that the user's own
+/// choice stands, even though the legacy keys are left readable (one release) for a downgrade.
+/// Only closed legacy keys are tracked, so the bookkeeping never outgrows the legacy set.
 nonisolated enum SidebarExpansionMigration {
     /// One row in the new tree with the keys it was saved under before.
     struct Row: Equatable {
@@ -328,17 +363,24 @@ nonisolated enum SidebarExpansionMigration {
         let legacyRowKeys: [String]
     }
 
-    /// The new row keys to record as closed, and the rows that have now taken their legacy
-    /// state. Running it again with its own output changes nothing.
+    /// The new row keys to record as closed, and the (row, closed legacy key) pairs applied
+    /// now. Running it again with its own output changes nothing.
     static func migrate(
         rows: [Row], legacyClosed: Set<String>, alreadyMigrated: Set<String>
     ) -> (closed: Set<String>, migrated: Set<String>) {
         var closed: Set<String> = []
         var migrated: Set<String> = []
-        for row in rows where !row.legacyRowKeys.isEmpty && !alreadyMigrated.contains(row.rowKey) {
-            migrated.insert(row.rowKey)
-            if row.legacyRowKeys.contains(where: legacyClosed.contains) { closed.insert(row.rowKey) }
+        for row in rows {
+            for legacy in row.legacyRowKeys where legacyClosed.contains(legacy) {
+                let pair = applied(row.rowKey, legacy)
+                guard !alreadyMigrated.contains(pair) else { continue }
+                migrated.insert(pair)
+                closed.insert(row.rowKey)
+            }
         }
         return (closed, migrated)
     }
+
+    /// How one applied (row, legacy key) pair is recorded.
+    static func applied(_ rowKey: String, _ legacyKey: String) -> String { rowKey + "\u{1F}" + legacyKey }
 }

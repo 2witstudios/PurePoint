@@ -28,8 +28,12 @@ final class ProjectState: Identifiable {
     /// Takes a fresh identity report, writing only a change so observers are not woken for
     /// nothing. A changed `origin` moves the checkout to its new project on the next build,
     /// and its checkout-level state (keyed by `projectId`) goes with it (D-H17).
+    /// A report that names no project ID (a transient git error, or an entry without identity
+    /// fields) keeps the last-known identity, so a checkout never drops out of its project
+    /// for one bad read; only a different ID moves it.
     func applyIdentity(_ next: ProjectIdentity?) {
         let reported = next?.isReported == true ? next : nil
+        if reported?.projectId == nil, identity?.projectId != nil { return }
         if identity != reported { identity = reported }
     }
 

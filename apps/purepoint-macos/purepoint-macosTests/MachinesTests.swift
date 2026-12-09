@@ -419,6 +419,16 @@ struct DaemonProjectHostRequestTests {
             return
         }
         #expect(pushed["/a"] == ProjectIdentity(projectId: "p-abcdefghijklmnop", remoteKey: "github.com/o/r", head: "0123"))
+        // One unreadable value never loses the roots: a wrong-typed field reads as absent, and an
+        // entry without its root is dropped.
+        guard case .projectsChanged(let roots, let lenient?) = decode(
+            #"{"type":"projects_changed","projects":["/a","/b"],"identities":[{"project_root":"/a","head":123,"project_id":"p-abcdefghijklmnop"},{"project_id":"p-x"}]}"#)
+        else {
+            Issue.record("projects_changed with a bad identity field did not decode")
+            return
+        }
+        #expect(roots == ["/a", "/b"])
+        #expect(lenient == ["/a": ProjectIdentity(projectId: "p-abcdefghijklmnop")])
         // Only `identities` carries them: any other field name is ignored.
         guard case .projectsChanged(_, let other) = decode(
             #"{"type":"projects_changed","projects":["/b"],"entries":[{"project_root":"/b","project_id":"l-abcdefghijklmnop"}]}"#)
