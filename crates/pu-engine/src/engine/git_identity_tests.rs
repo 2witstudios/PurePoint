@@ -629,6 +629,9 @@ fn given_a_project_inside_a_folder_named_refs_should_ignore_index_writes() {
         ".git/ORIG_HEAD",
         ".git/FETCH_HEAD",
         "src/main.rs",
+        "config",
+        "HEAD",
+        "refs",
     ] {
         assert!(!is_identity_change(&root.join(noise), &dirs), "{noise}");
     }

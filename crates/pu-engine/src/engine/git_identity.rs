@@ -469,6 +469,11 @@ fn is_identity_change(path: &Path, dirs: &[(PathBuf, notify::RecursiveMode)]) ->
     match within {
         // Under `refs`: every change is a branch, remote or remote HEAD.
         Some((dir, _)) if is_refs_dir(dir) => true,
+        // The project root (always watched first): only its `.git` counts,
+        // never a project file that happens to be named `config` or `HEAD`.
+        Some((dir, relative)) if dirs.first().is_some_and(|(root, _)| root == dir) => {
+            relative == Path::new(".git")
+        }
         Some((_, relative)) => relative.components().count() == 1 && is_identity_path(relative),
         None => is_identity_path(path),
     }
