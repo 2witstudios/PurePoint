@@ -18,6 +18,7 @@ pub mod lifecycle;
 pub mod machine;
 pub mod mux;
 pub mod relay;
+pub mod stream;
 
 use std::sync::Arc;
 use std::time::Duration;
