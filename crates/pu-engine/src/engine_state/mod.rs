@@ -268,12 +268,24 @@ impl EngineState {
                 incarnation.lifetime_mechanism,
             ],
         )?;
+        // Retention (C15): expired receipts and closed windows go at startup
+        // and then daily, on the state thread between jobs (P0 gate C3).
+        compact_logged(&conn);
         let (jobs, inbox) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("pu-engine-state".into())
             .spawn(move || {
-                while let Ok(job) = inbox.recv() {
-                    job(&mut conn);
+                let mut next = std::time::Instant::now() + COMPACT_EVERY;
+                loop {
+                    let wait = next.saturating_duration_since(std::time::Instant::now());
+                    match inbox.recv_timeout(wait) {
+                        Ok(job) => job(&mut conn),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            compact_logged(&conn);
+                            next = std::time::Instant::now() + COMPACT_EVERY;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
             })?;
         Ok(Self {
@@ -358,6 +370,17 @@ impl EngineState {
 
 /// Open the database file, enforcing the C11 placement: a private `state`
 /// directory owned by this user, and a private regular file (never a link).
+/// How often the state thread compacts after startup.
+const COMPACT_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn compact_logged(conn: &Connection) {
+    match operations::compact(conn, now_ms()) {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "compacted expired operation receipts"),
+        Err(error) => tracing::warn!(%error, "could not compact operation receipts"),
+    }
+}
+
 fn open_connection(path: &Path) -> Result<(Connection, std::fs::File), StateError> {
     let dir = path.parent().expect("database path has a parent");
     pu_core::private_fs::create_private_dir(dir)?;

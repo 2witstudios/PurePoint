@@ -818,3 +818,41 @@ async fn given_two_daemons_on_different_sockets_should_never_touch_each_others_r
     let reopened = open(&first_dir);
     assert!(reopened.run(&run_id).await.unwrap().is_some());
 }
+
+/// P0 gate C3: a daemon start compacts expired receipts before it serves.
+#[tokio::test]
+async fn given_expired_receipts_should_compact_them_at_startup() {
+    let home = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        receipt_ttl: Duration::ZERO,
+        ..Limits::default()
+    };
+    let state = open_with(home.path(), limits);
+    state
+        .accept_launch(launch("ag-1", Some("done"), "d"))
+        .await
+        .unwrap();
+    let run_id = state
+        .agent_control("ag-1")
+        .await
+        .unwrap()
+        .unwrap()
+        .run_id
+        .unwrap();
+    state.mark_failed(&run_id, "test").await.unwrap();
+    state
+        .finish_operation("local", "done", OpState::Failed, None)
+        .await
+        .unwrap();
+    assert!(state.operation("local", "done").await.unwrap().is_some());
+    drop(state);
+
+    let restarted = open_with(home.path(), limits);
+    assert!(
+        restarted
+            .operation("local", "done")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
