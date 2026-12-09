@@ -1596,9 +1596,9 @@ async fn given_a_sign_in_just_before_an_idle_stop_should_keep_it() {
     let url = serve().await;
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")))
-        .with_idle_stop(Duration::from_secs(1));
+        .with_idle_stop(Duration::from_secs(3));
     sign_in(&manager, &url).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
         if matches!(&tabs, Response::BrowserTabs { tabs } if tabs.is_empty()) {

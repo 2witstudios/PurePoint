@@ -175,9 +175,10 @@ impl Instance {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
     }
 
-    /// Unused for `idle` with nobody watching any of its tabs.
+    /// Unused for `idle` with nobody watching any of its tabs and no open underway.
     fn is_idle(&self, idle: Duration) -> bool {
-        if self.tab_list().iter().any(|t| t.has_viewers()) {
+        let opening = self.pending_opens.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        if opening || self.tab_list().iter().any(|t| t.has_viewers()) {
             self.touch();
             return false;
         }
