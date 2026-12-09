@@ -21,6 +21,8 @@ import {
   openAtReducer,
   openAtTargets,
   openAtTitle,
+  PROJECT_PLACEMENT_PROTOCOL,
+  speaksProjectPlacement,
   suggestCloneDirRequest,
 } from './openAtComputer.ts';
 
@@ -73,10 +75,15 @@ function group(identity: ProjectIdentity, machineId: string | null = 'studio-id'
 }
 
 const candidates: OpenAtCandidate[] = [
-  { machineId: null, name: 'Windows', isRunning: true },
-  { machineId: 'studio-id', name: 'studio', isRunning: true },
-  { machineId: 'laptop-id', name: 'laptop', isRunning: false },
-  { machineId: 'build-id', name: 'build', isRunning: true },
+  { machineId: null, name: 'Windows', isRunning: true, protocol: PROJECT_PLACEMENT_PROTOCOL },
+  { machineId: 'studio-id', name: 'studio', isRunning: true, protocol: PROJECT_PLACEMENT_PROTOCOL },
+  {
+    machineId: 'laptop-id',
+    name: 'laptop',
+    isRunning: false,
+    protocol: PROJECT_PLACEMENT_PROTOCOL,
+  },
+  { machineId: 'build-id', name: 'build', isRunning: true, protocol: PROJECT_PLACEMENT_PROTOCOL },
 ];
 
 function titles(entries: readonly SidebarMenuEntry[]): string[] {
@@ -155,6 +162,36 @@ describe('Open at in the sidebar menus', () => {
       'studio',
       'build',
     ]);
+  });
+
+  it('should offer only daemons at the project-placement protocol or later (C5 Rev 2.1)', () => {
+    const versions: OpenAtCandidate[] = [
+      { machineId: null, name: 'Windows', isRunning: true, protocol: PROJECT_PLACEMENT_PROTOCOL },
+      {
+        machineId: 'old-id',
+        name: 'old',
+        isRunning: true,
+        protocol: PROJECT_PLACEMENT_PROTOCOL - 1,
+      },
+      { machineId: 'new-id', name: 'new', isRunning: true, protocol: PROJECT_PLACEMENT_PROTOCOL },
+      { machineId: 'unknown-id', name: 'unknown', isRunning: true, protocol: null },
+    ];
+    expect(openAtTargets(group(published), versions).map((t) => t.name)).toEqual([
+      'Windows',
+      'new',
+    ]);
+    // This PC follows its own daemon's version.
+    const localOld = versions.map((candidate) =>
+      candidate.machineId === null
+        ? { ...candidate, protocol: PROJECT_PLACEMENT_PROTOCOL - 1 }
+        : candidate,
+    );
+    expect(openAtTargets(group(published, 'studio-id'), localOld).map((t) => t.name)).toEqual([
+      'new',
+    ]);
+    expect(speaksProjectPlacement(PROJECT_PLACEMENT_PROTOCOL - 1)).toBe(false);
+    expect(speaksProjectPlacement(PROJECT_PLACEMENT_PROTOCOL)).toBe(true);
+    expect(speaksProjectPlacement(null)).toBe(false);
   });
 
   it('should offer nothing for a project with no remote to clone', () => {
@@ -264,7 +301,7 @@ describe('Open at dialog', () => {
     });
   });
 
-  it('should close on success, on a cancelled clone and once a cancel is answered', () => {
+  it('should keep cancelling until the clone ends, then close on CANCELLED or its result', () => {
     const cloning: OpenAtState = {
       kind: 'cloning',
       destDir: '/d',
@@ -275,6 +312,16 @@ describe('Open at dialog', () => {
     expect(openAtReducer(cloning, { kind: 'failed', message: null })).toEqual({ kind: 'closed' });
     const cancelling = openAtReducer(cloning, { kind: 'cancelRequested' });
     expect(cancelling).toEqual({ kind: 'cancelling', destDir: '/d', requestId: 'r-1' });
+    // The daemon's Ok to cancel_clone changes nothing: late progress keeps it cancelling.
+    expect(openAtReducer(cancelling, { kind: 'progress', phase: 'checkout', percent: null })).toBe(
+      cancelling,
+    );
+    // Cancel sent, then the clone finished anyway: its result closes the dialog as a success.
+    expect(openAtReducer(cancelling, { kind: 'finished' })).toEqual({ kind: 'closed' });
+    // CANCELLED closes silently.
+    expect(openAtReducer(cancelling, { kind: 'failed', message: null })).toEqual({
+      kind: 'closed',
+    });
     // The clone's own failure (CANCELLED or not) after a cancel closes too.
     expect(openAtReducer(cancelling, { kind: 'failed', message: 'late' })).toEqual({
       kind: 'closed',

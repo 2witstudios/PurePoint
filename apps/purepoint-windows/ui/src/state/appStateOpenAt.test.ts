@@ -10,7 +10,8 @@ const { AppState } = await import('./appState');
 const { ProjectState } = await import('./projectState');
 const { createSidebarExpansionStore } = await import('./sidebarExpansionStore');
 const { projectGroupRowKey, selection } = await import('../model/sidebarItem');
-const { CloneProjectError } = await import('../model/openAtComputer');
+const { CloneProjectError, PROJECT_PLACEMENT_PROTOCOL } = await import('../model/openAtComputer');
+const { DaemonStreamEnded } = await import('../services/daemonStream');
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
 type MachineState = import('./appState').MachineState;
@@ -57,7 +58,13 @@ function memoryStorage() {
 }
 
 /** A machine `name` holding checkouts at `roots`; `refreshProjects` adds `onRefresh`'s roots. */
-function machineWith(id: string, name: string, roots: readonly string[], hasLoadedProjects = true) {
+function machineWith(
+  id: string,
+  name: string,
+  roots: readonly string[],
+  hasLoadedProjects = true,
+  daemonProtocol: number | null = PROJECT_PLACEMENT_PROTOCOL,
+) {
   const sent: string[] = [];
   const send = (request: Request) => {
     sent.push(JSON.stringify(request));
@@ -73,6 +80,7 @@ function machineWith(id: string, name: string, roots: readonly string[], hasLoad
   let pending: string[] = [];
   const state: MachineState = {
     machine: { id, name, sshHost: name },
+    daemonProtocol,
     get projects() {
       return projects;
     },
@@ -130,7 +138,7 @@ function streamOf(frames: readonly string[]) {
     stream: (request, onFrame) => {
       requests.push(JSON.stringify(request));
       for (const frame of frames) if (onFrame(JSON.parse(frame))) return Promise.resolve();
-      return Promise.reject(new Error('eof'));
+      return Promise.reject(new DaemonStreamEnded());
     },
   };
   return { requester, requests };
@@ -165,6 +173,7 @@ function setup(
       return stream.requester;
     },
   });
+  app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL);
   const studio = machineWith('s1', 'studio', ['/srv/notes']);
   app.store.setState({ machines: [studio.state], projectGroupOrder: ['p-first', PROJECT_ID] });
   return { app, sent, expansion, stream, streamsAsked, studio };
@@ -293,17 +302,51 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     expect(studio.sent).toEqual([CANCEL_FIXTURE]);
   });
 
-  it('should say so when the app has no channel to follow a clone', async () => {
-    const app = new AppState({
-      client: { send: () => Promise.resolve({ type: 'ok' } as Response) },
-      startProject: () => undefined,
-      followsLocalDaemon: false,
-      storage: memoryStorage(),
-      sidebarExpansion: createSidebarExpansionStore(null),
-    });
+  it('should say the computer stopped answering when its stream ends before the result', async () => {
+    const { app } = setup([PROGRESS_FIXTURE]);
     await expect(app.cloneProject(null, REMOTE, CLONED_ROOT, 'r-1')).rejects.toMatchObject({
-      code: 'UNSUPPORTED',
+      code: 'UNEXPECTED',
+      message: 'Windows stopped answering before the clone finished.',
     });
     expect(app.projects).toHaveLength(0);
+  });
+
+  it('should offer only computers whose daemon speaks the project-placement protocol (C5 Rev 2.1)', () => {
+    const { app, studio } = setup();
+    app.store.setState({
+      machines: [
+        studio.state,
+        machineWith('o1', 'old', [], true, PROJECT_PLACEMENT_PROTOCOL - 1).state,
+        machineWith('u1', 'unknown', [], true, null).state,
+        machineWith('n1', 'new', [], true, PROJECT_PLACEMENT_PROTOCOL).state,
+      ],
+    });
+    const [group] = app.projectGroups;
+    if (group === undefined) throw new Error('missing project');
+    expect(app.openAtTargets(group).map((target) => target.name)).toEqual(['Windows', 'new']);
+  });
+
+  it('should offer this PC only when its own daemon speaks the project-placement protocol', () => {
+    const { app } = setup();
+    const [group] = app.projectGroups;
+    if (group === undefined) throw new Error('missing project');
+    app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL - 1);
+    expect(app.openAtTargets(group)).toEqual([]);
+    app.noteLocalDaemonProtocol(null);
+    expect(app.openAtTargets(group)).toEqual([]);
+    app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL);
+    expect(app.openAtTargets(group)).toEqual([{ machineId: null, name: 'Windows' }]);
+  });
+
+  it('should send nothing about placement to a daemon below the project-placement protocol', async () => {
+    const { app, sent, stream } = setup();
+    app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL - 1);
+    await expect(app.suggestCloneDir(null, REMOTE)).resolves.toBeNull();
+    await expect(app.cloneProject(null, REMOTE, CLONED_ROOT, 'r-1')).rejects.toBeInstanceOf(
+      CloneProjectError,
+    );
+    await app.cancelClone(null, 'r-1');
+    expect(sent).toEqual([]);
+    expect(stream.requests).toEqual([]);
   });
 });

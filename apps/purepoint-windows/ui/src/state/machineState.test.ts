@@ -224,6 +224,18 @@ describe('LiveMachineState', () => {
     ]);
   });
 
+  it('given a running daemon, should keep the protocol its health reports until it stops', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.machine.connect();
+    expect(t.machine.daemonProtocol).toBeNull();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.daemonProtocol).toBe(18);
+    t.connection.onState(STOPPED);
+    expect(t.machine.daemonProtocol).toBeNull();
+  });
+
   it('given a stopped daemon, should keep its projects greyed; offline keeps them too', async () => {
     const t = setup();
     live.push(t.machine);

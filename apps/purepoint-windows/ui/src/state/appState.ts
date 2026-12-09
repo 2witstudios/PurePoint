@@ -76,6 +76,7 @@ import {
   cancelCloneRequest,
   cloneProjectRequest,
   openAtTargets,
+  speaksProjectPlacement,
   suggestCloneDirRequest,
 } from '../model/openAtComputer';
 import { updateActiveProject } from '../model/sidebarOutline';
@@ -95,6 +96,7 @@ import {
   type DaemonRequester,
   type DaemonStreamRequester,
 } from '../services/daemonConnection';
+import { backendStreamRequester, DaemonStreamEnded } from '../services/daemonStream';
 import type { Request } from '../protocol';
 import {
   answerWorkspace,
@@ -116,7 +118,12 @@ import {
 import { onManifestChanged, type ManifestChanged } from '../services/watchers';
 import { DaemonWorkspaceService, type WorkspaceService } from '../services/workspaceService';
 import type { CachedWorkspacePersistence } from './cachedWorkspacePersistence';
-import { ProjectState, type ProjectEnvironment, type ProjectStateOwner } from './projectState';
+import {
+  ProjectState,
+  type NewWorktreeSpawnRequest,
+  type ProjectEnvironment,
+  type ProjectStateOwner,
+} from './projectState';
 import {
   resolvePendingWorkspaceSelection as resolvePending,
   type WorkspaceRegistry,
@@ -154,6 +161,11 @@ export interface MachineState {
   applyIdentities?(identities: ReadonlyMap<string, ProjectIdentity | null>): void;
   /** Read the daemon's projects again (a clone just registered one, MESH-PROJ.4). */
   refreshProjects?(): Promise<void>;
+  /**
+   * The protocol the machine's daemon reported in its last `health_report` while running; null
+   * or absent while unknown. Open at… is offered only from protocol 24 (C5 Rev 2.1, C7).
+   */
+  readonly daemonProtocol?: number | null;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
@@ -220,6 +232,11 @@ export interface AppStateFields {
    * mid-session until it is back (MESH-TREE.1).
    */
   readonly localDaemonHealth: CheckoutHealth;
+  /**
+   * The protocol this computer's daemon reported while connected; null while unknown. Open at…
+   * offers this PC only from protocol 24 (C5 Rev 2.1, C7).
+   */
+  readonly localDaemonProtocol: number | null;
   readonly showSettings: boolean;
   /** A Settings section to show, asked for by a link such as Point Guard's Open Devices. */
   readonly requestedSettingsSection: SettingsSection | null;
@@ -268,9 +285,9 @@ export interface AppStateOptions {
   };
   /**
    * The streamed-reply channel to a computer's daemon (null `machineId`: this PC), which a C5
-   * clone needs for its progress frames; null where there is none.
+   * clone needs for its progress frames. The backend's streamed-request command by default.
    */
-  readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester | null;
+  readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester;
   /** The location picker's per-project default (C6); defaults to the app's stored one. */
   readonly lastLocations?: LastLocationStore;
   /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
@@ -387,7 +404,7 @@ export class AppState implements ProjectStateOwner {
   private readonly projectUnsubscribers = new Map<ProjectState, () => void>();
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
-  private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester | null;
+  private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
   private readonly lastLocations: LastLocationStore;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
   private readonly sidebarExpansion: {
@@ -417,7 +434,7 @@ export class AppState implements ProjectStateOwner {
     this.signalNotifications = options.signalNotifications ?? null;
     this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
     // The backend has no streamed-request command yet, so the app has no clone channel (MESH-PROJ.4).
-    this.cloneStreams = options.cloneStreams ?? (() => null);
+    this.cloneStreams = options.cloneStreams ?? backendStreamRequester;
     this.lastLocations = options.lastLocations ?? lastLocationStore;
     this.showNewWorktreeDialog =
       options.showNewWorktreeDialog ??
@@ -434,6 +451,7 @@ export class AppState implements ProjectStateOwner {
       toast: null,
       daemonConnection: { state: 'idle' },
       localDaemonHealth: ONLINE,
+      localDaemonProtocol: null,
       showSettings: false,
       requestedSettingsSection: null,
       pendingSelectAgentId: null,
@@ -536,13 +554,13 @@ export class AppState implements ProjectStateOwner {
    * the base is fetched first, and a failed fetch opens the dialog on that failure.
    */
   beginNewWorktree(projectId: string, name: string | null): boolean {
-    const group = this.projectGroups.find((candidate) =>
-      candidate.checkouts.some((checkout) => checkout.project.projectId === projectId),
-    );
+    const group = this.groupContaining(projectId);
     if (group === undefined) return false;
     const options = locationOptions(group);
     const submit = (option: LocationOption, allowLocalBase: boolean) =>
-      this.createWorktreeAt(group.id, option, name, allowLocalBase);
+      this.createWorktreeAt(group.id, option, (project) =>
+        project.createWorktreeFetchFirst(name, allowLocalBase),
+      );
     if (!showsLocationPicker(group)) {
       const project = this.projectState(projectId);
       const only = options.find((candidate) => candidate.checkoutId === projectId);
@@ -558,6 +576,40 @@ export class AppState implements ProjectStateOwner {
       });
       return true;
     }
+    this.showLocationPicker(group, projectId, options, submit);
+    return true;
+  }
+
+  /**
+   * An agent into a new top-level worktree (desktop-app APP-023): a project with checkouts at
+   * several locations asks where first, then sends `spawn` to the chosen checkout, fetching the
+   * base first. False with a single checkout: the project spawns at once, as before.
+   */
+  beginNewWorktreeSpawn(projectId: string, spawn: NewWorktreeSpawnRequest): boolean {
+    const group = this.groupContaining(projectId);
+    if (group === undefined || !showsLocationPicker(group)) return false;
+    const options = locationOptions(group);
+    this.showLocationPicker(group, projectId, options, (option, allowLocalBase) =>
+      this.createWorktreeAt(group.id, option, (project) =>
+        project.spawnNewWorktree(spawn, allowLocalBase),
+      ),
+    );
+    return true;
+  }
+
+  private groupContaining(projectId: string): ProjectGroup | undefined {
+    return this.projectGroups.find((candidate) =>
+      candidate.checkouts.some((checkout) => checkout.project.projectId === projectId),
+    );
+  }
+
+  /** The picker, starting on the last location chosen, else the pinned checkout, else the first. */
+  private showLocationPicker(
+    group: ProjectGroup,
+    projectId: string,
+    options: readonly LocationOption[],
+    submit: (option: LocationOption, allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
+  ): void {
     const selection = this.activeSidebarSelection;
     const pinned =
       selection?.kind === 'projectGroup' && selection.id === group.id
@@ -572,7 +624,6 @@ export class AppState implements ProjectStateOwner {
       initialFailure: null,
       submit,
     });
-    return true;
   }
 
   /** A spawn into a new worktree whose base could not be fetched: the dialog, on that failure. */
@@ -607,8 +658,7 @@ export class AppState implements ProjectStateOwner {
   private createWorktreeAt(
     groupId: string,
     option: LocationOption,
-    name: string | null,
-    allowLocalBase: boolean,
+    create: (project: ProjectState) => Promise<NewWorktreeOutcome>,
   ): Promise<NewWorktreeOutcome> {
     this.lastLocations.set(groupId, option.key);
     const project = this.projectState(option.checkoutId);
@@ -618,7 +668,7 @@ export class AppState implements ProjectStateOwner {
         message: `${option.label} no longer has a checkout of this project.`,
       });
     }
-    return project.createWorktreeFetchFirst(name, allowLocalBase);
+    return create(project);
   }
 
   private presentOutcome(
@@ -825,6 +875,8 @@ export class AppState implements ProjectStateOwner {
   handleDaemonState(state: DaemonConnectionState): void {
     const localDaemonHealth = nextLocalDaemonHealth(this.s.localDaemonHealth, state);
     this.store.setState({ daemonConnection: state, localDaemonHealth });
+    if (state.state === 'connected') void this.readLocalDaemonProtocol();
+    else this.noteLocalDaemonProtocol(null);
     const banner = daemonBannerMessage(state);
     if (banner !== null) {
       this.setDaemonError(banner);
@@ -1178,6 +1230,19 @@ export class AppState implements ProjectStateOwner {
 
   // MARK: Open at <computer> (MESH-PROJ.4, contract C5)
 
+  /** Record this computer's daemon protocol (null: unknown, as while it is not connected). */
+  noteLocalDaemonProtocol(protocol: number | null): void {
+    if (this.s.localDaemonProtocol !== protocol)
+      this.store.setState({ localDaemonProtocol: protocol });
+  }
+
+  /** Ask the connected local daemon its protocol; kept only while it is still connected. */
+  private async readLocalDaemonProtocol(): Promise<void> {
+    const health = await this.daemon.send({ type: 'health' }).catch(() => null);
+    if (this.s.daemonConnection.state !== 'connected') return;
+    this.noteLocalDaemonProtocol(health?.type === 'health_report' ? health.protocol_version : null);
+  }
+
   /**
    * The computers "Open at <computer>…" offers for `group` (desktop-app APP-022): this PC while
    * its daemon is up, then by name each machine whose daemon is connected and running with its
@@ -1191,6 +1256,7 @@ export class AppState implements ProjectStateOwner {
           machineId: machine.machine.id,
           name: machine.machine.name,
           isRunning: isDaemonRunning(snapshot.state) && snapshot.hasLoadedProjects,
+          protocol: machine.daemonProtocol ?? null,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -1199,6 +1265,7 @@ export class AppState implements ProjectStateOwner {
         machineId: null,
         name: LOCAL_COMPUTER_NAME,
         isRunning: this.s.localDaemonHealth.kind === 'online',
+        protocol: this.s.localDaemonProtocol,
       },
       ...machines,
     ]);
@@ -1210,10 +1277,20 @@ export class AppState implements ProjectStateOwner {
     return this.machines.find((machine) => machine.machine.id === machineId)?.client ?? null;
   }
 
-  /** Where a clone of `remoteUrl` would go on that computer by default; null when it cannot say. */
+  /** The protocol that computer's daemon reported; null while unknown or for a gone machine. */
+  private computerProtocol(machineId: string | null): number | null {
+    if (machineId === null) return this.s.localDaemonProtocol;
+    const machine = this.machines.find((candidate) => candidate.machine.id === machineId);
+    return machine?.daemonProtocol ?? null;
+  }
+
+  /**
+   * Where a clone of `remoteUrl` would go on that computer by default; null when it cannot say.
+   * Asked only of a daemon at protocol 24 or later; any error means no suggestion (C5 Rev 2.1).
+   */
   async suggestCloneDir(machineId: string | null, remoteUrl: string): Promise<string | null> {
     const client = this.computerClient(machineId);
-    if (client === null) return null;
+    if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return null;
     // C5 is not in the generated `Request` until the daemon lane lands it (protocol 24).
     const response: unknown = await client
       .send(suggestCloneDirRequest(remoteUrl) as unknown as Request)
@@ -1244,15 +1321,17 @@ export class AppState implements ProjectStateOwner {
     if (machineId !== null && machine === null) {
       throw new CloneProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
     }
-    const streams = this.cloneStreams(machineId);
-    if (streams === null) {
+    if (!speaksProjectPlacement(this.computerProtocol(machineId))) {
       throw new CloneProjectError(
         'UNSUPPORTED',
-        `This app can't follow a clone on ${name} yet. Use pu projects clone there.`,
+        `${name}'s daemon can't open projects yet. Update PurePoint there.`,
       );
     }
+    const streams = this.cloneStreams(machineId);
+    const stoppedAnswering = () =>
+      new CloneProjectError('UNEXPECTED', `${name} stopped answering before the clone finished.`);
     let outcome: CloneProjectResult | CloneProjectError | null = null;
-    await streams.stream(cloneProjectRequest(requestId, remoteUrl, destDir), (value) => {
+    const streamed = streams.stream(cloneProjectRequest(requestId, remoteUrl, destDir), (value) => {
       const frame = decodeCloneFrame(value);
       if (frame === null) return false;
       if (frame.type === 'error') {
@@ -1267,19 +1346,27 @@ export class AppState implements ProjectStateOwner {
       outcome = frame;
       return true;
     });
-    const result = outcome as CloneProjectResult | CloneProjectError | null;
-    if (result === null) {
-      throw new CloneProjectError('UNEXPECTED', `${name} did not finish cloning ${remoteUrl}.`);
+    try {
+      await streamed;
+    } catch (error) {
+      if (error instanceof DaemonStreamEnded) throw stoppedAnswering();
+      throw error;
     }
+    const result = outcome as CloneProjectResult | CloneProjectError | null;
+    if (result === null) throw stoppedAnswering();
     if (result instanceof CloneProjectError) throw result;
     await this.showClonedCheckout(machine, result);
     return result;
   }
 
-  /** Stop a clone; the reply (or its failure) means the daemon has heard. */
+  /**
+   * Ask the daemon to stop a clone. It answers Ok at once, even for a clone already finished
+   * (C5 Rev 2.1): that means the cancel was sent. The clone's own stream then ends, with CANCELLED
+   * or, for a clone that had already finished, its result.
+   */
   async cancelClone(machineId: string | null, requestId: string): Promise<void> {
     const client = this.computerClient(machineId);
-    if (client === null) return;
+    if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return;
     await client.send(cancelCloneRequest(requestId) as unknown as Request).catch(() => null);
   }
 

@@ -27,6 +27,9 @@ final class MachineState: Identifiable {
     /// Whether `projects` are this computer's last snapshot, seeded at launch, rather than what
     /// it reports now. They are shown greyed ("Not connected yet") until its first inventory.
     private(set) var showsSnapshot = false
+    /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
+    /// nil while it is not running or has not answered. Gates project placement (C5, C7).
+    private(set) var daemonProtocol: Int?
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -61,6 +64,8 @@ final class MachineState: Identifiable {
     /// change was missed.
     private static let refreshInterval: Duration = .seconds(30)
     @ObservationIgnored private var projectListRevision = 0
+    /// Bumped when the daemon stops running, so a late `health` reply can't stamp a newer one.
+    @ObservationIgnored private var daemonRunRevision = 0
 
     var endpoint: DaemonEndpoint { .machine(machine.id) }
     var isConnectedOrConnecting: Bool { state != .disconnected }
@@ -402,8 +407,14 @@ final class MachineState: Identifiable {
         apply(state)
     }
 
+    /// Sets the protocol its daemon reported, without asking it.
+    func setDaemonProtocolForTesting(_ version: Int?) {
+        daemonProtocol = version
+    }
+
     private func startRefreshing() {
         stopRefreshing()
+        Task { [weak self] in await self?.readDaemonProtocol() }
         let subscription = DaemonProjectsSubscription(client: endpoint.makeClient())
         projectsSubscription = subscription
         Task { [weak self] in
@@ -438,11 +449,26 @@ final class MachineState: Identifiable {
 
     private func stopRefreshing() {
         projectListRevision += 1
+        daemonRunRevision += 1
+        // A daemon that comes back may be another version: it is asked again then.
+        if daemonProtocol != nil { daemonProtocol = nil }
         refreshTask?.cancel()
         refreshTask = nil
         let subscription = projectsSubscription
         projectsSubscription = nil
         Task { await subscription?.stop() }
+    }
+
+    /// Asks the running daemon its protocol (`health`); kept only while that daemon still runs.
+    private func readDaemonProtocol() async {
+        let revision = daemonRunRevision
+        let response = try? await endpoint.makeClient().send(.health)
+        guard state.isDaemonRunning, revision == daemonRunRevision else { return }
+        if case .healthReport(_, _, let version, _)? = response {
+            daemonProtocol = version
+        } else {
+            daemonProtocol = nil
+        }
     }
 
     /// Discover the daemon's registered projects (`inventory`, kind projects, all roots).

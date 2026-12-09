@@ -42,13 +42,15 @@ private func checkout(_ root: String, machine: UUID? = nil, identity: ProjectIde
 
 @MainActor
 private func machine(
-    _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState] = []
+    _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState] = [],
+    protocol version: Int? = DaemonProtocol.projectPlacementProtocol
 ) -> MachineState {
     let machine = MachineState(
         machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
+    machine.setDaemonProtocolForTesting(version)
     return machine
 }
 
@@ -99,6 +101,7 @@ struct OpenAtComputerTests {
         }
         app.projects = projects
         app.machines = machines
+        app.noteLocalDaemonProtocol(DaemonProtocol.projectPlacementProtocol)
         return app
     }
 
@@ -180,6 +183,54 @@ struct OpenAtComputerTests {
         for node in nodes {
             #expect(!titles(SidebarMenus.contextMenu(for: node)).contains { $0.hasPrefix("Open at") })
         }
+    }
+
+    @Test func givenDaemonProtocolsShouldOfferOnlyComputersAtTheProjectPlacementProtocol() throws {
+        let suite = "pp-openat-protocol-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let studio = machine("studio")
+        studio.replaceProjectsForTesting([checkout("/srv/notes", machine: studio.machine.id, identity: notes)])
+        let old = machine("old", protocol: DaemonProtocol.projectPlacementProtocol - 1)
+        let unknown = machine("unknown", protocol: nil)
+        let current = machine("current", protocol: DaemonProtocol.projectPlacementProtocol)
+        let app = try app([], machines: [studio, old, unknown, current], suite: suite)
+        let group = try #require(app.projectGroup(id: projectId))
+        let offered = { group.openAtLocations(among: app.openAtComputers).map(\.name) }
+        #if os(macOS)
+        #expect(offered() == [app.localMachineName, "current"])
+        // Local follows its own daemon's protocol: an older or unknown one is not offered.
+        app.noteLocalDaemonProtocol(DaemonProtocol.projectPlacementProtocol - 1)
+        #expect(offered() == ["current"])
+        app.noteLocalDaemonProtocol(nil)
+        #expect(offered() == ["current"])
+        #expect(!app.speaksProjectPlacement(nil))
+        #else
+        #expect(offered() == ["current"])
+        #endif
+        #expect(!app.speaksProjectPlacement(old.machine.id))
+        #expect(!app.speaksProjectPlacement(unknown.machine.id))
+        #expect(app.speaksProjectPlacement(current.machine.id))
+        #expect(!DaemonProtocol.speaksProjectPlacement(nil))
+    }
+
+    @Test func givenAComputerBelowTheProjectPlacementProtocolShouldSendItNothing() async throws {
+        let suite = "pp-openat-old-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let old = machine("old", protocol: DaemonProtocol.projectPlacementProtocol - 1)
+        let app = try app([], machines: [old], suite: suite)
+        let form = model(machineId: old.machine.id)
+        form.destination = "/Users/me/code/notes"
+        app.openAtComputer = form
+        await app.confirmOpenAt(
+            form,
+            stream: { request in
+                Issue.record("sent \(request)")
+                return AsyncThrowingStream { $0.finish() }
+            },
+            refresh: { Issue.record("nothing was cloned") })
+        #expect(form.errorMessage == "lab's daemon can't open projects yet. Update PurePoint there.")
+        #expect(app.openAtComputer === form)
+        #expect(!form.isCloning)
     }
 
     // MARK: - Model
@@ -275,7 +326,7 @@ struct OpenAtComputerTests {
         }
     }
 
-    @Test func givenCancelShouldSendCancelCloneWithTheSameRequestIdAndClose() async throws {
+    @Test func givenCancelShouldSendCancelCloneAndStayCancellingUntilTheCloneSaysCancelled() async throws {
         let suite = "pp-openat-cancel-\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let lab = machine("lab")
@@ -298,8 +349,11 @@ struct OpenAtComputerTests {
             return
         }
         #expect(cancelled == requestId)
+        // The cancel's ok only means it was sent (C5 Rev 2.1): the sheet stays, cancelling.
         #expect(form.isCancelling)
-        // The clone's own answer closes the sheet, with no error.
+        #expect(form.isCloning)
+        #expect(app.openAtComputer === form)
+        // The clone's own CANCELLED closes the sheet, with no error.
         feed.yield(.error(code: "CANCELLED", message: "clone cancelled"))
         feed.finish()
         await clone.value
@@ -315,6 +369,48 @@ struct OpenAtComputerTests {
             return .ok
         }
         #expect(app.openAtComputer == nil)
+    }
+
+    @Test func givenACancelSentAfterTheCloneFinishedShouldApplyItsResultAsASuccess() async throws {
+        let suite = "pp-openat-cancel-late-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let studio = machine("studio")
+        studio.replaceProjectsForTesting([checkout("/srv/notes", machine: studio.machine.id, identity: notes)])
+        let lab = machine("lab")
+        let app = try app([], machines: [studio, lab], order: [projectId], suite: suite)
+        let form = model(machineId: lab.machine.id)
+        form.destination = "/Users/me/code/notes"
+        app.openAtComputer = form
+        let (stream, feed) = controlledStream()
+        let cloned = checkout("/Users/me/code/notes", machine: lab.machine.id, identity: nil)
+        let clone = Task {
+            await app.confirmOpenAt(
+                form, stream: { _ in stream },
+                refresh: {
+                    cloned.appState = app
+                    lab.replaceProjectsForTesting([cloned])
+                })
+        }
+        await settle { form.isCloning }
+        let requestId = try #require(form.requestId)
+        await app.cancelOpenAt(form) { _ in .ok }
+        #expect(form.isCancelling)
+
+        // The clone had already finished: the daemon keeps its result, which joins the project.
+        guard case .cloneProjectResult(_, let root, let identity) = try decode(resultFixture) else {
+            Issue.record("fixture")
+            return
+        }
+        feed.yield(.cloneProjectResult(requestId: requestId, projectRoot: root, identity: identity))
+        feed.finish()
+        await clone.value
+        #expect(!form.wasCancelled)
+        #expect(form.errorMessage == nil)
+        #expect(app.openAtComputer == nil)
+        #expect(cloned.identity == notes)
+        let joined = try #require(app.projectGroup(id: projectId))
+        #expect(joined.checkouts.count == 2)
+        #expect(app.activeSidebarSelection == .projectGroup(projectId, checkout: cloned.projectId))
     }
 
     // MARK: - Joining the project

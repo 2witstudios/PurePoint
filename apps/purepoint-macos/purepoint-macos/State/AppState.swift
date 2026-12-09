@@ -174,10 +174,29 @@ final class AppState {
     /// iPad has no Local and leaves it online.
     private(set) var localDaemonHealth: CheckoutLocation.Health = .online
 
+    /// The protocol this computer's daemon reported (`health`) while the live connection is up;
+    /// nil otherwise, or until it answers. Gates project placement (C5, C7). The iPad has none.
+    private(set) var localDaemonProtocol: Int?
+    @ObservationIgnored private var localDaemonRevision = 0
+
     /// The live connection to this computer's daemon came up (true) or was lost (false).
     func noteLocalDaemonConnection(_ connected: Bool) {
         let health: CheckoutLocation.Health = connected ? .online : .unavailable("Daemon stopped")
         if localDaemonHealth != health { localDaemonHealth = health }
+        localDaemonRevision += 1
+        noteLocalDaemonProtocol(nil)
+        guard connected else { return }
+        let revision = localDaemonRevision
+        Task { [weak self] in
+            let response = try? await DaemonEndpoint.local.makeClient().send(.health)
+            guard let self, revision == self.localDaemonRevision else { return }
+            if case .healthReport(_, _, let version, _)? = response { self.noteLocalDaemonProtocol(version) }
+        }
+    }
+
+    /// Records the protocol this computer's daemon reported.
+    func noteLocalDaemonProtocol(_ version: Int?) {
+        if localDaemonProtocol != version { localDaemonProtocol = version }
     }
     private(set) var projectGroupOrderRevision = 0
     /// Whether the first local project list reopens last session's sidebar, whose agents
@@ -747,16 +766,28 @@ final class AppState {
 
     /// The computers a project can be cloned onto, as checkout locations: this Mac while its
     /// daemon answers (an iPad has no local daemon), and every computer connected with a running
-    /// daemon and its live inventory.
+    /// daemon and its live inventory; each only when its daemon speaks project placement
+    /// (protocol `DaemonProtocol.projectPlacementProtocol` or later, C5 Rev 2.1). An unknown
+    /// protocol is not offered.
     var openAtComputers: [CheckoutLocation] {
         var computers: [CheckoutLocation] = []
         #if os(macOS)
-        var local = CheckoutLocation.local(name: localMachineName)
-        local.health = localDaemonHealth
-        computers.append(local)
+        if DaemonProtocol.speaksProjectPlacement(localDaemonProtocol) {
+            var local = CheckoutLocation.local(name: localMachineName)
+            local.health = localDaemonHealth
+            computers.append(local)
+        }
         #endif
-        computers += machines.map(CheckoutLocation.machine)
+        computers += machines.filter { DaemonProtocol.speaksProjectPlacement($0.daemonProtocol) }
+            .map(CheckoutLocation.machine)
         return computers.filter(\.isReachable)
+    }
+
+    /// Whether the daemon that clones onto `machineId` (nil: Local) speaks project placement:
+    /// `suggest_clone_dir`, `clone_project` and `cancel_clone` go only to one that does.
+    func speaksProjectPlacement(_ machineId: UUID?) -> Bool {
+        guard let machineId else { return DaemonProtocol.speaksProjectPlacement(localDaemonProtocol) }
+        return DaemonProtocol.speaksProjectPlacement(machines.first { $0.machine.id == machineId }?.daemonProtocol)
     }
 
     /// Opens the sheet to clone `group` onto the computer `machineId` names (nil: Local).
@@ -790,6 +821,10 @@ final class AppState {
         stream: ((DaemonRequest) -> AsyncThrowingStream<DaemonResponse, any Error>)? = nil,
         refresh: (() async -> Void)? = nil
     ) async {
+        guard speaksProjectPlacement(model.machineId) else {
+            model.refuseOutdatedDaemon()
+            return
+        }
         let client = openAtClient(model.machineId)
         let result = await model.clone(stream: stream ?? { client.responses(for: $0) })
         guard let result else {
@@ -800,13 +835,18 @@ final class AppState {
         if openAtComputer === model { openAtComputer = nil }
     }
 
-    /// Cancel on the sheet: stops a clone in flight (`cancel_clone`, on its own connection), whose
-    /// answer then closes the sheet; with nothing in flight, closes it.
+    /// Cancel on the sheet: asks the daemon to stop a clone in flight (`cancel_clone`, on its own
+    /// connection). Its `ok` only means the cancel was sent (C5 Rev 2.1): the sheet says
+    /// "Cancelling…" and stays until the clone itself answers, closing silently on `CANCELLED`, or
+    /// joining the project as usual if the clone finished first. With nothing in flight, closes it.
     func cancelOpenAt(_ model: OpenAtComputerModel, send: ((DaemonRequest) async throws -> DaemonResponse)? = nil) async {
         guard model.isCloning else {
             if openAtComputer === model { openAtComputer = nil }
             return
         }
+        // Only a daemon that speaks placement is sent `cancel_clone`. One that no longer reports it
+        // (it restarted) ends the clone's own stream, which closes or fails the sheet.
+        guard speaksProjectPlacement(model.machineId) else { return }
         let client = openAtClient(model.machineId)
         await model.cancel(send: send ?? { try await client.send($0) })
     }

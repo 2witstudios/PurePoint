@@ -125,18 +125,39 @@ describe('OpenAtComputerSheet', () => {
     expect(screen.getByRole('button', { name: 'Open' })).toHaveProperty('disabled', false);
   });
 
-  it('given Cancel while cloning, should cancel that request and close once it is answered', async () => {
-    const { cancel, cancelled, onDismiss, open } = await show();
+  it('given Cancel while cloning, should send the cancel and stay until the clone says CANCELLED', async () => {
+    const { pending, cancel, cancelled, onDismiss, open } = await show();
     fireEvent.click(open);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(cancel).toHaveBeenCalledWith('r-1');
     expect(screen.getByText('Cancelling…')).toBeTruthy();
-    expect(onDismiss).not.toHaveBeenCalled();
+    // The daemon's Ok only means the cancel was sent (C5 Rev 2.1).
     await act(async () => {
       cancelled.resolve({ type: 'ok' });
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByText('Cancelling…')).toBeTruthy();
+    await act(async () => {
+      pending[0]?.reject(new CloneProjectError('CANCELLED', 'cancelled'));
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('given a cancel sent after the clone finished, should close on its result as a success', async () => {
+    const { pending, cancelled, onDismiss, open } = await show();
+    fireEvent.click(open);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => {
+      cancelled.resolve({ type: 'ok' });
+      pending[0]?.resolve({ type: 'clone_project_result' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 

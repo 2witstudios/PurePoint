@@ -536,6 +536,28 @@ describe('AppState backend events', () => {
     expect(app.daemonError).toBe('Could not save the project order.');
   });
 
+  it("keeps the local daemon's protocol from its health report while it is connected", async () => {
+    const { app } = setup((request) =>
+      request.type === 'health'
+        ? {
+            type: 'health_report',
+            pid: 1,
+            uptime_seconds: 1,
+            protocol_version: 24,
+            projects: [],
+            agent_count: 0,
+          }
+        : { type: 'ok' },
+    );
+    expect(app.store.getState().localDaemonProtocol).toBeNull();
+    app.handleDaemonState({ state: 'connected', pid: 1, launched: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(app.store.getState().localDaemonProtocol).toBe(24);
+    app.handleDaemonState({ state: 'idle' });
+    expect(app.store.getState().localDaemonProtocol).toBeNull();
+  });
+
   it('suspends and shuts down on quit only when this app launched the daemon', async () => {
     const { app, requests } = setup();
     app.openProject('C:\\a');
@@ -543,7 +565,8 @@ describe('AppState backend events', () => {
     expect(requests).toEqual([]);
     app.handleDaemonState({ state: 'connected', pid: 1, launched: true });
     await app.shutdownWithSuspend();
-    expect(requests).toEqual([
+    // Connecting also asks the daemon its protocol (`health`, for the project-placement gate).
+    expect(requests.filter((request) => request.type !== 'health')).toEqual([
       { type: 'suspend', project_root: 'C:\\a', target: 'all' },
       { type: 'shutdown' },
     ]);

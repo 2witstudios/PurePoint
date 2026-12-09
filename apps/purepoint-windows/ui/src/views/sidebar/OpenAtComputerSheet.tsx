@@ -32,7 +32,7 @@ export interface OpenAtComputerSheetProps {
     requestId: string,
     onProgress: (progress: CloneProgress) => void,
   ) => Promise<unknown>;
-  /** Stops the clone `requestId`; resolves once the daemon has answered. */
+  /** Asks the daemon to stop the clone `requestId`; its Ok only means the cancel was sent. */
   readonly cancel: (requestId: string) => Promise<unknown>;
   /** A fresh request ID (tests pass a fixed one). */
   readonly newRequestId?: () => string;
@@ -97,10 +97,10 @@ export function OpenAtComputerSheet(props: OpenAtComputerSheetProps) {
     if (state.kind === 'cloning') {
       const { requestId } = state;
       dispatch({ kind: 'cancelRequested' });
-      // The dialog closes on the first reply to the cancel, or on its failure.
-      void cancel(requestId).finally(() => {
-        dispatch({ kind: 'finished' });
-      });
+      // The daemon answers Ok at once (C5 Rev 2.1): that only means the cancel was sent. The
+      // dialog stays "Cancelling…" until the clone's own stream ends, with CANCELLED (closes
+      // silently) or, when it had already finished, its result (applied as a success).
+      void cancel(requestId).catch(() => undefined);
     } else if (state.kind === 'editing') {
       dispatch({ kind: 'finished' });
     }

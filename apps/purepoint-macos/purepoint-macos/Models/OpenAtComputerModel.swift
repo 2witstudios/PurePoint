@@ -1,6 +1,19 @@
 import Foundation
 import Observation
 
+extension DaemonProtocol {
+    /// The first protocol whose daemon answers `suggest_clone_dir`, `clone_project` and
+    /// `cancel_clone` (contract C7; pu-cli's `PROJECT_PLACEMENT_PROTOCOL`). Only such a daemon is
+    /// sent them, and Open at <computer>… is not offered for any other (C5 Rev 2.1).
+    static let projectPlacementProtocol = 24
+
+    /// Whether a daemon that reported `version` speaks project placement; an unknown one does not.
+    static func speaksProjectPlacement(_ version: Int?) -> Bool {
+        guard let version else { return false }
+        return version >= projectPlacementProtocol
+    }
+}
+
 /// The Open at <computer> sheet's state (MESH-PROJ.4, contract C5): clone a project's remote
 /// onto a computer that has no checkout of it, with that computer's own git credentials. The
 /// destination, the clone's progress, cancelling and the error messages live here, apart from
@@ -24,7 +37,8 @@ final class OpenAtComputerModel: Identifiable {
     /// The last progress frame's phase and percent.
     private(set) var phase: String?
     private(set) var percent: Int?
-    /// Cancel was asked for; the clone's answer closes the sheet.
+    /// Cancel was sent; the sheet says "Cancelling…" until the clone itself answers: `CANCELLED`
+    /// closes it silently, and a result that wins the race is applied as a success (C5 Rev 2.1).
     private(set) var isCancelling = false
     /// The clone ended by Cancel: the sheet closes without an error.
     private(set) var wasCancelled = false
@@ -128,12 +142,19 @@ final class OpenAtComputerModel: Identifiable {
         return nil
     }
 
-    /// Asks the daemon to stop the clone in flight (`cancel_clone`, on its own connection); the
-    /// clone's own answer then ends it.
+    /// Asks the daemon to stop the clone in flight (`cancel_clone`, on its own connection). Its
+    /// `ok` is answered at once and only means the cancel was sent; the clone's own answer then
+    /// ends it (C5 Rev 2.1).
     func cancel(send: (DaemonRequest) async throws -> DaemonResponse) async {
         guard let requestId, !isCancelling else { return }
         isCancelling = true
         _ = try? await send(.cancelClone(requestId: requestId))
+    }
+
+    /// Open was asked of a daemon below `DaemonProtocol.projectPlacementProtocol`, which is not
+    /// sent `clone_project`; the menu does not offer it, so this only guards a stale sheet.
+    func refuseOutdatedDaemon() {
+        errorMessage = "\(computerName)'s daemon can't open projects yet. Update PurePoint there."
     }
 
     /// What the sheet says for a daemon error (C5's codes).

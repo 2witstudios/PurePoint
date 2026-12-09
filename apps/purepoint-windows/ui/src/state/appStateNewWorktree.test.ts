@@ -291,4 +291,43 @@ describe('A spawn into a new worktree', () => {
       allow_local_base: true,
     });
   });
+
+  it('should ask where first in a project at several locations, then spawn at the chosen one (APP-023)', async () => {
+    const spawned: Response = {
+      type: 'spawn_result',
+      worktree_id: 'wt-2',
+      agent_id: 'ag-2',
+      status: 'streaming',
+    } as unknown as Response;
+    const { project, dialogs, local, remote, map } = setup({ studioAnswers: [spawned] });
+    project.createAgent({ agent: 'claude', prompt: 'hi', isWorktree: true, selection: null });
+    await settle();
+    expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
+    const target = lastDialog(dialogs);
+    expect(target.showsPicker).toBe(true);
+    expect(target.options.map((option) => option.key)).toEqual(['local', 's1']);
+    expect(target.initialKey).toBe('local');
+    const studioOption = target.options.find((option) => option.label === 'studio');
+    if (studioOption === undefined) throw new Error('no studio option');
+    expect(await target.submit(studioOption, false)).toEqual({
+      kind: 'created',
+      worktreeId: 'wt-2',
+    });
+    expect(remote.sent).toEqual([
+      {
+        type: 'spawn',
+        project_root: '/srv/notes',
+        prompt: 'hi',
+        agent: 'claude',
+        name: null,
+        root: false,
+        worktree: null,
+        command: null,
+        mode: spawnMode(),
+        fetch_base: true,
+      },
+    ]);
+    expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
+    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.key);
+  });
 });

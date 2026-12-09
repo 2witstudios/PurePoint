@@ -20,9 +20,24 @@ export interface OpenAtTarget {
   readonly name: string;
 }
 
-/** A computer the sidebar knows, and whether its daemon is connected and running. */
+/**
+ * The first daemon protocol that speaks C4–C6 (contract C7): pu-cli's `PROJECT_PLACEMENT_PROTOCOL`.
+ * `suggest_clone_dir`, `clone_project` and `cancel_clone` go only to a daemon at or above it.
+ */
+export const PROJECT_PLACEMENT_PROTOCOL = 24;
+
+/** Whether a daemon reporting `protocol` can clone; an unknown protocol cannot. */
+export function speaksProjectPlacement(protocol: number | null | undefined): boolean {
+  return protocol != null && protocol >= PROJECT_PLACEMENT_PROTOCOL;
+}
+
+/**
+ * A computer the sidebar knows: whether its daemon is connected and running, and the protocol
+ * that daemon reported (null while unknown).
+ */
 export interface OpenAtCandidate extends OpenAtTarget {
   readonly isRunning: boolean;
+  readonly protocol: number | null;
 }
 
 /** The remote a clone of `group` would fetch: the identifying remote any checkout reports. */
@@ -37,7 +52,8 @@ export function cloneRemoteUrl(group: ProjectGroup): string | null {
 
 /**
  * The computers "Open at <computer>…" offers for `group`, in `candidates` order: connected, with
- * a running daemon, and holding no checkout of it. None for a project without a remote to clone.
+ * a running daemon at protocol 24 or later (C5 Rev 2.1), and holding no checkout of it. None for a
+ * project without a remote to clone.
  */
 export function openAtTargets(
   group: ProjectGroup,
@@ -46,7 +62,12 @@ export function openAtTargets(
   if (cloneRemoteUrl(group) === null) return [];
   const holding = new Set(group.checkouts.map((checkout) => checkout.location.machineId));
   return candidates
-    .filter((candidate) => candidate.isRunning && !holding.has(candidate.machineId))
+    .filter(
+      (candidate) =>
+        candidate.isRunning &&
+        speaksProjectPlacement(candidate.protocol) &&
+        !holding.has(candidate.machineId),
+    )
     .map(({ machineId, name }) => ({ machineId, name }));
 }
 
@@ -152,7 +173,10 @@ export type OpenAtState =
       readonly requestId: string;
       readonly progress: CloneProgressState | null;
     }
-  /** Cancel was sent; the dialog closes on the first reply to it. */
+  /**
+   * Cancel was sent and the daemon said Ok (C5 Rev 2.1). The dialog stays until the clone's own
+   * stream ends: CANCELLED closes it silently, and a clone that finished first keeps its result.
+   */
   | { readonly kind: 'cancelling'; readonly destDir: string; readonly requestId: string }
   | { readonly kind: 'closed' };
 

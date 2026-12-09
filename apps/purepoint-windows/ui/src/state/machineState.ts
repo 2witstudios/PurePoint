@@ -111,6 +111,11 @@ export interface MachineStateFields {
    * reports now. They are shown greyed ("Not connected yet") until its first inventory.
    */
   readonly showsSnapshot: boolean;
+  /**
+   * The protocol the daemon reported in its last `health_report` while running; null while
+   * unknown (not running, or not asked yet). Open at… needs 24 (C5 Rev 2.1, C7).
+   */
+  readonly daemonProtocol: number | null;
   /** The last drops and recoveries, oldest first (MACH-018). */
   readonly connectionLog: readonly ConnectionLogEntry[];
 }
@@ -218,6 +223,8 @@ export class LiveMachineState implements MachineState {
   /** Set by Remove Machine: nothing this computer still reports may write its snapshot back. */
   private isForgotten = false;
   private projectListRevision = 0;
+  /** Bumped when the daemon stops answering, so a late `health` reply can't stamp a newer one. */
+  private daemonRunRevision = 0;
   private pendingDisconnect: Promise<void> = Promise.resolve();
 
   constructor(options: LiveMachineStateOptions) {
@@ -243,6 +250,7 @@ export class LiveMachineState implements MachineState {
       hiddenCountRevision: 0,
       hasLoadedProjects: false,
       showsSnapshot: false,
+      daemonProtocol: null,
       connectionLog: [],
     }));
     this.connection = this.newConnection();
@@ -328,6 +336,10 @@ export class LiveMachineState implements MachineState {
 
   get isStartingDaemon(): boolean {
     return this.s.isStartingDaemon;
+  }
+
+  get daemonProtocol(): number | null {
+    return this.s.daemonProtocol;
   }
 
   get hasLoadedProjects(): boolean {
@@ -505,6 +517,7 @@ export class LiveMachineState implements MachineState {
     const begin = () => {
       this.refreshStart = null;
       void this.discoverHome().catch(() => undefined);
+      void this.readDaemonProtocol();
       void this.refreshProjects();
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
@@ -517,10 +530,21 @@ export class LiveMachineState implements MachineState {
 
   private stopRefreshing(): void {
     this.projectListRevision += 1;
+    this.daemonRunRevision += 1;
+    // A daemon that comes back may be another version: ask it again then.
+    if (this.s.daemonProtocol !== null) this.set({ daemonProtocol: null });
     if (this.refreshStart !== null) clearTimeout(this.refreshStart);
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+  }
+
+  /** Ask the running daemon its protocol (`health`); kept only while it is still running. */
+  private async readDaemonProtocol(): Promise<void> {
+    const revision = this.daemonRunRevision;
+    const health = await this.client.send({ type: 'health' }).catch(() => null);
+    if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
+    this.set({ daemonProtocol: health?.type === 'health_report' ? health.protocol_version : null });
   }
 
   /** Discover the daemon's registered projects (`inventory`, kind projects, all roots). */
