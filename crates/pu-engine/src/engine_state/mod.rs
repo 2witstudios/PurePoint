@@ -1,0 +1,307 @@
+//! Durable engine state (MESH-STATE, contract C11; D-H28).
+//!
+//! One SQLite database per daemon home, `<home>/state/engine.db`, in WAL mode
+//! with `synchronous=FULL`. The file is `0600` in a `0700` directory, and both
+//! are checked for owner, mode and type before use. Every read and write goes
+//! through one state task (a dedicated thread that owns the connection), so
+//! reserving capacity, recording an operation and recording its run always
+//! commit together or not at all. Migrations only move forward.
+//!
+//! Project manifests stay the source of truth for project-visible agent
+//! metadata; this database is the source of truth for control, runs and
+//! operations.
+
+mod operations;
+pub mod process_identity;
+mod reconcile;
+mod runs;
+mod schema;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
+pub use operations::{OpBegin, OpState, Operation};
+pub use process_identity::ProcessIdentity;
+pub use reconcile::{ReconcileReport, RunSweeper, SweepOutcome, WorktreeOutcome};
+pub use runs::{AgentControl, Launch, LaunchAccepted, RunRecord, RunStage};
+
+/// `Error` codes for the new failure modes (C15). Strings, no protocol bump.
+pub mod codes {
+    pub const CAPACITY: &str = "CAPACITY";
+    pub const OP_CONFLICT: &str = "OP_CONFLICT";
+    pub const STALE_EPOCH: &str = "STALE_EPOCH";
+    pub const STALE_RUN: &str = "STALE_RUN";
+    pub const STALE_WRITER: &str = "STALE_WRITER";
+    pub const STALE_REVISION: &str = "STALE_REVISION";
+    pub const SEQ_GAP: &str = "SEQ_GAP";
+    pub const SEQ_CONFLICT: &str = "SEQ_CONFLICT";
+    pub const GUARDIAN_DOWN: &str = "GUARDIAN_DOWN";
+}
+
+/// Limits from C15 that the state layer enforces. Configurable in daemon config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Live runs per worker; a launch beyond this gets `CAPACITY`.
+    pub max_runs: u32,
+    /// How long an operation window stays open.
+    pub op_window: Duration,
+    /// How long a finished operation's receipt is kept.
+    pub receipt_ttl: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_runs: 32,
+            op_window: Duration::from_secs(24 * 60 * 60),
+            receipt_ttl: Duration::from_secs(7 * 24 * 60 * 60),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error("engine state: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("engine state database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("engine state database: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(
+        "engine state database {path} has schema {found}, newer than this daemon's {known}; \
+         run a newer pu-engine"
+    )]
+    NewerSchema {
+        path: PathBuf,
+        found: i64,
+        known: i64,
+    },
+    #[error("no capacity: {live} of {max} runs are live")]
+    Capacity { live: u32, max: u32 },
+    #[error("operation {op_id} was already used with a different request")]
+    OpConflict { op_id: String },
+    #[error("operation window {window_id} is closed or unknown")]
+    WindowClosed { window_id: String },
+    #[error("unknown run {0}")]
+    UnknownRun(String),
+    #[error("run {run_id} is {from}; it cannot become {to}")]
+    Transition {
+        run_id: String,
+        from: RunStage,
+        to: RunStage,
+    },
+    #[error("engine state task stopped")]
+    Closed,
+}
+
+impl StateError {
+    /// The wire `Error` code for failures a caller can act on, if any.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Capacity { .. } => Some(codes::CAPACITY),
+            // A write in a closed window is a conflict with the receiver's
+            // record, whether or not its receipt is still kept.
+            Self::OpConflict { .. } | Self::WindowClosed { .. } => Some(codes::OP_CONFLICT),
+            _ => None,
+        }
+    }
+}
+
+/// The daemon start this database row describes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incarnation {
+    /// `i-` + 16 lowercase base32 characters, new on every start.
+    pub incarnation_id: String,
+    pub started_at: i64,
+    pub pid: u32,
+    pub guardian_pid: Option<u32>,
+    pub lifetime_mechanism: String,
+}
+
+/// A fresh random ID: `prefix` + `-` + 16 lowercase base32 characters (80 bits).
+pub fn new_id(prefix: &str) -> String {
+    let bytes: [u8; 10] = rand::random();
+    format!("{prefix}-{}", pu_core::identity::base32_lower(&bytes))
+}
+
+pub(crate) fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+/// The handle to the state task. Clones share the one task and connection.
+#[derive(Clone)]
+pub struct EngineState {
+    jobs: mpsc::Sender<Job>,
+    incarnation: std::sync::Arc<Incarnation>,
+    limits: Limits,
+    path: std::sync::Arc<PathBuf>,
+}
+
+impl std::fmt::Debug for EngineState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineState")
+            .field("path", &self.path)
+            .field("incarnation", &self.incarnation.incarnation_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `<home>/state/engine.db`.
+pub fn database_path(home: &Path) -> PathBuf {
+    home.join("state").join("engine.db")
+}
+
+impl EngineState {
+    /// Open (creating if needed) the database under `home`, migrate it forward
+    /// and record a new incarnation for this daemon start.
+    pub fn open(
+        home: &Path,
+        lifetime_mechanism: &str,
+        guardian_pid: Option<u32>,
+        limits: Limits,
+    ) -> Result<Self, StateError> {
+        let path = database_path(home);
+        let mut conn = open_connection(&path)?;
+        schema::migrate(&mut conn, &path)?;
+        let incarnation = Incarnation {
+            incarnation_id: new_id("i"),
+            started_at: now_ms(),
+            pid: std::process::id(),
+            guardian_pid,
+            lifetime_mechanism: lifetime_mechanism.to_string(),
+        };
+        conn.execute(
+            "INSERT INTO incarnations
+                 (incarnation_id, started_at, pid, guardian_pid, lifetime_mechanism)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                incarnation.incarnation_id,
+                incarnation.started_at,
+                incarnation.pid,
+                incarnation.guardian_pid,
+                incarnation.lifetime_mechanism,
+            ],
+        )?;
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("pu-engine-state".into())
+            .spawn(move || {
+                while let Ok(job) = inbox.recv() {
+                    job(&mut conn);
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            incarnation: std::sync::Arc::new(incarnation),
+            limits,
+            path: std::sync::Arc::new(path),
+        })
+    }
+
+    pub fn incarnation(&self) -> &Incarnation {
+        &self.incarnation
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Run `f` on the state task and wait for it without blocking the runtime.
+    pub async fn call<R, F>(&self, f: F) -> Result<R, StateError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<R, StateError> + Send + 'static,
+    {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.jobs
+            .send(Box::new(move |conn| {
+                let _ = reply.send(f(conn));
+            }))
+            .map_err(|_| StateError::Closed)?;
+        answer.await.map_err(|_| StateError::Closed)?
+    }
+
+    /// Run `f` on the state task from synchronous code (startup, tests).
+    /// Never call it from an async task: it blocks the thread until done.
+    pub fn call_blocking<R, F>(&self, f: F) -> Result<R, StateError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<R, StateError> + Send + 'static,
+    {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Box::new(move |conn| {
+                let _ = reply.send(f(conn));
+            }))
+            .map_err(|_| StateError::Closed)?;
+        answer.recv().map_err(|_| StateError::Closed)?
+    }
+}
+
+/// Open the database file, enforcing the C11 placement: a private `state`
+/// directory owned by this user, and a private regular file (never a link).
+fn open_connection(path: &Path) -> Result<Connection, StateError> {
+    let dir = path.parent().expect("database path has a parent");
+    pu_core::private_fs::create_private_dir(dir)?;
+    pu_core::private_fs::check_private(dir)?;
+    // SQLite's NOFOLLOW refuses a link anywhere in the path (macOS `/var`,
+    // a linked home), so resolve the checked directory once and refuse links
+    // only from there on.
+    let dir = std::fs::canonicalize(dir)?;
+    let path = &dir.join(path.file_name().expect("database path has a file name"));
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a regular file", path.display()),
+            )
+            .into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Created 0600 here so SQLite opens a private file; its `-wal` and
+            // `-shm` companions take the database file's mode.
+            match pu_core::private_fs::create_new_private_file(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let file = pu_core::private_fs::open_no_follow(path)?;
+    pu_core::private_fs::check_private_file(&file, path)?;
+    drop(file);
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(std::io::Error::other(format!(
+            "{} refused WAL mode (got {mode})",
+            path.display()
+        ))
+        .into());
+    }
+    conn.execute_batch(
+        "PRAGMA synchronous=FULL;
+         PRAGMA foreign_keys=ON;
+         PRAGMA busy_timeout=5000;",
+    )?;
+    Ok(conn)
+}

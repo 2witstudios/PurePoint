@@ -1,0 +1,513 @@
+//! Runs and per-agent control (C11) and the durable launch steps (C12).
+//!
+//! Each step is one committed transaction, and the caller does not move past a
+//! step until its call returns:
+//! 1. [`EngineState::accept_launch`] reserves capacity and records the operation
+//!    and the run as `accepted`. Only after it returns may the daemon acknowledge.
+//! 2. [`EngineState::record_worktree`] before creating a worktree.
+//! 3. [`EngineState::mark_starting`] before creating the process.
+//! 4. [`EngineState::mark_running`] with the process identity.
+//! 5. The initial prompt is delivered only after step 4 (C13).
+//! 6. [`EngineState::mark_exited`] records the exit and releases the
+//!    reservation in the same transaction.
+
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use serde_json::Value;
+
+use super::operations::{self, OpBegin, OpState, Operation};
+use super::{EngineState, ProcessIdentity, StateError, new_id, now_ms};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStage {
+    Accepted,
+    Starting,
+    Running,
+    Exited,
+    Failed,
+    Interrupted,
+    Unknown,
+}
+
+impl RunStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Exited => "exited",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn parse(value: &str) -> rusqlite::Result<Self> {
+        Ok(match value {
+            "accepted" => Self::Accepted,
+            "starting" => Self::Starting,
+            "running" => Self::Running,
+            "exited" => Self::Exited,
+            "failed" => Self::Failed,
+            "interrupted" => Self::Interrupted,
+            "unknown" => Self::Unknown,
+            other => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    format!("unknown run stage {other:?}").into(),
+                ));
+            }
+        })
+    }
+
+    /// Stages after which the run holds no capacity and never changes again.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Exited | Self::Failed | Self::Interrupted)
+    }
+
+    /// Whether a run in this stage may move to `to`.
+    fn may_become(self, to: Self) -> bool {
+        use RunStage::*;
+        matches!(
+            (self, to),
+            (Accepted, Starting | Failed)
+                | (Starting, Running | Exited | Failed | Interrupted | Unknown)
+                | (Running, Exited | Interrupted | Unknown)
+                | (Unknown, Interrupted)
+        )
+    }
+}
+
+impl std::fmt::Display for RunStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A launch to accept (C12 step 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    pub principal: String,
+    /// The caller's operation ID; `None` for local requests, which get one.
+    pub op_id: Option<String>,
+    pub kind: String,
+    pub payload_digest: String,
+    pub window_id: Option<String>,
+    pub agent_id: String,
+    pub source_commit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LaunchAccepted {
+    /// Capacity is reserved and the run is recorded as `accepted`.
+    New { run_id: String, op_id: String },
+    /// This operation was already accepted; nothing new was reserved.
+    Replay(Operation),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRecord {
+    pub run_id: String,
+    pub agent_id: String,
+    pub op_id: String,
+    pub incarnation_id: String,
+    pub stage: RunStage,
+    pub source_commit: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_created_by_op: bool,
+    pub process_identity: Option<ProcessIdentity>,
+    pub lifetime_mechanism: String,
+    pub holds_reservation: bool,
+    pub exit_status: Option<Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentControl {
+    pub agent_id: String,
+    pub owner_machine_id: Option<String>,
+    pub controller_kind: String,
+    pub controller_id: Option<String>,
+    pub control_epoch: i64,
+    pub session_revision: i64,
+    pub lifecycle: String,
+    pub run_id: Option<String>,
+    pub updated_at: i64,
+}
+
+const RUN_COLUMNS: &str = "run_id, agent_id, op_id, incarnation_id, stage, source_commit,
+     worktree_path, worktree_created_by_op, process_identity, lifetime_mechanism,
+     holds_reservation, exit_status, created_at, updated_at";
+
+fn run_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(RunRecord, Option<String>, Option<String>)> {
+    Ok((
+        RunRecord {
+            run_id: row.get(0)?,
+            agent_id: row.get(1)?,
+            op_id: row.get(2)?,
+            incarnation_id: row.get(3)?,
+            stage: RunStage::parse(&row.get::<_, String>(4)?)?,
+            source_commit: row.get(5)?,
+            worktree_path: row.get(6)?,
+            worktree_created_by_op: row.get(7)?,
+            process_identity: None,
+            lifetime_mechanism: row.get(9)?,
+            holds_reservation: row.get(10)?,
+            exit_status: None,
+            created_at: row.get(12)?,
+            updated_at: row.get(13)?,
+        },
+        row.get(8)?,
+        row.get(11)?,
+    ))
+}
+
+fn decode_run(
+    (mut run, identity, exit): (RunRecord, Option<String>, Option<String>),
+) -> Result<RunRecord, StateError> {
+    run.process_identity = identity.as_deref().map(serde_json::from_str).transpose()?;
+    run.exit_status = exit.as_deref().map(serde_json::from_str).transpose()?;
+    Ok(run)
+}
+
+pub(crate) fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunRecord>, StateError> {
+    conn.query_row(
+        &format!("SELECT {RUN_COLUMNS} FROM runs WHERE run_id = ?1"),
+        [run_id],
+        run_from_row,
+    )
+    .optional()?
+    .map(decode_run)
+    .transpose()
+}
+
+pub(crate) fn runs_in_stages(
+    conn: &Connection,
+    stages: &[RunStage],
+) -> Result<Vec<RunRecord>, StateError> {
+    let wanted: Vec<&str> = stages.iter().map(|stage| stage.as_str()).collect();
+    let mut statement = conn.prepare(&format!(
+        "SELECT {RUN_COLUMNS} FROM runs WHERE stage IN (SELECT value FROM json_each(?1))
+         ORDER BY created_at, run_id"
+    ))?;
+    let rows = statement.query_map([serde_json::to_string(&wanted)?], run_from_row)?;
+    rows.map(|row| decode_run(row?)).collect()
+}
+
+pub(crate) fn live_runs(conn: &Connection) -> Result<u32, StateError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM runs WHERE holds_reservation = 1",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn get_control(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<Option<AgentControl>, StateError> {
+    Ok(conn
+        .query_row(
+            "SELECT agent_id, owner_machine_id, controller_kind, controller_id, control_epoch,
+                    session_revision, lifecycle, run_id, updated_at
+             FROM agent_control WHERE agent_id = ?1",
+            [agent_id],
+            |row| {
+                Ok(AgentControl {
+                    agent_id: row.get(0)?,
+                    owner_machine_id: row.get(1)?,
+                    controller_kind: row.get(2)?,
+                    controller_id: row.get(3)?,
+                    control_epoch: row.get(4)?,
+                    session_revision: row.get(5)?,
+                    lifecycle: row.get(6)?,
+                    run_id: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// C12 step 1, in one transaction.
+pub(crate) fn accept(
+    conn: &mut Connection,
+    launch: &Launch,
+    incarnation_id: &str,
+    lifetime_mechanism: &str,
+    max_runs: u32,
+    now: i64,
+    receipt_ttl_ms: i64,
+) -> Result<LaunchAccepted, StateError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let op_id = match operations::begin(
+        &tx,
+        &launch.principal,
+        launch.op_id.as_deref(),
+        &launch.kind,
+        &launch.payload_digest,
+        launch.window_id.as_deref(),
+        now,
+        receipt_ttl_ms,
+    )? {
+        OpBegin::Replay(op) => return Ok(LaunchAccepted::Replay(op)),
+        OpBegin::Fresh { op_id } => op_id,
+    };
+    let live = live_runs(&tx)?;
+    if live >= max_runs {
+        // Dropping the transaction rolls back the operation record too.
+        return Err(StateError::Capacity {
+            live,
+            max: max_runs,
+        });
+    }
+    let run_id = new_id("r");
+    tx.execute(
+        "INSERT INTO runs
+             (run_id, agent_id, op_id, incarnation_id, stage, source_commit, worktree_path,
+              worktree_created_by_op, process_identity, lifetime_mechanism, holds_reservation,
+              exit_status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'accepted', ?5, NULL, 0, NULL, ?6, 1, NULL, ?7, ?7)",
+        params![
+            run_id,
+            launch.agent_id,
+            op_id,
+            incarnation_id,
+            launch.source_commit,
+            lifetime_mechanism,
+            now,
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO agent_control
+             (agent_id, controller_kind, control_epoch, session_revision, lifecycle, run_id,
+              updated_at)
+         VALUES (?1, 'local', 0, 0, 'accepted', ?2, ?3)
+         ON CONFLICT (agent_id) DO UPDATE SET
+             lifecycle = 'accepted', run_id = excluded.run_id, updated_at = excluded.updated_at",
+        params![launch.agent_id, run_id, now],
+    )?;
+    tx.commit()?;
+    Ok(LaunchAccepted::New { run_id, op_id })
+}
+
+/// Move `run_id` to `to`, releasing its reservation when `to` is final, and
+/// mirror the stage into the agent's lifecycle while this is its current run.
+pub(crate) fn transition(
+    conn: &mut Connection,
+    run_id: &str,
+    to: RunStage,
+    process_identity: Option<&ProcessIdentity>,
+    exit_status: Option<&Value>,
+    now: i64,
+) -> Result<RunRecord, StateError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let run = get_run(&tx, run_id)?.ok_or_else(|| StateError::UnknownRun(run_id.to_string()))?;
+    if !run.stage.may_become(to) {
+        return Err(StateError::Transition {
+            run_id: run_id.to_string(),
+            from: run.stage,
+            to,
+        });
+    }
+    let identity = process_identity.map(serde_json::to_string).transpose()?;
+    let exit = exit_status.map(serde_json::to_string).transpose()?;
+    tx.execute(
+        "UPDATE runs SET stage = ?2,
+             process_identity = COALESCE(?3, process_identity),
+             exit_status = COALESCE(?4, exit_status),
+             holds_reservation = CASE WHEN ?5 THEN 0 ELSE holds_reservation END,
+             updated_at = ?6
+         WHERE run_id = ?1",
+        params![run_id, to.as_str(), identity, exit, to.is_final(), now],
+    )?;
+    tx.execute(
+        "UPDATE agent_control SET lifecycle = ?2, updated_at = ?3
+         WHERE agent_id = ?4 AND run_id = ?1",
+        params![run_id, to.as_str(), now, run.agent_id],
+    )?;
+    let updated =
+        get_run(&tx, run_id)?.ok_or_else(|| StateError::UnknownRun(run_id.to_string()))?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+impl EngineState {
+    fn receipt_ttl_ms(&self) -> i64 {
+        i64::try_from(self.limits.receipt_ttl.as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// C12 step 1: reserve capacity and record the operation and the run.
+    /// `CAPACITY` when `max_runs` runs are live; `OP_CONFLICT` when the op ID
+    /// was used with a different request.
+    pub async fn accept_launch(&self, launch: Launch) -> Result<LaunchAccepted, StateError> {
+        let incarnation_id = self.incarnation.incarnation_id.clone();
+        let mechanism = self.incarnation.lifetime_mechanism.clone();
+        let max_runs = self.limits.max_runs;
+        let ttl = self.receipt_ttl_ms();
+        self.call(move |conn| {
+            accept(
+                conn,
+                &launch,
+                &incarnation_id,
+                &mechanism,
+                max_runs,
+                now_ms(),
+                ttl,
+            )
+        })
+        .await
+    }
+
+    /// C12 step 2: record the worktree this operation is about to create.
+    pub async fn record_worktree(
+        &self,
+        run_id: &str,
+        worktree_path: &str,
+    ) -> Result<(), StateError> {
+        let (run_id, path) = (run_id.to_string(), worktree_path.to_string());
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE runs SET worktree_path = ?2, worktree_created_by_op = 1, updated_at = ?3
+                 WHERE run_id = ?1 AND stage = 'accepted'",
+                params![run_id, path, now_ms()],
+            )?;
+            if changed == 0 {
+                return Err(StateError::UnknownRun(run_id));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// C12 step 3, before the process is created.
+    pub async fn mark_starting(&self, run_id: &str) -> Result<RunRecord, StateError> {
+        let run_id = run_id.to_string();
+        self.call(move |conn| transition(conn, &run_id, RunStage::Starting, None, None, now_ms()))
+            .await
+    }
+
+    /// C12 step 4: the process exists and is identified.
+    pub async fn mark_running(
+        &self,
+        run_id: &str,
+        identity: ProcessIdentity,
+    ) -> Result<RunRecord, StateError> {
+        let run_id = run_id.to_string();
+        self.call(move |conn| {
+            transition(
+                conn,
+                &run_id,
+                RunStage::Running,
+                Some(&identity),
+                None,
+                now_ms(),
+            )
+        })
+        .await
+    }
+
+    /// C12 step 6: record the exit and release the reservation together.
+    pub async fn mark_exited(
+        &self,
+        run_id: &str,
+        exit_status: Value,
+    ) -> Result<RunRecord, StateError> {
+        let run_id = run_id.to_string();
+        self.call(move |conn| {
+            transition(
+                conn,
+                &run_id,
+                RunStage::Exited,
+                None,
+                Some(&exit_status),
+                now_ms(),
+            )
+        })
+        .await
+    }
+
+    /// The launch failed before a process ran; release the reservation.
+    pub async fn mark_failed(&self, run_id: &str, reason: &str) -> Result<RunRecord, StateError> {
+        let run_id = run_id.to_string();
+        let status = serde_json::json!({ "failed": reason });
+        self.call(move |conn| {
+            transition(
+                conn,
+                &run_id,
+                RunStage::Failed,
+                None,
+                Some(&status),
+                now_ms(),
+            )
+        })
+        .await
+    }
+
+    /// Settle an operation's receipt.
+    pub async fn finish_operation(
+        &self,
+        principal: &str,
+        op_id: &str,
+        state: OpState,
+        result: Option<Value>,
+    ) -> Result<(), StateError> {
+        let (principal, op_id) = (principal.to_string(), op_id.to_string());
+        let ttl = self.receipt_ttl_ms();
+        self.call(move |conn| {
+            operations::finish(
+                conn,
+                &principal,
+                &op_id,
+                state,
+                result.as_ref(),
+                now_ms(),
+                ttl,
+            )
+        })
+        .await
+    }
+
+    /// Issue an operation window for `principal` (C11), open for the
+    /// configured `op_window`.
+    pub async fn open_operation_window(&self, principal: &str) -> Result<String, StateError> {
+        let principal = principal.to_string();
+        let window_ms = i64::try_from(self.limits.op_window.as_millis()).unwrap_or(i64::MAX);
+        self.call(move |conn| operations::open_window(conn, &principal, now_ms(), window_ms))
+            .await
+    }
+
+    pub async fn operation(
+        &self,
+        principal: &str,
+        op_id: &str,
+    ) -> Result<Option<Operation>, StateError> {
+        let (principal, op_id) = (principal.to_string(), op_id.to_string());
+        self.call(move |conn| operations::get(conn, &principal, &op_id))
+            .await
+    }
+
+    /// Drop expired receipts and closed windows (C15 retention).
+    pub async fn compact(&self) -> Result<usize, StateError> {
+        self.call(|conn| operations::compact(conn, now_ms())).await
+    }
+
+    pub async fn run(&self, run_id: &str) -> Result<Option<RunRecord>, StateError> {
+        let run_id = run_id.to_string();
+        self.call(move |conn| get_run(conn, &run_id)).await
+    }
+
+    pub async fn agent_control(&self, agent_id: &str) -> Result<Option<AgentControl>, StateError> {
+        let agent_id = agent_id.to_string();
+        self.call(move |conn| get_control(conn, &agent_id)).await
+    }
+
+    /// Runs holding a reservation, across every incarnation.
+    pub async fn live_runs(&self) -> Result<u32, StateError> {
+        self.call(|conn| live_runs(conn)).await
+    }
+}

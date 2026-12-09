@@ -10,6 +10,7 @@ mod chat_revision;
 pub mod daemon_lifecycle;
 pub mod delivery;
 pub mod engine;
+pub mod engine_state;
 pub mod gate;
 pub mod git;
 pub mod ipc_server;
