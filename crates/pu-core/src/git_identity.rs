@@ -219,12 +219,28 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
         return None;
     }
     // A remote helper names the repository by its address.
-    if let Some((_, address)) = split_transport(url) {
+    if let Some((transport, address)) = split_transport(url) {
         // One helper only: `a::b::c` is no address git would accept.
-        if has_unbracketed_double_colon(address) {
+        // `ext::` and `fd::` take a command line or descriptors, not an
+        // address, and a command line may carry a token: refuse them, and
+        // any address with whitespace.
+        if has_unbracketed_double_colon(address)
+            || transport.eq_ignore_ascii_case("ext")
+            || transport.eq_ignore_ascii_case("fd")
+            || address.chars().any(char::is_whitespace)
+        {
             return None;
         }
-        return parse_remote(address);
+        // A helper's address is a URL or an absolute path, never a bare
+        // word that only looks like a relative path.
+        return match parse_remote(address)? {
+            Remote::Local(path)
+                if !(path.starts_with(['/', '\\', '~']) || is_windows_drive_path(&path)) =>
+            {
+                None
+            }
+            remote => Some(remote),
+        };
     }
     // Any other `::` is no form git knows: refuse it rather than guess
     // where a credential might be.

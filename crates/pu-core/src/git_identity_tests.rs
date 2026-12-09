@@ -156,6 +156,11 @@ fn given_userinfo_in_any_form_should_never_reach_key_or_shown_url() {
         "user:to/{p}@host:o/r",
         "us/er:{p}@host:o/r",
         "ssh://us/er:{p}@host/o/r",
+        "ext::my-helper --token={p} %S",
+        "ext::ssh -i {p} host %S",
+        "fd::3,4/{p}",
+        "gcrypt::{p}",
+        "hg::--token={p}",
     ];
     for form in forms {
         let url = form.replace("{u}", "tok:SECRET").replace("{p}", "SECRET");
