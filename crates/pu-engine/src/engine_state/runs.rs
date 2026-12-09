@@ -511,3 +511,41 @@ impl EngineState {
         self.call(|conn| live_runs(conn)).await
     }
 }
+
+/// One agent's control row with its current run's stage and mechanism.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentRun {
+    pub agent_id: String,
+    pub run_id: Option<String>,
+    pub control_epoch: i64,
+    pub session_revision: i64,
+    pub lifecycle: String,
+    pub lifetime_mechanism: Option<String>,
+}
+
+pub(crate) fn current_runs(conn: &Connection) -> Result<Vec<CurrentRun>, StateError> {
+    let mut statement = conn.prepare(
+        "SELECT c.agent_id, c.run_id, c.control_epoch, c.session_revision, c.lifecycle,
+                r.lifetime_mechanism
+         FROM agent_control c LEFT JOIN runs r ON r.run_id = c.run_id
+         ORDER BY c.agent_id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(CurrentRun {
+            agent_id: row.get(0)?,
+            run_id: row.get(1)?,
+            control_epoch: row.get(2)?,
+            session_revision: row.get(3)?,
+            lifecycle: row.get(4)?,
+            lifetime_mechanism: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+impl EngineState {
+    /// Every agent's control row and current run, for status.
+    pub async fn current_runs(&self) -> Result<Vec<CurrentRun>, StateError> {
+        self.call(|conn| current_runs(conn)).await
+    }
+}

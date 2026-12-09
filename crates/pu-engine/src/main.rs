@@ -121,6 +121,18 @@ async fn main() {
             Err(error) => engine.machine_identity_failed(&error),
         }
     }
+    // Durable runs and operations (MESH-STATE). Runs an earlier daemon left
+    // behind are settled before this one admits any request (C12).
+    if let Some(state_dir) = socket.parent() {
+        match engine.init_engine_state(state_dir).await {
+            Ok(report) if report.is_empty() => {}
+            Ok(report) => tracing::info!(?report, "reconciled runs left by an earlier daemon"),
+            Err(e) => {
+                eprintln!("failed to open engine state: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

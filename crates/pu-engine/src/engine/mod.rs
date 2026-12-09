@@ -11,6 +11,7 @@ mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
+mod launch_runs;
 mod machine_home;
 mod machine_identity;
 pub use machine_identity::MachineIdentityState;
@@ -108,6 +109,12 @@ pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Engine {
     /// Opened once at startup (MESH-ID); unset when there is none.
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// Durable runs, control and operations (MESH-STATE); unset when the
+    /// daemon has no state home (most unit tests).
+    engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
+    /// Each agent's current run as status reports it, kept in step with
+    /// `engine_state` so status never waits on the database.
+    run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
@@ -298,6 +305,8 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             machine_identity: std::sync::OnceLock::new(),
+            engine_state: std::sync::OnceLock::new(),
+            run_states: Arc::default(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             push: Arc::new(crate::push::PushService::new(

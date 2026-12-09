@@ -1,0 +1,421 @@
+//! Durable launches (C12) for the engine's PTY agents.
+//!
+//! A launch takes a [`RunGuard`] before anything is created. Each step commits
+//! before the next starts: accepted (capacity reserved), the worktree recorded,
+//! starting, then running with the process identity. The guard watches for the
+//! exit and records it, releasing the reservation. A launch that returns early
+//! drops its guard unsettled, which records the run as `failed`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use pu_core::protocol::{AgentRunState, Response};
+use sha2::{Digest as _, Sha256};
+
+use super::Engine;
+use crate::engine_state::{
+    EngineState, Launch, LaunchAccepted, Limits, ProcessIdentity, ReconcileReport, RunRecord,
+    RunSweeper, StateError, SweepOutcome, WorktreeOutcome,
+};
+
+/// Every process of a run inherits its run ID (C14).
+pub(crate) const RUN_ID_ENV: &str = "PU_RUN_ID";
+
+type RunStates = Arc<std::sync::Mutex<HashMap<String, AgentRunState>>>;
+
+/// The process-tree lifetime mechanism in force before MESH-RUN's guardian:
+/// Windows agents already run in a kill-on-close job object; elsewhere nothing
+/// outlives-proofs a run yet, and status says so.
+pub(crate) fn lifetime_mechanism() -> &'static str {
+    if cfg!(windows) { "job" } else { "none" }
+}
+
+fn state_error(error: &StateError) -> Response {
+    Response::Error {
+        code: error.code().unwrap_or("STATE_ERROR").into(),
+        message: error.to_string(),
+    }
+}
+
+impl Engine {
+    /// Open `<home>/state/engine.db`, settle runs earlier daemons left behind
+    /// (C12), and load each agent's run for status. Call before the daemon
+    /// admits any request.
+    pub async fn init_engine_state(&self, home: &Path) -> Result<ReconcileReport, StateError> {
+        self.init_engine_state_with(home, Limits::default()).await
+    }
+
+    pub(crate) async fn init_engine_state_with(
+        &self,
+        home: &Path,
+        limits: Limits,
+    ) -> Result<ReconcileReport, StateError> {
+        let state = EngineState::open(home, lifetime_mechanism(), None, limits)?;
+        let report = state.reconcile(Arc::new(LocalSweeper)).await?;
+        let current = state.current_runs().await?;
+        {
+            let mut states = self.run_states.lock().unwrap_or_else(|e| e.into_inner());
+            for run in current {
+                states.insert(
+                    run.agent_id,
+                    AgentRunState {
+                        run_id: run.run_id,
+                        control_epoch: Some(run.control_epoch),
+                        session_revision: Some(run.session_revision),
+                        lifecycle: Some(run.lifecycle),
+                        lifetime_mechanism: run.lifetime_mechanism,
+                    },
+                );
+            }
+        }
+        let _ = self.engine_state.set(state);
+        Ok(report)
+    }
+
+    pub fn engine_state(&self) -> Option<&EngineState> {
+        self.engine_state.get()
+    }
+
+    /// The agent's run and control state for status; empty when unknown.
+    pub(super) fn run_state(&self, agent_id: &str) -> AgentRunState {
+        self.run_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// C12 step 1 for a local launch of `agent_id`. `Ok(None)` when the daemon
+    /// keeps no durable state; `CAPACITY` when `max_runs` runs are live.
+    pub(super) async fn accept_run(
+        &self,
+        agent_id: &str,
+        kind: &str,
+        source_commit: Option<String>,
+    ) -> Result<Option<RunGuard>, Response> {
+        let Some(state) = self.engine_state.get() else {
+            return Ok(None);
+        };
+        let digest = hex(&Sha256::digest(format!("{kind}\n{agent_id}")));
+        let accepted = state
+            .accept_launch(Launch {
+                principal: "local".into(),
+                op_id: None,
+                kind: kind.into(),
+                payload_digest: digest,
+                window_id: None,
+                agent_id: agent_id.into(),
+                source_commit,
+            })
+            .await
+            .map_err(|error| state_error(&error))?;
+        let LaunchAccepted::New { run_id, .. } = accepted else {
+            return Err(Response::Error {
+                code: "STATE_ERROR".into(),
+                message: format!("launch of {agent_id} matched an earlier operation"),
+            });
+        };
+        let guard = RunGuard {
+            state: state.clone(),
+            run_states: Arc::clone(&self.run_states),
+            agent_id: agent_id.into(),
+            run_id,
+            settled: false,
+        };
+        guard.mirror("accepted", true);
+        Ok(Some(guard))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One launch's run, from acceptance until it is running (then its exit is
+/// watched) or it is dropped unsettled (then it is recorded `failed`).
+pub(super) struct RunGuard {
+    state: EngineState,
+    run_states: RunStates,
+    agent_id: String,
+    run_id: String,
+    settled: bool,
+}
+
+impl RunGuard {
+    /// Give the launched process its `PU_RUN_ID`.
+    pub(super) fn set_env(&self, env: &mut Vec<(String, String)>) {
+        env.retain(|(key, _)| key != RUN_ID_ENV);
+        env.push((RUN_ID_ENV.into(), self.run_id.clone()));
+    }
+
+    fn mirror(&self, lifecycle: &str, new_run: bool) {
+        mirror(
+            &self.run_states,
+            &self.agent_id,
+            &self.run_id,
+            lifecycle,
+            new_run.then(|| self.state.incarnation().lifetime_mechanism.clone()),
+        );
+    }
+
+    /// C12 step 2: record the worktree before creating it.
+    pub(super) async fn record_worktree(&self, path: &str) -> Result<(), Response> {
+        self.state
+            .record_worktree(&self.run_id, path)
+            .await
+            .map_err(|error| state_error(&error))
+    }
+
+    /// C12 step 3: before the process is created.
+    pub(super) async fn starting(&self) -> Result<(), Response> {
+        self.state
+            .mark_starting(&self.run_id)
+            .await
+            .map_err(|error| state_error(&error))?;
+        self.mirror("starting", false);
+        Ok(())
+    }
+
+    /// C12 step 4: the process exists. Records its identity, then watches for
+    /// its exit (step 6). A process that is already gone is recorded as exited.
+    pub(super) async fn running(
+        mut self,
+        pid: u32,
+        exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
+        shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+    ) -> Result<(), Response> {
+        self.settled = true;
+        let (state, run_states) = (self.state.clone(), Arc::clone(&self.run_states));
+        let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
+        match ProcessIdentity::capture(pid) {
+            Some(identity) => {
+                state
+                    .mark_running(&run_id, identity)
+                    .await
+                    .map_err(|error| state_error(&error))?;
+                self.mirror("running", false);
+            }
+            None => {
+                tracing::warn!(%agent_id, %run_id, pid, "run's process was gone before it was identified")
+            }
+        }
+        tokio::spawn(watch_exit(
+            state,
+            run_states,
+            agent_id,
+            run_id,
+            pid,
+            exit_rx,
+            shutdown_killed,
+        ));
+        Ok(())
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.mirror("failed", false);
+        let (state, run_id) = (self.state.clone(), self.run_id.clone());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = state.mark_failed(&run_id, "launch_failed").await {
+                    tracing::warn!(%run_id, %error, "could not record the failed launch");
+                }
+            });
+        }
+    }
+}
+
+fn mirror(
+    run_states: &RunStates,
+    agent_id: &str,
+    run_id: &str,
+    lifecycle: &str,
+    new_mechanism: Option<String>,
+) {
+    let mut states = run_states.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = states.entry(agent_id.to_string()).or_default();
+    if let Some(mechanism) = new_mechanism {
+        entry.run_id = Some(run_id.to_string());
+        entry.lifetime_mechanism = Some(mechanism);
+        entry.control_epoch.get_or_insert(0);
+        entry.session_revision.get_or_insert(0);
+    } else if entry.run_id.as_deref() != Some(run_id) {
+        // A newer run of this agent has taken over; leave it alone.
+        return;
+    }
+    entry.lifecycle = Some(lifecycle.to_string());
+}
+
+/// C12 step 6. A process the daemon killed on its way down is `interrupted`;
+/// any other exit is `exited` with its code.
+async fn watch_exit(
+    state: EngineState,
+    run_states: RunStates,
+    agent_id: String,
+    run_id: String,
+    pid: u32,
+    mut exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
+    shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+) {
+    while exit_rx.borrow_and_update().is_none() {
+        if exit_rx.changed().await.is_err() {
+            break;
+        }
+    }
+    let code = *exit_rx.borrow();
+    let killed_by_shutdown = shutdown_killed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&pid);
+    let (result, lifecycle) = if killed_by_shutdown {
+        (state.mark_interrupted(&run_id).await, "interrupted")
+    } else {
+        (
+            state
+                .mark_exited(&run_id, serde_json::json!({ "code": code }))
+                .await,
+            "exited",
+        )
+    };
+    match result {
+        Ok(_) => mirror(&run_states, &agent_id, &run_id, lifecycle, None),
+        Err(error) => tracing::warn!(%agent_id, %run_id, %error, "could not record the run's exit"),
+    }
+}
+
+/// Reconciliation before MESH-RUN's guardian (C14). It confirms a run gone
+/// only when its recorded process is gone and, on Unix, its process group is
+/// empty; a live process of the run is killed with its group first. A run with
+/// no recorded process is never confirmed. Descendants that left the group are
+/// MESH-RUN's to find (by `PU_RUN_ID`).
+struct LocalSweeper;
+
+impl RunSweeper for LocalSweeper {
+    fn sweep(&self, run: &RunRecord) -> SweepOutcome {
+        let Some(identity) = &run.process_identity else {
+            return SweepOutcome::Uncertain("no process was recorded for the run".into());
+        };
+        sweep_identity(identity)
+    }
+
+    fn remove_worktree_if_pristine(&self, run: &RunRecord) -> WorktreeOutcome {
+        let Some(path) = run.worktree_path.as_deref().map(Path::new) else {
+            return WorktreeOutcome::Removed;
+        };
+        remove_pristine_worktree(path, run.source_commit.as_deref())
+    }
+}
+
+#[cfg(unix)]
+fn sweep_identity(identity: &ProcessIdentity) -> SweepOutcome {
+    let ProcessIdentity::Unix { pid, pgid, .. } = identity else {
+        return SweepOutcome::Uncertain("the run was recorded on another platform".into());
+    };
+    let own_group = nix::unistd::getpgrp().as_raw() as u32;
+    let group = (*pgid > 1 && *pgid != own_group).then_some(*pgid);
+    if identity.is_alive() {
+        if let Some(group) = group {
+            // SAFETY: killpg has no pointer arguments.
+            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+        }
+        // SAFETY: as above; the pid was matched with its start time.
+        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let root_gone = !identity.is_alive();
+        let group_empty = group.is_none_or(|group| {
+            // SAFETY: signal 0 only checks for members.
+            let probe = unsafe { libc::killpg(group as i32, 0) };
+            probe == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        });
+        if root_gone && group_empty {
+            return SweepOutcome::Confirmed;
+        }
+        if std::time::Instant::now() >= deadline {
+            return SweepOutcome::Uncertain(if root_gone {
+                format!("process group {pgid} still has members")
+            } else {
+                format!("process {pid} is still running")
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn sweep_identity(identity: &ProcessIdentity) -> SweepOutcome {
+    // The run's job object is kill-on-close, and only the dead daemon held it.
+    if identity.is_alive() {
+        SweepOutcome::Uncertain(format!("process {} is still running", identity.pid()))
+    } else {
+        SweepOutcome::Confirmed
+    }
+}
+
+/// Remove `path` if it is a clean worktree whose HEAD has no commits beyond
+/// `source_commit`. Anything else is kept, with the reason.
+fn remove_pristine_worktree(path: &Path, source_commit: Option<&str>) -> WorktreeOutcome {
+    if !path.exists() {
+        return WorktreeOutcome::Removed;
+    }
+    let git = |args: &[&str]| -> Result<String, String> {
+        let output = pu_core::process::command("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
+    };
+    match git(&["status", "--porcelain"]) {
+        Ok(changes) if !changes.is_empty() => {
+            return WorktreeOutcome::Kept("it has uncommitted changes".into());
+        }
+        Ok(_) => {}
+        Err(error) => return WorktreeOutcome::Kept(format!("it could not be checked: {error}")),
+    }
+    let Some(base) = source_commit else {
+        return WorktreeOutcome::Kept("its base commit was not recorded".into());
+    };
+    match git(&["rev-list", "--count", &format!("{base}..HEAD")]) {
+        Ok(count) if count == "0" => {}
+        Ok(_) => return WorktreeOutcome::Kept("it has commits beyond its base".into()),
+        Err(error) => return WorktreeOutcome::Kept(format!("it could not be checked: {error}")),
+    }
+    let common = match git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        Ok(common) => std::path::PathBuf::from(common),
+        Err(error) => return WorktreeOutcome::Kept(format!("it could not be checked: {error}")),
+    };
+    let Some(repo) = common.parent() else {
+        return WorktreeOutcome::Kept("its repository could not be found".into());
+    };
+    let removed = pu_core::process::command("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "remove", "--force"])
+        .arg(path)
+        .output();
+    match removed {
+        Ok(output) if output.status.success() => WorktreeOutcome::Removed,
+        Ok(output) => WorktreeOutcome::Kept(format!(
+            "removing it failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) => WorktreeOutcome::Kept(format!("removing it failed: {error}")),
+    }
+}
+
+#[cfg(test)]
+#[path = "launch_runs_tests.rs"]
+mod tests;

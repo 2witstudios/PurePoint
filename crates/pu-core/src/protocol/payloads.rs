@@ -219,6 +219,35 @@ pub struct AgentStatusReport {
     pub placement: Option<crate::types::SpawnPlacement>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
     pub mode: crate::types::AgentMode,
+    /// Durable run and control state (C11); every field absent when unknown.
+    #[serde(flatten, default)]
+    pub run: AgentRunState,
+}
+
+/// An agent's current run and control state from the engine database (C11).
+/// Additive: every field is optional and omitted when unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgentRunState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub control_epoch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub session_revision: Option<i64>,
+    /// The run's stage: `accepted`, `starting`, `running`, `exited`,
+    /// `failed`, `interrupted` or `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lifecycle: Option<String>,
+    /// `job`, `cgroup` or `tree-sweep` (C14); `none` where no mechanism
+    /// guarantees the run ends with the daemon yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lifetime_mechanism: Option<String>,
 }
 
 /// What a review can target in a chat agent's folder

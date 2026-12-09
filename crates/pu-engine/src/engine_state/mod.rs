@@ -29,7 +29,7 @@ use rusqlite::{Connection, OpenFlags};
 pub use operations::{OpBegin, OpState, Operation};
 pub use process_identity::ProcessIdentity;
 pub use reconcile::{ReconcileReport, RunSweeper, SweepOutcome, WorktreeOutcome};
-pub use runs::{AgentControl, Launch, LaunchAccepted, RunRecord, RunStage};
+pub use runs::{AgentControl, CurrentRun, Launch, LaunchAccepted, RunRecord, RunStage};
 
 /// `Error` codes for the new failure modes (C15). Strings, no protocol bump.
 pub mod codes {

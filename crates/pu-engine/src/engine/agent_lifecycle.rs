@@ -600,6 +600,17 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
+        // A resume is a new run (C11): accepted, starting, then running.
+        let run = match self.accept_run(agent_id, "resume", None).await {
+            Ok(run) => run,
+            Err(error) => return error,
+        };
+        if let Some(run) = &run {
+            run.set_env(&mut env);
+            if let Err(error) = run.starting().await {
+                return error;
+            }
+        }
         let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
@@ -611,6 +622,21 @@ impl Engine {
                 };
             }
         };
+        if let Some(run) = run
+            && let Err(error) = run
+                .running(
+                    handle.pid,
+                    handle.exit_rx.clone(),
+                    self.shutdown_killed.clone(),
+                )
+                .await
+        {
+            self.pty_host
+                .kill(&handle, Duration::from_secs(2))
+                .await
+                .ok();
+            return error;
+        }
 
         if let Some(observation) = observation {
             handle.signal_launch_id = Some(observation.launch_id());

@@ -17,6 +17,23 @@ use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
 use super::Engine;
 
+/// The commit `base` names in `root`, recorded as a run's source commit so a
+/// restart can tell whether its worktree gained commits.
+async fn resolve_commit(root: &Path, base: &str) -> Option<String> {
+    let output = tokio::process::Command::from(pu_core::process::command("git"))
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{base}^{{commit}}"))
+        .output()
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 pub(super) fn resolve_spawn_mode(
     requested: Option<AgentMode>,
     configured: Option<AgentMode>,
@@ -800,6 +817,22 @@ impl Engine {
             None
         };
 
+        // C12 step 1: reserve capacity and record the run before anything is
+        // created. Chats run under their own host and are not runs yet.
+        let run = if mode.is_chat() {
+            None
+        } else {
+            let source_commit = match pinned_commit.clone() {
+                Some(commit) => Some(commit),
+                None if creating_new_worktree => resolve_commit(root_path, &base_branch).await,
+                None => None,
+            };
+            match self.accept_run(&agent_id, "spawn", source_commit).await {
+                Ok(run) => run,
+                Err(error) => return error,
+            }
+        };
+
         // Determine working directory
         let (cwd, worktree_id) = if root || worktree.is_some() {
             // Spawn in project root or existing worktree
@@ -816,6 +849,12 @@ impl Engine {
             let wt_path = WorktreeLayout::for_project(root_path).new_path(&wt_id);
             let branch = format!("pu/{agent_name}");
 
+            // C12 step 2: record the worktree before creating it.
+            if let Some(run) = &run
+                && let Err(error) = run.record_worktree(&wt_path.to_string_lossy()).await
+            {
+                return error;
+            }
             if let Err(e) = self
                 .checkout_worktree(
                     root_path,
@@ -907,6 +946,9 @@ impl Engine {
             &cwd,
         );
         context.set_env(&mut env);
+        if let Some(run) = &run {
+            run.set_env(&mut env);
+        }
         if let Some(index) = prompt_index {
             let flags = context
                 .terminal_args(launch_type, &command, &args[..index], None)
@@ -957,9 +999,45 @@ impl Engine {
             None
         };
 
-        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
+        // C12 step 3, then step 4 as soon as the process exists: the prompt
+        // is delivered only after the run is recorded as running.
+        let started = match &run {
+            Some(run) => run.starting().await,
+            None => Ok(()),
+        };
+        let spawned = match started {
+            Ok(()) => self
+                .spawn_pty(spawn_config, launch_type)
+                .await
+                .map_err(|e| Response::Error {
+                    code: "SPAWN_FAILED".into(),
+                    message: format!("failed to spawn process: {e}"),
+                }),
+            Err(error) => Err(error),
+        };
+        let spawned = match (spawned, run) {
+            (Ok(handle), Some(run)) => match run
+                .running(
+                    handle.pid,
+                    handle.exit_rx.clone(),
+                    self.shutdown_killed.clone(),
+                )
+                .await
+            {
+                Ok(()) => Ok(handle),
+                Err(error) => {
+                    self.pty_host
+                        .kill(&handle, Duration::from_secs(2))
+                        .await
+                        .ok();
+                    Err(error)
+                }
+            },
+            (spawned, _) => spawned,
+        };
+        let mut handle = match spawned {
             Ok(h) => h,
-            Err(e) => {
+            Err(error) => {
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -968,10 +1046,7 @@ impl Engine {
                     )
                     .await;
                 }
-                return Response::Error {
-                    code: "SPAWN_FAILED".into(),
-                    message: format!("failed to spawn process: {e}"),
-                };
+                return error;
             }
         };
 

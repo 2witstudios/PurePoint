@@ -180,3 +180,10 @@ impl EngineState {
             .await
     }
 }
+
+impl EngineState {
+    /// The daemon itself stopped the run (shutdown): `interrupted`, released.
+    pub async fn mark_interrupted(&self, run_id: &str) -> Result<RunRecord, StateError> {
+        self.set_stage(run_id, RunStage::Interrupted).await
+    }
+}
