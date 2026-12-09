@@ -229,9 +229,71 @@ pub fn as_root() -> bool {
 
 pub use pu_core::private_fs::create_private_dir;
 
+/// The browser that last ran on a profile, written at launch: `pid created exe`.
+const PREVIOUS_BROWSER: &str = "pu-browser-process";
+
+/// Records the browser just started on `profile`, so a later daemon (this one
+/// killed) can wait for what is left of its process tree before reusing it.
+pub fn record_browser(profile: &Path, child: &Child, executable: &Path) -> io::Result<()> {
+    let members = child.members.lock().unwrap_or_else(|e| e.into_inner());
+    let handle = members
+        .handles
+        .get(&child.pid)
+        .ok_or_else(|| io::Error::other("the browser has no handle"))?;
+    let created = crate::pty_manager::creation_time(handle.as_raw_handle())
+        .ok_or_else(io::Error::last_os_error)?;
+    let name = executable
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| io::Error::other("the browser has no file name"))?;
+    std::fs::write(
+        profile.join(PREVIOUS_BROWSER),
+        format!("{} {created} {name}", child.pid),
+    )
+}
+
+/// The previous browser's processes still running: its descendants by parent
+/// chain that run the same program. Kill-on-close ends them when their daemon
+/// dies, but not all at once: the browser itself (and with it the lockfile)
+/// can be gone while a renderer is still exiting.
+fn previous_browser_processes(profile: &Path) -> Vec<crate::pty_manager::DescendantProbe> {
+    let Ok(record) = std::fs::read_to_string(profile.join(PREVIOUS_BROWSER)) else {
+        return Vec::new();
+    };
+    let mut fields = record.split_whitespace();
+    let (Some(pid), Some(created), Some(name)) = (
+        fields.next().and_then(|f| f.parse::<u32>().ok()),
+        fields.next().and_then(|f| f.parse::<u64>().ok()),
+        fields.next(),
+    ) else {
+        return Vec::new();
+    };
+    crate::pty_manager::descendants_of(pid, Some(created))
+        .into_iter()
+        .filter(|process| process.name.eq_ignore_ascii_case(name))
+        .collect()
+}
+
 pub async fn prepare_profile(profile: &Path) -> io::Result<()> {
     let lockfile = profile.join("lockfile");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // The whole previous tree must be gone before a new browser starts on the
+    // profile, not only the process holding the lockfile.
+    let mut previous = previous_browser_processes(profile);
+    loop {
+        previous.retain(|process| process.is_alive());
+        if previous.is_empty() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let pids: Vec<String> = previous.iter().map(|p| p.pid.to_string()).collect();
+            return Err(io::Error::other(format!(
+                "the profile's previous browser processes are still running ({})",
+                pids.join(", ")
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     loop {
         // Chromium opens this file with delete-on-close. After a daemon crash the
         // old job is killed asynchronously, so allow Windows to release the file.

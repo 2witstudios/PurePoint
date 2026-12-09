@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C4D5E60000000000000000A2 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000A1 /* PushPayload.swift */; };
+		C4D5E60000000000000000A3 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000A1 /* PushPayload.swift */; };
+		C4D5E60000000000000000B2 /* PushKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000B1 /* PushKeys.swift */; };
+		C4D5E60000000000000000B3 /* PushKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000B1 /* PushKeys.swift */; };
+		C4D5E60000000000000000C2 /* PushDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000C1 /* PushDevice.swift */; };
+		C4D5E60000000000000000C3 /* PushDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000C1 /* PushDevice.swift */; };
 		B7055E0000000000000000A2 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000A1 /* BrowserInput.swift */; };
 		B7055E0000000000000000A3 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000A1 /* BrowserInput.swift */; };
 		B7055E0000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */; };
@@ -139,6 +145,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		C4D5E60000000000000000A1 /* PushPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushPayload.swift"; path = "../shared/Notifications/PushPayload.swift"; sourceTree = SOURCE_ROOT; };
+		C4D5E60000000000000000B1 /* PushKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushKeys.swift"; path = "../shared/Notifications/PushKeys.swift"; sourceTree = SOURCE_ROOT; };
+		C4D5E60000000000000000C1 /* PushDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushDevice.swift"; path = "../shared/Notifications/PushDevice.swift"; sourceTree = SOURCE_ROOT; };
+		C4D5E60000000000000000D1 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotificationService.swift"; path = "../shared/Notifications/NotificationService.swift"; sourceTree = SOURCE_ROOT; };
 		B7055E0000000000000000A1 /* BrowserInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserInput.swift"; path = "../shared/Browser/BrowserInput.swift"; sourceTree = SOURCE_ROOT; };
 		B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserCanvas+iOS.swift"; path = "../shared/Browser/BrowserCanvas+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
@@ -310,6 +320,17 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		C4D5E60000000000000000F0 /* Notifications */ = {
+			isa = PBXGroup;
+			children = (
+				C4D5E60000000000000000A1 /* PushPayload.swift */,
+				C4D5E60000000000000000B1 /* PushKeys.swift */,
+				C4D5E60000000000000000C1 /* PushDevice.swift */,
+				C4D5E60000000000000000D1 /* NotificationService.swift */,
+			);
+			name = Notifications;
+			sourceTree = "<group>";
+		};
 		B7055E0000000000000000F0 /* Browser */ = {
 			isa = PBXGroup;
 			children = (
@@ -354,6 +375,7 @@
 			children = (
 				AA11223344556677889900AF /* AgentChat */,
 				B7055E0000000000000000F0 /* Browser */,
+				C4D5E60000000000000000F0 /* Notifications */,
 				AA1122334455667788990001 /* ChatMarkdownView.swift */,
 				AA1122334455667788990002 /* ChatBubble.swift */,
 				AA1122334455667788990000 /* ChatMarkdown.swift */,
@@ -699,6 +721,9 @@
 			files = (
 				FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */,
 				B7055E0000000000000000A3 /* BrowserInput.swift in Sources */,
+				C4D5E60000000000000000A3 /* PushPayload.swift in Sources */,
+				C4D5E60000000000000000B3 /* PushKeys.swift in Sources */,
+				C4D5E60000000000000000C3 /* PushDevice.swift in Sources */,
 				B7055E0000000000000000B3 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000003 /* AgentConversationControls.swift in Sources */,
 				FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */,
@@ -742,6 +767,9 @@
 			files = (
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
 				B7055E0000000000000000A2 /* BrowserInput.swift in Sources */,
+				C4D5E60000000000000000A2 /* PushPayload.swift in Sources */,
+				C4D5E60000000000000000B2 /* PushKeys.swift in Sources */,
+				C4D5E60000000000000000C2 /* PushDevice.swift in Sources */,
 				B7055E0000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
