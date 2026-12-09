@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(unix)]
 use super::Engine;
 
 /// Whether launches need a guardian, and whether it is running.

@@ -6,8 +6,9 @@
 //! it between fork and exec, so everything the run ever starts is inside it,
 //! whatever it does to its session, process group or environment. Killing a
 //! run is then: freeze the leaf, write `cgroup.kill`, wait until it is empty,
-//! remove it. Without delegation (or before Linux 5.14, which has no
-//! `cgroup.kill`) the daemon falls back to the guardian's tree-sweep.
+//! remove it (before Linux 5.14, which has no `cgroup.kill`, a SIGKILL loop
+//! over `cgroup.procs`). Without delegation the daemon falls back to the
+//! guardian's tree-sweep.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -92,8 +93,8 @@ mod imp {
     }
 
     /// Whether the daemon may create leaves and move its children into them:
-    /// its cgroup and the cgroup's `cgroup.procs` are writable, a child
-    /// cgroup can be made, and the kernel has `cgroup.kill`.
+    /// its cgroup and the cgroup's `cgroup.procs` are writable, and a child
+    /// cgroup can be made whose `cgroup.procs` is writable.
     pub fn delegated() -> Option<PathBuf> {
         let own = own_dir()?;
         if !writable(&own) || !writable(&own.join("cgroup.procs")) {
@@ -101,7 +102,7 @@ mod imp {
         }
         let probe = own.join(format!("pu-probe-{}", std::process::id()));
         std::fs::create_dir(&probe).ok()?;
-        let usable = probe.join("cgroup.kill").exists() && writable(&probe.join("cgroup.procs"));
+        let usable = writable(&probe.join("cgroup.procs"));
         let _ = std::fs::remove_dir(&probe);
         usable.then_some(own)
     }
@@ -157,8 +158,22 @@ mod imp {
         // Freezing first stops the run from forking while it is killed;
         // `cgroup.kill` itself already covers new children.
         let _ = std::fs::write(dir.join("cgroup.freeze"), "1");
-        let _ = std::fs::write(dir.join("cgroup.kill"), "1");
+        // Before Linux 5.14 there is no `cgroup.kill`: SIGKILL every member
+        // listed in `cgroup.procs` until it is empty. A frozen process still
+        // dies of SIGKILL.
+        let killed = std::fs::write(dir.join("cgroup.kill"), "1").is_ok();
         loop {
+            if !killed {
+                for pid in std::fs::read_to_string(dir.join("cgroup.procs"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| line.trim().parse::<libc::pid_t>().ok())
+                    .filter(|pid| *pid > 1)
+                {
+                    // SAFETY: a signal to a pid listed in the run's own leaf.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
             match populated(dir) {
                 None => return !dir.exists(),
                 Some(false) => {

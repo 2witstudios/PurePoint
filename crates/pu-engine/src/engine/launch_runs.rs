@@ -183,6 +183,7 @@ impl Engine {
             .delegation
             .get()
             .map(|delegation| delegation.leaf(&run_id));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut guard = RunGuard {
             state: state.clone(),
             run_states: Arc::clone(&self.run_states),

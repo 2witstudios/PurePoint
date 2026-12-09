@@ -21,8 +21,12 @@ use sweep::RunTree;
 
 use crate::engine_state::ProcessIdentity;
 
-/// How often the guardian rescans while the daemon lives.
+/// How often the guardian rereads the runs and rescans while the daemon
+/// lives. On macOS it also rescans on every fork of a known member, with
+/// [`MACOS_BACKSTOP`] between (C14, Rev 2.2.4).
 pub const SCAN_INTERVAL: Duration = Duration::from_millis(500);
+/// The macOS periodic rescan behind the fork-triggered ones.
+pub const MACOS_BACKSTOP: Duration = Duration::from_millis(100);
 /// How long the final sweep may take (C14's tree-sweep budget is 3 s).
 pub const SWEEP_DEADLINE: Duration = Duration::from_millis(2500);
 
@@ -77,15 +81,22 @@ pub fn run(args: &Args) {
     let uid = sweep::current_uid();
     let mut runs: HashMap<String, RunTree> = HashMap::new();
     let mut watch = DaemonWatch::new(args.daemon_pid);
+    let mut last_read: Option<std::time::Instant> = None;
     loop {
-        refresh(&mut runs, &args.database, &args.incarnation_id, uid, &own);
-        if watch.exited_within(SCAN_INTERVAL) {
+        if last_read.is_none_or(|at| at.elapsed() >= SCAN_INTERVAL) {
+            read_runs(&mut runs, &args.database, &args.incarnation_id);
+            last_read = Some(std::time::Instant::now());
+        }
+        scan(&mut runs, uid, &own);
+        watch.follow(runs.values().flat_map(|tree| tree.known.iter().copied()));
+        if watch.exited_within(next_wait()) {
             break;
         }
     }
     // Runs that started since the last scan are read once more; the
     // environment sweep finds processes no scan saw.
-    refresh(&mut runs, &args.database, &args.incarnation_id, uid, &own);
+    read_runs(&mut runs, &args.database, &args.incarnation_id);
+    scan(&mut runs, uid, &own);
     let trees: Vec<RunTree> = runs.into_values().collect();
     let left = kill_runs(&trees, uid, &own);
     if !left.is_empty() {
@@ -122,15 +133,26 @@ pub fn kill_runs(
     left
 }
 
-/// Read the incarnation's live runs, then extend each run's known members
-/// with what the process table shows now.
-fn refresh(
-    runs: &mut HashMap<String, RunTree>,
-    database: &Path,
-    incarnation_id: &str,
-    uid: u32,
-    own: &[u32],
-) {
+/// How long to wait for the daemon before the next scan.
+fn next_wait() -> Duration {
+    if cfg!(target_os = "macos") {
+        MACOS_BACKSTOP
+    } else {
+        SCAN_INTERVAL
+    }
+}
+
+/// Extend each run's known members with what the process table shows now.
+fn scan(runs: &mut HashMap<String, RunTree>, uid: u32, own: &[u32]) {
+    let table = table::snapshot();
+    for tree in runs.values_mut() {
+        let found = sweep::members(tree, &table, uid, own, None);
+        tree.known.extend(found);
+    }
+}
+
+/// Read the incarnation's live runs.
+fn read_runs(runs: &mut HashMap<String, RunTree>, database: &Path, incarnation_id: &str) {
     let Ok(live) = live_runs(database, incarnation_id) else {
         // Keep what is known: the database being briefly unreadable must not
         // make the guardian forget runs.
@@ -159,11 +181,6 @@ fn refresh(
             tree.cgroup =
                 cgroup::existing_leaf(recorded_cgroup.as_deref(), incarnation_id, &run_id);
         }
-    }
-    let table = table::snapshot();
-    for tree in runs.values_mut() {
-        let found = sweep::members(tree, &table, uid, own, None);
-        tree.known.extend(found);
     }
 }
 
@@ -196,6 +213,9 @@ struct DaemonWatch {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fd: Option<std::os::fd::OwnedFd>,
     pid: u32,
+    /// macOS: members registered for fork and exit events.
+    #[cfg(target_os = "macos")]
+    followed: std::collections::HashSet<u32>,
 }
 
 impl DaemonWatch {
@@ -214,7 +234,11 @@ impl DaemonWatch {
         // SAFETY: kqueue has no arguments; a negative result is an error.
         let kq = unsafe { libc::kqueue() };
         if kq < 0 {
-            return Self { fd: None, pid };
+            return Self {
+                fd: None,
+                pid,
+                followed: Default::default(),
+            };
         }
         let kq = unsafe { std::os::fd::OwnedFd::from_raw_fd(kq) };
         let change = libc::kevent {
@@ -241,6 +265,7 @@ impl DaemonWatch {
         Self {
             fd: (registered == 0).then_some(kq),
             pid,
+            followed: Default::default(),
         }
     }
 
@@ -248,6 +273,42 @@ impl DaemonWatch {
     fn new(pid: u32) -> Self {
         Self { pid }
     }
+
+    /// macOS: wake on every fork or exit of these members as well, so a new
+    /// child is scanned (and remembered) before its parent can exit.
+    #[cfg(target_os = "macos")]
+    fn follow(&mut self, members: impl Iterator<Item = sweep::Member>) {
+        use std::os::fd::AsRawFd as _;
+        let Some(kq) = &self.fd else { return };
+        for (pid, _) in members {
+            if !self.followed.insert(pid) {
+                continue;
+            }
+            let change = libc::kevent {
+                ident: pid as libc::uintptr_t,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD,
+                fflags: libc::NOTE_FORK | libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            // SAFETY: one change, no events out. A member that is already
+            // gone fails to register, which is harmless.
+            unsafe {
+                libc::kevent(
+                    kq.as_raw_fd(),
+                    &change,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn follow(&mut self, _members: impl Iterator<Item = sweep::Member>) {}
 
     fn alive(&self) -> bool {
         // SAFETY: signal 0 only checks that the pid exists.
@@ -272,15 +333,35 @@ impl DaemonWatch {
         #[cfg(target_os = "macos")]
         if let Some(fd) = &self.fd {
             use std::os::fd::AsRawFd as _;
-            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
             let wait = libc::timespec {
                 tv_sec: timeout.as_secs() as libc::time_t,
                 tv_nsec: timeout.subsec_nanos() as libc::c_long,
             };
-            // SAFETY: no changes, room for one event, a valid timeout.
-            let ready =
-                unsafe { libc::kevent(fd.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, &wait) };
-            return ready > 0;
+            // SAFETY: no changes, room for 64 events, a valid timeout.
+            let mut events: [libc::kevent; 64] = unsafe { std::mem::zeroed() };
+            let ready = unsafe {
+                libc::kevent(
+                    fd.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    &wait,
+                )
+            };
+            // A member's fork or exit only wakes the loop for a rescan; the
+            // daemon is gone only when its own exit is among the events.
+            let daemon = self.pid as libc::uintptr_t;
+            let exited = events
+                .iter()
+                .take(ready.max(0) as usize)
+                .any(|event| event.ident == daemon && event.fflags & libc::NOTE_EXIT != 0);
+            for event in events.iter().take(ready.max(0) as usize) {
+                if event.fflags & libc::NOTE_EXIT != 0 {
+                    self.followed.remove(&(event.ident as u32));
+                }
+            }
+            return exited;
         }
         // No pidfd or kqueue registration: the daemon was already gone, or
         // the kernel is too old; fall back to checking the pid.

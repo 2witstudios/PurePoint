@@ -156,14 +156,32 @@ fn alive(pid: u32) -> bool {
 
 /// Start the real daemon, launch `script` as an agent, wait for the pids it
 /// writes to `marks/<name>`, kill the daemon with SIGKILL, and require every
-/// one of those processes (and the agent) gone within `budget`. Returns the
-/// run's `lifetime_mechanism`.
+/// one of those processes (and the agent) gone within `budget`; then restart
+/// the daemon and require the run `interrupted`. Returns the run's
+/// `lifetime_mechanism`.
 #[cfg(unix)]
 async fn prove_tree_dies_with_the_daemon(
     script: impl Fn(&Path) -> String,
     names: &[&str],
     budget: Duration,
 ) -> Option<String> {
+    let (mechanism, left) = kill_daemon_under_a_run(script, names, budget, true).await;
+    assert!(
+        left.is_empty(),
+        "still alive after the daemon died: {left:?}"
+    );
+    mechanism
+}
+
+/// The body of [`prove_tree_dies_with_the_daemon`]; returns the processes
+/// that outlived `budget` (already killed) instead of failing on them.
+#[cfg(unix)]
+async fn kill_daemon_under_a_run(
+    script: impl Fn(&Path) -> String,
+    names: &[&str],
+    budget: Duration,
+    check_restart: bool,
+) -> (Option<String>, Vec<u32>) {
     let home = TempDir::new().unwrap();
     let socket = home.path().join(".pu").join("daemon.sock");
     let project = home.path().join("project");
@@ -214,28 +232,54 @@ async fn prove_tree_dies_with_the_daemon(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let left: Vec<u32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
-    // Clean up before asserting so a failure leaves nothing behind.
+    for pid in &left {
+        let name = pids
+            .iter()
+            .position(|p| p == pid)
+            .and_then(|i| names.get(i))
+            .unwrap_or(&"agent");
+        eprintln!("outlived the daemon: {name} ({pid})");
+    }
+    // Clean up before anything can fail so nothing is left behind.
     for pid in &left {
         unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
     }
-    assert!(
-        left.is_empty(),
-        "still alive {:?} after the daemon died: {left:?}",
-        killed.elapsed()
-    );
-    eprintln!("tree gone {:?} after the daemon died", killed.elapsed());
-    mechanism
+    if left.is_empty() {
+        eprintln!("tree gone {:?} after the daemon died", killed.elapsed());
+    }
+    if check_restart && left.is_empty() {
+        // The next daemon settles the run before it serves anything.
+        let mut second = engine(home.path(), &socket).spawn().unwrap();
+        wait_healthy(&socket, &mut second).await;
+        let after = status(&socket, &root, &agent_id).await;
+        assert_eq!(after.run.lifecycle.as_deref(), Some("interrupted"));
+    }
+    (mechanism, left)
 }
 
-/// The agent's script for the proofs: a direct child, and a descendant in
-/// the agent's session that ignores HUP and TERM, each writing its pid.
+/// `setsid` for the proofs' scripts (macOS has no `setsid` command).
+#[cfg(unix)]
+const SETSID: &str = r#"perl -MPOSIX -e "POSIX::setsid(); exec @ARGV""#;
+
+/// The processes every Unix proof starts.
+#[cfg(unix)]
+const STUBBORN_TREE: [&str; 4] = ["child", "stubborn", "cleared_in_tree", "setsid_in_tree"];
+
+/// The agent's script for the proofs, each process writing its pid: a direct
+/// child; a descendant that ignores HUP and TERM; a descendant that cleared
+/// its environment but stayed in the tree; and a `setsid` descendant, ignoring
+/// HUP and TERM, whose parent (ignoring them too) stays alive.
 #[cfg(unix)]
 fn stubborn_tree(marks: &Path) -> String {
     format!(
         "sleep 120 & echo $! > {child}; \
-         (trap '' HUP TERM; sleep 120 & echo $! > {stubborn}; wait) & ",
+         (trap '' HUP TERM; sleep 120 & echo $! > {stubborn}; wait) & \
+         env -i /bin/sh -c 'echo $$ > {cleared}; exec /bin/sleep 120' & \
+         (trap '' HUP TERM; {SETSID} /bin/sh -c 'trap \"\" HUP TERM; echo $$ > {setsid}; exec /bin/sleep 120' & wait) & ",
         child = marks.join("child").display(),
         stubborn = marks.join("stubborn").display(),
+        cleared = marks.join("cleared_in_tree").display(),
+        setsid = marks.join("setsid_in_tree").display(),
     )
 }
 
@@ -245,7 +289,7 @@ fn stubborn_tree(marks: &Path) -> String {
 #[cfg(unix)]
 fn detached(marks: &Path, name: &str, clear: bool) -> String {
     format!(
-        "(setsid {env}/bin/sh -c 'trap \"\" HUP TERM; echo $$ > {file}; exec /bin/sleep 120' &) ; ",
+        "({SETSID} {env}/bin/sh -c 'trap \"\" HUP TERM; echo $$ > {file}; exec /bin/sleep 120' &) ; ",
         env = if clear { "env -i " } else { "" },
         file = marks.join(name).display(),
     )
@@ -259,7 +303,7 @@ fn detached(marks: &Path, name: &str, clear: bool) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_daemon_killed_should_have_the_guardian_kill_the_whole_run_tree() {
     let linux = cfg!(target_os = "linux");
-    let mut names = vec!["child", "stubborn"];
+    let mut names = STUBBORN_TREE.to_vec();
     if linux {
         names.push("detached");
     }
@@ -297,11 +341,34 @@ async fn given_delegated_cgroup_and_daemon_killed_should_kill_the_whole_run_leaf
                 + &detached(marks, "cleared", true)
                 + "sleep 120"
         },
-        &["child", "stubborn", "detached", "cleared"],
+        &[&STUBBORN_TREE[..], &["detached", "cleared"]].concat(),
         Duration::from_secs(2),
     )
     .await;
     assert_eq!(mechanism.as_deref(), Some("cgroup"));
+}
+
+/// The macOS gap (C14, Rev 2.2.4), measured, not gated: a descendant that
+/// double-forks, calls `setsid` and whose parent exits at once can escape
+/// before the guardian's fork-triggered rescan. Reports the escape rate;
+/// MESH-ISSUE.12 closes the gap.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "reports the macOS double-fork escape rate; run with --ignored"]
+async fn macos_fast_double_fork_escape_rate() {
+    const TRIES: usize = 10;
+    let mut escaped = 0;
+    for _ in 0..TRIES {
+        let (_, left) = kill_daemon_under_a_run(
+            |marks| detached(marks, "detached", false) + "sleep 120",
+            &["detached"],
+            Duration::from_secs(3),
+            false,
+        )
+        .await;
+        escaped += usize::from(!left.is_empty());
+    }
+    eprintln!("macOS fast double-fork escapes: {escaped} of {TRIES}");
 }
 
 #[cfg(unix)]
