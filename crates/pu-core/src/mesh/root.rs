@@ -1,0 +1,480 @@
+//! The mesh root and member certificates (C17).
+//!
+//! The root is a software P-256 key (copyable on purpose: a second admin and
+//! paper recovery need it) with a self-signed CA certificate, CA:TRUE with
+//! pathlen 0, valid 20 years. The mesh ID is `x-` + the first 16 lowercase
+//! base32 characters of SHA-256 over the root's SubjectPublicKeyInfo, the
+//! same scheme as machine IDs. A member certificate binds the member ID (its
+//! CN and `<id>.mesh.pu`), its kind and the mesh ID (`pu://<mesh>/<kind>/<id>`);
+//! the display name lives in the signed roster instead.
+
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _,
+    UnparsedPublicKey,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use rcgen::PublicKeyData as _;
+use time::{Duration, OffsetDateTime};
+
+use crate::identity::{base32_lower, machine_id_from_spki, p256_point, p256_spki};
+
+/// How long a root certificate is valid.
+pub const ROOT_VALIDITY_DAYS: i64 = 20 * 365 + 5;
+/// How long a member certificate is valid (renewal is MESH-ADMIN's).
+pub const MEMBER_VALIDITY_DAYS: i64 = 2 * 365;
+/// Clock skew a certificate's start tolerates.
+const BACKDATE: Duration = Duration::minutes(10);
+
+#[derive(Debug, thiserror::Error)]
+pub enum MeshError {
+    #[error("mesh key: {0}")]
+    Key(String),
+    #[error("certificate: {0}")]
+    Certificate(String),
+    #[error("recovery key: {0}")]
+    Recovery(String),
+    #[error("join request: {0}")]
+    Request(String),
+    #[error("policy: {0}")]
+    Policy(String),
+}
+
+/// A computer (`m-…`) or a device (`d-…`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberKind {
+    Computer,
+    Device,
+}
+
+impl MemberKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Computer => "computer",
+            Self::Device => "device",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "computer" => Some(Self::Computer),
+            "device" => Some(Self::Device),
+            _ => None,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Computer => "m-",
+            Self::Device => "d-",
+        }
+    }
+}
+
+/// `x-` + 16 lowercase base32 characters of SHA-256 over the root's SPKI.
+pub fn mesh_id_from_spki(spki: &[u8]) -> String {
+    format!("x-{}", &machine_id_from_spki(spki)[2..])
+}
+
+/// A member's ID from its public key: `m-…` or `d-…` over its SPKI.
+pub fn member_id_from_spki(kind: MemberKind, spki: &[u8]) -> String {
+    format!("{}{}", kind.prefix(), &machine_id_from_spki(spki)[2..])
+}
+
+/// The SHA-256 fingerprint of a certificate, lowercase hex in colon pairs.
+pub fn fingerprint(cert_der: &[u8]) -> String {
+    Sha256::digest(cert_der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// The mesh root: its key and its self-signed CA certificate.
+pub struct MeshRoot {
+    pkcs8: Vec<u8>,
+    signer: rcgen::KeyPair,
+    cert_der: Vec<u8>,
+    spki: Vec<u8>,
+    mesh_id: String,
+}
+
+impl std::fmt::Debug for MeshRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeshRoot")
+            .field("mesh_id", &self.mesh_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a member certificate says, once its chain to the pinned root holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberCert {
+    pub member_id: String,
+    pub kind: MemberKind,
+    pub mesh_id: String,
+    /// The certificate's serial, lowercase hex.
+    pub serial: String,
+    pub spki: Vec<u8>,
+    /// Unix seconds.
+    pub expires_at: i64,
+}
+
+fn key_error(error: impl std::fmt::Display) -> MeshError {
+    MeshError::Key(error.to_string())
+}
+
+fn cert_error(error: impl std::fmt::Display) -> MeshError {
+    MeshError::Certificate(error.to_string())
+}
+
+impl MeshRoot {
+    /// A new root key and its CA certificate.
+    pub fn generate() -> Result<Self, MeshError> {
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+            .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+        let key = Self::key(pkcs8.as_ref())?;
+        let spki = key.subject_public_key_info();
+        let mesh_id = mesh_id_from_spki(&spki);
+        let mut params = rcgen::CertificateParams::default();
+        params.distinguished_name = dn(&mesh_id);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        params.serial_number = Some(random_serial()?);
+        let now = OffsetDateTime::now_utc();
+        params.not_before = now - BACKDATE;
+        params.not_after = now + Duration::days(ROOT_VALIDITY_DAYS);
+        let cert = params.self_signed(&key).map_err(cert_error)?;
+        Self::load(pkcs8.as_ref(), cert.der())
+    }
+
+    /// The root from its PKCS#8 key and CA certificate, which must match.
+    pub fn load(pkcs8: &[u8], cert_der: &[u8]) -> Result<Self, MeshError> {
+        let signer = Self::key(pkcs8)?;
+        let spki = signer.subject_public_key_info();
+        let (_, cert) = x509_parser::parse_x509_certificate(cert_der).map_err(cert_error)?;
+        if cert.public_key().raw != spki.as_slice() {
+            return Err(MeshError::Key(
+                "the root key does not match the root certificate".into(),
+            ));
+        }
+        Ok(Self {
+            pkcs8: pkcs8.to_vec(),
+            signer,
+            cert_der: cert_der.to_vec(),
+            mesh_id: mesh_id_from_spki(&spki),
+            spki,
+        })
+    }
+
+    fn key(pkcs8: &[u8]) -> Result<rcgen::KeyPair, MeshError> {
+        rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+            &pki_types::PrivatePkcs8KeyDer::from(pkcs8),
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+        )
+        .map_err(key_error)
+    }
+
+    pub fn mesh_id(&self) -> &str {
+        &self.mesh_id
+    }
+
+    pub fn cert_der(&self) -> &[u8] {
+        &self.cert_der
+    }
+
+    pub fn cert_pem(&self) -> String {
+        pem("CERTIFICATE", &self.cert_der)
+    }
+
+    pub fn spki(&self) -> &[u8] {
+        &self.spki
+    }
+
+    /// The private key, PKCS#8 DER: for `root.key` and a second admin only.
+    pub fn pkcs8(&self) -> &[u8] {
+        &self.pkcs8
+    }
+
+    /// Sign `message` with the root (ECDSA P-256 SHA-256, ASN.1 DER).
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, MeshError> {
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_ASN1_SIGNING,
+            &self.pkcs8,
+            &SystemRandom::new(),
+        )
+        .map_err(key_error)?;
+        pair.sign(&SystemRandom::new(), message)
+            .map(|signature| signature.as_ref().to_vec())
+            .map_err(|_| MeshError::Key("could not sign".into()))
+    }
+
+    /// A member certificate for `spki`, whose member ID it derives itself.
+    pub fn issue(&self, kind: MemberKind, spki: &[u8]) -> Result<Vec<u8>, MeshError> {
+        p256_point(spki).ok_or_else(|| MeshError::Certificate("not a P-256 public key".into()))?;
+        let member_id = member_id_from_spki(kind, spki);
+        let mut params = rcgen::CertificateParams::default();
+        params.distinguished_name = dn(&member_id);
+        params.subject_alt_names = vec![
+            rcgen::SanType::DnsName(
+                format!("{member_id}.mesh.pu").try_into().map_err(cert_error)?,
+            ),
+            rcgen::SanType::URI(
+                format!("pu://{}/{}/{member_id}", self.mesh_id, kind.as_str())
+                    .try_into()
+                    .map_err(cert_error)?,
+            ),
+        ];
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.serial_number = Some(random_serial()?);
+        params.use_authority_key_identifier_extension = true;
+        let now = OffsetDateTime::now_utc();
+        params.not_before = now - BACKDATE;
+        params.not_after = now + Duration::days(MEMBER_VALIDITY_DAYS);
+        let public = rcgen::SubjectPublicKeyInfo::from_der(spki).map_err(cert_error)?;
+        let issuer = rcgen::Issuer::from_ca_cert_der(&self.cert_der.clone().into(), &self.signer)
+            .map_err(cert_error)?;
+        let cert = params.signed_by(&public, &issuer).map_err(cert_error)?;
+        Ok(cert.der().to_vec())
+    }
+
+    /// The paper recovery key: the 32-byte root scalar and 4 bytes of its
+    /// SHA-256, base32 in groups of five. Shown once, at create.
+    pub fn recovery_key(&self) -> Result<String, MeshError> {
+        let scalar = scalar_of(&self.pkcs8)?;
+        let mut bytes = scalar.to_vec();
+        bytes.extend_from_slice(&Sha256::digest(scalar)[..4]);
+        let text = base32_lower(&bytes).to_uppercase();
+        Ok(text
+            .as_bytes()
+            .chunks(5)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("-"))
+    }
+
+    /// The root from a paper recovery key and the pinned root certificate:
+    /// the key must sign for the pinned root.
+    pub fn recover(recovery_key: &str, pinned_root_der: &[u8]) -> Result<Self, MeshError> {
+        let scalar = parse_recovery_key(recovery_key)?;
+        let (_, cert) =
+            x509_parser::parse_x509_certificate(pinned_root_der).map_err(cert_error)?;
+        let pinned_spki = cert.public_key().raw.to_vec();
+        let point = p256_point(&pinned_spki)
+            .ok_or_else(|| MeshError::Recovery("the pinned root is not a P-256 key".into()))?;
+        let pkcs8 = pkcs8_from(&scalar, point)?;
+        let root = Self::load(&pkcs8, pinned_root_der)
+            .map_err(|_| MeshError::Recovery("this key is not the mesh's root".into()))?;
+        // Prove it: a fresh challenge signed by the key verifies under the
+        // pinned root's public key.
+        let mut challenge = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut challenge)
+            .map_err(|_| MeshError::Key("no randomness".into()))?;
+        let signature = root.sign(&challenge)?;
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+            .verify(&challenge, &signature)
+            .map_err(|_| MeshError::Recovery("this key is not the mesh's root".into()))?;
+        Ok(root)
+    }
+}
+
+/// Check `member_der` against the pinned root at `now` (unix seconds): its
+/// chain, its validity, that it binds `mesh_id`, and what it names.
+pub fn verify_member(
+    root_der: &[u8],
+    member_der: &[u8],
+    mesh_id: &str,
+    now: i64,
+) -> Result<MemberCert, MeshError> {
+    let root_cert = pki_types::CertificateDer::from(root_der);
+    let anchor = webpki::anchor_from_trusted_cert(&root_cert).map_err(cert_error)?;
+    let member = pki_types::CertificateDer::from(member_der);
+    let end_entity = webpki::EndEntityCert::try_from(&member).map_err(cert_error)?;
+    let time = pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        u64::try_from(now).map_err(cert_error)?,
+    ));
+    for usage in [webpki::KeyUsage::client_auth(), webpki::KeyUsage::server_auth()] {
+        end_entity
+            .verify_for_usage(
+                &[webpki::ring::ECDSA_P256_SHA256],
+                &[anchor.clone()],
+                &[],
+                time,
+                usage,
+                None,
+                None,
+            )
+            .map_err(cert_error)?;
+    }
+    let (_, cert) = x509_parser::parse_x509_certificate(member_der).map_err(cert_error)?;
+    let spki = cert.public_key().raw.to_vec();
+    let common_name = cert
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .ok_or_else(|| MeshError::Certificate("no member ID".into()))?
+        .to_string();
+    let uris: Vec<String> = cert
+        .subject_alternative_name()
+        .map_err(cert_error)?
+        .map(|san| {
+            san.value
+                .general_names
+                .iter()
+                .filter_map(|name| match name {
+                    x509_parser::extensions::GeneralName::URI(uri) => Some(uri.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let kind = [MemberKind::Computer, MemberKind::Device]
+        .into_iter()
+        .find(|kind| uris.contains(&format!("pu://{mesh_id}/{}/{common_name}", kind.as_str())))
+        .ok_or_else(|| MeshError::Certificate(format!("not a member of {mesh_id}")))?;
+    if member_id_from_spki(kind, &spki) != common_name {
+        return Err(MeshError::Certificate(
+            "the member ID is not its key's".into(),
+        ));
+    }
+    Ok(MemberCert {
+        member_id: common_name,
+        kind,
+        mesh_id: mesh_id.to_string(),
+        serial: hex(cert.raw_serial()),
+        spki,
+        expires_at: cert.validity().not_after.timestamp(),
+    })
+}
+
+/// The mesh ID a root certificate names (from its key).
+pub fn mesh_id_of_root(root_der: &[u8]) -> Result<String, MeshError> {
+    let (_, cert) = x509_parser::parse_x509_certificate(root_der).map_err(cert_error)?;
+    Ok(mesh_id_from_spki(cert.public_key().raw))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// PEM text for DER bytes.
+pub fn pem(label: &str, der: &[u8]) -> String {
+    ::pem::encode(&::pem::Pem::new(label, der.to_vec()))
+}
+
+/// The DER inside the first PEM block labelled `label`.
+pub fn from_pem(label: &str, text: &str) -> Result<Vec<u8>, MeshError> {
+    ::pem::parse_many(text)
+        .map_err(cert_error)?
+        .into_iter()
+        .find(|block| block.tag() == label)
+        .map(|block| block.into_contents())
+        .ok_or_else(|| MeshError::Certificate(format!("no {label} block")))
+}
+
+fn dn(common_name: &str) -> rcgen::DistinguishedName {
+    let mut dn = rcgen::DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, common_name);
+    dn
+}
+
+/// A random positive 128-bit serial.
+fn random_serial() -> Result<rcgen::SerialNumber, MeshError> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| MeshError::Key("no randomness".into()))?;
+    bytes[0] &= 0x7f;
+    bytes[0] |= 0x40;
+    Ok(rcgen::SerialNumber::from_slice(&bytes))
+}
+
+/// ECPrivateKey `version 1` then the 32-byte private key's OCTET STRING.
+const SCALAR_MARK: [u8; 5] = [0x02, 0x01, 0x01, 0x04, 0x20];
+
+fn scalar_of(pkcs8: &[u8]) -> Result<[u8; 32], MeshError> {
+    let at = pkcs8
+        .windows(SCALAR_MARK.len())
+        .position(|window| window == SCALAR_MARK)
+        .ok_or_else(|| MeshError::Key("not a P-256 PKCS#8 key".into()))?
+        + SCALAR_MARK.len();
+    pkcs8
+        .get(at..at + 32)
+        .and_then(|scalar| scalar.try_into().ok())
+        .ok_or_else(|| MeshError::Key("not a P-256 PKCS#8 key".into()))
+}
+
+/// A PKCS#8 document for `scalar` and `point`, in ring's own layout (taken
+/// from a fresh key: prefix, scalar, middle, point).
+fn pkcs8_from(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, MeshError> {
+    let template = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+        .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+    let template = template.as_ref();
+    let at = template
+        .windows(SCALAR_MARK.len())
+        .position(|window| window == SCALAR_MARK)
+        .ok_or_else(|| MeshError::Key("unexpected PKCS#8 layout".into()))?
+        + SCALAR_MARK.len();
+    let point_at = template.len() - 65;
+    let mut out = template[..at].to_vec();
+    out.extend_from_slice(scalar);
+    out.extend_from_slice(&template[at + 32..point_at]);
+    out.extend_from_slice(point);
+    Ok(out)
+}
+
+fn parse_recovery_key(text: &str) -> Result<[u8; 32], MeshError> {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let bytes = base32_decode(&cleaned)
+        .filter(|bytes| bytes.len() == 36)
+        .ok_or_else(|| MeshError::Recovery("not a recovery key".into()))?;
+    let (scalar, check) = bytes.split_at(32);
+    if Sha256::digest(scalar)[..4] != *check {
+        return Err(MeshError::Recovery(
+            "the checksum does not match: check for a typo".into(),
+        ));
+    }
+    Ok(scalar.try_into().expect("32 bytes"))
+}
+
+/// Lowercase RFC 4648 base32 without padding, the inverse of `base32_lower`.
+fn base32_decode(text: &str) -> Option<Vec<u8>> {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut out = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0);
+    for byte in text.bytes() {
+        let value = ALPHABET.iter().position(|&a| a == byte)? as u32;
+        buffer = (buffer << 5) | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The SPKI of the uncompressed P-256 `point`.
+pub fn spki_of_point(point: &[u8]) -> Result<Vec<u8>, MeshError> {
+    p256_spki(point).map_err(key_error)
+}
+
+#[cfg(test)]
+#[path = "root_tests.rs"]
+mod tests;
