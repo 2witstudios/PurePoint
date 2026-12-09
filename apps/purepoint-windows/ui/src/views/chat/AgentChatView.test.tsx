@@ -529,8 +529,8 @@ describe('AgentChatView: transcript', () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    // useNow starts its interval in a passive effect, which may not have run yet under load;
-    // its first tick (a real setTimeout) then reads the advanced Date (MESH-ISSUE.3).
+    // The clock's effect may start after the advance (React can flush it later): its first
+    // tick then reads the faked 21 s. Either way it shows 21s, and never more.
     await waitFor(() => {
       expect(toggle).toHaveTextContent('21s');
     });

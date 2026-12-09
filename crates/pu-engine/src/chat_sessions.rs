@@ -1378,6 +1378,7 @@ done
                 workspace_context: None,
                 origin: None,
                 host_capabilities: Default::default(),
+                idle_stop: Some(super::IDLE_STOP),
             },
             stored,
             Some(store),

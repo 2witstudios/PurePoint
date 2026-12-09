@@ -43,13 +43,11 @@ fn checked_out_branch(cwd: &Path) -> Result<String, CliError> {
 }
 
 fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliError> {
-    let Ok(managed) = canonicalize(pu_core::paths::pu_dir(project_root).join("worktrees")) else {
+    let layout = pu_core::worktree_layout::WorktreeLayout::for_project(project_root);
+    let cwd = canonicalize(cwd)?;
+    let Some(managed) = layout.home_containing(&cwd) else {
         return Ok(None);
     };
-    let cwd = canonicalize(cwd)?;
-    if !cwd.starts_with(&managed) || cwd == managed {
-        return Ok(None);
-    }
     let top = commands::project_command("git", &cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output()?;
@@ -410,7 +408,7 @@ mod tests {
         let root = canonicalize(temp.path()).unwrap();
         git(&root, &["init", "--quiet"]);
         git(&root, &["commit", "--allow-empty", "-m", "initial"]);
-        let checkout = pu_core::paths::worktree_path(&root, "wt-demo");
+        let checkout = pu_core::worktree_layout::new_worktree_path(&root, "wt-demo");
         git(
             &root,
             &[

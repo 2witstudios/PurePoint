@@ -137,7 +137,7 @@ async fn ag2(ctx: &Ctx) -> Result<Samples> {
         let (agent, worktree) = d.spawn(&p, Some(&format!("ag2-{i}")), "").await?;
         let elapsed = ms(t);
         let worktree = worktree.ok_or("worktree spawn returned no worktree")?;
-        if !pu_core::paths::worktree_path(&p, &worktree).is_dir() {
+        if !pu_core::worktree_layout::new_worktree_path(&p, &worktree).is_dir() {
             return Err(format!("worktree {worktree} missing after spawn"));
         }
         wait_ready(&p, &agent).await?;
@@ -248,9 +248,14 @@ async fn ag4(ctx: &Ctx) -> Result<Samples> {
             return Err(format!("run {i}: swarm spawned {spawned_agents:?}"));
         }
         for agent in spawned_agents.iter().chain([&one]) {
-            if submits(&p, agent) != [text.clone()] {
+            // The fake is a wrapper command, so the engine follows the task
+            // with its workspace-context pointer (`terminal_prompt`): one
+            // submit that starts with the task. A duplicate is two submits,
+            // a drop none.
+            let got = submits(&p, agent);
+            if got.len() != 1 || !got[0].starts_with(&text) {
                 return Err(format!(
-                    "run {i}: {agent} did not get its prompt exactly once"
+                    "run {i}: {agent} did not get its prompt exactly once: {got:?}"
                 ));
             }
         }
@@ -429,7 +434,7 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
         let Response::CreateWorktreeResult { worktree_id } = reply else {
             return Err(format!("create worktree: unexpected {reply:?}"));
         };
-        let path = pu_core::paths::worktree_path(&p, &worktree_id);
+        let path = pu_core::worktree_layout::new_worktree_path(&p, &worktree_id);
         let filled = path.clone();
         tokio::task::spawn_blocking(move || fill_target(&filled))
             .await
@@ -455,7 +460,7 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
 
 /// Wait until `project`'s worktree trash holds nothing but its `.gitignore`.
 async fn wait_for_empty_trash(project: &Path) -> Result<()> {
-    let trash = pu_core::paths::trash_dir(project);
+    let trash = pu_core::worktree_layout::legacy_trash(project);
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let left = std::fs::read_dir(&trash)
