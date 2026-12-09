@@ -125,6 +125,17 @@ import {
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
 import type { SettingsSection } from '../views/settings/SettingsSection.ts';
 import { type SidebarExpansionState, useSidebarExpansionStore } from './sidebarExpansionStore.ts';
+import {
+  type LocationOption,
+  type NewWorktreeOutcome,
+  defaultLocation,
+  locationKey,
+  locationOptions,
+  showsLocationPicker,
+} from '../model/locationPicker.ts';
+import { type LastLocationStore, lastLocationStore } from './lastLocationStore.ts';
+import { type NewWorktreeDialogTarget, useNewWorktreeDialog } from './newWorktreeDialog.ts';
+import type { WorktreeFetchFailed } from '../services/subscriptions.ts';
 
 // MARK: - Machines seam (WIN-8.14)
 
@@ -260,6 +271,10 @@ export interface AppStateOptions {
    * clone needs for its progress frames; null where there is none.
    */
   readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester | null;
+  /** The location picker's per-project default (C6); defaults to the app's stored one. */
+  readonly lastLocations?: LastLocationStore;
+  /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
+  readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
@@ -373,6 +388,8 @@ export class AppState implements ProjectStateOwner {
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester | null;
+  private readonly lastLocations: LastLocationStore;
+  private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
   };
@@ -401,6 +418,12 @@ export class AppState implements ProjectStateOwner {
     this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
     // The backend has no streamed-request command yet, so the app has no clone channel (MESH-PROJ.4).
     this.cloneStreams = options.cloneStreams ?? (() => null);
+    this.lastLocations = options.lastLocations ?? lastLocationStore;
+    this.showNewWorktreeDialog =
+      options.showNewWorktreeDialog ??
+      ((target) => {
+        useNewWorktreeDialog.getState().open(target);
+      });
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -502,6 +525,125 @@ export class AppState implements ProjectStateOwner {
 
   setPendingSelectAgentId(agentId: string | null): void {
     this.store.setState({ pendingSelectAgentId: agentId });
+  }
+
+  // MARK: New worktree at a location (MESH-PROJ.5, contract C6)
+
+  /**
+   * New worktree at the project level. A project with checkouts at several locations offers the
+   * location picker, starting on the location last chosen in it (else the project row's pinned
+   * checkout, else the first reachable); one with a single checkout creates at once. Either way
+   * the base is fetched first, and a failed fetch opens the dialog on that failure.
+   */
+  beginNewWorktree(projectId: string, name: string | null): boolean {
+    const group = this.projectGroups.find((candidate) =>
+      candidate.checkouts.some((checkout) => checkout.project.projectId === projectId),
+    );
+    if (group === undefined) return false;
+    const options = locationOptions(group);
+    const submit = (option: LocationOption, allowLocalBase: boolean) =>
+      this.createWorktreeAt(group.id, option, name, allowLocalBase);
+    if (!showsLocationPicker(group)) {
+      const project = this.projectState(projectId);
+      const only = options.find((candidate) => candidate.checkoutId === projectId);
+      if (project === null || only === undefined) return false;
+      void project.createWorktreeFetchFirst(name).then((outcome) => {
+        this.presentOutcome(outcome, {
+          projectName: group.name,
+          options,
+          showsPicker: false,
+          key: only.key,
+          submit,
+        });
+      });
+      return true;
+    }
+    const selection = this.activeSidebarSelection;
+    const pinned =
+      selection?.kind === 'projectGroup' && selection.id === group.id
+        ? selection.checkout
+        : projectId;
+    const initial = defaultLocation(options, this.lastLocations.get(group.id), pinned);
+    this.showNewWorktreeDialog({
+      projectName: group.name,
+      options,
+      showsPicker: true,
+      initialKey: initial?.key ?? null,
+      initialFailure: null,
+      submit,
+    });
+    return true;
+  }
+
+  /** A spawn into a new worktree whose base could not be fetched: the dialog, on that failure. */
+  showWorktreeFetchFailure(
+    projectId: string,
+    failure: WorktreeFetchFailed,
+    retry: (allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
+  ): void {
+    const project = this.projectState(projectId);
+    const checkout = this.projectGroups
+      .flatMap((group) => group.checkouts)
+      .find((candidate) => candidate.project.projectId === projectId);
+    if (project === null || checkout === undefined) return;
+    const option: LocationOption = {
+      key: locationKey(checkout.location),
+      label: checkout.location.name,
+      checkoutId: projectId,
+      isEnabled: true,
+      reason: null,
+    };
+    this.showNewWorktreeDialog({
+      projectName: project.projectName,
+      options: [option],
+      showsPicker: false,
+      initialKey: option.key,
+      initialFailure: { failure, key: option.key },
+      submit: (_option, allowLocalBase) => retry(allowLocalBase),
+    });
+  }
+
+  /** Creates the worktree in `option`'s checkout, remembering the location chosen in the project. */
+  private createWorktreeAt(
+    groupId: string,
+    option: LocationOption,
+    name: string | null,
+    allowLocalBase: boolean,
+  ): Promise<NewWorktreeOutcome> {
+    this.lastLocations.set(groupId, option.key);
+    const project = this.projectState(option.checkoutId);
+    if (project === null) {
+      return Promise.resolve({
+        kind: 'error',
+        message: `${option.label} no longer has a checkout of this project.`,
+      });
+    }
+    return project.createWorktreeFetchFirst(name, allowLocalBase);
+  }
+
+  private presentOutcome(
+    outcome: NewWorktreeOutcome,
+    dialog: {
+      readonly projectName: string;
+      readonly options: readonly LocationOption[];
+      readonly showsPicker: boolean;
+      readonly key: string;
+      readonly submit: NewWorktreeDialogTarget['submit'];
+    },
+  ): void {
+    if (outcome.kind === 'error') {
+      if (outcome.message !== '') this.showError(outcome.message);
+      return;
+    }
+    if (outcome.kind !== 'fetchFailed') return;
+    this.showNewWorktreeDialog({
+      projectName: dialog.projectName,
+      options: dialog.options,
+      showsPicker: dialog.showsPicker,
+      initialKey: dialog.key,
+      initialFailure: { failure: outcome.failure, key: dialog.key },
+      submit: dialog.submit,
+    });
   }
 
   setPendingWorktreeDestination(destination: WorktreeDestination | null): void {

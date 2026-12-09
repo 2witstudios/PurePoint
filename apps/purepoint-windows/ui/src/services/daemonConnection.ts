@@ -31,6 +31,7 @@ import type {
   ProjectIdentityEntry,
   PublishProjectResult,
   SuggestedCloneDir,
+  WorktreeFetchFailed,
 } from './subscriptions';
 
 // MARK: - Requesters
@@ -517,6 +518,27 @@ export function decodeCloneFrame(value: unknown): CloneFrame | null {
       default:
         return null;
     }
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
+
+/**
+ * `worktree_fetch_failed` (contract C6): the base could not be fetched and nothing was created.
+ * Null when `value` is not one. Moves into `DECODERS` once the daemon lane lands C6 (protocol 24).
+ */
+export function decodeWorktreeFetchFailed(value: unknown): WorktreeFetchFailed | null {
+  try {
+    const o = object(value, '$');
+    if (o.type !== 'worktree_fetch_failed') return null;
+    return {
+      type: 'worktree_fetch_failed',
+      project_root: at(o, 'project_root', string, '$'),
+      base: at(o, 'base', string, '$'),
+      reason: at(o, 'reason', string, '$'),
+      local_tip: at(o, 'local_tip', lenient(string), '$'),
+    };
   } catch (error) {
     if (error instanceof DecodeError) return null;
     throw error;

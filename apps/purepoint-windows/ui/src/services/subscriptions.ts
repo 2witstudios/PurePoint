@@ -5,7 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-import type { Response, WorkspaceAnswer } from '../protocol';
+import type { Request, Response, WorkspaceAnswer } from '../protocol';
 
 export const SUBSCRIPTION_EVENTS = {
   status: 'status-event',
@@ -146,6 +146,33 @@ export type CloneProjectResult = {
 export type CancelCloneRequest = {
   type: 'cancel_clone';
   request_id: string;
+};
+
+// MARK: Fetch-first worktrees (MESH-PROJ.5, contract C6). Replace with the generated
+// `Request` fields and `generated/WorktreeFetchFailed.ts` once the daemon lane lands C6
+// (protocol 24).
+
+/** C6: fetch the base from the identifying remote first; or, explicitly, use the local tip. */
+export type FetchFirstFlags = {
+  readonly fetch_base?: boolean;
+  readonly allow_local_base?: boolean;
+};
+
+/** `create_worktree` with the C6 flags. */
+export type CreateWorktreeRequestC6 = Extract<Request, { type: 'create_worktree' }> &
+  FetchFirstFlags;
+
+/** `spawn` with the C6 flags. */
+export type SpawnRequestC6 = Extract<Request, { type: 'spawn' }> & FetchFirstFlags;
+
+/** The base branch could not be fetched, so nothing was created (C6). */
+export type WorktreeFetchFailed = {
+  type: 'worktree_fetch_failed';
+  project_root: string;
+  base: string;
+  reason: string;
+  /** The local base's commit, which the client may choose with `allow_local_base`. */
+  local_tip: string | null;
 };
 
 /**

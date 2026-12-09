@@ -628,7 +628,7 @@ final class ProjectState: Identifiable {
 
     func createAgent(
         agent: String, prompt: String, name: String? = nil, isWorktree: Bool = false, selection: SidebarSelection?,
-        command: String? = nil
+        command: String? = nil, fetch: WorktreeFetch? = nil
     ) {
         let root = projectRoot
         let target = SpawnTargetResolver.resolve(
@@ -636,6 +636,15 @@ final class ProjectState: Identifiable {
             selection: selection,
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
+        // A new top-level worktree of a project at several locations asks where (MESH-PROJ.5).
+        if isWorktree, target.parentWorktreeId == nil, fetch == nil, !isMachineHome,
+            appState?.beginNewWorktree(
+                from: self, kind: .agent(agent: agent, prompt: prompt, name: name, command: command)) == true
+        {
+            return
+        }
+        let fetch = fetch ?? (isWorktree && target.parentWorktreeId == nil && !isMachineHome
+            ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, name: name, command: command)) : nil)
 
         let container: WorkspaceContainer = target.worktree.map { .worktree($0) } ?? .projectRoot
         let title = OptimisticAgents.placeholderTitle(name: name, agent: agent)
@@ -646,7 +655,7 @@ final class ProjectState: Identifiable {
         guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
         else {
             sendUnplacedSpawn(
-                agent: agent, prompt: prompt, name: name, target: target, command: command)
+                agent: agent, prompt: prompt, name: name, target: target, command: command, fetch: fetch)
             return
         }
         beginSpawn(placement, title: title, container: container)
@@ -658,21 +667,31 @@ final class ProjectState: Identifiable {
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
-            command: command, placement: placement, mode: AgentChatPreference.spawnMode())
+            command: command, placement: placement, mode: AgentChatPreference.spawnMode(),
+            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
-        sendReservedSpawn(request, placement: placement)
+        sendReservedSpawn(request, placement: placement, fetch: fetch)
     }
 
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
     /// shows once the manifest lists it.
     private func sendUnplacedSpawn(
-        agent: String, prompt: String, name: String?, target: SpawnTarget, command: String?
+        agent: String, prompt: String, name: String?, target: SpawnTarget, command: String?, fetch: WorktreeFetch?
     ) {
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
-            command: command, mode: AgentChatPreference.spawnMode())
-        sendDaemonRequest(isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)) { response in
+            command: command, mode: AgentChatPreference.spawnMode(),
+            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false)
+        sendDaemonRequest(
+            isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId),
+            onFailure: { fetch?.onResult(.failed) }
+        ) { response in
+            if case .worktreeFetchFailed(let failure) = response {
+                fetch?.onResult(.fetchFailed(failure))
+                return
+            }
+            fetch?.onResult(.created)
             if case .spawnResult(_, let agentId, _) = response {
                 if self.appState?.projectState(forId: self.projectId) != nil {
                     self.appState?.activeProjectRoot = self.projectId
@@ -716,7 +735,7 @@ final class ProjectState: Identifiable {
     }
 
     /// Send a spawn for a reserved tab and settle its placeholder with the outcome.
-    private func sendReservedSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
+    private func sendReservedSpawn(_ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch? = nil) {
         guard let registry else { return }
         let root = projectId
         let workspaceId = placement.workspace
@@ -726,7 +745,7 @@ final class ProjectState: Identifiable {
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(request, placement: placement)
+            sendSurfaceSpawn(request, placement: placement, fetch: fetch)
             return
         }
         Task {
@@ -740,22 +759,33 @@ final class ProjectState: Identifiable {
             // The tab may have been closed, or the project closed, while the layout was written.
             guard registry.workspace(id: workspaceId)?.surface(id: surfaceId)?.content == .empty else {
                 self.endSpawn(placement)
+                fetch?.onResult(.failed)
                 return
             }
-            self.sendSurfaceSpawn(request, placement: placement)
+            self.sendSurfaceSpawn(request, placement: placement, fetch: fetch)
         }
     }
 
-    private func sendSurfaceSpawn(_ request: DaemonRequest, placement: SpawnPlacement) {
+    private func sendSurfaceSpawn(_ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch? = nil) {
         sendDaemonRequest(
             request,
-            onFailure: { [weak self] in self?.endSpawn(placement) }
+            onFailure: { [weak self] in
+                self?.endSpawn(placement)
+                fetch?.onResult(.failed)
+            }
         ) { [weak self] response in
             guard let self else { return }
             if case .spawnResult(_, let agentId, _) = response {
                 self.spawnReturned(placement, agentId: agentId)
+                fetch?.onResult(.created)
+            } else if case .worktreeFetchFailed(let failure) = response {
+                // Nothing was created: the placeholder goes, and the failure is shown with its
+                // explicit "Use local <base>" choice, never a silent fallback (C6).
+                self.endSpawn(placement)
+                fetch?.onResult(.fetchFailed(failure))
             } else {
                 self.endSpawn(placement)
+                fetch?.onResult(.failed)
             }
         }
     }
@@ -868,15 +898,43 @@ final class ProjectState: Identifiable {
         publish()
     }
 
-    func createWorktree(name: String?, parentWorktreeId: String? = nil) {
-        let create = DaemonRequest.createWorktree(projectRoot: projectRoot, name: name)
-        sendDaemonRequest(worktreeCreationRequest(create, under: parentWorktreeId)) { response in
+    func createWorktree(name: String?, parentWorktreeId: String? = nil, fetch: WorktreeFetch? = nil) {
+        // A new top-level worktree of a project at several locations asks where (MESH-PROJ.5).
+        if parentWorktreeId == nil, fetch == nil,
+            appState?.beginNewWorktree(from: self, kind: .worktree(name: name)) == true
+        {
+            return
+        }
+        // A child worktree grows from its parent, not from the remote's base.
+        let fetch = fetch ?? (parentWorktreeId == nil ? defaultWorktreeFetch(kind: .worktree(name: name)) : nil)
+        let create = DaemonRequest.createWorktree(
+            projectRoot: projectRoot, name: name, fetchBase: fetch?.fetchBase ?? false,
+            allowLocalBase: fetch?.allowLocalBase ?? false)
+        sendDaemonRequest(
+            worktreeCreationRequest(create, under: parentWorktreeId),
+            onFailure: { fetch?.onResult(.failed) }
+        ) { response in
+            if case .worktreeFetchFailed(let failure) = response {
+                fetch?.onResult(.fetchFailed(failure))
+                return
+            }
+            fetch?.onResult(.created)
             if case .createWorktreeResult(let worktreeId) = response {
                 if self.appState?.projectState(forId: self.projectId) != nil {
                     self.appState?.activeProjectRoot = self.projectId
                 }
                 self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
             }
+        }
+    }
+
+    /// A new worktree here with no picker: its base is fetched when the project has a remote,
+    /// and a fetch failure opens the New worktree sheet with its message (MESH-PROJ.5).
+    private func defaultWorktreeFetch(kind: NewWorktreeKind) -> WorktreeFetch? {
+        guard WorktreeLocationPicker.fetchesBase(identity) else { return nil }
+        return WorktreeFetch(fetchBase: true, allowLocalBase: false) { [weak self] result in
+            guard let self, case .fetchFailed(let failure) = result else { return }
+            self.appState?.showWorktreeFetchFailure(failure, from: self, kind: kind)
         }
     }
 
@@ -1311,4 +1369,19 @@ nonisolated final class WeakSaverRef: @unchecked Sendable {
     init(_ value: RemoteLayoutSaver) {
         self.value = value
     }
+}
+
+/// How a new top-level worktree is created (MESH-PROJ.5, C6): fetched from the remote first,
+/// or from the local base by the person's explicit choice, and who hears how it ended.
+struct WorktreeFetch {
+    enum Result: Equatable {
+        case created
+        case fetchFailed(WorktreeFetchFailure)
+        /// Refused or lost; the error is already shown.
+        case failed
+    }
+
+    var fetchBase: Bool
+    var allowLocalBase: Bool
+    var onResult: (Result) -> Void
 }

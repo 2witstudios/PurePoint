@@ -98,6 +98,9 @@ final class AppState {
     var publishProject: PublishProjectModel?
     /// The Open at <computer> sheet on screen, if any (MESH-PROJ.4).
     var openAtComputer: OpenAtComputerModel?
+    /// The New worktree sheet on screen, if any: its location picker or a fetch failure
+    /// (MESH-PROJ.5).
+    var newWorktree: NewWorktreeModel?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
     private var pendingWorktreeRestore: SidebarSelection?
@@ -163,6 +166,8 @@ final class AppState {
     /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
     /// observable to the sidebar.
     @ObservationIgnored let projectGroupOrder: ProjectGroupOrderStore
+    /// The last location chosen for a new worktree in each project, on this client (C6).
+    @ObservationIgnored let lastLocations: LastLocationStore
     /// This computer's daemon as the Local checkouts show it, from the live connection to it:
     /// online while the project subscription is up, "Daemon stopped" when it could not be
     /// started or is lost mid-session (stopped, crashed, restarting) until it is back. The
@@ -191,9 +196,11 @@ final class AppState {
         startProject: @escaping @MainActor (ProjectState) -> Void = { $0.startWatching() },
         followsLocalDaemon: Bool = true,
         toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        projectGroupOrder: ProjectGroupOrderStore? = nil
+        projectGroupOrder: ProjectGroupOrderStore? = nil,
+        lastLocations: LastLocationStore? = nil
     ) {
         self.projectGroupOrder = projectGroupOrder ?? ProjectGroupOrderStore()
+        self.lastLocations = lastLocations ?? .shared
         self.service = service
         self.startProject = startProject
         self.followsLocalDaemon = followsLocalDaemon
@@ -878,6 +885,86 @@ final class AppState {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
+    }
+
+    // MARK: - New worktree location (MESH-PROJ.5)
+
+    /// The project `checkout` is a checkout of.
+    func projectGroup(containing checkout: ProjectState) -> ProjectGroup? {
+        projectGroups.first { group in group.checkouts.contains { $0.project === checkout } }
+    }
+
+    /// Opens the New worktree sheet when `checkout`'s project has checkouts at more than one
+    /// location, defaulting to the last location chosen in it, else `checkout` (the pinned
+    /// one), else the first reachable. False when there is nothing to choose: the caller
+    /// creates at `checkout` directly.
+    func beginNewWorktree(from checkout: ProjectState, kind: NewWorktreeKind) -> Bool {
+        guard let group = projectGroup(containing: checkout), WorktreeLocationPicker.showsPicker(for: group) else {
+            return false
+        }
+        let options = WorktreeLocationPicker.options(for: group)
+        let choice = WorktreeLocationPicker.defaultOption(
+            options, stored: lastLocations.location(projectId: group.id), pinnedCheckout: checkout.projectId)
+        newWorktree = NewWorktreeModel(
+            projectId: group.id, projectName: group.name, kind: kind, options: options, showsPicker: true,
+            selectedId: choice?.id)
+        return true
+    }
+
+    /// A worktree created with no picker whose base could not be fetched: the sheet opens on
+    /// the failure, with Retry and, when there is a local tip, "Use local <base>".
+    func showWorktreeFetchFailure(_ failure: WorktreeFetchFailure, from checkout: ProjectState, kind: NewWorktreeKind) {
+        let group = projectGroup(containing: checkout)
+        let location = group?.checkouts.first { $0.project === checkout }?.location
+            ?? CheckoutLocation.local(name: localMachineName)
+        let option = WorktreeLocationOption(
+            id: WorktreeLocationPicker.locationId(location), name: location.name,
+            checkoutId: checkout.projectId, unavailableReason: nil)
+        let model = NewWorktreeModel(
+            projectId: group?.id ?? checkout.projectId, projectName: group?.name ?? checkout.projectName,
+            kind: kind, options: [option], showsPicker: false, selectedId: option.id)
+        model.failed(failure, at: location.name)
+        newWorktree = model
+    }
+
+    /// Create at the chosen location, remembering it for this project. `allowLocalBase` is the
+    /// person's explicit "Use local <base>" after a fetch failure; nothing falls back on its own.
+    /// It sends no fetch (C6 Rev 2.1), so the worktree starts at the local tip that was shown.
+    /// `create` replaces sending it to the checkout's daemon in tests.
+    func confirmNewWorktree(
+        _ model: NewWorktreeModel, allowLocalBase: Bool = false,
+        create: ((ProjectState, NewWorktreeKind, WorktreeFetch) -> Void)? = nil
+    ) {
+        guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
+        lastLocations.save(option.id, projectId: model.projectId)
+        model.beginCreate()
+        let fetch = WorktreeFetch(
+            fetchBase: !allowLocalBase && WorktreeLocationPicker.fetchesBase(checkout.identity),
+            allowLocalBase: allowLocalBase
+        ) { [weak self, weak model] result in
+            guard let self, let model else { return }
+            switch result {
+            case .created:
+                model.finished()
+                if self.newWorktree === model { self.newWorktree = nil }
+            case .fetchFailed(let failure):
+                model.failed(failure, at: option.name)
+            case .failed:
+                model.finished()
+            }
+        }
+        if let create {
+            create(checkout, model.kind, fetch)
+            return
+        }
+        switch model.kind {
+        case .worktree(let name):
+            checkout.createWorktree(name: name, fetch: fetch)
+        case .agent(let agent, let prompt, let name, let command):
+            checkout.createAgent(
+                agent: agent, prompt: prompt, name: name, isWorktree: true, selection: nil, command: command,
+                fetch: fetch)
+        }
     }
 
     // MARK: - Machines

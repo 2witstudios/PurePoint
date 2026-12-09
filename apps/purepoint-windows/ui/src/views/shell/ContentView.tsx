@@ -27,6 +27,8 @@ import { runWindowAction } from '../../services/windowChrome.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { SettingsView } from '../settings/SettingsView.tsx';
 import { SidebarView } from '../sidebar/SidebarView.tsx';
+import { NewWorktreeLocationDialog } from '../sidebar/NewWorktreeLocationDialog.tsx';
+import { useNewWorktreeDialog } from '../../state/newWorktreeDialog.ts';
 import { createPaneActions } from '../panegrid/paneCommands.ts';
 import {
   TabCloseConfirmationDialog,
@@ -487,6 +489,7 @@ export function ContentView() {
         <ShellBanners />
         <TabCloseConfirmationDialog />
         <CommandPaletteHost />
+        <NewWorktreeLocationHost />
         {showSettings && (
           <SettingsOverlay
             app={app}
@@ -498,5 +501,21 @@ export function ContentView() {
         <UpdateDialog />
       </div>
     </TitlebarClearanceProvider>
+  );
+}
+
+/** The New worktree location dialog (MESH-PROJ.5), above everything while it is up. */
+function NewWorktreeLocationHost() {
+  const target = useNewWorktreeDialog((state) => state.target);
+  const serial = useNewWorktreeDialog((state) => state.serial);
+  if (target === null) return null;
+  return (
+    <NewWorktreeLocationDialog
+      key={serial}
+      target={target}
+      onDismiss={() => {
+        useNewWorktreeDialog.getState().open(null);
+      }}
+    />
   );
 }
