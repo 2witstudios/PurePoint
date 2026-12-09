@@ -488,6 +488,8 @@ fn main() {
                 no_trigger: true,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         save(dir, "spawn.json", &response)?;

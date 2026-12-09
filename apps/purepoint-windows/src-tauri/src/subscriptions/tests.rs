@@ -745,6 +745,8 @@ mod real_daemon {
                 no_trigger: true,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
             .unwrap();
