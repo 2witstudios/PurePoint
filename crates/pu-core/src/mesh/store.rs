@@ -208,7 +208,7 @@ impl MeshStore {
         );
         let envelope = policy.sign(&root)?;
         self.write("root.key", &seal(root.pkcs8())?)?;
-        self.write_membership(&root.cert_der().to_vec(), &cert, &envelope)?;
+        self.write_membership(root.cert_der(), &cert, &envelope)?;
         self.audit(
             now,
             &format!("create mesh={} admin={}", root.mesh_id(), member.member_id),

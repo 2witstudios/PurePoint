@@ -312,7 +312,7 @@ pub fn verify_member(
         end_entity
             .verify_for_usage(
                 &[webpki::ring::ECDSA_P256_SHA256],
-                &[anchor.clone()],
+                std::slice::from_ref(&anchor),
                 &[],
                 time,
                 usage,

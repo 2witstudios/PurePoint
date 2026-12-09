@@ -679,7 +679,7 @@ impl Engine {
             return denied.into_response();
         }
         if let Err(revoked) = self.refuse_revoked(principal) {
-            return revoked;
+            return *revoked;
         }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
@@ -707,7 +707,7 @@ impl Engine {
             return denied.into_response();
         }
         if let Err(revoked) = self.refuse_revoked(principal) {
-            return revoked;
+            return *revoked;
         }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {

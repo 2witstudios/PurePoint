@@ -6,13 +6,17 @@ import type { BrowserOp } from './BrowserOp';
 import type { ChannelReference } from './ChannelReference';
 import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
+import type { Envelope } from './Envelope';
 import type { GitHookInput } from './GitHookInput';
+import type { Grant } from './Grant';
 import type { InventoryKind } from './InventoryKind';
+import type { JoinBundle } from './JoinBundle';
 import type { KillTarget } from './KillTarget';
 import type { Mention } from './Mention';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
+import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -461,6 +465,16 @@ export type Request =
     }
   | { type: 'shutdown' }
   | { type: 'recover_run'; agent_id: string; mark_interrupted?: boolean }
+  | { type: 'mesh_create'; name?: string | null }
+  | { type: 'mesh_status' }
+  | { type: 'mesh_sign'; request: SignedJoinRequest }
+  | { type: 'mesh_join'; bundle?: JoinBundle | null }
+  | { type: 'mesh_leave'; forget_root?: boolean }
+  | { type: 'mesh_policy_apply'; envelope: Envelope }
+  | { type: 'mesh_grant'; grant?: Grant | null; admin?: string | null }
+  | { type: 'mesh_revoke'; member: string; reason?: string | null }
+  | { type: 'mesh_admin_import'; root_key_b64: string }
+  | { type: 'mesh_recover'; recovery_key: string }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }
   | {

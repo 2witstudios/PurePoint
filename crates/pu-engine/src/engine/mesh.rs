@@ -22,6 +22,9 @@ use super::Engine;
 use crate::engine_state::codes::REVOKED;
 use crate::principal::{Principal, peer_key};
 
+/// A refusal: the error reply, boxed (a `Response` is large).
+pub(crate) type Refusal = Box<Response>;
+
 /// Principal keys (`peer:<member>`) whose certificates are revoked.
 pub(crate) type Revocations = Arc<RwLock<HashSet<String>>>;
 
@@ -88,47 +91,50 @@ impl Engine {
         let _ = self.mesh.set(store);
     }
 
-    fn mesh_store(&self) -> Result<&MeshStore, Response> {
-        self.mesh.get().ok_or_else(|| Response::Error {
-            code: "MESH".into(),
-            message: "this daemon has no mesh state home".into(),
+    fn mesh_store(&self) -> Result<&MeshStore, Refusal> {
+        self.mesh.get().ok_or_else(|| {
+            Box::new(Response::Error {
+                code: "MESH".into(),
+                message: "this daemon has no mesh state home".into(),
+            })
         })
     }
 
     /// A peer whose certificate is revoked gets `REVOKED` for everything.
-    pub(crate) fn refuse_revoked(&self, principal: &Principal) -> Result<(), Response> {
+    pub(crate) fn refuse_revoked(&self, principal: &Principal) -> Result<(), Refusal> {
         match principal {
             Principal::Peer(_) if is_revoked(&self.revocations, &principal.key()) => {
-                Err(Response::Error {
+                Err(Box::new(Response::Error {
                     code: REVOKED.into(),
                     message: "this member's mesh certificate is revoked".into(),
-                })
+                }))
             }
             _ => Ok(()),
         }
     }
 
-    fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Response> {
+    fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
         match self.machine_identity() {
             Some(Ok(key)) => Ok(key.clone()),
-            Some(Err(error)) => Err(Response::Error {
+            Some(Err(error)) => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("no machine identity: {error}"),
-            }),
-            None => Err(Response::Error {
+            })),
+            None => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: "no machine identity".into(),
-            }),
+            })),
         }
     }
 
     pub(super) async fn handle_mesh(&self, request: Request) -> Response {
         match self.mesh_request(request).await {
-            Ok(response) | Err(response) => response,
+            Ok(response) => response,
+            Err(refusal) => *refusal,
         }
     }
 
-    async fn mesh_request(&self, request: Request) -> Result<Response, Response> {
+    async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
         let store = self.mesh_store()?.clone();
         let now = now();
         let summary = |store: &MeshStore, key: &dyn pu_core::identity::MachineIdentity| {
@@ -262,10 +268,10 @@ impl Engine {
                 }
             }
             other => {
-                return Err(Response::Error {
+                return Err(Box::new(Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("not a mesh request: {other:?}"),
-                });
+                }));
             }
         })
     }
@@ -286,7 +292,7 @@ impl Engine {
 
     /// Apply a signed policy from an admin (newer than the cached one);
     /// every new revocation takes effect before this returns.
-    pub async fn apply_mesh_policy(&self, envelope: &Envelope) -> Result<Response, Response> {
+    pub async fn apply_mesh_policy(&self, envelope: &Envelope) -> Result<Response, Refusal> {
         let applied = self.mesh_store()?.apply(envelope).map_err(mesh_error)?;
         let ids: Vec<String> = applied
             .newly_revoked
@@ -357,7 +363,7 @@ fn close_member_sessions(member_id: &str) {
     tracing::debug!(member_id, "no mesh sessions to close");
 }
 
-fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Response> {
+fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Refusal> {
     let version = envelope
         .policy
         .get("version")
