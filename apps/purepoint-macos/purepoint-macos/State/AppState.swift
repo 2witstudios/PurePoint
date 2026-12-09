@@ -572,7 +572,7 @@ final class AppState {
         // project ID (`projectGroupOrder`), which starts from this one.
         sortLocalProjects(by: roots)
         lastLocalProjects = registered
-        // A protocol 22 push carries each root's git identity; an older one names roots only,
+        // An identity-aware push (MESH-PROJ.1) carries each root's git identity; an older one names roots only,
         // and the inventory (which then has none either) is read in case it does.
         if let identities {
             applyLocalIdentities(identities)

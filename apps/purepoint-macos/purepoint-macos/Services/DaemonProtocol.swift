@@ -767,7 +767,7 @@ nonisolated enum DaemonResponse: Decodable {
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
-    /// The registered roots, with each root's git identity from a protocol 22 daemon (nil from
+    /// The registered roots, with each root's git identity from a daemon that reports it (nil from
     /// an older one, whose clients then read identity from the inventory).
     case projectsChanged(projects: [String], identities: [String: ProjectIdentity]?)
     case statusReport(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
@@ -1287,7 +1287,7 @@ private nonisolated struct ProjectRemovedPayload: Decodable {
 
 private nonisolated struct ProjectsChangedPayload: Decodable {
     let projects: [String]
-    /// Each root's git identity, in `projects` order (protocol 22); older daemons omit it.
+    /// Each root's git identity, in `projects` order (MESH-PROJ.1); older daemons omit it.
     let identities: [ProjectIdentityEntryPayload]?
     /// A briefly proposed alternative name for the same list, read only without `identities`.
     let entries: [ProjectIdentityEntryPayload]?

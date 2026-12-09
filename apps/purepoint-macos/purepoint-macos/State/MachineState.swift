@@ -357,7 +357,7 @@ final class MachineState: Identifiable {
                 guard let self, self.projectsSubscription === subscription, self.state.isDaemonRunning else { return }
                 self.projectListRevision += 1
                 self.setProjects(roots: roots)
-                // A protocol 22 push carries each root's git identity; an older one names roots only.
+                // An identity-aware push (MESH-PROJ.1) carries each root's git identity; an older one names roots only.
                 if let identities {
                     self.applyIdentities(identities)
                 } else {

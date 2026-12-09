@@ -17,7 +17,7 @@ actor DaemonProjectsSubscription {
     }
 
     /// Delivers each list of roots, with their git identities when the daemon sends them
-    /// (protocol 22), until `stop()`. Reconnects with backoff after a failure.
+    /// (MESH-PROJ.1), until `stop()`. Reconnects with backoff after a failure.
     func start(onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void) async {
         var backoff = Self.initialBackoff
         let maxBackoff: UInt64 = 10_000_000_000  // 10s
