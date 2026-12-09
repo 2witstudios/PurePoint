@@ -477,3 +477,127 @@ extension AgentControlTests {
         try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
     }
 }
+
+// MARK: - MESH-TREE.3: projects by project ID
+
+final class PhoneProjectGroupingTests: XCTestCase {
+    private static let head = "0123456789abcdef0123456789abcdef01234567"
+
+    private func project(_ root: String, name: String, identity: String? = nil, available: Bool = true) -> String {
+        let fields = identity.map { #","identity":\#($0)"# } ?? ""
+        return #"{"id":"\#(root)","name":"\#(name)","available":\#(available),"error":null\#(fields)}"#
+    }
+
+    private func identity(_ id: String, key: String? = nil, branch: String? = nil, head: String? = nil) -> String {
+        var fields = [#""projectId":"\#(id)""#]
+        if let key { fields.append(#""remoteKey":"\#(key)""#) }
+        if let branch { fields.append(#""currentBranch":"\#(branch)""#) }
+        if let head { fields.append(#""head":"\#(head)""#) }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+
+    private func machine(
+        _ id: String, name: String, online: Bool = true, projects: [String], worktrees: String = "[]",
+        home: String? = nil, agents: String = "[]", metadataStatus: String = "complete"
+    ) throws -> AgentMachine {
+        let homeField = home.map { #","machineHome":{"id":"\#($0)","name":"Home","available":true,"error":null}"# } ?? ""
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":\#(online),"protocolVersion":23,"screenMayBeInexact":false,"error":\#(online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":\#(agents),"projects":[\#(projects.joined(separator: ","))],"worktrees":\#(worktrees),"metadataStatus":"\#(metadataStatus)"\#(homeField)}"#
+        return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+    }
+
+    func testGivenTheSameProjectIdOnTwoComputersShouldShowOneProjectWithACheckoutPerComputerByName() throws {
+        let key = "github.com/2witstudios/purepoint"
+        let studio = try machine("studio", name: "Studio", projects: [
+            project("/Users/me/purepoint", name: "purepoint", identity: identity("p-abcdefghijklmnop", key: key, branch: "main"))])
+        let mini = try machine("mini", name: "Mini", projects: [
+            project("/home/me/pp", name: "pp", identity: identity("p-abcdefghijklmnop", key: key, branch: "pu/hub"))])
+        let groups = PhoneProjectGrouping.groups([studio, mini], connected: true)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].id, "p-abcdefghijklmnop")
+        XCTAssertEqual(groups[0].name, "purepoint")
+        XCTAssertEqual(groups[0].remoteKey, key)
+        XCTAssertEqual(groups[0].checkouts.map(\.location.badge), ["Mini", "Studio"])
+        XCTAssertEqual(groups[0].checkouts.map(\.title), ["pu/hub", "main"])
+        // Actions keep the checkout's machine and root as their address.
+        XCTAssertEqual(groups[0].checkouts.map(\.machine.id), ["mini", "studio"])
+        XCTAssertEqual(groups[0].checkouts.map(\.project.id), ["/home/me/pp", "/Users/me/purepoint"])
+    }
+
+    func testGivenEveryBadgeShouldNameItsComputerBecauseAPhoneHasNoLocal() throws {
+        let local = try machine("local", name: "MacBook", projects: [project("/a", name: "a", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/a"))])
+        let groups = PhoneProjectGrouping.groups([local], connected: true)
+        XCTAssertEqual(groups[0].checkouts[0].location.badge, "MacBook")
+    }
+
+    func testGivenADaemonBelow23ShouldGroupEachRootOnItsOwnAsBefore() throws {
+        let old = try machine("old", name: "Old", projects: [project("/x/app", name: "app"), project("/x/web", name: "web")])
+        let other = try machine("other", name: "Other", projects: [project("/x/app", name: "app")])
+        let groups = PhoneProjectGrouping.groups([old, other], connected: true)
+        XCTAssertEqual(groups.map(\.name), ["app", "web", "app"])
+        XCTAssertEqual(groups.map(\.id), [
+            WorkspaceLocation.key(["old", "/x/app"]), WorkspaceLocation.key(["old", "/x/web"]),
+            WorkspaceLocation.key(["other", "/x/app"]),
+        ])
+        XCTAssertEqual(groups[0].checkouts[0].title, "app")
+    }
+
+    func testGivenAForkWithItsOwnOriginShouldBeASeparateProject() throws {
+        let a = try machine("a", name: "A", projects: [project("/up", name: "up", identity: identity("p-aaaaaaaaaaaaaaaa", key: "github.com/up/repo"))])
+        let b = try machine("b", name: "B", projects: [project("/fork", name: "fork", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/me/repo"))])
+        XCTAssertEqual(PhoneProjectGrouping.groups([a, b], connected: true).count, 2)
+    }
+
+    func testGivenAnOfflineComputerShouldKeepItsCheckoutsGreyedWithTheReason() throws {
+        let away = try machine("away", name: "Away", online: false, projects: [
+            project("/p", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p", branch: "main"))],
+            worktrees: #"[{"projectId":"/p","id":"wt-1","name":"one","path":"/p/.pu/worktrees/wt-1","branch":"pu/one","status":"active","agentIds":[],"gitProjectId":"p-aaaaaaaaaaaaaaaa"}]"#,
+            metadataStatus: "offline")
+        let groups = PhoneProjectGrouping.groups([away], connected: true)
+        let checkout = try XCTUnwrap(groups.first?.checkouts.first)
+        XCTAssertFalse(checkout.isReachable)
+        XCTAssertEqual(checkout.location.unreachableReason, "Machine unavailable")
+        XCTAssertEqual(checkout.title, "main")
+        XCTAssertEqual(checkout.worktrees.map(\.branch), ["pu/one"])
+        XCTAssertEqual(checkout.worktrees.first?.gitProjectId, "p-aaaaaaaaaaaaaaaa")
+
+        let online = try machine("on", name: "On", projects: [project("/q", name: "q")])
+        let disconnected = PhoneProjectGrouping.groups([online], connected: false)
+        XCTAssertEqual(disconnected[0].checkouts[0].location.unreachableReason, "Bridge disconnected")
+    }
+
+    func testGivenTheProjectRowShouldActOnTheFirstReachableCheckout() throws {
+        let key = "h/o/p"
+        let a = try machine("a", name: "A", online: false, projects: [project("/a", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: key))], metadataStatus: "offline")
+        let b = try machine("b", name: "B", projects: [project("/b", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: key))])
+        let group = try XCTUnwrap(PhoneProjectGrouping.groups([a, b], connected: true).first)
+        XCTAssertEqual(group.primary?.machine.id, "b")
+    }
+
+    func testGivenHomeShouldStayUnderComputersAndNotBecomeAProject() throws {
+        let zed = try machine("z", name: "Zed", projects: [project("/home", name: "Home")], home: "/home")
+        let alpha = try machine("a", name: "alpha", projects: [])
+        XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
+        XCTAssertEqual(PhoneProjectGrouping.computers([zed, alpha]).map(\.id), ["a", "z"])
+    }
+
+    func testGivenADetachedHeadOrNoRemoteShouldTitleAndMarkTheCheckout() throws {
+        let m = try machine("m", name: "M", projects: [
+            project("/d", name: "d", identity: identity("p-dddddddddddddddd", key: "h/o/d", head: Self.head)),
+            project("/l", name: "scratch", identity: identity("l-llllllllllllllll")),
+        ])
+        let groups = PhoneProjectGrouping.groups([m], connected: true)
+        XCTAssertEqual(groups[0].checkouts[0].title, "detached at 0123456")
+        XCTAssertFalse(groups[0].isLocalOnly)
+        XCTAssertEqual(groups[1].name, "scratch")
+        XCTAssertTrue(groups[1].isLocalOnly)
+    }
+
+    func testGivenAMalformedIdentityFieldShouldReadItAsAbsentAndKeepTheProject() throws {
+        let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"projectId":7,"remoteKey":"h/o/p","currentBranch":"main"}"#)])
+        let identity = try XCTUnwrap(m.registeredProjects?.first?.identity)
+        XCTAssertNil(identity.projectId)
+        XCTAssertEqual(identity.remoteKey, "h/o/p")
+        // No project ID: it groups by machine and root.
+        XCTAssertEqual(PhoneProjectGrouping.groups([m], connected: true).first?.id, WorkspaceLocation.key(["m", "/p"]))
+    }
+}

@@ -1239,7 +1239,7 @@ mod tests {
         .await
         .unwrap();
 
-        let wt_path = pu_core::paths::worktree_path(tmp.path(), &"w".repeat(40));
+        let wt_path = pu_core::worktree_layout::new_worktree_path(tmp.path(), &"w".repeat(40));
         let checked_out = wt_path.join(&nested).join(file.file_name().unwrap());
         assert!(
             checked_out.as_os_str().len() > 260,

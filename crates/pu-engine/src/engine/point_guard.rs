@@ -185,6 +185,9 @@ impl Engine {
             allow_safety_checks: false,
             launch_notes: Vec::new(),
             workspace_context: None,
+            // The Point Guard adapter starts no work of its own; reopening
+            // it on the next message is cheap.
+            idle_stop: Some(crate::chat::IDLE_STOP),
         };
         let session = match self
             .open_point_guard(&owner.backend_scope, &id, launch)

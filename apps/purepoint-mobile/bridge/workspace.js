@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { daemonRequest, inventoryAgent } from "./daemon.js";
 import { grantedHome, readHomeAgents } from "./machine-home.js";
 import { workspaceLayout } from "./workspace-layout.js";
+import { projectIdentity, worktreeProjectId } from "./project-identity.js";
 
 export const workspaceFeatures = Object.freeze({
   version: 1,
@@ -139,6 +140,8 @@ const inventoryProject = (p) => ({
   available: p.available,
   error: p.error ?? null,
   counts: p.counts,
+  // Protocol 23 git identity (C1). Undefined from older daemons, so JSON leaves it out.
+  identity: projectIdentity(p),
 });
 
 const inventoryWorktree = (w) => ({
@@ -151,6 +154,8 @@ const inventoryWorktree = (w) => ({
   baseBranch: w.base_branch ?? null,
   status: w.status,
   agentIds: w.agent_ids,
+  // The owning project's git project ID (C1); `projectId` stays the project root.
+  gitProjectId: worktreeProjectId(w),
 });
 
 /**

@@ -5,9 +5,9 @@ use indexmap::IndexMap;
 use pu_core::config;
 use pu_core::error::PuError;
 use pu_core::manifest;
-use pu_core::paths;
 use pu_core::protocol::{ChatSupport, Response};
 use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
+use pu_core::worktree_layout::WorktreeLayout;
 
 use super::SpawnParams;
 use super::session_repair::inject_initial_prompt;
@@ -98,7 +98,7 @@ impl Engine {
                 if let Some(id) = worktree_id.as_deref() {
                     // Git still registers it; forget this worktree alone.
                     let _git = self.lock_worktree_git(root_path).await;
-                    let gone = paths::worktree_path(root_path, id);
+                    let gone = WorktreeLayout::for_project(root_path).new_path(id);
                     let _ = git::unregister_missing_worktree(root_path, &gone).await;
                 }
                 self.rollback_worktree(
@@ -773,6 +773,7 @@ impl Engine {
             Ok(base) => base,
             Err(error) => return error,
         };
+        let mut existing_worktree_path = None;
         let worktree_guard = if let Some(id) = worktree.as_deref() {
             let Ok(guard) = self.worktree_activity(&project_root, id).try_read_owned() else {
                 return Response::Error {
@@ -784,13 +785,16 @@ impl Engine {
                 Ok(current) => current,
                 Err(error) => return Self::error_response(&error),
             };
-            if !current.worktrees.contains_key(id) || !paths::worktree_path(root_path, id).is_dir()
-            {
+            let located = current.worktrees.get(id).map(|entry| {
+                WorktreeLayout::for_project(root_path).locate(id, Some(Path::new(&entry.path)))
+            });
+            let Some(located) = located.filter(|path| path.is_dir()) else {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("worktree {id} does not exist"),
                 };
-            }
+            };
+            existing_worktree_path = Some(located);
             Some(guard)
         } else {
             None
@@ -800,10 +804,8 @@ impl Engine {
         let (cwd, worktree_id) = if root || worktree.is_some() {
             // Spawn in project root or existing worktree
             let wt_id = worktree.clone();
-            let dir = if let Some(ref wt) = worktree {
-                paths::worktree_path(root_path, wt)
-                    .to_string_lossy()
-                    .to_string()
+            let dir = if let Some(path) = existing_worktree_path {
+                path.to_string_lossy().to_string()
             } else {
                 root_cwd.to_owned()
             };
@@ -811,7 +813,7 @@ impl Engine {
         } else {
             // Create new worktree
             let wt_id = pu_core::id::worktree_id();
-            let wt_path = paths::worktree_path(root_path, &wt_id);
+            let wt_path = WorktreeLayout::for_project(root_path).new_path(&wt_id);
             let branch = format!("pu/{agent_name}");
 
             if let Err(e) = self
@@ -1606,7 +1608,7 @@ mod chat_spawn_tests {
                 project_root: pr.clone(),
             })
             .await;
-        let wt_path = pu_core::paths::worktree_path(&root, "wt-ghost");
+        let wt_path = pu_core::worktree_layout::new_worktree_path(&root, "wt-ghost");
         crate::git::create_worktree(&root, &wt_path, "pu/ghost", "HEAD")
             .await
             .unwrap();
@@ -1848,7 +1850,7 @@ mod project_lock_tests {
         );
         assert!(engine.sessions.lock().await.is_empty());
         assert!(agents(&root).is_empty(), "{:?}", agents(&root));
-        let worktrees = pu_core::paths::worktree_path(Path::new(&root), "wt")
+        let worktrees = pu_core::worktree_layout::new_worktree_path(Path::new(&root), "wt")
             .parent()
             .unwrap()
             .to_path_buf();

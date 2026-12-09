@@ -112,6 +112,68 @@ describe('AgentsHubStateTests', () => {
 });
 
 describe('AgentsHubState (daemon)', () => {
+  it('keeps a saved prompt when an earlier list replies after the save', async () => {
+    // given: the hub's opening list is slow (a cold daemon), and a prompt is saved meanwhile
+    const templates: { name: string; source: string }[] = [];
+    const replies: ((response: Response) => void)[] = [];
+    const listing = () =>
+      ({
+        type: 'template_list',
+        templates: templates.map((t) => ({ ...t, description: '', agent: '', variables: [] })),
+      }) satisfies Response;
+    let first = true;
+    const client = {
+      send: (request: Request): Promise<Response> => {
+        if (request.type === 'list_templates' && first) {
+          first = false;
+          const stale = listing();
+          return new Promise((resolve) => {
+            replies.push(() => {
+              resolve(stale);
+            });
+          });
+        }
+        if (request.type === 'save_template') {
+          templates.push({ name: request.name, source: 'local' });
+          return Promise.resolve({ type: 'ok' });
+        }
+        if (request.type === 'list_templates') return Promise.resolve(listing());
+        if (request.type === 'get_template') {
+          return Promise.resolve({
+            type: 'template_detail',
+            name: request.name,
+            description: '',
+            agent: '',
+            body: 'echo',
+            source: 'local',
+            variables: [],
+          } as Response);
+        }
+        return Promise.resolve({ type: 'ok' });
+      },
+    };
+    const state = new AgentsHubState(client);
+    const opening = state.loadTemplates(['C:\\repos\\p']);
+
+    // when: the save finishes first, then the opening list replies with what it saw
+    await state.saveTemplate({
+      projectRoot: 'C:\\repos\\p',
+      projectRoots: ['C:\\repos\\p'],
+      name: 'fresh',
+      description: '',
+      agent: '',
+      body: 'echo',
+      scope: 'local',
+    });
+    replies.forEach((reply) => {
+      reply({ type: 'ok' });
+    });
+    await opening;
+
+    // then: the older reply does not overwrite the newer list
+    expect(state.prompts.map((p) => p.id)).toEqual(['local:fresh']);
+  });
+
   it('merges each list across roots, keeping the first copy of a global entry', async () => {
     const { client } = scripted((request) => {
       const root = ('project_root' in request ? request.project_root : null) ?? '';

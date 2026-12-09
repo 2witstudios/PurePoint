@@ -702,6 +702,44 @@ test("fleet metadata carries each project's saved workspaces in the same stage",
   assert.equal((await projectMetadata(machine)).projects[0].workspaces, undefined);
 });
 
+test("fleet metadata relays each project's and worktree's git identity (protocol 23, C1)", async (t) => {
+  const f = await fixture(t);
+  const machine = (await f.daemons.machines())[0];
+  const identity = {
+    project_id: "p-abcdefghijklmnop",
+    remote_key: "github.com/2witstudios/purepoint",
+    remote_url: "https://github.com/2witstudios/purepoint.git",
+    default_branch: "main",
+    current_branch: "main",
+    head: "0123456789abcdef0123456789abcdef01234567",
+  };
+  f.inventory((request, reply) => ({
+    ...reply,
+    projects: reply.projects.map((p) => ({ ...p, ...identity })),
+    worktrees: reply.worktrees.map((w) => ({ ...w, project_id: identity.project_id })),
+  }));
+  const metadata = await projectMetadata(machine);
+  assert.equal(metadata.metadataStatus, "complete");
+  assert.deepEqual(metadata.projects[0].identity, {
+    projectId: "p-abcdefghijklmnop",
+    remoteKey: "github.com/2witstudios/purepoint",
+    remoteUrl: "https://github.com/2witstudios/purepoint.git",
+    defaultBranch: "main",
+    currentBranch: "main",
+    head: "0123456789abcdef0123456789abcdef01234567",
+  });
+  assert.equal(metadata.projects[0].id, "/registered");
+  assert.equal(metadata.worktrees[0].projectId, "/registered");
+  assert.equal(metadata.worktrees[0].gitProjectId, "p-abcdefghijklmnop");
+  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key/);
+
+  // An older daemon reports none: no identity key at all, so the phone groups as before.
+  f.inventory((request, reply) => reply);
+  const legacy = JSON.parse(JSON.stringify(await projectMetadata(machine)));
+  assert.equal("identity" in legacy.projects[0], false);
+  assert.equal("gitProjectId" in legacy.worktrees[0], false);
+});
+
 test("registered empty projects, partial metadata, offline machines and malformed names stay distinct", async (t) => {
   const f = await fixture(t);
   assert.equal(

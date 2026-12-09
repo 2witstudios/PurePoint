@@ -108,27 +108,9 @@ mod tests {
         String::from_utf8(capture.0.lock().unwrap().clone()).unwrap()
     }
 
-    #[test]
-    fn given_perf_logging_should_report_the_op_and_its_elapsed_time() {
-        // given / when
-        let log = logged_with(true, || {
-            let _span = span("spawn");
-            std::thread::sleep(Duration::from_millis(5));
-        });
-        // then
-        let line = log
-            .lines()
-            .find(|l| l.contains(" perf "))
-            .unwrap_or_default();
-        assert!(line.contains(r#"op="spawn""#), "{log}");
-        let elapsed: u64 = line
-            .split_whitespace()
-            .find_map(|field| field.strip_prefix("elapsed_us="))
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_default();
-        assert!(elapsed >= 5_000, "{log}");
-        assert!(line.contains("at_us="), "{log}");
-    }
+    // The enabled-logging test lives in tests/perf_log.rs, its own test binary:
+    // tracing caches callsite interest process-wide, so a scoped capture that
+    // must see an event races the other tests' subscribers here (MESH-ISSUE.1).
 
     #[test]
     fn given_perf_logging_off_should_log_nothing_for_a_span() {
