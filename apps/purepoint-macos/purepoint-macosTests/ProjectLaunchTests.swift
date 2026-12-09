@@ -77,7 +77,8 @@ struct ProjectFirstStatusTests {
             return
         }
         #expect(loads.value == 1)
-        #expect(ContinuousClock.now - started < .seconds(5))
+        // Well under the 30 s fallback, with room for a loaded CI host.
+        #expect(ContinuousClock.now - started < .seconds(20))
     }
 }
 

@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B7055E1000000000000000A2 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000A1 /* BrowserInput.swift */; };
+		B7055E1000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */; };
 		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
 		C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
 		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
@@ -46,6 +48,7 @@
 		CC0200000000000000000001 /* AgentControlModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000001 /* AgentControlModel.swift */; };
 		CC0200000000000000000002 /* AgentTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000002 /* AgentTerminalView.swift */; };
 		CC0200000000000000000003 /* AgentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000003 /* AgentsView.swift */; };
+		B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000C1 /* PhoneBrowserView.swift */; };
 		CC0200000000000000000004 /* AgentControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000004 /* AgentControlTests.swift */; };
 		CC0300000000000000000001 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = CC0300000000000000000002 /* SwiftTerm */; };
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
@@ -101,6 +104,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		B7055E1000000000000000A1 /* BrowserInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserInput.swift"; path = "../shared/Browser/BrowserInput.swift"; sourceTree = SOURCE_ROOT; };
+		B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserCanvas+iOS.swift"; path = "../shared/Browser/BrowserCanvas+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
 		C0A7C0A70000000000000001 /* AgentConversationControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentConversationControls.swift; path = ../shared/AgentChat/AgentConversationControls.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
@@ -143,6 +148,7 @@
 		CC0100000000000000000001 /* AgentControlModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlModel.swift; sourceTree = "<group>"; };
 		CC0100000000000000000002 /* AgentTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTerminalView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000003 /* AgentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsView.swift; sourceTree = "<group>"; };
+		B7055E1000000000000000C1 /* PhoneBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneBrowserView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000004 /* AgentControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversation.swift; sourceTree = "<group>"; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
@@ -208,6 +214,8 @@
 				C35201020000000000000004 /* SyntaxHighlightManager.swift */,
 				C35201020000000000000005 /* EditorTheme.swift */,
 				AA11223344556677889900A0 /* AgentChatTheme.swift */,
+				B7055E1000000000000000A1 /* BrowserInput.swift */,
+				B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */,
 				C0A7C0A70000000000000001 /* AgentConversationControls.swift */,
 				AA11223344556677889900A1 /* AgentChatView.swift */,
 				C3B600000000000000000801 /* AgentChatScreen.swift */,
@@ -264,6 +272,7 @@
 			children = (
 				273E7B0E984A3DD6E2D1A676 /* ChatDomain.swift */,
 				CC0100000000000000000003 /* AgentsView.swift */,
+				B7055E1000000000000000C1 /* PhoneBrowserView.swift */,
 				CC0100000000000000000002 /* AgentTerminalView.swift */,
 				CC0100000000000000000001 /* AgentControlModel.swift */,
 				CC0100000000000000000000 /* AgentControlDomain.swift */,
@@ -468,6 +477,8 @@
 				C35201010000000000000004 /* SyntaxHighlightManager.swift in Sources */,
 				C35201010000000000000005 /* EditorTheme.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				B7055E1000000000000000A2 /* BrowserInput.swift in Sources */,
+				B7055E1000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
 				C3B600000000000000000802 /* AgentChatScreen.swift in Sources */,
@@ -493,6 +504,7 @@
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
 				12D470CE39B24951FAF76E04 /* ChatDomain.swift in Sources */,
 				CC0200000000000000000003 /* AgentsView.swift in Sources */,
+				B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */,
 				CC0200000000000000000002 /* AgentTerminalView.swift in Sources */,
 				CC0200000000000000000001 /* AgentControlModel.swift in Sources */,
 				CC0200000000000000000000 /* AgentControlDomain.swift in Sources */,

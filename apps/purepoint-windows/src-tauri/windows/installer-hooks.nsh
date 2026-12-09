@@ -14,6 +14,13 @@
 ; install` and `pu phone` write. %USERPROFILE%\.pu (the installed CLI, projects, Point Guard
 ; payloads) is never touched; Tauri's template already deletes the app's own Run value.
 ; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
+;
+; Windows Firewall (LANP-7): with Allow phones on this network on, Point Guard's node.exe listens on
+; private LAN addresses. The hooks add no firewall rule: this is a per-user install (installMode
+; currentUser) that runs, and updates silently, without elevation, and `netsh advfirewall` or
+; New-NetFirewallRule need an administrator. Windows itself asks once, the first time node.exe
+; listens, with Private networks checked and Public unchecked, so Public stays blocked; Settings ›
+; Devices tells the user to allow it on private networks when a phone cannot connect.
 
 !define PUREPOINT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define PUREPOINT_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"

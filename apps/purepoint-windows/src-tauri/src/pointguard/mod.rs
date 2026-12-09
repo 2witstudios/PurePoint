@@ -5,14 +5,16 @@
 //! - `service`: the owned child process: start, readiness, stop, restart with backoff
 //!   (`PointGuardServiceModel.swift`, process side).
 //! - `admin`: owner admin requests over the bridge's owner pipe.
-//! - `tailnet`: this PC's tailnet address for `PI_MOBILE_HOST` (`PointGuardTailnet.swift`).
+//! - `tailnet`: this PC's tailnet address for `PI_MOBILE_HOSTS` (`PointGuardTailnet.swift`).
+//! - `phone_network`: "Allow phones on this network" and this PC's host name for the bridge's
+//!   `.local` name (`PointGuardPhoneNetwork.swift`, LANP-7).
 //! - `lifecycle`: Quit waits for Point Guard (`PointGuardApplicationDelegate.swift`).
 //! - `chat`: the chat WebSocket to the local bridge, relayed over a Tauri `Channel` (WIN-9.4).
 //! - `recovery`: the chat's private draft and submission recovery files (WIN-9.4).
 //!
 //! Tauri surface (front end: `ui/src/services/pointguard.ts`): commands `pointguard_status`,
 //! `pointguard_start`, `pointguard_stop`, `pointguard_restart`, `pointguard_request`,
-//! `pointguard_chat_connection` and `pointguard_validate_folder`, and the `pointguard-state`
+//! `pointguard_chat_connection`, `pointguard_validate_folder` and `pointguard_set_allows_lan`, and the `pointguard-state`
 //! event carrying a [`service::Snapshot`] on every change. The chat (front end
 //! `ui/src/services/pointGuardChat.ts`) adds `pointguard_chat_open`, `pointguard_chat_send`,
 //! `pointguard_chat_close`, `pointguard_recovery_load` and `pointguard_recovery_save`.
@@ -24,6 +26,7 @@
 pub mod admin;
 pub mod chat;
 pub mod lifecycle;
+pub mod phone_network;
 pub mod recovery;
 pub mod runtime;
 pub mod seal;
@@ -70,8 +73,18 @@ impl PointGuardState {
         let mut pu_dirs: Vec<PathBuf> = exe_dir.into_iter().chain(resource_dir.clone()).collect();
         pu_dirs.dedup();
         let state_dir = service::default_state_dir(&home);
-        let service =
-            PointGuardService::new(service::app_config(resource_dir, pu_dirs, home, state_dir));
+        let phone_network = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| phone_network::path_in(&dir));
+        let service = PointGuardService::new(service::app_config(
+            resource_dir,
+            pu_dirs,
+            home,
+            state_dir,
+            phone_network,
+        ));
         let emitter = app.clone();
         service.on_change(move |snapshot| {
             let _ = emitter.emit(POINTGUARD_STATE_EVENT, snapshot);
@@ -174,6 +187,16 @@ pub async fn pointguard_restart(
 ) -> Result<(), String> {
     let cwd = cwd.map(|c| runtime::validated_folder(&c)).transpose()?;
     state.service.restart(cwd).await
+}
+
+/// Save "Allow phones on this network" (LANP-7); the next launch uses it. The page restarts a
+/// running bridge when the launched value differs (the Swift `setAllowsLAN`).
+#[tauri::command]
+pub fn pointguard_set_allows_lan(
+    state: State<'_, PointGuardState>,
+    allowed: bool,
+) -> Result<(), String> {
+    state.service.set_allows_lan(allowed)
 }
 
 /// One owner admin operation (`status`, `providers`, `auth.start`, `pairing.create`, ...).

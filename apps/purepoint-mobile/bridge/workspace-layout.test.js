@@ -5,8 +5,10 @@ import {
   parseWorkspaceLayout,
   placeWorkspaceAgent,
   projectWorkspace,
+  projectWorkspaceById,
   selectWorkspaceTab,
   workspaceLayout,
+  workspaceSummaries,
 } from "./workspace-layout.js";
 
 const fixture = async (version) => {
@@ -28,6 +30,100 @@ test("reads only the designated workspace and migrates version 2 tabs", async ()
   assert.equal(
     projectWorkspace(document, "ag-unrelated", "wt-1").id,
     "ws-ag-unrelated",
+  );
+});
+
+test("summarizes saved workspaces in order, without point guard or file paths", async () => {
+  const document = await fixture(4);
+  document.workspaces.unshift({
+    id: "ws-point-guard:/projects/demo",
+    tree: {
+      type: "leaf",
+      leafId: 0,
+      activeTabId: 0,
+      tabs: [{ id: 0, kind: "point_guard" }],
+    },
+  });
+  document.workspaces.push({
+    id: "ws-ag-c",
+    tree: {
+      type: "leaf",
+      leafId: 0,
+      activeTabId: 0,
+      tabs: [{ id: 0, kind: "agent", agentId: "ag-c" }],
+    },
+  });
+  const summaries = workspaceSummaries(document);
+  assert.deepEqual(summaries, [
+    {
+      id: "ws-ag-a",
+      worktreeId: "wt-1",
+      panes: [["ag-a", ""], ["ag-b"], [null, ""]],
+      browserTabs: [],
+    },
+    { id: "ws-ag-c", worktreeId: null, panes: [["ag-c"]], browserTabs: [] },
+  ]);
+  assert.ok(!JSON.stringify(summaries).includes("/"));
+});
+
+test("projects browser tabs, and opens a browser-only workspace by its ID", async () => {
+  const document = await fixture(4);
+  const browser = (id, browserTab, url) => ({
+    id,
+    kind: "browser",
+    browserTab,
+    url,
+  });
+  document.workspaces.push({
+    id: "ws-browser",
+    worktreeId: "wt-1",
+    focusedLeafId: 0,
+    tree: {
+      type: "split",
+      first: {
+        type: "leaf",
+        leafId: 0,
+        activeTabId: 0,
+        tabs: [browser(0, "T-1", "http://localhost:3000/")],
+      },
+      second: {
+        type: "leaf",
+        leafId: 1,
+        activeTabId: 1,
+        // A browser tab that has not opened its daemon tab yet names none.
+        tabs: [
+          browser(1, "T-2", "https://example.com/"),
+          { id: 2, kind: "browser" },
+        ],
+      },
+    },
+  });
+  const summary = workspaceSummaries(document).find(
+    (w) => w.id === "ws-browser",
+  );
+  assert.deepEqual(summary, {
+    id: "ws-browser",
+    worktreeId: "wt-1",
+    panes: [[""], ["", ""]],
+    browserTabs: ["T-1", "T-2"],
+  });
+  const projected = projectWorkspaceById(document, "ws-browser");
+  assert.deepEqual(projected.panes[1].tabs, [
+    { id: 1, kind: "browser", browserTab: "T-2", url: "https://example.com/" },
+    { id: 2, kind: "browser" },
+  ]);
+  assert.equal(projected.panes[0].tabs[0].url, "http://localhost:3000/");
+  assert.throws(
+    () => projectWorkspaceById(document, "ws-missing"),
+    /workspace_target/,
+  );
+  document.workspaces.push({
+    id: "ws-point-guard:/p",
+    tree: { type: "leaf", leafId: 0, tabs: [] },
+  });
+  assert.throws(
+    () => projectWorkspaceById(document, "ws-point-guard:/p"),
+    /workspace_target/,
   );
 });
 

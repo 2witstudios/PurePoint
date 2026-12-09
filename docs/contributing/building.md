@@ -86,7 +86,9 @@ just export         # Export from archive
 
 ### Full release pipeline (CI)
 
-The release CI workflow (`.github/workflows/release.yml`) runs on a `v*` tag push:
+The release CI workflow (`.github/workflows/release.yml`) runs on a `v*` tag push.
+
+Before tagging `vX.Y.Z`, move that release's entries in `CHANGELOG.md` out of `## [Unreleased]` into a new `## [X.Y.Z] — YYYY-MM-DD` section. That section is the release notes: the workflow publishes it, followed by the "Upgrading from before v0.14.0" notice, on the GitHub release, in the macOS Sparkle update dialog and in the Windows update feed. Write it for people who use PurePoint: lead with what they can now do, not the PR titles. The `version` job fails within seconds, before anything builds, when the tagged changelog has no entries under that version. Fix the changelog, delete the tag, then tag the fixed commit again.
 
 1. `build-macos` archives the universal app ad-hoc signed, with no secrets and a read-only token. `linux` builds the static musl tarballs the same way.
 2. `sign-macos`, in the protected `release` environment, re-signs the app inside-out with Developer ID (`.github/scripts/sign-macos-app.sh`), notarizes and staples it, builds the DMG, signs, notarizes and staples the DMG, and signs it for Sparkle. Sparkle's `sign_update` and `create-dmg` are downloaded at pinned versions and checked against committed SHA-256 sums.

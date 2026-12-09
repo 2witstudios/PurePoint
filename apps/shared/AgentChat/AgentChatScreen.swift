@@ -469,9 +469,9 @@ private struct AgentChatPaneDrop: DropDelegate {
 }
 
 /// Puts the keyboard in the composer, for a transcript control such as Keep planning.
-struct AgentChatFocusComposer {
-    let action: () -> Void
-    func callAsFunction() { action() }
+struct AgentChatFocusComposer: Sendable {
+    let action: @MainActor @Sendable () -> Void
+    @MainActor func callAsFunction() { action() }
 }
 
 private struct AgentChatFocusComposerKey: EnvironmentKey {

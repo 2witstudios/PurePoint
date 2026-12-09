@@ -30,60 +30,212 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-07
+
 ### Added
 - Each project now reports which git repository it belongs to: its remote (with any credentials removed), a project ID shared by every checkout of that repository on any computer, and its default branch, current branch and head commit. `pu projects list` shows the remote, and `pu projects list --json` and `pu status --json` include the full identity. A folder with no remote gets an ID of its own. The daemon updates the identity when the remote changes or you switch branches. Protocol 23: update the CLI, daemon and apps together.
+- `pu doctor` warns when a JS lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`) sits in a folder above the project or its worktrees, such as your home folder. Next.js takes the highest such folder as its root and Turbopack watches all of it, which can freeze the computer. The main checkout's own lockfile, which is above every worktree, is reported once as a note.
+- Pair your iPhone or iPad with a computer on the same Wi-Fi, without Tailscale. Pairing codes now carry the computer's addresses (its `.local` name, Wi-Fi or wired addresses, and Tailscale, up to eight), and saved computers reconnect over the first address that passes the certificate pin. Tailscale still works for reaching a computer away from home. On the Mac and on Windows, turn off **Allow phones on this network** (in Settings › Devices or Point Guard settings) to allow Tailscale only (on a Linux host, run `systemctl --user edit pu-pointguard.service`, add `Environment=PI_MOBILE_LAN=off` under `[Service]` and run `pu phone restart`, or use `PI_MOBILE_LAN=off pu phone run`; for `pu phone` on Windows, set the user environment variable `PI_MOBILE_LAN=off` and run `pu phone restart`). On Windows, allow Point Guard through Windows Firewall on private networks when Windows asks. On Linux and Windows hosts, `pu phone pair` works on a LAN, and `pu phone status` lists every address.
+- **Settings › Devices** on Mac, Windows and iPad is the one place to add devices. On the Mac and on Windows it lists computers (this computer and SSH computers) and the phones and tablets paired with it, with their access; phone and tablet access is managed on the computer that runs Point Guard. On the iPad it lists computers (SSH computers and paired Macs). On the Mac and on Windows, **Add device** shows a QR code and a code to copy for a phone or tablet, or adds a computer over SSH. On the iPad, **Add computer** scans, pastes or types a Mac's code, or adds a computer over SSH. On the iPhone, **Devices** scans, pastes or types a code. The sidebar add button opens the same flow. On the iPhone, **Connections** is now **Devices**.
 - Chat controls that match each agent's own CLI: pick the reasoning effort for the next turn, and use Shift+Tab in the composer the way that agent's terminal does. Chats show usage-limit percentage and reset time (both Codex windows), retry, compaction and error status, and session titles. Claude chats can list and stop background shells, show the context-window breakdown, live subagent cards, hook output and permission denials, and change output style and fast mode. Codex chats show reasoning summaries, the whole-turn diff, web results and generated images, and offer Plan mode, `/review` against a branch or commit, and sandbox control. OpenCode chats show provider errors, retries, post-edit diagnostics and subagents, and use a managed `opencode serve` connection for undo/redo, rename, stats, MCP sign-in and saved permissions.
 - List, fork and rewind chat sessions. Claude rewinds restore files; Codex rewinds conversation history only, and each rewind action says what it does and does not restore.
 - Questions from an agent open as a stepper, one question per page with Back, Next and Skip. Secret questions use masked input, and an approval card shows the agent's reason.
 - Agents can see your workspace and show you pages without cluttering it. `pu workspace`, `pu pane` and `pu tab` act on the calling agent's own workspace and answer with what happened and a snapshot of the workspace. `pu browser show <address|file>` brings an already-open page forward, or adds it beside the agent's chat without moving your focus.
-- Set `model` on an agent in `.pu/config.yaml` to start its new chats on that model. Each agent keeps its own default, so changing one does not change the others; a model set in the agent's command or launch args still wins, and a conversation you already have keeps the model you picked in it. See `docs/guide/chat-agents.md`.
-- Start agents and terminals in your Home folder on this computer or a connected machine, with no Git project required. Find them under their machine in **Environments**, use the machine’s **+** to launch a session or add a Git project, or run `pu --home spawn` from the CLI. Paired iPhone and iPad devices can access Home when the owner grants it for that machine.
-- Create nested worktrees from Cmd+N or the sidebar plus. **Worktree** always creates a top-level worktree, so making several in a row keeps them as siblings. With a worktree selected, choose **Child Worktree** to create under it. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target.
-- Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
-- Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.
-- Point Guard can use Pi, Claude Code or another Agent Client Protocol adapter. Select the backend in Settings › Point Guard. ACP uses the rich agent chat in desktop panes and on paired phones, preserves separate history per backend, and follows the device's existing Point Guard access. The bundled Pi setup and its conversations are still available.
-- Choose **Browser** beside **Files** in the pane’s create dialog on macOS, iPad and Windows. Windows projects now run their own browser for panes and `pu browser`, with Microsoft Edge available out of the box on Windows 11.
-- **Chat agents.** An agent can now run as a conversation instead of a terminal. PurePoint runs the agent's own program in its structured mode (Claude Code's streaming JSON, `codex app-server`, or the Agent Client Protocol for OpenCode and others), so the agent keeps the account and plan it is already signed into. The macOS, iPad and Windows apps show the conversation as a chat pane with replies, commands and their output, file edits as diffs, plans, approvals and questions; a new agent opens this way when its program can run as a chat on that machine, and as a terminal when it cannot (turn chats off in Settings › Agents). Conversations are saved in `.pu/conversations/` and continue after a daemon restart. See `docs/guide/chat-agents.md`. Claude Code and OpenCode have been run end to end; a signed-in Codex chat, and the macOS, iPad and Windows panes on their own platforms, are not yet tested.
-- `pu spawn` opens chat by default for supported agents. Use `pu spawn --terminal` to opt out, or `pu spawn --chat` or `mode: chat` in `.pu/config.yaml` to require chat. New commands for chat agents include `pu chat`, `pu read --follow`, `pu wait` (its exit code says how the turn ended), `pu stop`, `pu approve`, `pu deny` and `pu answer`.
-- Chat sends return a durable receipt. Use the request ID or turn ID with `pu wait` to track queued work, approvals, failure and uncertain delivery. Chat history shows sender context when available, and ACP token and request limits report an incomplete turn.
-- `pu doctor` and Settings › Agents show, for each agent, whether it is installed, its version, whether it is signed in and whether it can open as a chat. PurePoint checks with quick commands such as `--version` and never starts a session to find out.
-- Managed agents get inspectable workspace context with their name, ID, project, collaboration commands and browser basics where available. Managed bulk bench actions leave the invoking agent running.
-- Rich chat displays the roster name for known agent IDs in the conversation’s project. Code, commands, and saved messages keep their original text.
-- Drop files or pictures anywhere in a rich chat pane. Drag a file from the right Files sidebar or a file pane to paste its path into the draft before sending.
-- A chat turn shows as "Starting" until the agent has taken your message. A turn that fails because the agent is not signed in, or has reached its usage limit, says so and, for a limit, when it resets if the agent reports it.
-- Stop always ends a chat turn. A stop pressed before the agent has taken the message is passed on as soon as it has, and an agent that has not stopped after ten seconds has its program stopped; the next message continues the same session.
-- Every approval a chat agent asks for can be declined, including for agents that offer only ways to allow.
-- Long conversations open with their newest 400 items in the apps instead of loading everything; `pu chat` still prints the whole conversation.
-- Each chat agent keeps a record of what PurePoint and the agent sent each other in `.pu/conversations/<agent>.frames.ndjson`, for diagnosing a turn that went wrong.
-- A browser for agents and for you. Each project gets a headless Chrome (or Chromium, Edge or Brave) on the machine where its agents run. Agents drive it with `pu browser` (`open`, `snapshot` with `[ref=eN]` handles, `click`, `type`, `press`, `scroll`, `screenshot`, `console`, `eval`, `wait`), and you watch and use the same tab live in a new browser pane: choose Open Browser in an empty tab, or have an agent run `pu browser open <url> --show`. Take Control stops agents' page actions until you hand the tab back, or until the last pane showing the tab closes or disconnects, so a closed pane never locks agents out. Because the browser runs on the project's machine, `localhost` means the same thing to agents and to you, and panes work for remote machines. A remote agent's `localhost` links now open in a browser pane instead of your own browser. Logins persist per project in `~/.pu/browser/profiles` on that machine. The browser runs on a macOS or Linux daemon; a project on a Windows daemon cannot start one yet, though the Windows app can open browser panes for projects on a Mac or Linux machine. See [Browser](docs/product/browser.md).
-- PurePoint runs natively on Windows 11 (x64 and arm64), with no WSL. `pu-engine` and `pu` are native Windows programs: the daemon listens on a private named pipe, agents run in ConPTY terminals and are stopped as a whole process tree, `pu daemon install` starts the daemon at sign-in through your user's Run key, and `pu phone` runs Point Guard for phone pairing over Tailscale. See [PurePoint on Windows](docs/guide/windows.md).
-- A Windows desktop app (`PurePoint_<version>_<x64|arm64>-setup.exe`, a per-user installer that needs no administrator rights) with the macOS app's features. On first launch it installs `pu` and `pu-engine` to `%USERPROFILE%\.pu\bin`, adds that folder to your user `PATH`, installs the Claude Code plugin and supervises the daemon. The arm64 installer has not been tested on Arm hardware yet.
-- `scripts/install.ps1` installs the Windows CLI from PowerShell (`irm https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install.ps1 | iex`). Like `install.sh`, it verifies the release's minisign signature or its GitHub attestation before installing, and stops if neither can be checked unless `PU_INSTALL_SKIP_VERIFY=1` is set.
-- `pu daemon status --json` prints the daemon's health and autostart state as JSON.
-- Projects can be reordered, and every device shows the same order. Each machine's daemon saves the order of its projects. On the Mac, drag a project within its section or use Move Up / Move Down in its menu; on the iPad, use Move Up / Move Down; on the phone, long-press a machine and choose Reorder Projects…. Changes reach every device following that machine right away. `pu projects` lists projects in the same order. New projects are added at the end.
-- Choose **Remove Locally Only** in a worktree's menu on macOS, iPad, Windows, or a paired iPhone with Full access to keep its GitHub branch. The CLI equivalent is `pu clean --worktree <id> --local-only`.
-- The phone's agent screen has **⌫** (hold to keep deleting) and **clear** keys that edit the agent's own input box, so text already typed into an agent, from the phone or the Mac, can be fixed or cleared from the phone. They work with older Mac and Linux hosts.
-- Paste an image (Cmd+V) into any agent's terminal, or drop files on a remote agent's terminal, and the macOS app uploads it to the agent's machine and types its path there, so remote agents can see screenshots. Uploads are kept in `~/.pu/attachments` on that machine for 7 days.
-- Send photos and files to an agent from the iPhone and iPad. On the iPhone, the **+** menu beside an agent's prompt offers Photos and Files; each upload's path is added to your draft so you can write around it before sending. On the iPad, each agent pane has a paperclip button (Photos, Files), and you can paste an image or drag files in from other apps; the path is typed at the agent's prompt without pressing Enter. Photos are sent as JPEG, at most 2048 px on the long edge. The phone bridge relays uploads with a new `agent.attach` operation, which needs Full access; phone uploads are limited to 20 MB per file.
 
 ### Changed
+- Point Guard setup, its pane and its settings keep agent options only and link to Devices; "Connect phone" is gone. The iPhone camera prompt names PurePoint. The bridge listens on each allowed address separately (never `0.0.0.0`) and accepts private-network, Tailscale, loopback and `.local` addresses; public and link-local addresses are still refused.
+- In a focused chat pane on macOS, typing goes to the message box even when it is not selected (after clicking the transcript, a button or the sidebar), and Shift+Tab changes the mode. Shortcuts, navigation keys and other text inputs, terminals and web pages keep their keys.
 - **Breaking:** `pu grid` is replaced by `pu workspace`, `pu pane` and `pu tab`, and `pu browser open --show` by `pu browser show`. The daemon protocol is now version 21; update the apps, CLI and daemon together.
 - The macOS sidebar no longer reloads in full on every agent update, and switching workspaces, opening files and reviewing worktrees reuse cached state. Agent status changes are batched and pushed instead of polled.
 - At launch the macOS app draws the sidebar and last workspace from disk while it waits for the daemon, and starts the daemon at once when none is running. Pending agent launches show progress in tabs and the sidebar.
 - Prompts typed into terminal agents are paced by the agent's own echo and are never submitted truncated.
 - Claude chats launched with Bypass Permissions no longer stop on Claude's safety-check asks, and the Bypass Permissions and Auto mode titles match Claude Code's. Claude chat agents start with Claude Code Artifacts on.
+
+### Fixed
+- PurePoint no longer runs a repo-wide `git worktree prune`, and never deletes a leftover branch that holds commits of its own. At startup the daemon removes only clean, unpublished worktrees it left behind.
+- On macOS and Linux, agents no longer inherit `NO_COLOR` or the `CLAUDECODE` nesting marker from a daemon that was started inside a Claude Code shell. `NO_COLOR` stripped Claude's dim placeholder, so PurePoint misread an empty input box as a draft. Your own terminals keep both variables, and `CLAUDE_CODE_*` provider settings still reach agents. Windows already removed them.
+
+## [0.14.1] — 2026-12-06
+
+### Added
+- Set `model` on an agent in `.pu/config.yaml` to start its new chats on that model. Each agent keeps its own default, so changing one does not change the others; a model set in the agent's command or launch args still wins, and a conversation you already have keeps the model you picked in it. See `docs/guide/chat-agents.md`.
+
+### Changed
+- **Worktree** always creates a top-level worktree, so making several in a row keeps them as siblings. With a worktree selected, choose **Child Worktree** to create under it.
+
+### Fixed
+- Splitting a pane and spawning a chat agent into it now moves the keyboard cursor to the new pane's composer, including when the pane appears before the agent does.
+
+## [0.14.0] — 2026-12-04
+
+### Added
+- Start agents and terminals in your Home folder on this computer or a connected machine, with no Git project required. Find them under their machine in **Environments**, use the machine’s **+** to launch a session or add a Git project, or run `pu --home spawn` from the CLI. Paired iPhone and iPad devices can access Home when the owner grants it for that machine.
+- Create nested worktrees from Cmd+N or the sidebar plus. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target.
+- Drop files or pictures anywhere in a rich chat pane. Drag a file from the right Files sidebar or a file pane to paste its path into the draft before sending.
+
+### Changed
 - Drag the left sidebar divider to resize it on Windows, macOS, and iPad. It can snap into an icon rail with a Projects button that returns to the selected item. The existing title-bar button still hides the sidebar completely.
+- PurePoint v0.14.0 ships daemon wire protocol 19. Conversations report session details and usage, message queues, item timing, subagents and diff hunks. Clients can send attachments and file mentions, change models and modes, steer or remove queued messages, compact context and retry failed turns when supported. This release also adds the browser, project reordering and file attachment requests and changes the launch args request and response shapes. `pu` and the macOS app show update guidance when they encounter an older daemon.
+
+### Fixed
+- Sending the first message or sending from idle in a managed chat no longer flashes **Queued** while the agent starts. Messages waiting behind earlier work still appear in the queue.
+- **Remove Project** now persists across reconnects and daemon restarts for every device connected to the owning machine. The checkout, Git data, worktrees and layouts are kept for explicit reopen. Point Guard chat keeps its working folder independently.
+- A paired phone can launch and manage agents in an available project even when another project on the same machine is unavailable. The workspace lists the affected projects, and you can review an uncertain launch in the project where it was started.
+- The worktree **+** on macOS and iPad opens the command palette directly. Choose an agent or Terminal to launch it in that worktree.
+
+## [0.13.0] — 2026-12-03
+
+### Added
+- Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
+- Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.
+- Point Guard can use Pi, Claude Code or another Agent Client Protocol adapter. Select the backend in Settings › Point Guard. ACP uses the rich agent chat in desktop panes and on paired phones, preserves separate history per backend, and follows the device's existing Point Guard access. The bundled Pi setup and its conversations are still available.
+- Windows projects now run their own browser for panes and `pu browser`, with Microsoft Edge available out of the box on Windows 11.
+- Chat sends return a durable receipt. Use the request ID or turn ID with `pu wait` to track queued work, approvals, failure and uncertain delivery. Chat history shows sender context when available, and ACP token and request limits report an incomplete turn.
+- Managed agents get inspectable workspace context with their name, ID, project, collaboration commands and browser basics where available. Managed bulk bench actions leave the invoking agent running.
+- Rich chat displays the roster name for known agent IDs in the conversation’s project. Code, commands, and saved messages keep their original text.
+- Choose **Remove Locally Only** in a worktree's menu on macOS, iPad, Windows, or a paired iPhone with Full access to keep its GitHub branch. The CLI equivalent is `pu clean --worktree <id> --local-only`.
+
+### Changed
 - Managed chats on Mac, iPad, iPhone and Windows show one queue count that opens a scrolling preview. The iPhone can read and control queued messages even when the queue contains large prompts.
 - Chat agents start when you open a chat, so you can choose a model or mode and attach an image before the first message when the agent supports those controls. A daemon restart brings back running chats and continues delivering their queued messages.
 - The workspace sidebar uses amber project folders, a warm selection highlight, and consistently readable destination names across macOS, Windows, iPad, and iPhone. A green dot identifies a live agent whose turn state is unavailable.
 - Agent replies now use the full transcript width on Mac, iPad, iPhone and Windows. Screen readers still identify who is speaking.
 - Tool calls now appear as quiet, expandable lines in the chat. Related thoughts and tool calls group together, and diffs keep their syntax highlighting and colored changes.
 - The Windows project sidebar now matches the Mac and iPad design. Workspace glyphs show agent status, and a collapsed row shows **Needs you** when an agent inside is waiting for permission, has a question, or reported an error. Branch names omit `pu/` on screen and retain the full name in tooltips and actions.
+
+### Fixed
+- `pu send` reports whether a chat message is queued, awaiting acknowledgement, accepted, or has reached an outcome. Scripts can read the receipt's `state` alongside `status: "ok"`. Older daemons report legacy chat sends as untracked and refuse explicit tracked requests.
+- Chat agents in worktrees now show when they are working, waiting for input, or finished on connected clients.
+- Background Git refreshes avoid optional index locks on Windows, Mac and remote projects, so they no longer interrupt commits.
+- On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.
+- Built-in agent commands listed explicitly in project config now report their version and chat support in `pu doctor` and Settings › Agents. Both show why an automatic launch falls back to a terminal, such as a missing program, a timed-out or failed chat capability check, or an unsupported launch flag.
+- On Windows, project refreshes coalesce and connection interruptions go to the log. Daemon refusals show a brief toast, and the app retries a lost request only when it can safely do so.
+- On Windows, the app finishes the CLI install before checking the running daemon and replaces a stale engine when its protocol or bundled executable differs.
+- On Windows, agent chat keeps the draft until the daemon accepts it. Pasting a screenshot or dropping files into an agent terminal uploads them to that agent's machine and types the returned paths without submitting.
+- New Agent opens a tab in the selected workspace’s focused pane on macOS, iPad, and Windows. The New Tab and split controls stay in reach when a pane is narrow.
+- Rich chat hides empty completed thoughts that lasted less than a second or had no measured duration.
+
+## [0.12.0] — 2026-12-02
+
+### Added
+- Choose **Browser** beside **Files** in the pane’s create dialog on macOS, iPad and Windows.
+
+### Changed
 - The Mac and iPad project sidebar uses smaller status glyphs and shows **Needs you** on a collapsed row when an agent inside is waiting for permission, has a question, or reported an error. On Mac, disclosure appears on hover and Add appears on hover or selection. On iPad, both controls stay visible for touch.
-- PurePoint v0.14.0 ships daemon wire protocol 19. Conversations report session details and usage, message queues, item timing, subagents and diff hunks. Clients can send attachments and file mentions, change models and modes, steer or remove queued messages, compact context and retry failed turns when supported. This release also adds the browser, project reordering and file attachment requests and changes the launch args request and response shapes. `pu` and the macOS app show update guidance when they encounter an older daemon.
 - The chat header drops the logo and More options menu. The title starts at the left edge of the header padding, and Compact now stays in Usage. The PurePoint logo marks live agent tabs on macOS, iPad and Windows, and the Windows sidebar's Point Guard button uses the same logo.
+
+### Fixed
+- On Windows, agent chat fills its pane, with a full-width header and a centred transcript and composer.
+- Codex chat uses the configured sandbox, including after switching out of Plan mode.
+- The Apple chat composer leaves focus in the custom answer field while you type.
+- The chat sign-in banner clears after a successful login. Use Retry on the failed-message banner to resend the message.
+
+## [0.11.0] — 2026-12-01
+
+### Added
+- Messages sent while an agent works wait in a visible queue above the composer. Remove one, or press **Send now**: Codex takes it into the running turn, and Claude Code stops the turn and runs it next.
+- The chat composer has model and mode chips, a `/` menu for the agent's commands, skills and your saved prompts, a `@` menu for project files, and image attachments. Each control appears only when the agent supports it.
+- The iPhone opens chat agents in the same chat views as the desktop, through the phone bridge. View only devices can read; Terminals only and Full access devices can send, answer, steer and change settings.
+
+### Changed
+- `pu spawn` opens chat by default for supported agents. Use `pu spawn --terminal` to opt out.
+- A redesigned chat on macOS, iPad, Windows and iPhone: a single-column conversation where everything an agent does in a turn folds into short summary lines you can open. File edits show as diff cards, subagents as their own cards, and approvals, questions and plans as cards you answer in place.
+
+### Fixed
+- On macOS, the workspace sidebar's Changes, Files, Point Guard and Hide Workspace Sidebar buttons respond to clicks again.
+
+## [0.10.0] — 2026-12-01
+
+### Added
+- **Chat agents.** An agent can now run as a conversation instead of a terminal. PurePoint runs the agent's own program in its structured mode (Claude Code's streaming JSON, `codex app-server`, or the Agent Client Protocol for OpenCode and others), so the agent keeps the account and plan it is already signed into. The macOS, iPad and Windows apps show the conversation as a chat pane with replies, commands and their output, file edits as diffs, plans, approvals and questions; a new agent opens this way when its program can run as a chat on that machine, and as a terminal when it cannot (turn chats off in Settings › Agents). Conversations are saved in `.pu/conversations/` and continue after a daemon restart. See `docs/guide/chat-agents.md`. Claude Code and OpenCode have been run end to end; a signed-in Codex chat, and the macOS, iPad and Windows panes on their own platforms, are not yet tested.
+- Use `pu spawn --chat` or `mode: chat` in `.pu/config.yaml` to require chat. New commands for chat agents include `pu chat`, `pu read --follow`, `pu wait` (its exit code says how the turn ended), `pu stop`, `pu approve`, `pu deny` and `pu answer`.
+- `pu doctor` and Settings › Agents show, for each agent, whether it is installed, its version, whether it is signed in and whether it can open as a chat. PurePoint checks with quick commands such as `--version` and never starts a session to find out.
+- A chat turn shows as "Starting" until the agent has taken your message. A turn that fails because the agent is not signed in, or has reached its usage limit, says so and, for a limit, when it resets if the agent reports it.
+- Stop always ends a chat turn. A stop pressed before the agent has taken the message is passed on as soon as it has, and an agent that has not stopped after ten seconds has its program stopped; the next message continues the same session.
+- Every approval a chat agent asks for can be declined, including for agents that offer only ways to allow.
+- Long conversations open with their newest 400 items in the apps instead of loading everything; `pu chat` still prints the whole conversation.
+- Each chat agent keeps a record of what PurePoint and the agent sent each other in `.pu/conversations/<agent>.frames.ndjson`, for diagnosing a turn that went wrong.
+
+## [0.9.2] — 2026-11-30
+
+### Fixed
+- The macOS and iPad apps no longer show a red banner reading "The operation couldn't be completed. (Network.NWError error …)". It almost always came from the app cancelling its own refresh while agents were writing to the project, not from a real problem. Refreshes now wait for the one in progress instead of cancelling it, and failures that happen in the background (refreshes, reconnects, a daemon restart after an update) are written to the system log (subsystem `dev.purepoint.app`, category `daemon`) instead of the window. An action you ask for that the daemon turns down, such as a worktree name that's already taken, shows a small message at the bottom of the window that fades after a few seconds or when clicked. If the connection drops while an action is being sent, the app tries it once more when that can't make it happen twice, and otherwise puts things back as they were (a closed agent reappears).
+
+## [0.9.1] — 2026-11-30
+
+### Fixed
+- Ctrl+V and Ctrl+Shift+V paste into agent terminals in the Windows app as one bracketed block, and right-click copies the selection or pastes when nothing is selected. When the clipboard holds no text, Ctrl+V still sends `^V`, so agents that read images off the clipboard keep working.
+
+## [0.9.0] — 2026-11-30
+
+### Added
+- A browser for agents and for you. Each project gets a headless Chrome (or Chromium, Edge or Brave) on the machine where its agents run. Agents drive it with `pu browser` (`open`, `snapshot` with `[ref=eN]` handles, `click`, `type`, `press`, `scroll`, `screenshot`, `console`, `eval`, `wait`), and you watch and use the same tab live in a new browser pane: choose Open Browser in an empty tab, or have an agent run `pu browser open <url> --show`. Take Control stops agents' page actions until you hand the tab back, or until the last pane showing the tab closes or disconnects, so a closed pane never locks agents out. Because the browser runs on the project's machine, `localhost` means the same thing to agents and to you, and panes work for remote machines. A remote agent's `localhost` links now open in a browser pane instead of your own browser. Logins persist per project in `~/.pu/browser/profiles` on that machine. The browser runs on a macOS or Linux daemon; a project on a Windows daemon cannot start one yet, though the Windows app can open browser panes for projects on a Mac or Linux machine. See [Browser](docs/product/browser.md).
+- The phone's agent screen has **⌫** (hold to keep deleting) and **clear** keys that edit the agent's own input box, so text already typed into an agent, from the phone or the Mac, can be fixed or cleared from the phone. They work with older Mac and Linux hosts.
+- Send photos and files to an agent from the iPhone and iPad. On the iPhone, the **+** menu beside an agent's prompt offers Photos and Files; each upload's path is added to your draft so you can write around it before sending. On the iPad, each agent pane has a paperclip button (Photos, Files), and you can paste an image or drag files in from other apps; the path is typed at the agent's prompt without pressing Enter. Photos are sent as JPEG, at most 2048 px on the long edge. The phone bridge relays uploads with a new `agent.attach` operation, which needs Full access; phone uploads are limited to 20 MB per file.
+
+### Changed
 - Point Guard now runs on its bundled Node.js 26 LTS (26.13.0), up from Node 22, on macOS and on Linux phone hosts. Nothing to install: the runtime ships inside PurePoint. Linux phone hosts still need glibc 2.28 or newer, and now also `libatomic` (`libatomic1` on Debian/Ubuntu, `libatomic` on Fedora/RHEL), which Node 26's Linux builds link; the installer names it if it's missing.
+
+### Fixed
+- A prompt the agent had already received could be sent again and again. When Enter emptied a Claude agent's input box but its echo wasn't spotted on screen, the daemon reported "text was not delivered", and the phone offered the text for another send. The daemon now returns `DELIVERY_UNCONFIRMED` with an accurate message, and the phone shows it as sent. Retried typing no longer stacks leftover text under the retyped prompt, a failed delivery leaves the input box empty, and sending the same text again after a failed send asks for confirmation, including after the app is relaunched or another prompt is sent or blocked in between. If the input box can't be read at all after Enter, or it was emptied while other input (someone typing, the phone's clear key) reached the agent during delivery, the daemon returns `DELIVERY_UNKNOWN` and the phone shows the send as failed with delivery unknown, never as sent. An older daemon's "input box cleared but the submitted turn was not echoed" error is shown the same way, because older daemons also returned it when the box couldn't be read.
+
+## [0.8.3] — 2026-11-27
+
+### Added
+- The Windows app checks for updates by itself, 30 seconds after launch and then once a day, and only asks you when a new version is available. **Check for Updates…** still checks right away.
+
+### Fixed
+- The Windows app icon has rounded corners instead of showing as a hard-edged square.
+
+## [0.8.2] — 2026-11-27
+
+### Fixed
+- On Windows, the app no longer shows a "Daemon is not running" banner while it is still starting the daemon on first launch. The banner clears as soon as the daemon connects.
+
+## [0.8.1] — 2026-11-27
+
+### Changed
+- Windows app updates are signed with the PurePoint release key, so the app can update itself in place from this version on. This is a rebuild of v0.8.0 with no code changes. If you installed v0.8.0 on Windows, install v0.8.1 or later by hand once.
+
+## [0.8.0] — 2026-11-27
+
+### Added
+- PurePoint runs natively on Windows 11 (x64 and arm64), with no WSL. `pu-engine` and `pu` are native Windows programs: the daemon listens on a private named pipe, agents run in ConPTY terminals and are stopped as a whole process tree, `pu daemon install` starts the daemon at sign-in through your user's Run key, and `pu phone` runs Point Guard for phone pairing over Tailscale. See [PurePoint on Windows](docs/guide/windows.md).
+- A Windows desktop app (`PurePoint_<version>_<x64|arm64>-setup.exe`, a per-user installer that needs no administrator rights) with the macOS app's features. On first launch it installs `pu` and `pu-engine` to `%USERPROFILE%\.pu\bin`, adds that folder to your user `PATH`, installs the Claude Code plugin and supervises the daemon. The arm64 installer has not been tested on Arm hardware yet.
+- `scripts/install.ps1` installs the Windows CLI from PowerShell (`irm https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install.ps1 | iex`). Like `install.sh`, it verifies the release's minisign signature or its GitHub attestation before installing, and stops if neither can be checked unless `PU_INSTALL_SKIP_VERIFY=1` is set.
+- `pu daemon status --json` prints the daemon's health and autostart state as JSON.
+
+### Fixed
+- `pu clean --all --json` now prints one JSON array of results, as it already did when there was nothing to clean, instead of one JSON document per worktree.
+- On Windows, `pu daemon stop` waits for `pu-engine` to exit, so a `pu daemon start` right after it no longer fails with "daemon did not start within 3 seconds".
+- On iPad, a new Point Guard conversation always shows the court: wide when the pane is wider than tall, portrait otherwise, never the plain list of plays. Raising the keyboard no longer shrinks the court into the list (it slides up over the bottom of the court, as on the phone). As on the phone, drag a ball off the logo and release it on a play to run that play. The logo leans and turns to follow the ball.
+
+## [0.7.2] — 2026-10-22
+
+### Added
+- Projects can be reordered, and every device shows the same order. Each machine's daemon saves the order of its projects. On the Mac, drag a project within its section or use Move Up / Move Down in its menu; on the iPad, use Move Up / Move Down; on the phone, long-press a machine and choose Reorder Projects…. Changes reach every device following that machine right away. `pu projects` lists projects in the same order. New projects are added at the end.
+
+### Fixed
+- On iPad, the Point Guard composer on a new conversation keeps focus when you tap it, instead of dropping it as the keyboard comes up. The composer now sits at the bottom of the court, and an iPad in portrait shows a portrait court instead of a plain list of plays.
+
+## [0.7.1] — 2026-10-21
+
+### Changed
 - Phones and iPads now pair with full access (agents, terminals, workspace management and Point Guard chat). Point Guard setup shows each device on one line with a single Access menu (Full access, Terminals only, View only, No access) and a Revoke button. Revoked devices are removed instead of lingering as "Revoked", and the redundant "Require re-pair" button is gone. Devices that are already paired keep their current access.
+- Each launch args field in Settings → Agents shows a flag that CLI accepts as its placeholder (`--model opus` for Claude, `--search` for Codex, `--auto` for OpenCode).
+
+### Removed
+- **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
+
+### Fixed
+- In the macOS app, moving the pointer over a fullscreen Claude Code session (or any terminal app that tracks every mouse movement) no longer clicks whatever is under it. SwiftTerm sent each hover as a left-button release, so PurePoint now drops hover reports to those apps. They no longer see hover highlighting, and Command-hover link previews are off there.
+
+## [0.7.0] — 2026-10-21
+
+### Added
+- Paste an image (Cmd+V) into any agent's terminal, or drop files on a remote agent's terminal, and the macOS app uploads it to the agent's machine and types its path there, so remote agents can see screenshots. Uploads are kept in `~/.pu/attachments` on that machine for 7 days.
+
+### Changed
 - **Breaking: `scripts/install.sh` installs a Linux release only after verifying who built it.** Linux tarballs are signed with a PurePoint minisign key whose public half is embedded in the script, and releases carry GitHub build provenance attestations. The script checks the signature (with `minisign`, or OpenSSL 3 when minisign isn't installed) and, when the GitHub CLI is installed and signed in, runs `gh attestation verify`. If neither check can run, for example for releases published before signing started, it stops; set `PU_INSTALL_SKIP_VERIFY=1` to install anyway with a warning. A check that fails always stops the install.
 - Releases now include CycloneDX SBOMs for `pu`, `pu-engine` and the Point Guard npm runtime, attested against the DMG and Linux tarballs.
 - The update feed (`appcast.xml`) is now signed with the Sparkle update key, and the app requires a signed feed and verifies each update before extracting it.
@@ -97,46 +249,101 @@ relaunch. If recovery already ran, you're done.
   Projects that already set `launchArgs` are unaffected.
 - `launchArgs` is now one free-form string, split like a shell command line (`launchArgs: "--model opus --append-system-prompt 'be terse'"`), so new or renamed CLI flags work without a PurePoint update. Existing list values (`launchArgs: [..]`, `launchArgs: []`) still load the same; PurePoint writes the string form when it saves. A project value, even `""`, takes precedence over the machine-level one.
 - `pu spawn --no-auto` now launches the bare command and ignores project and machine-level launch args. `--agent-args` still apply. The choice is saved with the agent, so it still launches bare after `pu bench`/`pu play`, suspend/resume or a daemon restart.
-- Settings → Agents replaces the per-flag pickers for Claude, Codex and OpenCode with one launch args field per agent next to its command, for this project and for all projects. Each field's placeholder shows a flag that CLI accepts (`--model opus` for Claude, `--search` for Codex, `--auto` for OpenCode).
+- Settings → Agents replaces the per-flag pickers for Claude, Codex and OpenCode with one launch args field per agent next to its command, for this project and for all projects.
 - **Breaking:** `pu` no longer searches `PATH` or `~/.cargo/bin` when it auto-starts the daemon. It starts the `pu-engine` beside itself, then `~/.pu/bin/pu-engine`; a `pu` inside the macOS app starts only the app's own engine. To run another build, set `PU_ENGINE_PATH` to its path (or to a name to look up on `PATH`). The chosen binary must be owned by you or root (or, for the app's own engine, by whoever owns the app) and not writable by group or others. If none qualifies, the error says why each candidate was refused.
 - The macOS app now installs `pu-engine` next to `pu` in `~/.pu/bin`, so `~/.pu/bin/pu` can start the daemon when the app isn't running. Both are copied to a temporary file and renamed into place, so a daemon running from `~/.pu/bin` is never modified underneath itself.
 - The daemon socket is now always owner-only (0600) and the daemon accepts connections only from processes running as its own user. `~/.pu` is kept at mode 0700, and the daemon refuses to start if another user owns it.
 - A request line over 1 MB now gets a `FRAME_TOO_LARGE` error and closes the connection, instead of a `PARSE_ERROR` that left the rest of the line to be read as the next request. This holds whatever bytes the line contains. Unreadable (non-UTF-8) input inside an attach, grid or status stream also closes the connection. A connection that sends no request within 30 seconds is closed.
 
-### Removed
-- **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
-
 ### Fixed
-- PurePoint no longer runs a repo-wide `git worktree prune`, and never deletes a leftover branch that holds commits of its own. At startup the daemon removes only clean, unpublished worktrees it left behind.
-- On macOS and Linux, agents no longer inherit `NO_COLOR` or the `CLAUDECODE` nesting marker from a daemon that was started inside a Claude Code shell. `NO_COLOR` stripped Claude's dim placeholder, so PurePoint misread an empty input box as a draft. Your own terminals keep both variables, and `CLAUDE_CODE_*` provider settings still reach agents. Windows already removed them.
-- Sending the first message or sending from idle in a managed chat no longer flashes **Queued** while the agent starts. Messages waiting behind earlier work still appear in the queue.
-- **Remove Project** now persists across reconnects and daemon restarts for every device connected to the owning machine. The checkout, Git data, worktrees and layouts are kept for explicit reopen. Point Guard chat keeps its working folder independently.
-- A paired phone can launch and manage agents in an available project even when another project on the same machine is unavailable. The workspace lists the affected projects, and you can review an uncertain launch in the project where it was started.
-- `pu send` reports whether a chat message is queued, awaiting acknowledgement, accepted, or has reached an outcome. Scripts can read the receipt's `state` alongside `status: "ok"`. Older daemons report legacy chat sends as untracked and refuse explicit tracked requests.
-- Chat agents in worktrees now show when they are working, waiting for input, or finished on connected clients.
-- Background Git refreshes avoid optional index locks on Windows, Mac and remote projects, so they no longer interrupt commits.
-- On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.
-- Built-in agent commands listed explicitly in project config now report their version and chat support in `pu doctor` and Settings › Agents. Both show why an automatic launch falls back to a terminal, such as a missing program, a timed-out or failed chat capability check, or an unsupported launch flag.
-- On Windows, project refreshes coalesce and connection interruptions go to the log. Daemon refusals show a brief toast, and the app retries a lost request only when it can safely do so.
-- On Windows, the app finishes the CLI install before checking the running daemon and replaces a stale engine when its protocol or bundled executable differs.
-- On Windows, agent chat keeps the draft until the daemon accepts it. Pasting a screenshot or dropping files into an agent terminal uploads them to that agent's machine and types the returned paths without submitting.
-- On Windows, agent chat fills its pane, with a full-width header and a centred transcript and composer.
-- Codex chat uses the configured sandbox, including after switching out of Plan mode.
-- The Apple chat composer leaves focus in the custom answer field while you type.
-- Splitting a pane and spawning a chat agent into it now moves the keyboard cursor to the new pane's composer, including when the pane appears before the agent does.
-- The chat sign-in banner clears after a successful login. Use Retry on the failed-message banner to resend the message.
-- New Agent opens a tab in the selected workspace’s focused pane on macOS, iPad, and Windows. The New Tab and split controls stay in reach when a pane is narrow.
-- The worktree **+** on macOS and iPad opens the command palette directly. Choose an agent or Terminal to launch it in that worktree.
-- A prompt the agent had already received could be sent again and again. When Enter emptied a Claude agent's input box but its echo wasn't spotted on screen, the daemon reported "text was not delivered", and the phone offered the text for another send. The daemon now returns `DELIVERY_UNCONFIRMED` with an accurate message, and the phone shows it as sent. Retried typing no longer stacks leftover text under the retyped prompt, a failed delivery leaves the input box empty, and sending the same text again after a failed send asks for confirmation, including after the app is relaunched or another prompt is sent or blocked in between. If the input box can't be read at all after Enter, or it was emptied while other input (someone typing, the phone's clear key) reached the agent during delivery, the daemon returns `DELIVERY_UNKNOWN` and the phone shows the send as failed with delivery unknown, never as sent. An older daemon's "input box cleared but the submitted turn was not echoed" error is shown the same way, because older daemons also returned it when the box couldn't be read.
-- `pu clean --all --json` now prints one JSON array of results, as it already did when there was nothing to clean, instead of one JSON document per worktree.
-- On Windows, `pu daemon stop` waits for `pu-engine` to exit, so a `pu daemon start` right after it no longer fails with "daemon did not start within 3 seconds".
-- On iPad, a new Point Guard conversation always shows the court: wide when the pane is wider than tall, portrait otherwise, never the plain list of plays. Raising the keyboard no longer shrinks the court into the list (it slides up over the bottom of the court, as on the phone). As on the phone, drag a ball off the logo and release it on a play to run that play. The logo leans and turns to follow the ball.
-- On iPad, the Point Guard composer on a new conversation keeps focus when you tap it, instead of dropping it as the keyboard comes up. The composer now sits at the bottom of the court, and an iPad in portrait shows a portrait court instead of a plain list of plays.
-- In the macOS app, moving the pointer over a fullscreen Claude Code session (or any terminal app that tracks every mouse movement) no longer clicks whatever is under it. SwiftTerm sent each hover as a left-button release, so PurePoint now drops hover reports to those apps. They no longer see hover highlighting, and Command-hover link previews are off there.
 - `$HOME`, `/` and ancestors of `$HOME` are never registered as projects, even when an older version left `~/.pu/manifest.json` behind. Such entries are removed from the project registry when the daemon starts. Requests that would create or change something under such a root (`init`, `spawn`, worktrees, templates, schedules and the rest) now fail with `project_root_not_allowed`. If an older version recorded agents under `$HOME`, you can still see, read and kill them there (`status`, `read`, `kill`). Move ongoing work to a real project directory.
 - Request lines that arrive in several pieces are no longer cut short, whether an attach or grid stream is sending output meanwhile or the stream ends (for example when the agent exits) before the line is complete. A last request sent without a trailing newline before the client closes its side is still answered.
-- The macOS and iPad apps no longer show a red banner reading "The operation couldn't be completed. (Network.NWError error …)". It almost always came from the app cancelling its own refresh while agents were writing to the project, not from a real problem. Refreshes now wait for the one in progress instead of cancelling it, and failures that happen in the background (refreshes, reconnects, a daemon restart after an update) are written to the system log (subsystem `dev.purepoint.app`, category `daemon`) instead of the window. An action you ask for that the daemon turns down, such as a worktree name that's already taken, shows a small message at the bottom of the window that fades after a few seconds or when clicked. If the connection drops while an action is being sent, the app tries it once more when that can't make it happen twice, and otherwise puts things back as they were (a closed agent reappears).
-- Rich chat hides empty completed thoughts that lasted less than a second or had no measured duration.
+
+## [0.6.13] — 2026-10-20
+
+### Fixed
+- On the iPhone, swiping a full-screen Claude Code, OpenCode or Codex agent scrolls it instead of selecting text, and double-tap fits the width again. Text in an agent terminal can no longer be selected or copied on the phone.
+
+## [0.6.12] — 2026-10-20
+
+### Added
+- Agent status tracking can be turned off in Settings → Agents, or with `agentStatusTracking: false` in `~/.pu/agent-settings.yaml`.
+
+### Changed
+- **Breaking:** notification qualification keys no longer include the tool version. If you set `PP_signalQualifiedMacAdapters` by hand, switch to the new key format (for Claude, `WyJjbGF1ZGUiLCIyIl0=`).
+
+### Fixed
+- Agent status works on any version of Claude Code, Codex, OpenCode and Pi. It used to accept only one exact release of each tool, so an auto-update sent every agent back to **Unknown**.
+
+## [0.6.11] — 2026-10-19
+
+### Changed
+- The Point Guard transcript renders the newest 200 messages; **Show earlier messages** loads 200 more at a time.
+
+### Fixed
+- On macOS, scrolling a Point Guard conversation no longer freezes the app at high CPU.
+
+## [0.6.10] — 2026-10-19
+
+### Fixed
+- When Point Guard has no project folder, its controls sit in the top strip beside the conversation rail header instead of pushing the rail down.
+
+## [0.6.9] — 2026-10-19
+
+### Fixed
+- Window content spans the title bar area on macOS, so pane tab strips and the Point Guard rail start at the top of the window. The workspace files toolbar button is gone; use **View > Toggle Workspace Sidebar**.
+- Renaming or deleting a watched folder in the file tree no longer crashes the app.
+
+## [0.6.8] — 2026-10-18
+
+### Changed
+- The macOS project sidebar is a flat column with a hairline edge instead of a floating panel, and the window hides its title bar so the sidebar and pane tab strips reach the top. Hiding the sidebar is instant.
+
+## [0.6.7] — 2026-10-18
+
+### Fixed
+- Agent status shows **Idle** and **Suspended** instead of **Unknown** on the macOS sidebar and the phone, and a freshly started agent shows Idle right away.
+- Agent status tracking no longer drops out while an agent is busy.
+
+## [0.6.6] — 2026-10-18
+
+### Added
+- Agent status for Claude Code, Codex and OpenCode: PurePoint reads each tool's own session data to show whether the agent is working, waiting on a question, finished, idle or hit an error. It injects no hooks or plugins and does not change how agents launch. This release accepts only the tool versions it was tested against.
+
+### Changed
+- On macOS, the Point Guard conversation rail sits in the pane's tab row and runs the full height of the pane.
+
+## [0.6.5] — 2026-10-17
+
+### Added
+- Agent rows on the Mac and phone show a state pill based on activity the agent reports, including requests waiting on you. An agent that can't report its state shows **Unknown**.
+- On the phone, an agent can be launched with no instructions, and a newly launched agent opens automatically.
+
+### Fixed
+- Links clicked in a terminal on another machine open on the Mac you're looking at, and copy and paste use your Mac's clipboard. Hold **Option** to send mouse input to the remote program.
+- Swiping on the phone scrolls full-screen Codex and Claude Code sessions.
+
+## [0.6.1] — 2026-10-16
+
+### Added
+- With Control permission, an agent opened on the phone resizes to the phone's screen, and returns to its previous size when you leave.
+
+### Changed
+- The mobile app is redesigned so the terminal gets most of the space, and the keyboard can be hidden on the terminal screen.
+
+### Fixed
+- Point Guard no longer crashes the macOS app on tool-heavy conversations.
+- On mobile, user chat bubbles, the plan mode toggle and the stop button keep their contrast in dark mode.
+
+## [0.6.0] — 2026-10-16
+
+### Added
+- Control agents from the iPhone: a navigator with Point Guard and Projects, pinned and recent agent shortcuts, and live agent terminals where you can send prompts, steer, stop and queue follow-ups.
+- Open any registered project on the phone, see its agents and worktrees, and start agents, worktrees or terminals in a chosen location.
+- On the Mac, grant each phone Off, View or Control access to agents and terminals. Creating and managing workspaces needs a separate per-device permission that is off by default.
+
+### Fixed
+- Terminal size stays aligned with the active session, and output is restored after reconnects.
 
 ## [0.5.2] — 2026-10-15
 

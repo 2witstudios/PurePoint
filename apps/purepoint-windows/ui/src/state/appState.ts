@@ -82,6 +82,7 @@ import {
 } from './workspaceRegistry';
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+import type { SettingsSection } from '../views/settings/SettingsSection.ts';
 
 // MARK: - Machines seam (WIN-8.14)
 
@@ -151,6 +152,8 @@ export interface AppStateFields {
   /** The local daemon connection (the backend's `daemon-state`). */
   readonly daemonConnection: DaemonConnectionState;
   readonly showSettings: boolean;
+  /** A Settings section to show, asked for by a link such as Point Guard's Open Devices. */
+  readonly requestedSettingsSection: SettingsSection | null;
   /** Agent ID a spawn just returned. Resolved to its workspace once the manifest lands. */
   readonly pendingSelectAgentId: string | null;
   readonly pendingWorktreeDestination: WorktreeDestination | null;
@@ -336,6 +339,7 @@ export class AppState implements ProjectStateOwner {
       toast: null,
       daemonConnection: { state: 'idle' },
       showSettings: false,
+      requestedSettingsSection: null,
       pendingSelectAgentId: null,
       pendingWorktreeDestination: null,
       pendingSelectWorkspaceId: null,
@@ -436,6 +440,16 @@ export class AppState implements ProjectStateOwner {
 
   setShowSettings(show: boolean): void {
     this.store.setState({ showSettings: show });
+  }
+
+  /** Shows Settings at `section`, open or not (the Swift `openSettings(_:)`). */
+  openSettings(section: SettingsSection): void {
+    this.store.setState({ showSettings: true, requestedSettingsSection: section });
+  }
+
+  /** The Settings view has shown the requested section. */
+  clearRequestedSettingsSection(): void {
+    this.store.setState({ requestedSettingsSection: null });
   }
 
   setPendingSignalDestination(destination: AgentSignalDestination | null): void {

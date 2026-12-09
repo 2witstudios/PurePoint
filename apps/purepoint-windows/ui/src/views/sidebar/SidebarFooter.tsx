@@ -1,13 +1,14 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarFooter.swift (WIN-7.2).
 //
-// The bar under the outline: Settings, Add Machine, Open (a project folder) and New (the command palette),
+// The bar under the outline: Settings, Add device, Open (a project folder) and New (the command palette),
 // each with its accelerator from the key binding store.
 //
 // Differences from Swift:
 // - New opens the command palette (views/palette/openPalette.ts) for the active project. Open runs
 //   the menu's Open Project command (the folder picker, `appLifecycleHooks.openProject`, WIN-8.15).
-// - Add Machine (the `desktopcomputer` button) opens `AddMachineSheet` through the machine sheets
-//   store, which SidebarView renders (WIN-8.14).
+// - Add device (the `laptopcomputer.and.iphone` button) opens `AddDeviceSheet` on pairing a phone
+//   or tablet, with Computer over SSH beside it, through the machine sheets store, which
+//   SidebarView renders (WIN-8.14, LANP-12).
 
 import { displayString } from '../../model/keyBinding.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
@@ -93,13 +94,13 @@ export function SidebarFooter({
         type="button"
         className="sidebar-footer-button"
         data-action="machine"
-        aria-label="Add Machine"
-        title="Add Machine…"
+        aria-label="Add device"
+        title="Add device…"
         onClick={() => {
-          useMachineSheets.getState().showAddMachine(true);
+          useMachineSheets.getState().showAddDevice(true);
         }}
       >
-        <Icon name="desktopcomputer" size={14} />
+        <Icon name="laptopcomputer.and.iphone" size={14} />
       </button>
       <button
         type="button"

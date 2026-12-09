@@ -1,21 +1,27 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Chat/PointGuardPaneControls.swift (WIN-8.13):
 // the connection controls that live in a Point Guard tab's strip — a status dot (typing dots
-// while Point Guard works) and an options menu with Connect phone, Setup and Connect/Disconnect.
-// History controls stay in the conversation rail.
+// while Point Guard works) and an options menu with Devices…, Setup and Connect/Disconnect.
+// Pairing, computers and access live in Settings › Devices (LANP-12/13, LANP-15). History
+// controls stay in the conversation rail.
 import { useState } from 'react';
 import { useStore } from 'zustand';
 import { Icon } from '../../theme/Icon.tsx';
 import type { PointGuardSession } from '../../state/pointGuardSession.ts';
+import { useAppState } from '../shell/appContext.ts';
 import { ChatSheet, MenuButton, TypingDots } from './pointGuardParts.tsx';
-import { PointGuardPhoneView, PointGuardSetupView } from './PointGuardSetupView.tsx';
+import { PointGuardSetupView } from './PointGuardSetupView.tsx';
 
 export function PointGuardPaneControls({ session }: { session: PointGuardSession }) {
   const { chat, service } = session;
+  const app = useAppState();
   const connected = useStore(chat.store, (state) => state.connected);
   const status = useStore(chat.store, (state) => state.connectionStatus);
   const busy = useStore(chat.store, (state) => state.snapshot?.busy === true);
   const [showSetup, setShowSetup] = useState(false);
-  const [showPhone, setShowPhone] = useState(false);
+  const openDevices = () => {
+    setShowSetup(false);
+    app.openSettings('devices');
+  };
 
   return (
     <div className="pg-pane-controls" data-testid="pg-pane-controls">
@@ -35,11 +41,8 @@ export function PointGuardPaneControls({ session }: { session: PointGuardSession
         label="Point Guard options"
         items={[
           {
-            label: 'Connect phone',
-            onSelect: () => {
-              setShowPhone(true);
-              void service.connectPhone();
-            },
+            label: 'Devices…',
+            onSelect: openDevices,
           },
           {
             label: 'Setup',
@@ -67,16 +70,8 @@ export function PointGuardPaneControls({ session }: { session: PointGuardSession
             setShowSetup(false);
           }}
         >
-          <PointGuardSetupView service={service} chat={chat} />
+          <PointGuardSetupView service={service} chat={chat} onOpenDevices={openDevices} />
         </ChatSheet>
-      )}
-      {showPhone && (
-        <PointGuardPhoneView
-          service={service}
-          onDone={() => {
-            setShowPhone(false);
-          }}
-        />
       )}
     </div>
   );
