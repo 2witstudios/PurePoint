@@ -592,6 +592,16 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertTrue(groups[1].isLocalOnly)
     }
 
+    func testGivenARepoNameShouldTitleTheProjectInItsOriginalCaseElseTheRemoteKeyTail() throws {
+        let named = try machine("a", name: "A", projects: [project("/a", name: "a", identity: #"{"projectId":"p-aaaaaaaaaaaaaaaa","remoteKey":"github.com/2witstudios/purepoint","repoName":"PurePoint"}"#)])
+        let unnamed = try machine("b", name: "B", projects: [project("/b", name: "b", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/2witstudios/purepoint"))])
+        let groups = PhoneProjectGrouping.groups([named, unnamed], connected: true)
+        XCTAssertEqual(groups.map(\.name), ["PurePoint", "purepoint"])
+        // One checkout reporting it names the whole project.
+        let mixed = try machine("0", name: "0-first", projects: [project("/c", name: "c", identity: identity("p-aaaaaaaaaaaaaaaa", key: "github.com/2witstudios/purepoint"))])
+        XCTAssertEqual(PhoneProjectGrouping.groups([named, mixed], connected: true).first?.name, "PurePoint")
+    }
+
     func testGivenAMalformedIdentityFieldShouldReadItAsAbsentAndKeepTheProject() throws {
         let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"projectId":7,"remoteKey":"h/o/p","currentBranch":"main"}"#)])
         let identity = try XCTUnwrap(m.registeredProjects?.first?.identity)

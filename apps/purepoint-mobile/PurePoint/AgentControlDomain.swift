@@ -917,6 +917,8 @@ struct PhoneBrowserEvent: Sendable {
 struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     var projectId: String?
     var remoteKey: String?
+    /// The repository name in its original case (C1 Rev 2.1.2). Older daemons send none.
+    var repoName: String?
     var remoteUrl: String?
     var defaultBranch: String?
     /// Nil when HEAD is detached.
@@ -926,27 +928,29 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     /// Why the identity could not be read; the checkout stays available.
     var gitIdentityError: String?
 
-    init(projectId: String? = nil, remoteKey: String? = nil, remoteUrl: String? = nil, defaultBranch: String? = nil,
-         currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil) {
-        self.projectId = projectId; self.remoteKey = remoteKey; self.remoteUrl = remoteUrl
+    init(projectId: String? = nil, remoteKey: String? = nil, repoName: String? = nil, remoteUrl: String? = nil,
+         defaultBranch: String? = nil, currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil) {
+        self.projectId = projectId; self.remoteKey = remoteKey; self.repoName = repoName; self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch; self.currentBranch = currentBranch; self.head = head
         self.gitIdentityError = gitIdentityError
     }
 
     enum CodingKeys: String, CodingKey {
-        case projectId, remoteKey, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError
+        case projectId, remoteKey, repoName, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
-        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), remoteUrl: field(.remoteUrl),
+        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), repoName: field(.repoName), remoteUrl: field(.remoteUrl),
                   defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
                   gitIdentityError: field(.gitIdentityError))
     }
 
-    /// The repository's name: the remote key's last path component (D-H15).
+    /// The project's title: the repository name in its original case (C1 Rev 2.1.2), else the
+    /// remote key's last path component, which some hosts lowercase (D-H15).
     var repositoryName: String? {
+        if let repoName, !repoName.isEmpty { return repoName }
         guard let remoteKey, let name = remoteKey.split(separator: "/").last, !name.isEmpty else { return nil }
         return String(name)
     }
@@ -1059,7 +1063,10 @@ enum PhoneProjectGrouping {
                 }
                 return a.offset < b.offset
             }.map(\.element)
-            let identity = members.lazy.compactMap(\.project.identity).first { $0.remoteKey != nil }
+            // Any checkout reporting the original-case name titles the project (C1 Rev 2.1.2).
+            let identities = members.compactMap(\.project.identity)
+            let identity = identities.first { $0.remoteKey != nil && $0.repoName?.isEmpty == false }
+                ?? identities.first { $0.remoteKey != nil }
             return PhoneProjectGroup(id: key, name: identity?.repositoryName ?? members.first?.project.name ?? key,
                                 remoteKey: identity?.remoteKey, checkouts: members)
         }

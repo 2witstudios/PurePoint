@@ -66,3 +66,10 @@ test("given a worktree entry, its owning project ID passes through when well for
   assert.equal(worktreeProjectId({ project_id: "p-abcdefghijklmnop" }), "p-abcdefghijklmnop");
   assert.equal(worktreeProjectId({ project_id: "/Users/me/purepoint" }), undefined);
 });
+
+test("given repo_name (C1 Rev 2.1.2), it passes through in its original case", () => {
+  assert.equal(projectIdentity({ ...reported, repo_name: "PurePoint" }).repoName, "PurePoint");
+  assert.equal(projectIdentity({ ...reported, repo_name: "a/b" }).repoName, undefined);
+  assert.equal(projectIdentity({ ...reported, repo_name: "" }).repoName, undefined);
+  assert.equal("repoName" in projectIdentity(reported), false);
+});
