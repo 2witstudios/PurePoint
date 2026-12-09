@@ -151,9 +151,14 @@ async fn wait_for_pids(files: &[std::path::PathBuf]) -> Vec<u32> {
     .expect("the agent's command never reported its processes")
 }
 
+/// Running: not exited, and not a zombie waiting to be reaped (Linux lists
+/// one in /proc; the sidecar proof's sidecar is this process's own child).
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
     ProcessIdentity::capture(pid).is_some_and(|identity| identity.is_alive())
+        && pu_engine::guardian::table::snapshot()
+            .iter()
+            .any(|entry| entry.pid == pid && !entry.zombie)
 }
 
 /// Start the real daemon, launch `script` as an agent, wait for the pids it
