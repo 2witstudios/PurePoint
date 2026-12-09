@@ -232,12 +232,18 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
         return None;
     }
     if let Some((scheme, rest)) = split_scheme(url) {
-        if scheme.eq_ignore_ascii_case("file") {
-            return Some(Remote::Local(file_url_path(rest)));
-        }
-        let scheme = Scheme::parse(scheme);
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (authority, path) = rest.split_at(end);
+        // An `@` past the authority is userinfo cut by a `/` in a password,
+        // or nothing git would read: refuse it rather than show it.
+        if path.contains('@') {
+            return None;
+        }
+        if scheme.eq_ignore_ascii_case("file") {
+            // file:// takes no userinfo.
+            return (!authority.contains('@')).then(|| Remote::Local(file_url_path(rest)));
+        }
+        let scheme = Scheme::parse(scheme);
         let (_, host_port) = split_userinfo(authority);
         let (host, port) = split_port(host_port)?;
         let host = normalize_host(host)?;
@@ -249,13 +255,26 @@ fn parse_remote(url: &str) -> Option<Remote<'_>> {
             path: without_query(path),
         });
     }
+    // A path with an `@` and a `:` past any drive looks like a mangled URL
+    // whose userinfo a `/` hid: refuse it too.
+    let looks_like_url = |path: &str| {
+        let after_drive = if is_windows_drive_path(path) {
+            &path[2..]
+        } else {
+            path
+        };
+        path.contains('@') && after_drive.contains(':')
+    };
     if is_windows_drive_path(url) || url.starts_with(['/', '\\', '.', '~']) {
-        return Some(Remote::Local(url.to_owned()));
+        return (!looks_like_url(url)).then(|| Remote::Local(url.to_owned()));
     }
     let Some((_, host, path)) = split_scp(url) else {
         // No host: a path relative to the repository.
-        return Some(Remote::Local(url.to_owned()));
+        return (!looks_like_url(url)).then(|| Remote::Local(url.to_owned()));
     };
+    if path.contains('@') {
+        return None;
+    }
     let host = normalize_host(host)?;
     Some(Remote::Network {
         scheme: Scheme::Ssh,

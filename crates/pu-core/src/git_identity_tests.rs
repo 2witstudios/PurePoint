@@ -152,6 +152,10 @@ fn given_userinfo_in_any_form_should_never_reach_key_or_shown_url() {
         "git://git:{p}@example.com/r",
         "git:{p}@github.com:o/r",
         "hg::git:{p}@host:repo",
+        "file://{u}@host/srv/r",
+        "user:to/{p}@host:o/r",
+        "us/er:{p}@host:o/r",
+        "ssh://us/er:{p}@host/o/r",
     ];
     for form in forms {
         let url = form.replace("{u}", "tok:SECRET").replace("{p}", "SECRET");
