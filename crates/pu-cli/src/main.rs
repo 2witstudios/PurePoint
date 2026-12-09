@@ -744,6 +744,20 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Publish a local-only project: add a remote (checked with `git ls-remote`
+    /// on that machine) and optionally push the current branch
+    Publish {
+        /// The remote's URL; credentials in it stay on that machine
+        remote: String,
+        /// Also push the current branch and track it
+        #[arg(long)]
+        push: bool,
+        /// The remote's name (default: origin)
+        #[arg(long = "name", value_name = "REMOTE")]
+        remote_name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project from this daemon on every device; its files are kept
     Remove {
         /// Project folder (default: --project, then the current directory)

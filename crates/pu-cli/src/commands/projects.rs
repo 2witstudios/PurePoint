@@ -18,6 +18,32 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
             }
             send(socket, Request::ReopenProject { project_root: root }, json).await
         }
+        ProjectsAction::Publish {
+            remote,
+            push,
+            remote_name,
+            json,
+        } => {
+            let project_root = resolve(None, RootDefault::Init)?;
+            daemon_ctrl::ensure_daemon(socket).await?;
+            daemon_ctrl::ensure_protocol(
+                socket,
+                daemon_ctrl::PROJECT_PLACEMENT_PROTOCOL,
+                "publishing a project",
+            )
+            .await?;
+            send(
+                socket,
+                Request::PublishProject {
+                    project_root,
+                    remote_url: remote,
+                    remote_name,
+                    push,
+                },
+                json,
+            )
+            .await
+        }
         ProjectsAction::Remove {
             path,
             suspend_agents,

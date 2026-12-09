@@ -113,6 +113,32 @@ async fn run_git(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Never let a remote URL a client supplied run a command (`ext::`) or
+/// reach a file descriptor (`fd::`).
+const REMOTE_GUARD: &[&str] = &[
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+];
+
+/// Run a git command that contacts a client-supplied remote: no prompts,
+/// the usual timeout, and the `ext::`/`fd::` transports refused. The caller
+/// reads the exit status and redacts stderr before showing it.
+pub(crate) async fn remote_git_output(
+    args: &[&str],
+    cwd: &Path,
+) -> Result<std::process::Output, std::io::Error> {
+    let mut full = REMOTE_GUARD.to_vec();
+    full.extend_from_slice(args);
+    git_output(&full, cwd).await
+}
+
+/// Run a local git command, returning trimmed stdout or the stderr as the error.
+pub(crate) async fn local_git(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
+    run_git(args, cwd).await
+}
+
 /// Prepare a selected folder for its first worktree without touching the index.
 pub(crate) async fn initialize_project(root: &Path) -> std::io::Result<()> {
     match run_git(&["rev-parse", "--show-toplevel"], root).await {

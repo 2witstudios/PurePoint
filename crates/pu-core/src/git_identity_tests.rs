@@ -477,3 +477,29 @@ fn given_a_helper_naming_a_repository_by_host_should_key_it() {
     assert_eq!(remote_key("1hg::https://host/o/r"), None);
     assert_eq!(remote_key("h_g::https://host/o/r"), None);
 }
+
+#[test]
+fn given_a_git_error_naming_a_tokened_url_should_redact_every_credential() {
+    let url = "https://user:ghp_SECRET123@github.com/o/r.git";
+    let message = format!(
+        "fatal: unable to access '{url}': Could not resolve host\nalso https://x:other_SECRET@h.example/p and ssh://git@h/r"
+    );
+    let redacted = redact_credentials(&message, url);
+    assert!(!redacted.contains("SECRET"), "{redacted}");
+    assert!(
+        redacted.contains("'https://github.com/o/r.git'"),
+        "{redacted}"
+    );
+    assert!(redacted.contains("https://h.example/p"), "{redacted}");
+    assert!(redacted.contains("ssh://h/r"), "{redacted}");
+}
+
+#[test]
+fn given_an_unparseable_url_in_a_message_should_hide_it_whole() {
+    let url = "not a url @@ secret";
+    assert_eq!(
+        redact_credentials(&format!("bad {url}"), url),
+        "bad <remote>"
+    );
+    assert_eq!(redact_credentials("plain text", ""), "plain text");
+}

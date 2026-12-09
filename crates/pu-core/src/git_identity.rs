@@ -764,6 +764,34 @@ pub fn identifying_remote<'a>(
     remotes.into_iter().find(|remote| *remote == tracked)
 }
 
+/// `text` (a git error message) safe to show: every occurrence of `url` is
+/// replaced by its [`strip_credentials`] form (or `<remote>` when it cannot
+/// be parsed), and any other `scheme://userinfo@` loses its userinfo, so a
+/// token in a remote URL never reaches a client, a log or the CLI.
+pub fn redact_credentials(text: &str, url: &str) -> String {
+    let url = url.trim();
+    let mut text = if url.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(
+            url,
+            &strip_credentials(url).unwrap_or_else(|| "<remote>".into()),
+        )
+    };
+    let mut from = 0;
+    while let Some(at) = text[from..].find("://") {
+        let start = from + at + 3;
+        let end = text[start..]
+            .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '`'))
+            .map_or(text.len(), |n| start + n);
+        if let Some(user_end) = text[start..end].rfind('@') {
+            text.replace_range(start..start + user_end + 1, "");
+        }
+        from = start;
+    }
+    text
+}
+
 #[cfg(test)]
 #[path = "git_identity_tests.rs"]
 mod tests;

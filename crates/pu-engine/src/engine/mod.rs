@@ -13,6 +13,7 @@ mod git_identity;
 mod helpers;
 mod inventory;
 mod machine_home;
+mod placement;
 mod point_guard;
 mod pty_operations;
 mod push;
@@ -763,14 +764,22 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
-            // Protocol 24 placement requests (plan §9 C4, C5): decoded now so
+            Request::PublishProject {
+                project_root,
+                remote_url,
+                remote_name,
+                push,
+            } => {
+                self.handle_publish_project(&project_root, &remote_url, remote_name, push)
+                    .await
+            }
+            // Protocol 24 clone requests (plan §9 C5): decoded now so
             // clients can build against them; served by the goals that follow.
-            Request::PublishProject { .. }
-            | Request::SuggestCloneDir { .. }
+            Request::SuggestCloneDir { .. }
             | Request::CloneProject { .. }
             | Request::CancelClone { .. } => Self::inventory_error(
                 "UNSUPPORTED",
-                "project placement is not served by this daemon yet".into(),
+                "cloning is not served by this daemon yet".into(),
             ),
             Request::Status {
                 project_root,
