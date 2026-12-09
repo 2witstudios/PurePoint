@@ -24,7 +24,7 @@ import type {
 } from '../protocol';
 import { normalizeAgentStatus } from '../model/agentStatus';
 import { daemonRequest } from './daemon';
-import type { ProjectsChangedIdentity } from './subscriptions';
+import type { ProjectIdentityEntry } from './subscriptions';
 
 // MARK: - Requesters
 
@@ -380,13 +380,13 @@ const IDENTITY_FIELDS = [
  * One root's git identity (MESH-PROJ.1): its root plus whichever identity fields the daemon
  * sent. A field that is absent stays absent; one that is not a string is dropped.
  */
-const projectIdentityEntry: Decoder<ProjectsChangedIdentity> = (v, p) => {
+const projectIdentityEntry: Decoder<ProjectIdentityEntry> = (v, p) => {
   const o = object(v, p);
   const entry: Record<string, string | null> = { project_root: at(o, 'project_root', string, p) };
   for (const field of IDENTITY_FIELDS) {
     if (field in o) entry[field] = lenient(string)(o[field], `${p}.${field}`);
   }
-  return entry as unknown as ProjectsChangedIdentity;
+  return entry as unknown as ProjectIdentityEntry;
 };
 
 /**
@@ -395,7 +395,7 @@ const projectIdentityEntry: Decoder<ProjectsChangedIdentity> = (v, p) => {
  * `inventory(kind: projects)` instead.
  */
 type ProjectsChangedWire = Variant<'projects_changed'> & {
-  readonly identities?: ProjectsChangedIdentity[];
+  readonly identities?: Array<ProjectIdentityEntry> | null;
 };
 
 function decodeProjectsChanged(o: Record<string, unknown>): ProjectsChangedWire {

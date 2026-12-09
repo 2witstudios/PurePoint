@@ -5,7 +5,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-import type { ProjectIdentityWire } from '../model/projectGroup';
 import type { Response, WorkspaceAnswer } from '../protocol';
 
 export const SUBSCRIPTION_EVENTS = {
@@ -44,8 +43,21 @@ export type WorkspaceEvent = EventSource & {
   workspace: string | null;
 } & Pick<WorkspaceEventResponse, 'command'>;
 
-/** One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1). */
-export type ProjectsChangedIdentity = ProjectIdentityWire & { readonly project_root: string };
+/**
+ * One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1). Shaped exactly as
+ * the generated binding `ProjectIdentityEntry` (protocol/generated), which replaces this once
+ * MESH-PROJ.1 is merged.
+ */
+export type ProjectIdentityEntry = {
+  project_root: string;
+  project_id?: string | null;
+  remote_key?: string | null;
+  remote_url?: string | null;
+  default_branch?: string | null;
+  current_branch?: string | null;
+  head?: string | null;
+  git_identity_error?: string | null;
+};
 
 /**
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each
@@ -53,7 +65,7 @@ export type ProjectsChangedIdentity = ProjectIdentityWire & { readonly project_r
  * here until the generated bindings name the field.
  */
 export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'> & {
-  readonly identities?: readonly ProjectsChangedIdentity[] | null;
+  readonly identities?: Array<ProjectIdentityEntry> | null;
 };
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
