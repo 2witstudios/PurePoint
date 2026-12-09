@@ -45,6 +45,10 @@ const MAX_WAIT: Duration = Duration::from_secs(120);
 const IDLE_STOP: Duration = Duration::from_secs(30 * 60);
 /// How long a stopped browser may take to exit before its profile is reused.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a browser asked to close (`Browser.close`) may take to write its
+/// cookies and storage and exit before it is killed. Chromium writes cookies to
+/// disk only every ~30 s, so a kill loses a sign-in made just before the stop.
+const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
@@ -110,6 +114,9 @@ pub struct Instance {
     last_used: std::sync::Mutex<tokio::time::Instant>,
     /// Opens creating a tab right now: the browser is not retired while any runs.
     pending_opens: std::sync::atomic::AtomicUsize,
+    /// Set once the browser has been asked to close: its tabs go before its pipe
+    /// does, and no op may land on a browser that is exiting.
+    closing: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for Instance {
@@ -121,12 +128,14 @@ impl Drop for Instance {
 }
 
 impl Instance {
-    /// Stops the browser's process tree and waits (up to 5 s) for it to exit.
+    /// Closes the browser (killing it if it does not close) and waits for it to exit.
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match stop_child(child, wait).await {
+        match close_child(&self.cdp, child, wait).await {
             Ok(()) => true,
             Err(child) => {
                 *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -155,6 +164,11 @@ impl Instance {
             .call(None, "Target.closeTarget", json!({ "targetId": target_id }))
             .await?;
         Ok(())
+    }
+
+    /// Running and not asked to close.
+    fn is_usable(&self) -> bool {
+        self.cdp.is_alive() && !self.closing.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn touch(&self) {
@@ -428,6 +442,51 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
     tab.set_history_for(revision, index > 0, index + 1 < count);
 }
 
+/// Asks the browser to close (`Browser.close`), so it writes its cookies and
+/// storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
+/// browser that does not is stopped as `stop_child` does. One whose pipe has
+/// already closed is usually exiting, so it gets the same time before a kill.
+/// A zero `wait` skips all this, as `stop_child` never confirms an exit then.
+async fn close_child(
+    cdp: &Cdp,
+    child: Option<platform::Child>,
+    wait: Duration,
+) -> std::result::Result<(), platform::Child> {
+    let Some(mut child) = child else {
+        return Ok(()); // already reaped
+    };
+    if !wait.is_zero() && track_exit(&child) {
+        if cdp.is_alive() {
+            // The browser may exit before it answers; either way it has the request.
+            let _ = cdp
+                .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                .await;
+        }
+        if let Ok(Ok(())) = tokio::time::timeout(GRACEFUL_EXIT, child.wait()).await {
+            return Ok(());
+        }
+        tracing::debug!(
+            pid = child.id(),
+            "browser did not close in time; stopping it"
+        );
+    }
+    stop_child(Some(child), wait).await
+}
+
+/// Before a browser exits on its own, Windows needs its processes tracked so the
+/// exit can be confirmed once the job's count reaches zero. False if they cannot
+/// be, and the browser is stopped instead.
+fn track_exit(child: &platform::Child) -> bool {
+    #[cfg(windows)]
+    if let Err(error) = child.remember_processes() {
+        tracing::debug!(%error, "could not track browser shutdown; stopping it instead");
+        return false;
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+    true
+}
+
 /// Stops a browser's process tree and waits (up to `wait`) for it to exit.
 /// Hands the child back if its exit is not confirmed; a zero `wait` never
 /// confirms one (tests use it to stand in for a browser that will not exit).
@@ -629,7 +688,7 @@ impl BrowserManager {
             .lock()
             .await
             .get(root)
-            .filter(|instance| instance.cdp.is_alive())
+            .filter(|instance| instance.is_usable())
             .cloned()
     }
 
@@ -658,7 +717,7 @@ impl BrowserManager {
         let dead = {
             let mut instances = self.instances.lock().await;
             match instances.get(root) {
-                Some(instance) if instance.cdp.is_alive() => {
+                Some(instance) if instance.is_usable() => {
                     // Counted while the map is held, so a Close cannot retire it in between.
                     instance
                         .pending_opens
@@ -861,6 +920,7 @@ impl BrowserManager {
             screenshots,
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
+            closing: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
@@ -1236,8 +1296,9 @@ impl BrowserManager {
     }
 }
 
-/// Stops the browser once it has gone unused, by ending its process tree: the
-/// pump then closes its tabs, and the next op starts a fresh browser.
+/// Stops the browser once it has gone unused, by closing it (or ending its process
+/// tree if it does not close): the pump then closes its tabs, and the next op
+/// starts a fresh browser.
 async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
     loop {
         tokio::time::sleep(IDLE_CHECK.min(idle)).await;
@@ -1249,11 +1310,30 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");
-            if let Some(child) = instance
+            // Closed, not killed, so the profile keeps what was signed in lately.
+            // The child stays with the instance: the next open reaps it.
+            let tracked = instance
                 .child
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
+                .is_some_and(track_exit);
+            if tracked {
+                instance
+                    .closing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = instance
+                    .cdp
+                    .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                    .await;
+                let _ = tokio::time::timeout(GRACEFUL_EXIT, instance.cdp.closed()).await;
+            }
+            if instance.cdp.is_alive()
+                && let Some(child) = instance
+                    .child
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
             {
                 child.stop_tree();
             }

@@ -70,6 +70,7 @@ Alternatives considered:
 - REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome` or its Windows `chrome.exe` equivalent), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
 - REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
 - REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- REQ-BROWSER-035: Given a sign-in made just before the browser stops (its last tab closed, the idle stop, or the daemon stopping), should keep it: the browser is asked to close (`Browser.close`), which writes cookies and storage to the profile, and is killed only if it has not exited within 5 s. Chromium writes cookies to disk only about every 30 s, so a kill loses recent sign-ins. Session cookies end with the browser, as in any browser.
 - REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
 - REQ-BROWSER-027: Given `pu browser open URL` or `show URL` from an agent that already has a page open at that URL, should reload and return that page (`reused: true`) instead of opening another. Opens without an agent (`opener` unset) always open a new page.
 

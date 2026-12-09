@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+- Signing in to a site in the browser pane and then closing the pane, or the browser stopping after 30 idle minutes or with the daemon, no longer loses the sign-in. The daemon now asks Chrome to close, which saves cookies and site storage, instead of killing it. Chrome saves them only about every 30 seconds, so a sign-in made shortly before the stop was lost.
+
 ## [0.15.0] — 2026-12-07
 
 ### Added
