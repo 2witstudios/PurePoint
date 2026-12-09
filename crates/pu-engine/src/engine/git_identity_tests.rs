@@ -685,3 +685,78 @@ async fn given_a_reftable_repository_should_report_an_error_not_a_bogus_branch()
         "{identity:?}"
     );
 }
+
+#[tokio::test]
+async fn given_an_included_global_config_should_apply_its_instead_of_but_never_push_instead_of() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join(".config/git")).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[include]\n\tpath = ~/.config/git/urls\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".config/git/urls"),
+        "[url \"https://github.com/\"]\n\tinsteadOf = gh:\n\
+         [url \"https://push.example.com/\"]\n\tpushInsteadOf = https://github.com/\n",
+    )
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.home = Some(home);
+    let dir = repo(&tmp.path().join("repo"));
+    git(&dir, &["remote", "add", "origin", "gh:o/r"]);
+    let root = register(&engine, &dir).await;
+
+    let identity = engine.git_identity(&root).await;
+    assert_eq!(identity.remote_key.as_deref(), Some("github.com/o/r"));
+    assert_eq!(
+        identity.remote_url.as_deref(),
+        Some("https://github.com/o/r"),
+        "pushInsteadOf is for pushing, not naming"
+    );
+}
+
+#[tokio::test]
+async fn given_a_token_in_any_scheme_should_never_reach_inventory_push_or_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let forms = [
+        "https://u:{T}@github.com/o/r",
+        "https://{T}@github.com/o/r",
+        "http://u:{T}@example.com:8080/o/r",
+        "persistent-https://{T}@host.example/o/r",
+        "foo+https://u:{T}@host.example/o/r",
+        "ftp://u:{T}@example.com/o/r",
+        "gcrypt::https://u:{T}@github.com/o/r",
+        "hg::https://{T}@hg.example.com/r",
+        "ssh://git:{T}@example.com/o/r",
+        "git://git:{T}@example.com/o/r",
+        "git:{T}@github.com:o/r",
+        "file://u:{T}@host/srv/r",
+        "user:to/{T}@host:o/r",
+        "ssh://us/er:{T}@host/o/r",
+        "weird::thing::https://{T}@host/o/r",
+    ];
+    let mut roots = Vec::new();
+    for (index, form) in forms.iter().enumerate() {
+        let dir = repo(&tmp.path().join(format!("r{index}")));
+        git(
+            &dir,
+            &["remote", "add", "origin", &form.replace("{T}", TOKEN)],
+        );
+        roots.push(register(&engine, &dir).await);
+    }
+    let projects =
+        serde_json::to_string(&inventory(&engine, InventoryKind::Projects).await).unwrap();
+    let push = serde_json::to_string(&engine.project_list().await).unwrap();
+    for json in [&projects, &push] {
+        assert!(!json.contains(TOKEN), "token leaked: {json}");
+    }
+    for (root, form) in roots.iter().zip(forms) {
+        let identity = engine.git_identity(root).await;
+        let shown = format!("{identity:?}");
+        assert!(!shown.contains(TOKEN), "{form}: {shown}");
+        assert!(!shown.contains("u:"), "{form}: userinfo kept in {shown}");
+    }
+}

@@ -108,7 +108,10 @@ fn read_identity(
                 Ok(text) => GitConfig::parse(&text)
                     .map(|repository| {
                         let mut merged = global_config.cloned().unwrap_or_default();
-                        merged.entries.extend(repository.entries);
+                        let config_dir = dirs.common_dir.clone();
+                        merged
+                            .entries
+                            .extend(with_includes(repository, &config_dir, None, 0).entries);
                         merged
                     })
                     .map_err(|e| e.to_string()),
@@ -323,26 +326,81 @@ fn remote_default_branch(dirs: &GitDirs, remote: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The user's global git config (`~/.gitconfig`, then the XDG one), read
-/// for `init.defaultBranch` only.
+/// How deep `include.path` is followed, as git's own limit.
+const MAX_INCLUDE_DEPTH: usize = 10;
+
+/// The system and user git config, in git's order: system
+/// (`$GIT_CONFIG_SYSTEM`, else the usual system files, unless
+/// `$GIT_CONFIG_NOSYSTEM`), then global (`$GIT_CONFIG_GLOBAL`, else
+/// `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`). `include.path` is
+/// followed; `includeIf` is not. Unreadable or unparseable files are skipped.
 fn global_config(home: Option<&Path>) -> Option<GitConfig> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".config")))
-        .map(|dir| dir.join("git").join("config"));
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let mut files: Vec<PathBuf> = Vec::new();
+    if env("GIT_CONFIG_NOSYSTEM").is_none() {
+        match env("GIT_CONFIG_SYSTEM") {
+            Some(path) => files.push(path.into()),
+            // Where Apple, Homebrew and distribution builds of git look.
+            None => files.extend(
+                [
+                    "/etc/gitconfig",
+                    "/opt/homebrew/etc/gitconfig",
+                    "/usr/local/etc/gitconfig",
+                ]
+                .map(PathBuf::from),
+            ),
+        }
+    }
+    match env("GIT_CONFIG_GLOBAL") {
+        Some(path) => files.push(path.into()),
+        None => {
+            let xdg = env("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.map(|h| h.join(".config")));
+            files.extend(xdg.map(|dir| dir.join("git").join("config")));
+            files.extend(home.map(|h| h.join(".gitconfig")));
+        }
+    }
     let mut merged = GitConfig::default();
-    for path in [xdg, home.map(|h| h.join(".gitconfig"))]
-        .into_iter()
-        .flatten()
-    {
-        if let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(config) = GitConfig::parse(&text)
-        {
+    for path in files {
+        if let Some(config) = read_config_file(&path, home, 0) {
             merged.entries.extend(config.entries);
         }
     }
     Some(merged)
+}
+
+fn read_config_file(path: &Path, home: Option<&Path>, depth: usize) -> Option<GitConfig> {
+    let config = GitConfig::parse(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(with_includes(config, path.parent()?, home, depth))
+}
+
+/// `config` with each `include.path` replaced, in place, by the file it
+/// names (relative to `dir`, or `~/` to `home`).
+fn with_includes(config: GitConfig, dir: &Path, home: Option<&Path>, depth: usize) -> GitConfig {
+    let mut out = GitConfig::default();
+    for entry in config.entries {
+        let include =
+            (entry.section == "include" && entry.subsection.is_none() && entry.key == "path")
+                .then(|| entry.value.clone())
+                .flatten();
+        out.entries.push(entry);
+        let Some(target) = include else { continue };
+        if depth >= MAX_INCLUDE_DEPTH {
+            continue;
+        }
+        let path = match target.strip_prefix("~/") {
+            Some(rest) => match home {
+                Some(home) => home.join(rest),
+                None => continue,
+            },
+            None => dir.join(&target),
+        };
+        if let Some(included) = read_config_file(&path, home, depth + 1) {
+            out.entries.extend(included.entries);
+        }
+    }
+    out
 }
 
 /// Whether two identities differ only in `head`: a commit on the same
