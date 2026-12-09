@@ -808,6 +808,7 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
     default_branch: "main",
     current_branch: "main",
     head: "0123456789abcdef0123456789abcdef01234567",
+    upstream: { upstream_ref: "origin/main", ahead: 1, behind: 3, fetched_at_ms: 1765300000000 },
   };
   f.inventory((request, reply) => ({
     ...reply,
@@ -823,11 +824,12 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
     defaultBranch: "main",
     currentBranch: "main",
     head: "0123456789abcdef0123456789abcdef01234567",
+    upstream: { upstreamRef: "origin/main", ahead: 1, behind: 3, fetchedAtMs: 1765300000000 },
   });
   assert.equal(metadata.projects[0].id, "/registered");
   assert.equal(metadata.worktrees[0].projectId, "/registered");
   assert.equal(metadata.worktrees[0].gitProjectId, "p-abcdefghijklmnop");
-  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key/);
+  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key|upstream_ref|fetched_at_ms/);
 
   // An older daemon reports none: no identity key at all, so the phone groups as before.
   f.inventory((request, reply) => reply);

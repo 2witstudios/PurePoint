@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectIdentity, worktreeProjectId } from "./project-identity.js";
+import { projectIdentity, worktreeProjectId, upstreamStatus } from "./project-identity.js";
 
 const head = "0123456789abcdef0123456789abcdef01234567";
 const reported = {
@@ -65,4 +65,41 @@ test("given a detached HEAD, there is no current branch and the head passes thro
 test("given a worktree entry, its owning project ID passes through when well formed", () => {
   assert.equal(worktreeProjectId({ project_id: "p-abcdefghijklmnop" }), "p-abcdefghijklmnop");
   assert.equal(worktreeProjectId({ project_id: "/Users/me/purepoint" }), undefined);
+});
+
+test("given C16 upstream status, it passes through whole in camelCase", () => {
+  const identity = projectIdentity({
+    ...reported,
+    upstream: { upstream_ref: "origin/pu/hub", ahead: 2, behind: 5, fetched_at_ms: 1765300000000 },
+  });
+  assert.deepEqual(identity.upstream, { upstreamRef: "origin/pu/hub", ahead: 2, behind: 5, fetchedAtMs: 1765300000000 });
+});
+
+test("given an upstream that was never fetched, it passes through with fetchedAtMs null", () => {
+  assert.deepEqual(upstreamStatus({ upstream_ref: "origin/main", ahead: 0, behind: 0 }), {
+    upstreamRef: "origin/main", ahead: 0, behind: 0, fetchedAtMs: null,
+  });
+});
+
+test("given no upstream or a daemon before C16, nothing is relayed", () => {
+  assert.equal("upstream" in projectIdentity(reported), false);
+  assert.equal("upstream" in projectIdentity({ ...reported, upstream: null }), false);
+});
+
+test("given a malformed upstream, the whole status is dropped and the identity kept", () => {
+  for (const upstream of [
+    { upstream_ref: "origin/main", ahead: -1, behind: 0 },
+    { upstream_ref: "origin/main", ahead: 1.5, behind: 0 },
+    { upstream_ref: "origin/main", ahead: 0 },
+    { upstream_ref: "", ahead: 0, behind: 0 },
+    { upstream_ref: "bad\nref", ahead: 0, behind: 0 },
+    { upstream_ref: "origin/main", ahead: 2 ** 32, behind: 0 },
+    [],
+    "origin/main",
+  ]) {
+    const identity = projectIdentity({ ...reported, upstream });
+    assert.equal(identity.upstream, undefined, JSON.stringify(upstream));
+    assert.equal(identity.projectId, "p-abcdefghijklmnop");
+  }
+  assert.equal(upstreamStatus({ upstream_ref: "origin/main", ahead: 0, behind: 0, fetched_at_ms: "x" }).fetchedAtMs, null);
 });

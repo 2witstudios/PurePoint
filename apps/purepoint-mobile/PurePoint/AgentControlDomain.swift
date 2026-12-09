@@ -925,16 +925,20 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     var head: String?
     /// Why the identity could not be read; the checkout stays available.
     var gitIdentityError: String?
+    /// Ahead/behind against the branch's upstream (C16). Nil with no upstream, on a detached
+    /// or unborn HEAD, and from a daemon or bridge that predates it.
+    var upstream: PhoneUpstreamStatus?
 
     init(projectId: String? = nil, remoteKey: String? = nil, remoteUrl: String? = nil, defaultBranch: String? = nil,
-         currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil) {
+         currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
+         upstream: PhoneUpstreamStatus? = nil) {
         self.projectId = projectId; self.remoteKey = remoteKey; self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch; self.currentBranch = currentBranch; self.head = head
-        self.gitIdentityError = gitIdentityError
+        self.gitIdentityError = gitIdentityError; self.upstream = upstream
     }
 
     enum CodingKeys: String, CodingKey {
-        case projectId, remoteKey, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError
+        case projectId, remoteKey, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError, upstream
     }
 
     init(from decoder: Decoder) throws {
@@ -942,7 +946,8 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
         func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
         self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), remoteUrl: field(.remoteUrl),
                   defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
-                  gitIdentityError: field(.gitIdentityError))
+                  gitIdentityError: field(.gitIdentityError),
+                  upstream: (try? c.decodeIfPresent(PhoneUpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
     /// The repository's name: the remote key's last path component (D-H15).
@@ -956,6 +961,32 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
         if let currentBranch, !currentBranch.isEmpty { return currentBranch }
         if let head, !head.isEmpty { return "detached at " + String(head.prefix(7)) }
         return nil
+    }
+}
+
+/// A checkout's branch against its upstream (C16), computed by its daemon from local refs only.
+struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
+    /// e.g. `origin/main`.
+    let upstreamRef: String
+    let ahead: Int
+    let behind: Int
+    /// When the computer last fetched (FETCH_HEAD's mtime): how fresh `behind` is. Nil if never.
+    var fetchedAtMs: Double? = nil
+
+    var isUpToDate: Bool { ahead == 0 && behind == 0 }
+    var fetchedAt: Date? { fetchedAtMs.map { Date(timeIntervalSince1970: $0 / 1000) } }
+
+    /// The row's note, as the desktop words it (CheckoutDivergence.note): `↑n ↓m` when either
+    /// count is non-zero; "Up to date" only when `showsUpToDate`.
+    func note(showsUpToDate: Bool) -> String? {
+        if !isUpToDate { return "↑\(ahead) ↓\(behind)" }
+        return showsUpToDate ? "Up to date" : nil
+    }
+
+    /// The accessibility phrase, as the desktop's tooltip words it (CheckoutDivergence.summary).
+    func summary(formatDate: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }) -> String {
+        let state = isUpToDate ? "Up to date with \(upstreamRef)" : "\(ahead) ahead, \(behind) behind \(upstreamRef)"
+        return state + ", " + (fetchedAt.map { "as of " + formatDate($0) } ?? "not fetched yet")
     }
 }
 
@@ -1021,6 +1052,26 @@ struct PhoneProjectGroup: Identifiable {
 
     /// The checkout that acts for the project row: the first reachable one.
     var primary: PhoneProjectCheckout? { checkouts.first { $0.isReachable } ?? checkouts.first }
+
+    /// The branches checked out at two or more of this project's checkouts: their rows always
+    /// show their upstream state (C16). A detached HEAD never counts. Mirrors the desktop's
+    /// CheckoutDivergence.sharedBranches.
+    var sharedBranches: Set<String> {
+        var seen: Set<String> = [], shared: Set<String> = []
+        for case let branch? in checkouts.map({ $0.project.identity?.currentBranch }) where !branch.isEmpty {
+            if !seen.insert(branch).inserted { shared.insert(branch) }
+        }
+        return shared
+    }
+
+    /// What a checkout row shows of its upstream (C16), or nil: its daemon reports no upstream,
+    /// or it is up to date and its branch is checked out nowhere else in the project.
+    func upstreamNote(for checkout: PhoneProjectCheckout) -> (note: String, status: PhoneUpstreamStatus)? {
+        guard let upstream = checkout.project.identity?.upstream else { return nil }
+        let shared = checkout.project.identity?.currentBranch.map { sharedBranches.contains($0) } ?? false
+        return upstream.note(showsUpToDate: shared).map { ($0, upstream) }
+    }
+
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
 }
 

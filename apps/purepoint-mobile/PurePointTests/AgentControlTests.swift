@@ -677,3 +677,60 @@ final class PhoneWorktreeLocationTests: XCTestCase {
         XCTAssertNil(plain.fields["fetchBase"])
     }
 }
+
+// MARK: - MESH-DIVERGE: ahead/behind per checkout (C16)
+
+final class PhoneUpstreamBadgeTests: XCTestCase {
+    private func group(_ specs: [(id: String, branch: String?, upstream: String?)]) throws -> PhoneProjectGroup {
+        let machines = try specs.map { spec -> AgentMachine in
+            var fields = [#""projectId":"p-abcdefghijklmnop""#, #""remoteKey":"github.com/o/repo""#]
+            if let branch = spec.branch { fields.append(#""currentBranch":"\#(branch)""#) }
+            if let upstream = spec.upstream { fields.append(#""upstream":\#(upstream)"#) }
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.id.uppercased())","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":{\#(fields.joined(separator: ","))}}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+    private let upToDate = #"{"upstreamRef":"origin/main","ahead":0,"behind":0,"fetchedAtMs":1765300000000}"#
+    private let diverged = #"{"upstreamRef":"origin/main","ahead":2,"behind":5,"fetchedAtMs":1765300000000}"#
+
+    func testGivenADivergedCheckoutShouldShowAheadAndBehind() throws {
+        let g = try group([("a", "main", diverged)])
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "↑2 ↓5")
+        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/x", ahead: 3, behind: 0).note(showsUpToDate: false), "↑3 ↓0")
+    }
+
+    func testGivenALoneUpToDateCheckoutShouldShowNothing() throws {
+        let g = try group([("a", "main", upToDate), ("b", "pu/other", upToDate)])
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[1]))
+    }
+
+    func testGivenTheSameBranchAtTwoLocationsShouldAlwaysShowEachState() throws {
+        let g = try group([("a", "main", upToDate), ("b", "main", diverged)])
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "Up to date")
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[1])?.note, "↑2 ↓5")
+    }
+
+    func testGivenNoUpstreamOrAnOldDaemonShouldShowNothing() throws {
+        let g = try group([("a", "main", nil), ("b", "main", nil)])
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
+        XCTAssertEqual(g.sharedBranches, ["main"])
+        let detached = try group([("a", nil, upToDate), ("b", nil, upToDate)])
+        XCTAssertTrue(detached.sharedBranches.isEmpty)
+    }
+
+    func testGivenAMalformedUpstreamShouldDropOnlyItAndKeepTheIdentity() throws {
+        let g = try group([("a", "main", #"{"upstreamRef":"origin/main","ahead":"two"}"#)])
+        XCTAssertNil(g.checkouts[0].project.identity?.upstream)
+        XCTAssertEqual(g.checkouts[0].project.identity?.currentBranch, "main")
+        XCTAssertEqual(g.id, "p-abcdefghijklmnop")
+    }
+
+    func testGivenTheAccessibilityLabelShouldNameTheUpstreamAndHowFreshItIs() throws {
+        let status = PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 2, behind: 5, fetchedAtMs: 1_765_300_000_000)
+        XCTAssertEqual(status.summary(formatDate: { _ in "Dec 9" }), "2 ahead, 5 behind origin/main, as of Dec 9")
+        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 0, behind: 0).summary(),
+                       "Up to date with origin/main, not fetched yet")
+    }
+}
