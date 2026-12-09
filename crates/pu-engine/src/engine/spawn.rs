@@ -1690,8 +1690,10 @@ mod project_lock_tests {
                     reply = &mut spawning => panic!("spawn returned before the box was ready: {reply:?}"),
                     _ = tokio::time::sleep(Duration::from_millis(20)) => {}
                 }
-                if !agents(&root).is_empty() {
-                    return engine.project_activity_lock(&root).try_lock().is_ok();
+                // Publishing happens under the lock; it must come free while the prompt
+                // is still waiting for the box (the spawn has not returned).
+                if !agents(&root).is_empty() && engine.project_activity_lock(&root).try_lock().is_ok() {
+                    return true;
                 }
             }
         })

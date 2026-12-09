@@ -563,7 +563,7 @@ final class PhoneConversation: AgentConversationControls {
     /// changes and Custom instructions only) when it cannot say.
     func reviewSource() async -> AgentChatReviewSource? {
         guard canAct else { return nil }
-        return await AgentChatCommands.reviewSource(
+        return await AgentChatReviewSource.resolve(
             nowMs: ConversationSnapshot.nowMs(),
             daemon: {
                 guard let reply = try? await request(
