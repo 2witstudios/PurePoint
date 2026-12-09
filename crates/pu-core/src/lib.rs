@@ -11,6 +11,7 @@ pub mod git_hook;
 pub mod git_identity;
 pub mod guidance;
 pub mod id;
+pub mod install_id;
 pub mod machines;
 pub mod manifest;
 pub mod opencode_server;

@@ -222,7 +222,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ProjectsSubscribed => {
             println!("Projects subscription active");
         }
-        Response::ProjectsChanged { projects } => {
+        Response::ProjectsChanged { projects, .. } => {
             for root in projects {
                 println!("{root}");
             }

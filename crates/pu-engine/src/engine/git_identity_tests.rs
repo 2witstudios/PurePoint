@@ -1,0 +1,459 @@
+//! Engine git identity against disposable repositories. The tests run git to
+//! set repositories up; the engine itself only reads `.git`.
+
+use super::*;
+use pu_core::protocol::{InventoryKind, InventoryReport, Request, Response};
+use std::process::Command;
+
+const TOKEN: &str = "ghp_TESTSECRET0123456789";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// A repository with one commit on `main`, at `dir` (canonical).
+fn repo(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    dir.canonical().unwrap()
+}
+
+fn set_origin(dir: &Path, url: &str) {
+    git(dir, &["remote", "add", "origin", url]);
+    // As a clone leaves it: origin's default branch is main.
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(
+        dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+}
+
+async fn register(engine: &Engine, root: &Path) -> String {
+    let root = root.to_string_lossy().into_owned();
+    let response = engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    assert!(
+        matches!(response, Response::InitResult { .. }),
+        "{response:?}"
+    );
+    root
+}
+
+async fn inventory(engine: &Engine, kind: InventoryKind) -> InventoryReport {
+    match engine
+        .handle_request(Request::Inventory {
+            project_root: None,
+            kind,
+            state: None,
+        })
+        .await
+    {
+        Response::Inventory(report) => report,
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+fn project<'a>(
+    report: &'a InventoryReport,
+    root: &str,
+) -> &'a pu_core::protocol::ProjectInventoryEntry {
+    report
+        .projects
+        .iter()
+        .find(|p| p.project_root == root)
+        .expect("project in inventory")
+}
+
+/// Waits for the identity of `root` to satisfy `done` (a watched refresh).
+async fn until_identity(
+    engine: &Engine,
+    pushes: &mut tokio::sync::broadcast::Receiver<()>,
+    root: &str,
+    done: impl Fn(&ProjectGitIdentity) -> bool,
+) -> ProjectGitIdentity {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(identity) = engine.cached_git_identity(root).filter(|i| done(i)) {
+            return identity;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "identity of {root} never changed: {:?}",
+            engine.cached_git_identity(root)
+        );
+        let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), pushes.recv()).await;
+    }
+}
+
+#[tokio::test]
+async fn given_two_checkouts_of_one_repository_should_report_one_project_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let first = repo(&tmp.path().join("first"));
+    set_origin(&first, "git@github.com:2witstudios/PurePoint.git");
+    let second = repo(&tmp.path().join("second"));
+    set_origin(&second, "https://github.com/2witstudios/purepoint");
+    let (first, second) = (
+        register(&engine, &first).await,
+        register(&engine, &second).await,
+    );
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let (a, b) = (
+        &project(&report, &first).identity,
+        &project(&report, &second).identity,
+    );
+    assert_eq!(
+        a.remote_key.as_deref(),
+        Some("github.com/2witstudios/purepoint")
+    );
+    assert_eq!(a.project_id, b.project_id);
+    assert_eq!(
+        a.project_id.as_deref(),
+        Some(pu_core::git_identity::project_id("github.com/2witstudios/purepoint").as_str())
+    );
+    assert_eq!(
+        a.remote_url.as_deref(),
+        Some("git@github.com:2witstudios/PurePoint.git")
+    );
+    assert_eq!(a.default_branch.as_deref(), Some("main"));
+    assert_eq!(a.current_branch.as_deref(), Some("main"));
+    assert_eq!(
+        a.head.as_deref(),
+        Some(git(Path::new(&first), &["rev-parse", "HEAD"]).as_str())
+    );
+    assert_eq!(a.git_identity_error, None);
+}
+
+#[tokio::test]
+async fn given_a_git_worktree_as_a_root_should_read_its_gitdir_and_share_the_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let main = repo(&tmp.path().join("main"));
+    set_origin(&main, "https://github.com/o/r.git");
+    let linked = tmp.path().join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let main = register(&engine, &main).await;
+    let linked = register(&engine, &linked.canonical().unwrap()).await;
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let (a, b) = (
+        &project(&report, &main).identity,
+        &project(&report, &linked).identity,
+    );
+    assert_eq!(a.project_id, b.project_id);
+    assert_eq!(b.current_branch.as_deref(), Some("feature"));
+    assert_eq!(b.default_branch.as_deref(), Some("main"));
+    assert_eq!(b.head, a.head);
+    assert_eq!(b.git_identity_error, None);
+}
+
+#[tokio::test]
+async fn given_no_remote_should_report_a_local_id_until_one_is_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let first = repo(&tmp.path().join("first"));
+    let second = repo(&tmp.path().join("second"));
+    let mut pushes = engine.subscribe_projects();
+    let (first_root, second_root) = (
+        register(&engine, &first).await,
+        register(&engine, &second).await,
+    );
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let (a, b) = (
+        &project(&report, &first_root).identity,
+        &project(&report, &second_root).identity,
+    );
+    assert!(a.project_id.as_deref().unwrap().starts_with("l-"));
+    assert_ne!(a.project_id, b.project_id, "never merged by path or name");
+    assert_eq!(
+        a.project_id.as_deref(),
+        Some(pu_core::git_identity::local_project_id(engine.install_id(), &first_root).as_str())
+    );
+    assert_eq!(a.remote_key, None);
+    assert_eq!(a.remote_url, None);
+    assert_eq!(
+        a.default_branch.as_deref(),
+        Some("main"),
+        "the current branch"
+    );
+    assert_eq!(a.git_identity_error, None);
+
+    // Adding a remote joins the project, and the change is pushed.
+    git(
+        &first,
+        &["remote", "add", "origin", "https://github.com/o/r"],
+    );
+    let identity = until_identity(&engine, &mut pushes, &first_root, |i| {
+        i.remote_key.is_some()
+    })
+    .await;
+    assert_eq!(
+        identity.project_id,
+        Some(pu_core::git_identity::project_id("github.com/o/r"))
+    );
+
+    // Changing it re-keys the project; removing it goes back to local.
+    git(
+        &first,
+        &["remote", "set-url", "origin", "https://github.com/o/fork"],
+    );
+    let identity = until_identity(&engine, &mut pushes, &first_root, |i| {
+        i.remote_key.as_deref() == Some("github.com/o/fork")
+    })
+    .await;
+    assert_eq!(
+        identity.project_id,
+        Some(pu_core::git_identity::project_id("github.com/o/fork"))
+    );
+    git(&first, &["remote", "remove", "origin"]);
+    let identity = until_identity(&engine, &mut pushes, &first_root, |i| {
+        i.remote_key.is_none()
+    })
+    .await;
+    assert_eq!(identity.project_id, a.project_id);
+}
+
+#[tokio::test]
+async fn given_a_branch_switch_or_detached_head_should_refresh_branch_and_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = repo(&tmp.path().join("repo"));
+    let first_commit = git(&dir, &["rev-parse", "HEAD"]);
+    let mut pushes = engine.subscribe_projects();
+    let root = register(&engine, &dir).await;
+    assert_eq!(
+        engine.git_identity(&root).await.current_branch.as_deref(),
+        Some("main")
+    );
+
+    git(&dir, &["checkout", "-q", "-b", "topic"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.current_branch.as_deref() == Some("topic")
+    })
+    .await;
+
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let second_commit = git(&dir, &["rev-parse", "HEAD"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.head.as_deref() == Some(second_commit.as_str())
+    })
+    .await;
+
+    git(&dir, &["checkout", "-q", "--detach", &first_commit]);
+    let identity =
+        until_identity(&engine, &mut pushes, &root, |i| i.current_branch.is_none()).await;
+    assert_eq!(identity.head.as_deref(), Some(first_commit.as_str()));
+}
+
+#[tokio::test]
+async fn given_packed_refs_should_resolve_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(&tmp.path().join("repo"));
+    git(&dir, &["pack-refs", "--all"]);
+    assert!(!dir.join(".git/refs/heads/main").exists());
+    let (identity, _) = read_identity(&dir, "install", None);
+    assert_eq!(
+        identity.head.as_deref(),
+        Some(git(&dir, &["rev-parse", "HEAD"]).as_str())
+    );
+}
+
+#[tokio::test]
+async fn given_a_broken_config_or_no_repository_should_stay_available_with_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let broken = repo(&tmp.path().join("broken"));
+    std::fs::write(
+        broken.join(".git/config"),
+        format!("[remote \"origin\"\n\turl = https://{TOKEN}@github.com/o/r\n"),
+    )
+    .unwrap();
+    let plain = tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let plain = plain.canonical().unwrap();
+    let (broken, plain) = (
+        register(&engine, &broken).await,
+        register(&engine, &plain).await,
+    );
+
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    for root in [&broken, &plain] {
+        let entry = project(&report, root);
+        assert!(entry.available, "{root}");
+        assert!(
+            entry
+                .identity
+                .project_id
+                .as_deref()
+                .unwrap()
+                .starts_with("l-")
+        );
+        assert_eq!(entry.identity.remote_key, None);
+        assert!(entry.identity.git_identity_error.is_some());
+    }
+    let error = project(&report, &broken)
+        .identity
+        .git_identity_error
+        .clone()
+        .unwrap();
+    assert!(error.contains("git config line 1"), "{error}");
+    assert!(!error.contains(TOKEN));
+    assert_eq!(
+        project(&report, &broken).identity.current_branch.as_deref(),
+        Some("main")
+    );
+    assert_eq!(
+        project(&report, &plain)
+            .identity
+            .git_identity_error
+            .as_deref(),
+        Some("not a git repository")
+    );
+}
+
+/// Captures every log line the engine writes on this thread.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn given_a_token_bearing_remote_should_never_send_or_log_the_token() {
+    let logs = Captured::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = repo(&tmp.path().join("repo"));
+    set_origin(
+        &dir,
+        &format!("https://x-access-token:{TOKEN}@github.com/o/r.git"),
+    );
+    let mut pushes = engine.subscribe_projects();
+    let root = register(&engine, &dir).await;
+    // A refresh logs too.
+    git(&dir, &["checkout", "-q", "-b", "topic"]);
+    until_identity(&engine, &mut pushes, &root, |i| {
+        i.current_branch.as_deref() == Some("topic")
+    })
+    .await;
+
+    let projects =
+        serde_json::to_string(&inventory(&engine, InventoryKind::Projects).await).unwrap();
+    let worktrees =
+        serde_json::to_string(&inventory(&engine, InventoryKind::Worktrees).await).unwrap();
+    let push = serde_json::to_string(&Response::ProjectsChanged {
+        projects: engine.registered_projects(),
+        identities: Some(engine.registered_project_identities().await),
+    })
+    .unwrap();
+    for json in [&projects, &worktrees, &push] {
+        assert!(json.contains("github.com/o/r"), "{json}");
+        assert!(!json.contains(TOKEN), "token leaked: {json}");
+        assert!(!json.contains("x-access-token"), "userinfo leaked: {json}");
+    }
+    assert!(
+        projects.contains(r#""remote_url":"https://github.com/o/r.git""#),
+        "{projects}"
+    );
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("git identity changed"),
+        "logs were captured: {logs}"
+    );
+    assert!(!logs.contains(TOKEN), "token logged: {logs}");
+}
+
+#[tokio::test]
+async fn given_worktrees_in_the_manifest_should_carry_the_project_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let dir = repo(&tmp.path().join("repo"));
+    set_origin(&dir, "https://github.com/o/r");
+    let root = register(&engine, &dir).await;
+    pu_core::manifest::update_manifest(Path::new(&root), |mut m| {
+        let wt = pu_core::types::WorktreeEntry {
+            id: "wt-1".into(),
+            name: "one".into(),
+            path: format!("{root}/.pu/worktrees/wt-1"),
+            branch: "pu/one".into(),
+            base_branch: None,
+            parent_worktree_id: None,
+            status: pu_core::types::WorktreeStatus::Active,
+            agents: Default::default(),
+            created_at: chrono::Utc::now(),
+            merged_at: None,
+            error: None,
+        };
+        m.worktrees.insert(wt.id.clone(), wt);
+        m
+    })
+    .unwrap();
+    let report = inventory(&engine, InventoryKind::Worktrees).await;
+    assert_eq!(report.worktrees.len(), 1);
+    assert_eq!(
+        report.worktrees[0].project_id,
+        Some(pu_core::git_identity::project_id("github.com/o/r"))
+    );
+}
+
+#[tokio::test]
+async fn given_a_registry_daemon_should_keep_its_install_id_across_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("daemon.sock.projects.json");
+    let first = Engine::with_project_registry(path.clone()).unwrap();
+    let id = first.install_id().to_owned();
+    assert!(tmp.path().join("install-id").exists());
+    let second = Engine::with_project_registry(path).unwrap();
+    assert_eq!(second.install_id(), id);
+}

@@ -45,7 +45,7 @@ async fn subscribe_projects(socket: &Path) -> BufReader<tokio::net::UnixStream> 
 
 async fn roots(reader: &mut BufReader<tokio::net::UnixStream>) -> Vec<String> {
     match read_response(reader).await {
-        Response::ProjectsChanged { projects } => projects,
+        Response::ProjectsChanged { projects, .. } => projects,
         other => panic!("unexpected {other:?}"),
     }
 }

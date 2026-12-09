@@ -43,6 +43,7 @@ fn given_remove_project_wire_form_should_default_to_refusing_live_agents() {
 fn given_project_list_change_should_serialize_with_its_roots() {
     let json = serde_json::to_value(Response::ProjectsChanged {
         projects: vec!["/a".into()],
+        identities: None,
     })
     .unwrap();
     assert_eq!(
@@ -51,6 +52,96 @@ fn given_project_list_change_should_serialize_with_its_roots() {
     );
     let req: Request = serde_json::from_str(r#"{"type":"subscribe_projects"}"#).unwrap();
     assert!(matches!(req, Request::SubscribeProjects));
+}
+
+// --- Git identity (MESH-PROJ.1) ---
+
+fn identity() -> ProjectGitIdentity {
+    ProjectGitIdentity {
+        project_id: Some("p-abcdefghijklmnop".into()),
+        remote_key: Some("github.com/o/r".into()),
+        remote_url: Some("https://github.com/o/r.git".into()),
+        default_branch: Some("main".into()),
+        current_branch: None,
+        head: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        git_identity_error: None,
+    }
+}
+
+#[test]
+fn given_project_list_with_identities_should_round_trip_flat_fields() {
+    let response = Response::ProjectsChanged {
+        projects: vec!["/a".into()],
+        identities: Some(vec![ProjectIdentityEntry {
+            project_root: "/a".into(),
+            identity: identity(),
+        }]),
+    };
+    let json = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        json["identities"][0],
+        serde_json::json!({
+            "project_root": "/a",
+            "project_id": "p-abcdefghijklmnop",
+            "remote_key": "github.com/o/r",
+            "remote_url": "https://github.com/o/r.git",
+            "default_branch": "main",
+            "head": "0123456789abcdef0123456789abcdef01234567",
+        }),
+        "None fields are left out, current_branch included"
+    );
+    match serde_json::from_value::<Response>(json).unwrap() {
+        Response::ProjectsChanged { identities, .. } => {
+            assert_eq!(identities.unwrap()[0].identity, identity());
+        }
+        other => panic!("expected ProjectsChanged, got {other:?}"),
+    }
+}
+
+#[test]
+fn given_an_older_daemons_project_list_should_read_no_identities() {
+    let old: Response =
+        serde_json::from_str(r#"{"type":"projects_changed","projects":["/a"]}"#).unwrap();
+    assert!(matches!(
+        old,
+        Response::ProjectsChanged { identities: None, ref projects } if projects == &vec!["/a".to_string()]
+    ));
+}
+
+#[test]
+fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
+    let entry = ProjectInventoryEntry {
+        project_root: "/a".into(),
+        name: "a".into(),
+        available: true,
+        error: None,
+        counts: InventoryCounts::default(),
+        identity: identity(),
+    };
+    let json = serde_json::to_value(&entry).unwrap();
+    assert_eq!(json["project_id"], "p-abcdefghijklmnop");
+    assert_eq!(json["remote_key"], "github.com/o/r");
+    assert!(json.get("current_branch").is_none());
+    assert!(json.get("identity").is_none(), "flattened");
+    let back: ProjectInventoryEntry = serde_json::from_value(json).unwrap();
+    assert_eq!(back.identity, identity());
+
+    // An older daemon's entry has none of the fields.
+    let old: ProjectInventoryEntry = serde_json::from_str(
+        r#"{"project_root":"/a","name":"a","available":true,"error":null,"counts":{"projects":1,"worktrees":0,"agents":0,"running":0,"suspended":0,"broken":0,"unknown":0,"running_ai_agents":0,"running_terminals":0}}"#,
+    )
+    .unwrap();
+    assert_eq!(old.identity, ProjectGitIdentity::default());
+
+    let worktree: WorktreeInventoryEntry = serde_json::from_str(
+        r#"{"project_root":"/a","id":"wt-1","name":"w","path":"/a/w","branch":"pu/w","status":"active","agent_ids":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(worktree.project_id, None);
+    let mut worktree = worktree;
+    worktree.project_id = Some("p-abcdefghijklmnop".into());
+    let json = serde_json::to_value(&worktree).unwrap();
+    assert_eq!(json["project_id"], "p-abcdefghijklmnop");
 }
 
 #[test]
@@ -592,7 +683,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 21);
+    assert_eq!(PROTOCOL_VERSION, 22);
 }
 
 // --- Workspace commands ---

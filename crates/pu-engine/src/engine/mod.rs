@@ -9,6 +9,7 @@ pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 mod conpty_tests;
 mod definitions;
 mod fs_ops;
+mod git_identity;
 mod helpers;
 mod inventory;
 mod machine_home;
@@ -143,8 +144,15 @@ pub struct Engine {
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
-    /// Signalled whenever a project is added, removed or reordered in the registry.
+    /// Signalled whenever a project is added, removed or reordered in the
+    /// registry, or a registered project's git identity changes.
     projects_changed: tokio::sync::broadcast::Sender<()>,
+    /// Registered projects' git identities, refreshed by watching `.git`.
+    git_identities: Arc<git_identity::GitIdentities>,
+    /// Keys local-only projects (D-H16); read lazily from `install_id_path`.
+    install_id: std::sync::OnceLock<String>,
+    /// `<daemon state dir>/install-id`; `None` keeps a per-engine random ID.
+    install_id_path: Option<std::path::PathBuf>,
     /// Whether startup finished checking the legacy registry for removals.
     registry_scan_done: tokio::sync::watch::Sender<bool>,
     /// Agents with a resume in progress, so two resumes of one agent can never
@@ -310,6 +318,9 @@ impl Engine {
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
+            git_identities: Arc::default(),
+            install_id: std::sync::OnceLock::new(),
+            install_id_path: None,
             registry_scan_done: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),

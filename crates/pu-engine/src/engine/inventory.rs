@@ -142,6 +142,9 @@ impl Engine {
         registry.registered = ordered;
         let needs_prune = legacy || !registry.legacy_pending.is_empty();
         *engine.project_registry.lock().unwrap() = registry;
+        // The default daemon's registry sits in `~/.pu/`, so its install ID
+        // does too.
+        engine.install_id_path = path.parent().map(pu_core::install_id::install_id_path);
         engine.project_registry_path = Some(path);
         // Only legacy clients represented removal by deleting a manifest.
         engine.registry_scan_done.send_replace(!needs_prune);
@@ -334,11 +337,29 @@ impl Engine {
     }
 
     /// Only explicit reopen may clear a tombstone, including inside the writer.
+    /// Reads the project's git identity again on every registration, pushing
+    /// the project list when it changed since it was last read.
     pub(super) async fn register_project(
         &self,
         root: &str,
         explicit: bool,
     ) -> Result<(), Response> {
+        self.register_project_entry(root, explicit).await?;
+        let path = PathBuf::from(root);
+        if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
+            let canonical = canonical.to_string_lossy().into_owned();
+            if self.registered_projects().contains(&canonical) {
+                let before = self.cached_git_identity(&canonical);
+                let after = self.refresh_git_identity(&canonical).await;
+                if before.is_some_and(|before| before != after) {
+                    let _ = self.projects_changed.send(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn register_project_entry(&self, root: &str, explicit: bool) -> Result<(), Response> {
         let root = root.to_owned();
         let home = self.home.clone();
         self.update_project_registry(move |next| {
@@ -806,13 +827,21 @@ impl Engine {
         } else {
             self.registered_projects().into_iter().collect()
         };
+        // Cached for registered roots: no git process and no `.git` read here.
+        let mut identities = std::collections::HashMap::new();
+        for (root, _) in &manifests {
+            identities.insert(root.clone(), self.git_identity(root).await);
+        }
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
         // Screens whose phase is read once the session lock is released, by
         // index into `report.agents`.
         let mut phase_screens = Vec::new();
         for (root, result) in manifests {
+            let identity = identities.remove(&root).unwrap_or_default();
+            let project_id = identity.project_id.clone();
             let mut project = ProjectInventoryEntry {
+                identity,
                 name: Path::new(&root)
                     .file_name()
                     .unwrap_or_default()
@@ -917,6 +946,7 @@ impl Engine {
                         parent_worktree_id: wt.parent_worktree_id.clone(),
                         status: wt.status,
                         agent_ids,
+                        project_id: project_id.clone(),
                     });
                 }
             }
