@@ -340,8 +340,11 @@ pub fn open_existing(pu_dir: &Path) -> Result<Option<Box<dyn MachineIdentity>>, 
 }
 
 /// Retires the current enrolment and enrols a new key: the one explicit way to
-/// change this machine's ID. The old record is kept beside the new one as
-/// `machine.json.retired-<time>`; the old key material is removed.
+/// change this machine's ID. The old key material is removed first, then the
+/// old record is kept beside the new one as `machine.json.retired-<time>`. A
+/// reenrolment that stops between the two leaves a record with no key, which
+/// needs reenrolment again; never a key with no record, which the next open
+/// would adopt as the old identity (P0 gate A9).
 pub fn reenrol(
     pu_dir: &Path,
     choice: BackendChoice,
@@ -351,13 +354,19 @@ pub fn reenrol(
     let dir = identity_dir(pu_dir);
     crate::private_fs::create_private_dir(&dir)?;
     let _lock = lock(&dir)?;
+    for backend in [Backend::File, Backend::SecureEnclave, Backend::Tpm] {
+        remove_key(&dir, backend)?;
+    }
+    crate::private_fs::sync_dir(&dir)?;
+    #[cfg(test)]
+    if tests::STOP_REENROL_AFTER_KEYS.with(std::cell::Cell::take) {
+        return Err(IdentityError::Key("stopped after removing the keys".into()));
+    }
     let record = record_path(pu_dir);
     if record.exists() {
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
         std::fs::rename(&record, dir.join(format!("machine.json.retired-{stamp}")))?;
-    }
-    for backend in [Backend::File, Backend::SecureEnclave, Backend::Tpm] {
-        remove_key(&dir, backend)?;
+        crate::private_fs::sync_dir(&dir)?;
     }
     enrol_choice(pu_dir, &dir, choice, &install_id)
 }
@@ -394,12 +403,26 @@ pub fn policy_fallback(backend: Backend) -> Option<Backend> {
     }
 }
 
-/// One enrolment at a time per identity directory.
+/// One enrolment at a time per identity directory. Temp files a write that
+/// stopped part-way left (see [`write_new_private`]) are removed under it.
 fn lock(dir: &Path) -> Result<std::fs::File, IdentityError> {
     let file = crate::private_fs::open_private_file(&dir.join("enrol.lock"))?;
     fs4::FileExt::lock(&file)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(TEMP_MARK) {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
     Ok(file)
 }
+
+/// In the name of every temp file [`write_new_private`] makes.
+const TEMP_MARK: &str = ".pu-tmp.";
 
 fn load_enrolled(
     dir: &Path,
@@ -528,14 +551,30 @@ fn boxed<K: MachineIdentity + 'static>(key: K) -> Box<dyn MachineIdentity> {
 }
 
 /// Writes `contents` to a new 0600 file at `path`, synced; fails if it exists.
+/// The bytes go to a temp file in the same (0700) directory, which is synced
+/// and then linked into place, so `path` never exists half-written (P0 gate
+/// A10). The link fails if `path` exists, like a rename that never replaces.
 fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut file = crate::private_fs::create_new_private_file(path)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    if let Some(parent) = path.parent() {
-        crate::private_fs::sync_dir(parent)?;
-    }
-    Ok(())
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let temp = parent.join(format!(".{name}{TEMP_MARK}{}", uuid::Uuid::new_v4()));
+    let write = || -> io::Result<()> {
+        let mut file = crate::private_fs::create_new_private_file(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::hard_link(&temp, path)
+    };
+    let written = write();
+    let _ = std::fs::remove_file(&temp);
+    written?;
+    crate::private_fs::sync_dir(parent)
 }
 
 /// Reads a private key-material file, checking its owner and mode; `None` if

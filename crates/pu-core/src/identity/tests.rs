@@ -8,6 +8,12 @@ use ring::signature::{
 
 use super::*;
 
+thread_local! {
+    /// Makes the next [`reenrol`] on this thread stop once the keys are gone.
+    pub(super) static STOP_REENROL_AFTER_KEYS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// A fixed SPKI: the P-256 prefix around the point `04 01 02 … 40`.
 fn sample_spki() -> Vec<u8> {
     let mut point = vec![0x04];
@@ -385,4 +391,43 @@ fn given_open_existing_should_load_an_enrolment_but_never_make_one() {
         open_existing(pu.path()),
         Err(IdentityError::ReenrolmentRequired { .. })
     ));
+}
+
+/// P0 gate A9: a reenrolment that stops after removing the key leaves a
+/// record with no key, which needs reenrolment; the old identity is never
+/// adopted again.
+#[test]
+fn given_a_reenrolment_that_stops_part_way_should_never_bring_back_the_old_identity() {
+    let pu = tempfile::tempdir().unwrap();
+    let old = open(pu.path(), BackendChoice::File).unwrap().machine_id();
+    STOP_REENROL_AFTER_KEYS.with(|stop| stop.set(true));
+    assert!(reenrol(pu.path(), BackendChoice::File).is_err());
+    assert_reenrolment(open(pu.path(), BackendChoice::File), &old);
+    let new = reenrol(pu.path(), BackendChoice::File).unwrap();
+    assert_ne!(new.machine_id(), old);
+}
+
+/// P0 gate A10: key and record files are written through a synced temp file
+/// in the same directory and linked into place, never over an existing file;
+/// temp files a stopped write left are removed under the enrol lock.
+#[test]
+fn given_a_private_write_should_never_replace_a_file_or_leave_its_temp_behind() {
+    let pu = tempfile::tempdir().unwrap();
+    let dir = identity_dir(pu.path());
+    crate::private_fs::create_private_dir(&dir).unwrap();
+    let path = dir.join("machine.json");
+    write_new_private(&path, b"first").unwrap();
+    let again = write_new_private(&path, b"second").unwrap_err();
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+
+    let stale = dir.join(format!(".machine.key{TEMP_MARK}left"));
+    std::fs::write(&stale, b"half").unwrap();
+    drop(lock(&dir).unwrap());
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(TEMP_MARK))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
