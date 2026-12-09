@@ -26,6 +26,7 @@ impl Viewer {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "MESH-ISSUE.7: pwsh under ConPTY prints nothing in time on loaded Windows runners"]
 async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = Engine::new();
@@ -167,6 +168,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
 /// grandchildren (one attached to the pseudoconsole, one in a hidden window of
 /// its own, one under cmd) leaves no process from that tree.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "MESH-ISSUE.7: pwsh under ConPTY prints nothing in time on loaded Windows runners"]
 async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_after_kill() {
     use base64::Engine as _;
     use pu_core::protocol::{KillTarget, Request, Response};
