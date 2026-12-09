@@ -6,6 +6,7 @@
 // checkout-level UI state (layouts, workspaces, drafts, selection) is saved under. Only
 // project-level state (order, the project row's expansion) moves to the project ID.
 
+import type { ProjectGitIdentity } from '../protocol';
 import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
@@ -32,23 +33,15 @@ export interface ProjectIdentity {
   readonly gitIdentityError: string | null;
 }
 
-/** The identity fields as they arrive on a `ProjectInventoryEntry` (all optional-nullable). */
-export interface ProjectIdentityWire {
-  readonly project_id?: string | null;
-  readonly remote_key?: string | null;
-  readonly remote_url?: string | null;
-  readonly default_branch?: string | null;
-  readonly current_branch?: string | null;
-  readonly head?: string | null;
-  readonly git_identity_error?: string | null;
-}
-
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** The identity an inventory entry reports, or null when its daemon reports none (older). */
-export function identityFromWire(entry: ProjectIdentityWire): ProjectIdentity | null {
+/**
+ * The identity a report carries (an inventory entry, the registry push, a publish or clone
+ * result), or null when its daemon reports none (older). Every field is optional-nullable.
+ */
+export function identityFromWire(entry: ProjectGitIdentity): ProjectIdentity | null {
   const identity: ProjectIdentity = {
     projectId: text(entry.project_id),
     remoteKey: text(entry.remote_key),
@@ -63,7 +56,7 @@ export function identityFromWire(entry: ProjectIdentityWire): ProjectIdentity | 
 
 /** Each reported root's identity, from an inventory report's project entries. */
 export function identitiesByRoot(
-  entries: readonly (ProjectIdentityWire & { readonly project_root: string })[],
+  entries: readonly (ProjectGitIdentity & { readonly project_root: string })[],
 ): Map<string, ProjectIdentity | null> {
   const identities = new Map<string, ProjectIdentity | null>();
   for (const entry of entries) {

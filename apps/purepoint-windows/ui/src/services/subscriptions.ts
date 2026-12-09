@@ -89,12 +89,9 @@ export type WorktreeFetchFailed = Extract<Response, { type: 'worktree_fetch_fail
 
 /**
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each
- * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none). Defined
- * here until the generated bindings name the field.
+ * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none).
  */
-export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'> & {
-  readonly identities?: Array<ProjectIdentityEntry> | null;
-};
+export type ProjectsChanged = Omit<ProjectsChangedResponse, 'type'>;
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 
