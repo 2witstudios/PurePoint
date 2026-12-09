@@ -774,3 +774,100 @@ final class PhoneUpstreamBadgeTests: XCTestCase {
                        "Up to date with origin/main, not fetched yet")
     }
 }
+
+// MARK: - MESH-ISSUE.17: the shared project grouping table
+
+/// docs/reference/fixtures/project-grouping, also loaded by the macOS/iPad tests
+/// (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts) and the
+/// bridge tests (project-grouping-fixture.test.js), so the three groupings cannot drift apart.
+/// Each report reaches the phone as the bridge relays it: non-empty fields, in camelCase (the
+/// bridge test holds the bridge to that).
+final class PhoneProjectGroupingFixtureTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // PurePointTests
+        .deletingLastPathComponent()  // purepoint-mobile
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
+
+    /// A wire report as the bridge relays it, or nil for an entry with no identity fields.
+    private func relayed(_ report: Any) throws -> String? {
+        guard let fields = report as? [String: Any] else { return nil }
+        var camel: [String: Any] = [:]
+        for (name, value) in fields {
+            if let text = value as? String, text.isEmpty { continue }
+            let parts = name.split(separator: "_")
+            let key = parts.enumerated().map { $0.offset == 0 ? String($0.element) : $0.element.prefix(1).uppercased() + $0.element.dropFirst() }.joined()
+            camel[key] = value
+        }
+        guard !camel.isEmpty else { return nil }
+        return String(decoding: try JSONSerialization.data(withJSONObject: camel, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    private func machine(_ computer: [String: Any], projects: [String]) throws -> AgentMachine {
+        let id = try XCTUnwrap(computer["id"] as? String), name = try XCTUnwrap(computer["name"] as? String)
+        let version = (computer["protocol"] as? Int).map(String.init) ?? "null"
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":true,"protocolVersion":\#(version),"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[\#(projects.joined(separator: ","))],"worktrees":[],"metadataStatus":"complete"}"#
+        return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+    }
+
+    func testGivenTheSharedFixtureShouldGroupLikeEveryClient() throws {
+        // The fixture is read from the source tree, which a test run on a device cannot see.
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "the shared fixture is only readable from the source tree (simulator)")
+        let data = try Data(contentsOf: Self.fixtureURL)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cases = try XCTUnwrap(fixture["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for fixtureCase in cases {
+            let name = try XCTUnwrap(fixtureCase["name"] as? String)
+            let computers = try XCTUnwrap(fixtureCase["computers"] as? [[String: Any]])
+            let checkouts = try XCTUnwrap(fixtureCase["checkouts"] as? [[String: Any]])
+            // Each computer's project list, report by report, through keepingIdentities as the
+            // model applies each fresh list.
+            let machines = try computers.map { computer -> AgentMachine in
+                let id = try XCTUnwrap(computer["id"] as? String)
+                let mine = checkouts.filter { $0["computer"] as? String == id }
+                let steps = mine.map { ($0["reports"] as? [Any])?.count ?? 0 }.max() ?? 0
+                var current: AgentMachine?
+                for step in 0..<max(steps, 1) {
+                    let projects = try mine.map { checkout -> String in
+                        let root = try XCTUnwrap(checkout["root"] as? String)
+                        let reports = checkout["reports"] as? [Any] ?? []
+                        let report = try reports.isEmpty ? nil : relayed(reports[min(step, reports.count - 1)])
+                        let folder = (root as NSString).lastPathComponent
+                        let identity = report.map { #","identity":\#($0)"# } ?? ""
+                        return #"{"id":"\#(root)","name":"\#(folder)","available":true,"error":null\#(identity)}"#
+                    }
+                    var next = try machine(computer, projects: projects)
+                    next.registeredProjects = WorkspaceProject.keepingIdentities(
+                        next.registeredProjects ?? [], previous: current?.registeredProjects)
+                    current = next
+                }
+                return try XCTUnwrap(current)
+            }
+            let groups = PhoneProjectGrouping.groups(machines, connected: true)
+            let actual: [[String: Any]] = groups.map { group in
+                let legacy = group.checkouts.count == 1
+                    && group.id == WorkspaceLocation.key([group.checkouts[0].machine.id, group.checkouts[0].project.id])
+                return [
+                    "key": legacy ? NSNull() : group.id as Any,
+                    "title": group.name,
+                    "remoteKey": group.remoteKey ?? NSNull() as Any,
+                    "noRemote": group.isLocalOnly,
+                    "checkouts": group.checkouts.map { checkout -> [String: Any] in
+                        [
+                            "computer": checkout.machine.id,
+                            "root": checkout.project.id,
+                            "branchTitle": checkout.project.identity?.branchTitle ?? NSNull() as Any,
+                            "gitIdentityError": checkout.project.identity?.gitIdentityError ?? NSNull() as Any,
+                            "fetchesBase": PhoneWorktreeLocations.fetchesBase(checkout),
+                        ]
+                    },
+                ]
+            }
+            let expected = try XCTUnwrap(fixtureCase["expect"] as? [[String: Any]])
+            XCTAssertEqual(NSArray(array: actual), NSArray(array: expected), name)
+        }
+    }
+}

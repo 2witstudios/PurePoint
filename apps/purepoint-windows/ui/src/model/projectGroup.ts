@@ -99,6 +99,23 @@ export function repositoryName(identity: ProjectIdentity | null | undefined): st
   return name === '' ? null : name;
 }
 
+/**
+ * The identity a checkout holds after `next` arrives (C1 Rev 2.1.2). A report that names no
+ * project ID (a timed-out or failed read, or an entry without identity fields) keeps the last
+ * identity that had one, so a checkout never drops out of its project for one bad read, and
+ * carries the report's `gitIdentityError` (null when it has none). Anything else replaces it.
+ * Shared with macOS and the phone through docs/reference/fixtures/project-grouping (MESH-ISSUE.17).
+ */
+export function mergedIdentity(
+  previous: ProjectIdentity | null,
+  next: ProjectIdentity | null,
+): ProjectIdentity | null {
+  if ((next?.projectId ?? null) !== null || previous === null || previous.projectId === null) {
+    return next;
+  }
+  return { ...previous, gitIdentityError: next?.gitIdentityError ?? null };
+}
+
 /** What a checkout row is titled: its branch, or the short head when detached. */
 export function branchTitle(identity: ProjectIdentity | null | undefined): string | null {
   if (identity?.currentBranch != null) return identity.currentBranch;
@@ -382,9 +399,12 @@ export function groupProjects(
         return a.offset - b.offset;
       })
       .map(({ checkout }) => checkout);
-    const identity = sorted
+    // Titled by whichever checkout reports `repo_name` (C1 Rev 2.1.2), so an older daemon's
+    // checkout listed first does not lowercase the title.
+    const remotes = sorted
       .map((checkout) => checkout.project.identity)
-      .find((candidate) => candidate?.remoteKey != null);
+      .filter((candidate) => candidate?.remoteKey != null);
+    const identity = remotes.find((candidate) => (candidate?.repoName ?? '') !== '') ?? remotes[0];
     const first = sorted[0]?.project;
     return {
       id,

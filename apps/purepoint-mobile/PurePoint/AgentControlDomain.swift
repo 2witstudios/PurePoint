@@ -369,8 +369,9 @@ struct AgentShortcut: Identifiable {
 }
 
 extension WorkspaceProject {
-    /// `projects` with each failed identity read replaced by the identity `previous` held for
-    /// the same root on the same machine (C1 Rev 2.1.2).
+    /// `projects` with each report that names no project ID (a failed identity read, or an entry
+    /// with no identity fields) replaced by the identity `previous` held for the same root on the
+    /// same machine (C1 Rev 2.1.2).
     static func keepingIdentities(_ projects: [Self], previous: [Self]?) -> [Self] {
         let known = Dictionary((previous ?? []).map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
         return projects.map { project in
@@ -966,16 +967,14 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
                   upstream: (try? c.decodeIfPresent(PhoneUpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
-    /// A read that failed (a timeout or a panic) reports the reason with no project ID (C1 Rev
-    /// 2.1.2); the client then keeps the last identity it knew for that checkout.
-    var isFailedRead: Bool { (projectId ?? "").isEmpty && !(gitIdentityError ?? "").isEmpty }
-
-    /// `next` for one checkout, or the identity known before it when `next` is a failed read:
-    /// the checkout stays in its project, carrying the new reason. Only removing the checkout
-    /// forgets it (the previous project list no longer holds it).
+    /// `next` for one checkout, or the identity known before it when `next` names no project ID
+    /// (a failed read, or an entry with no identity fields): the checkout stays in its project,
+    /// carrying the new reason (nil when there is none). Only removing the checkout forgets it
+    /// (the previous project list no longer holds it). The desktops apply the same rule
+    /// (docs/reference/fixtures/project-grouping, MESH-ISSUE.17).
     static func merged(_ next: Self?, previous: Self?) -> Self? {
-        guard let next, next.isFailedRead, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
-        kept.gitIdentityError = next.gitIdentityError
+        guard (next?.projectId ?? "").isEmpty, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
+        kept.gitIdentityError = next?.gitIdentityError
         return kept
     }
 
