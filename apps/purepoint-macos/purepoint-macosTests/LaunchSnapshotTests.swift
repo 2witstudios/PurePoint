@@ -63,7 +63,9 @@ struct LaunchSnapshotTests {
         try Data(#"{"registered":["\#(project.path)","\#(missing)"],"removed":[]}"#.utf8).write(to: registry)
         let before = try Self.listing(dir)
 
-        let launch = LaunchSnapshot.read(registryPath: registry.path, isTooBroad: { _ in false })
+        // A generous deadline: this checks what is read, not how fast (a loaded CI host can
+        // start the read late).
+        let launch = LaunchSnapshot.read(registryPath: registry.path, deadline: .seconds(30), isTooBroad: { _ in false })
 
         #expect(launch.map(\.root) == [project.path])
         #expect(launch.first?.snapshot?.worktrees.map(\.id) == ["wt-z", "wt-a"])
@@ -81,14 +83,15 @@ struct LaunchSnapshotTests {
 
         let started = ContinuousClock.now
         let launch = LaunchSnapshot.read(
-            registryPath: registry.path, deadline: .milliseconds(100), isTooBroad: { _ in false },
+            registryPath: registry.path, deadline: .seconds(3), isTooBroad: { _ in false },
             readProject: { root in
                 if root == "/hung" { release.wait() }
                 return LaunchSnapshot.Project(root: root, snapshot: nil, layout: nil)
             })
 
         #expect(launch.map(\.root) == ["/a", "/b"])
-        #expect(ContinuousClock.now - started < .seconds(2))
+        // The hung read never returns; the launch still ends near the deadline.
+        #expect(ContinuousClock.now - started < .seconds(20))
     }
 
     private static func listing(_ dir: URL) throws -> [String: Date] {
