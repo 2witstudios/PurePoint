@@ -123,10 +123,19 @@ CHECKS = (
 )
 
 
+# Components whose jobs run on macOS runners. Shared macOS runners are spent
+# once per batch (AOPS-2): pull requests into an integration branch skip them,
+# and the batch gets them from its pull request to main or a manual run.
+MACOS_RUNNER_COMPONENTS = ("macos", "mobile_swift", "packaging", "release_archive", "universal")
+
+
 def detect(event_name, event_path):
     """Return step outputs; only pull requests are routed by changed paths."""
     if event_name == "pull_request":
-        flags = components(changed_paths(json.loads(Path(event_path).read_text())))
+        event = json.loads(Path(event_path).read_text())
+        flags = components(changed_paths(event))
+        if event["pull_request"]["base"].get("ref", "main") != "main":
+            flags.update({component: False for component in MACOS_RUNNER_COMPONENTS})
     else:
         flags = components([], full=True)
     return {
@@ -140,6 +149,8 @@ def require_checks(results):
         raise ValueError("Changed-component detection did not succeed")
     if results.get("windows-parity", {}).get("result") != "success":
         raise ValueError("Windows parity matrix did not pass")
+    if results.get("lint", {}).get("result") != "success":
+        raise ValueError("Format and lint did not pass")
     for job, component in CHECKS:
         flag = results["changes"]["outputs"].get(component)
         if flag not in ("true", "false"):
