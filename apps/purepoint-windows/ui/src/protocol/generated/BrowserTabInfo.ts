@@ -21,4 +21,9 @@ export type BrowserTabInfo = {
    * The agent that opened the tab; `None` when the person did.
    */
   opener?: string | null;
+  /**
+   * The tab is in the visible sign-in window (`SignIn`): the person is signing in
+   * there, and agents' page actions wait until they are done.
+   */
+  sign_in?: boolean;
 };

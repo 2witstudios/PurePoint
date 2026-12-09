@@ -18,7 +18,11 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     let width: Int
     let height: Int
 
+    /// In the visible sign-in window on the project's machine (absent from older daemons).
+    var signIn: Bool? = nil
+
     var isHumanDriving: Bool { driver == "human" }
+    var isSigningIn: Bool { signIn == true }
 
     enum CodingKeys: String, CodingKey {
         case tabId = "tab_id"
@@ -26,6 +30,7 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
         case canGoBack = "can_go_back"
         case canGoForward = "can_go_forward"
         case width, height
+        case signIn = "sign_in"
     }
 }
 

@@ -11,6 +11,8 @@ import UIKit
 /// `pu browser`; "Take Control" stops them until the person hands it back.
 struct BrowserPaneView: View {
     let onFocus: () -> Void
+    /// The project runs on this machine, so a sign-in window can open on this screen.
+    private let canSignIn: Bool
     @State private var session: BrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
@@ -18,9 +20,14 @@ struct BrowserPaneView: View {
 
     init(
         workspaceId: String, surfaceId: Int, client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
-        registry: WorkspaceRegistry, onFocus: @escaping () -> Void
+        registry: WorkspaceRegistry, isLocal: Bool = false, onFocus: @escaping () -> Void
     ) {
         self.onFocus = onFocus
+        #if os(macOS)
+        self.canSignIn = isLocal
+        #else
+        self.canSignIn = false
+        #endif
         self.startsBlank = tabId == nil && url == nil
         _session = State(
             initialValue: BrowserSession(
@@ -49,6 +56,9 @@ struct BrowserPaneView: View {
                 )
                 .background(Color.white)
                 overlay
+                if session.tab?.isSigningIn == true {
+                    signInBanner
+                }
                 if let notice = session.notice {
                     Text(notice)
                         .font(.callout)
@@ -103,6 +113,12 @@ struct BrowserPaneView: View {
                     addressFocused = false
                 }
 
+            if canSignIn && session.tab?.isSigningIn != true {
+                Button(action: session.signIn) { Image(systemName: "person.badge.key") }
+                    .help("Sign in to this site in a browser window, with Google, a passkey or a password manager")
+                    .disabled(session.phase != .live)
+            }
+
             driverControl
         }
         .buttonStyle(.borderless)
@@ -127,6 +143,22 @@ struct BrowserPaneView: View {
             }
             .help("Stop agents from acting in this tab until you hand it back.")
         }
+    }
+
+    /// The page is in a visible window while the person signs in; agents wait.
+    private var signInBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.badge.key").foregroundStyle(.secondary)
+            Text("Signing in, in a browser window. Close the window or click Done when you're finished. Agents wait until then.")
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Done", action: session.finishSignIn)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     // MARK: - States

@@ -37,7 +37,11 @@ import {
 } from '../../model/browser.ts';
 import type { BrowserInputEvent } from '../../protocol';
 import type { OpenBrowserStream } from '../../services/browser.ts';
-import { BrowserSession, type BrowserFrame } from '../../state/browserSession.ts';
+import {
+  BrowserSession,
+  type BrowserFrame,
+  type BrowserSessionOptions,
+} from '../../state/browserSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import './browser.css';
 
@@ -54,6 +58,8 @@ export interface BrowserPaneViewProps {
   onTabChange: (tabId: string, url: string | null) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenBrowserStream;
+  /** Tests answer the sign-in window's requests; the app sends them to the daemon. */
+  request?: BrowserSessionOptions['request'];
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
 }
 
@@ -70,6 +76,7 @@ export function BrowserPaneView({
   onFocus,
   onTabChange,
   open,
+  request,
   clipboard,
 }: BrowserPaneViewProps) {
   const clip = clipboard ?? systemClipboard();
@@ -81,6 +88,7 @@ export function BrowserPaneView({
         tabId,
         url,
         ...(open === undefined ? {} : { open }),
+        ...(request === undefined ? {} : { request }),
         copy: (text) => {
           void clip?.writeText(text).catch(() => undefined);
         },
@@ -150,6 +158,9 @@ export function BrowserPaneView({
   }, [clip, session]);
 
   const human = isHumanDriving(tab);
+  const signingIn = tab?.sign_in === true;
+  // The window opens on the project's machine: offered for this computer's projects only.
+  const canSignIn = machineId === null && !signingIn;
   return (
     <div className="browser-pane" data-testid="browser-pane">
       <form
@@ -217,6 +228,20 @@ export function BrowserPaneView({
             setDraft(null);
           }}
         />
+        {canSignIn && (
+          <button
+            type="button"
+            className="browser-toolbar-button"
+            aria-label="Sign In in a Window"
+            title="Sign in to this site in a browser window, with Google, a passkey or a password manager"
+            disabled={phase.kind !== 'live'}
+            onClick={() => {
+              session.signIn();
+            }}
+          >
+            <Icon name="key" size={14} />
+          </button>
+        )}
         {human ? (
           <button
             type="button"
@@ -293,6 +318,24 @@ export function BrowserPaneView({
               session.reopen();
             }}
           />
+        )}
+        {signingIn && (
+          <div className="browser-sign-in" role="status" data-testid="browser-sign-in">
+            <Icon name="key" size={14} />
+            <span className="browser-sign-in-text">
+              Signing in, in a browser window. Close the window or click Done when you're finished.
+              Agents wait until then.
+            </span>
+            <button
+              type="button"
+              className="browser-message-button"
+              onClick={() => {
+                session.finishSignIn();
+              }}
+            >
+              Done
+            </button>
+          </div>
         )}
         {notice !== null && (
           <div className="browser-notice" role="status">

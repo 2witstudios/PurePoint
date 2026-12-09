@@ -13,7 +13,7 @@
 // - A resize asked for before the backend session exists is kept and sent once it does (the
 //   backend then replays it on every reattach, as the Swift session does).
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { BrowserInputEvent, BrowserOp, BrowserTabInfo } from '../protocol';
+import type { BrowserInputEvent, BrowserOp, BrowserTabInfo, Request, Response } from '../protocol';
 import {
   BROWSER_FAILED_AFTER,
   BROWSER_NOTICE_MS,
@@ -30,6 +30,7 @@ import {
   type OpenBrowserStream,
   openBrowserStream,
 } from '../services/browser';
+import { daemonRequest } from '../services/daemon';
 
 /** The frame on screen: a base64 JPEG and the CSS viewport it shows. */
 export interface BrowserFrame {
@@ -62,6 +63,8 @@ export interface BrowserSessionOptions {
   /** The pane shows another tab or page: record it so it reattaches after a relaunch. */
   readonly onTabChange?: (tabId: string, url: string | null) => void;
   readonly open?: OpenBrowserStream;
+  /** Sends a plain request to this computer's daemon (the sign-in window is local only). */
+  readonly request?: (request: Request) => Promise<Response>;
   /** Puts Copy's text on the clipboard. */
   readonly copy?: (text: string) => void;
   readonly setTimer?: (run: () => void, ms: number) => unknown;
@@ -170,6 +173,40 @@ export class BrowserSession {
 
   // MARK: - Actions
 
+  /**
+   * Opens this page in a visible browser window on this computer, to sign in with Google, a
+   * passkey or a password manager (Swift `BrowserSession.signIn`). The pane follows the
+   * window's tab and returns to the headless browser when the window closes.
+   */
+  signIn(): void {
+    const url = this.state.tab?.url ?? this.lastUrl;
+    this.signInRequest({ action: 'sign_in', url: url ?? null }, true);
+  }
+
+  /** Closes the sign-in window; the pane reopens the page headless. */
+  finishSignIn(): void {
+    this.signInRequest({ action: 'sign_in', done: true }, false);
+  }
+
+  private signInRequest(op: BrowserOp, follow: boolean): void {
+    const request = this.options.request ?? daemonRequest;
+    request({ type: 'browser', project_root: this.projectRoot, op }).then(
+      (reply) => {
+        if (reply.type === 'browser_tab' && follow) {
+          // The old tab closed with the headless browser: follow the window's tab.
+          this.stop();
+          this.tabId = reply.tab.tab_id;
+          this.start();
+        } else if (reply.type === 'error') {
+          this.showNotice(reply.message);
+        }
+      },
+      (error: unknown) => {
+        this.showNotice(errorText(error));
+      },
+    );
+  }
+
   navigate(address: string): void {
     const url = address.trim();
     if (url === '') return;
@@ -277,6 +314,12 @@ export class BrowserSession {
         return;
       case 'closed':
         this.ended();
+        if (this.state.tab?.sign_in === true) {
+          // The sign-in window closed: show the page again in the headless browser, which
+          // now has what the person signed in to.
+          this.reopen();
+          return;
+        }
         this.store.setState({ phase: { kind: 'closed' }, frame: null });
         return;
       case 'failed':

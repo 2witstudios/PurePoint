@@ -366,6 +366,7 @@ pu browser console [--clear]
 pu browser eval <expression>
 pu browser wait [--text <text>] [--timeout <ms>]
 pu browser control human|agent
+pu browser sign-in [<url>] [--done]
 ```
 
 Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. Bare addresses get a scheme: `localhost:3000` and other local hosts become `http://`, anything else `https://`.
@@ -373,6 +374,8 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 `snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
 
 `open` loads a page off screen, for your own checks. `show` puts a page in front of the person in your workspace: it brings the page forward if it is already shown, else adds a tab to a pane that already shows your pages, else opens a new pane to the right of your chat, else adds a tab beside your chat. It never moves the person's focus. Without an address, `show` shows the `--tab` page (default: the last). With an address, both reuse a page you already have open at that address (reloading it) instead of opening another. A local file (`./index.html`, `~/designs/x/index.html`) opens as a `file://` URL.
+
+`sign-in` reopens the project's browser as a visible window on this computer, on the same profile, for sites the headless browser can't sign in to: Google, passkeys and password managers. The person signs in there and closes the window, or you run `sign-in --done`. The headless browser then has the same sign-ins. While the window is open, page actions fail with `BROWSER_SIGNING_IN`. On a machine without a display it fails with `BROWSER_NO_WINDOW`. Agents: ask the person to sign in this way when a site refuses the headless browser.
 
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 

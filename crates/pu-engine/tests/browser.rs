@@ -1708,3 +1708,94 @@ async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
     );
     restarted.shutdown().await;
 }
+
+// The sign-in window: a visible browser on the same profile, for sites that refuse
+// the headless one. What is signed in there must be there when it goes headless.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_window_should_hand_its_sign_ins_back_to_the_headless_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    if !pu_engine::browser::launch::has_display() {
+        eprintln!("skipping: no display for a browser window");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    open(&manager, &url).await;
+
+    let window = match manager
+        .handle(
+            "/p",
+            BrowserOp::SignIn {
+                url: Some(url.clone()),
+                done: false,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab,
+        other => panic!("sign-in: {other:?}"),
+    };
+    assert!(window.sign_in, "the tab is marked as the sign-in window's");
+    let eval = |caller, expression: &str| {
+        manager.handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(window.tab_id.clone()),
+                expression: expression.into(),
+            },
+            caller,
+        )
+    };
+    // Agents wait while the person signs in.
+    let refused = eval(Caller::Agent, "1").await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_SIGNING_IN"),
+        "{refused:?}"
+    );
+    // Google refuses a browser that reports automation or a headless user agent.
+    let reported = eval(
+        Caller::Viewer,
+        "JSON.stringify([navigator.webdriver, /Headless/.test(navigator.userAgent)])",
+    )
+    .await;
+    assert!(
+        matches!(&reported, Response::BrowserEvalResult { value, .. } if value == "[false,false]"),
+        "{reported:?}"
+    );
+    let set = eval(
+        Caller::Viewer,
+        "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
+         document.cookie = 'pu_sid=1; path=/'; localStorage.setItem('pu_token', 'kept'); 'ok'",
+    )
+    .await;
+    assert!(matches!(set, Response::BrowserEvalResult { .. }), "{set:?}");
+
+    let done = manager
+        .handle(
+            "/p",
+            BrowserOp::SignIn {
+                url: None,
+                done: true,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let state = signed_in_state(&manager, &url).await;
+    assert!(
+        state.contains("pu_kept=1") && state.contains("pu_sid=1") && state.ends_with("| kept"),
+        "a sign-in made in the window was lost going headless: {state:?}"
+    );
+    let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
+    assert!(
+        matches!(&tabs, Response::BrowserTabs { tabs } if tabs.iter().all(|t| !t.sign_in)),
+        "back to headless: {tabs:?}"
+    );
+    manager.shutdown().await;
+}

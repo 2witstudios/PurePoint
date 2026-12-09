@@ -30,6 +30,12 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+- Sign in to sites the browser pane can't handle, such as Google, passkeys and password managers, in a real browser window. Click the key button in a browser pane on the Mac or Windows, or run `pu browser sign-in <url>`. The project's browser opens as a normal window on this computer with the same profile. Sign in there, then close the window or click **Done**. The pane comes back on the same page, still signed in, and agents use that sign-in too. Agents wait while the window is open. Works only for projects on this computer.
+
+### Changed
+- On macOS, the project browser now stores its cookies with a key of its own instead of your login keychain, so sign-ins carry between the sign-in window and the pane. Sites you signed in to in the browser pane before this update need one more sign-in.
+
 ### Fixed
 - Signing in to a site in the browser pane and then closing the pane, or the browser stopping after 30 idle minutes or with the daemon, no longer loses the sign-in. The daemon now asks Chrome to close, which saves cookies and site storage, instead of killing it. Chrome saves them only about every 30 seconds, so a sign-in made shortly before the stop was lost.
 - Sites that keep you signed in with a session cookie no longer sign you out each time the project's browser stops after 30 idle minutes, closes with its last tab or restarts with the daemon. PurePoint saves those cookies, readable only by you, when it closes the browser and restores them when it starts again.
