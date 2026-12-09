@@ -151,7 +151,7 @@ security check stops a browser it drives.
 
 ## Good to know
 
-- Opening a chat starts its agent in the background without sending a message. After 15 idle minutes, a chat that can reopen its session or has never run a turn stops its process and keeps its controls. The next message or model or mode change starts the agent again.
+- Opening a chat starts its agent in the background without sending a message. The agent's process then keeps running between turns, so commands it left running in the background, watches and session-only scheduled jobs keep going. To free memory, set `chatIdleStopMinutes: <n>` in `.pu/config.yaml`: a chat idle that long that can reopen its session or has never run a turn stops its process and keeps its controls, unless the agent still has processes of its own running. The next message or model or mode change starts the agent again.
 - On daemon restart, chats whose processes were running or have held messages recover in staggered starts. The daemon resumes queued messages in order. You can retry a turn interrupted by the restart. If the project changed an agent's launch, its queued messages wait for explicit action.
 - Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
 - A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue. The sequence waits for each injected turn to end before advancing.
