@@ -298,3 +298,7 @@ impl Engine {
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "control_load_tests.rs"]
+mod load_tests;
