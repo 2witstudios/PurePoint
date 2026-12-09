@@ -259,7 +259,7 @@ fn open_connection(path: &Path) -> Result<Connection, StateError> {
     // SQLite's NOFOLLOW refuses a link anywhere in the path (macOS `/var`,
     // a linked home), so resolve the checked directory once and refuse links
     // only from there on.
-    let dir = std::fs::canonicalize(dir)?;
+    let dir = pu_core::canon::canonicalize(dir)?;
     let path = &dir.join(path.file_name().expect("database path has a file name"));
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {}

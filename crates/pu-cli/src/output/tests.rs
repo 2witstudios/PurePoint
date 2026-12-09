@@ -22,6 +22,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         trigger_unsupported: false,
         trigger_total: None,
         placement: None,
+        run: Default::default(),
     }
 }
 
