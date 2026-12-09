@@ -9,7 +9,7 @@ import UserNotifications
 /// The extension target compiles this file with `PUREPOINT_PUSH_EXTENSION` set, together with
 /// `PushPayload.swift` and `PushKeys.swift`, and names the Keychain group in its Info.plist
 /// (`PPPushKeychainGroup`), the same group as the app.
-final class NotificationService: UNNotificationServiceExtension {
+nonisolated final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
     private var fallback: UNNotificationContent?
 
