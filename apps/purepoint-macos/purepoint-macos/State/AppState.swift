@@ -156,9 +156,17 @@ final class AppState {
     /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
     /// observable to the sidebar.
     @ObservationIgnored let projectGroupOrder = ProjectGroupOrderStore()
-    /// This computer's daemon as the Local checkouts show it: online once it answers, "Daemon
-    /// stopped" when it could not be started. The iPad has no Local and leaves it online.
+    /// This computer's daemon as the Local checkouts show it, from the live connection to it:
+    /// online while the project subscription is up, "Daemon stopped" when it could not be
+    /// started or is lost mid-session (stopped, crashed, restarting) until it is back. The
+    /// iPad has no Local and leaves it online.
     private(set) var localDaemonHealth: CheckoutLocation.Health = .online
+
+    /// The live connection to this computer's daemon came up (true) or was lost (false).
+    func noteLocalDaemonConnection(_ connected: Bool) {
+        let health: CheckoutLocation.Health = connected ? .online : .unavailable("Daemon stopped")
+        if localDaemonHealth != health { localDaemonHealth = health }
+    }
     private(set) var projectGroupOrderRevision = 0
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
@@ -473,11 +481,13 @@ final class AppState {
                 try await ready.value
             } catch {
                 // The Local checkouts grey with the reason until the daemon answers (MESH-TREE.1).
-                self?.localDaemonHealth = .unavailable("Daemon stopped")
+                self?.noteLocalDaemonConnection(false)
             }
             // Home is discovered alongside the project list, not before it (PERF-LAUNCH-1).
             Task { [weak self] in _ = try? await self?.discoverLocalMachineHome() }
-            await subscription.start { [weak self] roots, identities in self?.applyLocalProjects(roots, identities: identities) }
+            await subscription.start(
+                onChange: { [weak self] roots, identities in self?.applyLocalProjects(roots, identities: identities) },
+                onConnection: { [weak self] connected in self?.noteLocalDaemonConnection(connected) })
         }
     }
 
@@ -561,8 +571,6 @@ final class AppState {
     /// Match the sidebar to the owning daemon's authoritative registry.
     func applyLocalProjects(_ roots: [String], identities: [String: ProjectIdentity]? = nil) {
         #if os(macOS)
-        // The daemon answered: the Local checkouts are reachable.
-        if localDaemonHealth != .online { localDaemonHealth = .online }
         let registered = Set(roots)
         for project in projects {
             if registered.contains(canonicalRoot(of: project.projectRoot)) {
@@ -1001,11 +1009,16 @@ final class AppState {
         guard let project = projectState(forId: checkout) else {
             return "The checkout this project row acted on is gone. Select the project again."
         }
-        if let machineId = ProjectKey(id: checkout).machineId,
-            let machine = machines.first(where: { $0.machine.id == machineId }),
-            let reason = CheckoutLocation.machine(machine).unreachableReason
-        {
-            return reason
+        if let machineId = ProjectKey(id: checkout).machineId {
+            if let machine = machines.first(where: { $0.machine.id == machineId }),
+                let reason = CheckoutLocation.machine(machine).unreachableReason
+            {
+                return reason
+            }
+        } else {
+            var local = CheckoutLocation.local(name: localMachineName ?? "This computer")
+            local.health = localDaemonHealth
+            if let reason = local.unreachableReason { return reason }
         }
         return project.isUnavailable ? "\(project.projectName) is unavailable." : nil
     }

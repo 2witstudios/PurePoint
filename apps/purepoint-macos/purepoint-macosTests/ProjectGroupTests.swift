@@ -423,6 +423,35 @@ struct ProjectGroupTests {
         #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)?.contains("gone") == true)
     }
 
+    @Test func givenTheLocalDaemonLostMidSessionShouldGreyTheLocalCheckoutsAndRecover() throws {
+        let app = AppState(service: GroupTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        let local = checkout("/Users/me/pp")
+        func localRow() throws -> SidebarRowPresentation {
+            let nodes = SidebarTree.build(
+                projects: [local], machines: [], workspacesByProject: [:], localName: "Mac",
+                localHealth: app.localDaemonHealth)
+            return try #require(nodes.first?.children.first).presentation(isExpanded: true)
+        }
+        app.applyLocalProjects([local.projectId])
+        app.noteLocalDaemonConnection(true)
+        #expect(try !localRow().isDimmed)
+        #expect(app.pinnedCheckoutUnavailableReason(local.projectId) == nil)
+
+        // The daemon stops or restarts mid-session: the subscription loses its connection.
+        app.noteLocalDaemonConnection(false)
+        #expect(app.localDaemonHealth == .unavailable("Daemon stopped"))
+        let lost = try localRow()
+        #expect(lost.isDimmed)
+        #expect(lost.accessibilityLabel.contains("Mac: Daemon stopped"))
+        #expect(app.pinnedCheckoutUnavailableReason(local.projectId)?.hasSuffix(": Daemon stopped") == true)
+
+        // It comes back: the subscription is up again.
+        app.noteLocalDaemonConnection(true)
+        #expect(app.localDaemonHealth == .online)
+        #expect(try !localRow().isDimmed)
+        #expect(app.pinnedCheckoutUnavailableReason(local.projectId) == nil)
+    }
+
     @Test func givenAHugeReportShouldKeepABoundedSnapshotWithoutTheRemoteURL() throws {
         let worktrees = (0..<250).map {
             MachineCheckoutSnapshot.Worktree(id: "wt-\($0)", branch: "b\($0)", parentWorktreeId: nil, path: "/w/\($0)")

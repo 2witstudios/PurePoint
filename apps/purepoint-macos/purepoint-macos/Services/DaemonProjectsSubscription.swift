@@ -17,17 +17,23 @@ actor DaemonProjectsSubscription {
     }
 
     /// Delivers each list of roots, with their git identities when the daemon sends them
-    /// (MESH-PROJ.1), until `stop()`. Reconnects with backoff after a failure.
-    func start(onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void) async {
+    /// (MESH-PROJ.1), until `stop()`. Reconnects with backoff after a failure. `onConnection`
+    /// hears true each time the subscription is up and false each time it is lost (the daemon
+    /// stopped or restarted), so the Local checkouts can grey and recover with it.
+    func start(
+        onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void,
+        onConnection: (@MainActor (Bool) -> Void)? = nil
+    ) async {
         var backoff = Self.initialBackoff
         let maxBackoff: UInt64 = 10_000_000_000  // 10s
         while !stopped {
             do {
-                try await run(onChange: onChange)
+                try await run(onChange: onChange, onConnection: onConnection)
                 backoff = Self.initialBackoff
             } catch is CancellationError {
                 return
             } catch {
+                if !stopped { await onConnection?(false) }
                 #if os(iOS)
                 if await AppActivity.shared.isInBackground {
                     await AppActivity.shared.untilForeground()
@@ -66,7 +72,10 @@ actor DaemonProjectsSubscription {
         return !stopped
     }
 
-    private func run(onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void) async throws {
+    private func run(
+        onChange: @escaping @MainActor ([String], [String: ProjectIdentity]?) -> Void,
+        onConnection: (@MainActor (Bool) -> Void)?
+    ) async throws {
         let (conn, reader) = try await client.connect()
         // Stopped while connecting: nothing else would ever close this connection.
         guard !stopped else {
@@ -79,6 +88,7 @@ actor DaemonProjectsSubscription {
         guard case .projectsSubscribed = DaemonClient.parse(try await reader.readLine()) else {
             throw DaemonStatusError.unexpectedResponse
         }
+        await onConnection?(true)
         while !stopped {
             if case .projectsChanged(let projects, let identities) = DaemonClient.parse(try await reader.readLine()) {
                 await onChange(projects, identities)
