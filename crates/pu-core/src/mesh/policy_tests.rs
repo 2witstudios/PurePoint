@@ -25,6 +25,7 @@ fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
 fn policy() -> Policy {
     let mut policy = Policy::initial(
         "x-test",
+        Some("home"),
         entry("m-admin", MemberKind::Computer, "01", true),
         100,
     );

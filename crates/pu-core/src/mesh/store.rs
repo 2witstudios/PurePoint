@@ -1,7 +1,7 @@
 //! This computer's mesh state, `~/.pu/mesh/` (0700): the pinned root
 //! (`root.pem`), its member certificate (`member.pem`), the applied policy
-//! (`policy.json`), local restrictions (`local.json`), the mesh's name
-//! (`mesh.json`) and, on an admin, the root key (`root.key`: 0600 PKCS#8,
+//! (`policy.json`, which also names the mesh), local restrictions
+//! (`local.json`) and, on an admin, the root key (`root.key`: 0600 PKCS#8,
 //! DPAPI-protected on Windows). Every write is atomic. Audit lines go to
 //! `audit.log` and never carry a key or a recovery key.
 
@@ -35,12 +35,6 @@ pub struct MeshSummary {
     /// Unix seconds.
     pub cert_expires_at: i64,
     pub root_fingerprint: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct MeshMeta {
-    #[serde(default)]
-    name: Option<String>,
 }
 
 /// What applying a policy changed.
@@ -166,7 +160,7 @@ impl MeshStore {
             .map(|(_, c)| c.validity().not_after.timestamp())
             .map_err(|e| MeshError::Certificate(e.to_string()))?;
         Ok(Some(MeshSummary {
-            name: self.meta().name,
+            name: policy.as_ref().and_then(|p| p.name.clone()),
             admin: self.read("root.key")?.is_some(),
             policy_version: policy.map(|p| p.version).unwrap_or_default(),
             cert_expires_at: expires_at,
@@ -174,14 +168,6 @@ impl MeshStore {
             mesh_id,
             member_id,
         }))
-    }
-
-    fn meta(&self) -> MeshMeta {
-        self.read("mesh.json")
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
     }
 
     fn refuse_if_member(&self) -> Result<(), MeshError> {
@@ -210,6 +196,7 @@ impl MeshStore {
         let member = verify_member(root.cert_der(), &cert, root.mesh_id(), now)?;
         let policy = Policy::initial(
             root.mesh_id(),
+            mesh_name,
             RosterEntry {
                 id: member.member_id.clone(),
                 kind: MemberKind::Computer,
@@ -222,13 +209,6 @@ impl MeshStore {
         let envelope = policy.sign(&root)?;
         self.write("root.key", &seal(root.pkcs8())?)?;
         self.write_membership(&root.cert_der().to_vec(), &cert, &envelope)?;
-        self.write(
-            "mesh.json",
-            &serde_json::to_vec(&MeshMeta {
-                name: mesh_name.map(str::to_string),
-            })
-            .unwrap_or_default(),
-        )?;
         self.audit(
             now,
             &format!("create mesh={} admin={}", root.mesh_id(), member.member_id),
@@ -365,7 +345,6 @@ impl MeshStore {
             "member.pem",
             "policy.json",
             "local.json",
-            "mesh.json",
             "root.pem",
         ] {
             self.remove(name)?;

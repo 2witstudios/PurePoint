@@ -39,6 +39,9 @@ pub struct Envelope {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Policy {
     pub mesh_id: String,
+    /// The mesh's display name, the same on every member (Rev 2.4.2).
+    #[serde(default)]
+    pub name: Option<String>,
     pub version: u64,
     /// Unix seconds.
     pub issued_at: i64,
@@ -109,9 +112,10 @@ fn policy_error(error: impl std::fmt::Display) -> MeshError {
 impl Policy {
     /// The first policy of a new mesh: its creator, an admin, and the default
     /// reads between computers (every mutation needs an explicit grant).
-    pub fn initial(mesh_id: &str, creator: RosterEntry, now: i64) -> Self {
+    pub fn initial(mesh_id: &str, name: Option<&str>, creator: RosterEntry, now: i64) -> Self {
         Self {
             mesh_id: mesh_id.to_string(),
+            name: name.map(str::to_string),
             version: 1,
             issued_at: now,
             hub: None,

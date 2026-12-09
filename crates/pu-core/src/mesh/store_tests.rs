@@ -72,6 +72,10 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     let (admin, member, _) = mesh();
     let policy = member.store.policy().unwrap().unwrap();
     assert_eq!(policy.members.len(), 2);
+    // The name is in the signed policy, so every member shows it (Rev 2.4.2).
+    assert_eq!(policy.name.as_deref(), Some("home"));
+    let summary = member.store.summary(&member.spki).unwrap().unwrap();
+    assert_eq!(summary.name.as_deref(), Some("home"));
     assert!(
         policy
             .members
