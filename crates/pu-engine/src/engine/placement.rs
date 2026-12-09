@@ -587,34 +587,11 @@ async fn run_clone(
         Ok(child) => child,
         Err(error) => return CloneOutcome::Failed("IO_ERROR", error.to_string()),
     };
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
     let mut parser = ProgressParser::default();
-    let mut buffer = [0u8; 4096];
-    let mut quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
-    loop {
-        tokio::select! {
-            changed = cancel.changed() => {
-                if changed.is_err() || *cancel.borrow() {
-                    let _ = child.kill().await;
-                    return CloneOutcome::Cancelled;
-                }
-            }
-            read = stderr.read(&mut buffer) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    for (phase, percent) in parser.feed(&buffer[..n]) {
-                        send(phase, percent);
-                        quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
-                    }
-                }
-            },
-            () = tokio::time::sleep_until(quiet_until) => {
-                // Keep-alive: the latest progress again (Connecting before any).
-                let (phase, percent) = parser.last.unwrap_or((ClonePhase::Connecting, None));
-                send(phase, percent);
-                quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
-            }
-        }
+    if let Pumped::Cancelled = pump_progress(stderr, &mut parser, &mut cancel, send).await {
+        kill_clone(&mut child).await;
+        return CloneOutcome::Cancelled;
     }
     let status = tokio::select! {
         status = child.wait() => status,
@@ -622,7 +599,7 @@ async fn run_clone(
             // The guard `wait_for` returns is not Send: drop it here.
             let _ = cancel.wait_for(|cancelled| *cancelled).await.is_ok();
         } => {
-            let _ = child.kill().await;
+            kill_clone(&mut child).await;
             return CloneOutcome::Cancelled;
         }
     };
@@ -634,6 +611,66 @@ async fn run_clone(
         }
         Err(error) => CloneOutcome::Failed("IO_ERROR", error.to_string()),
     }
+}
+
+/// How [`pump_progress`] ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Pumped {
+    /// git closed its stderr (it is exiting).
+    Closed,
+    Cancelled,
+}
+
+/// Feeds git's `--progress` stderr to `parser`, sending each change, and
+/// re-sends the latest progress (Connecting before any) whenever
+/// [`CLONE_KEEPALIVE`] passes without one, until the stream closes or
+/// `cancel` is set. Generic over the stream so the keep-alive is tested
+/// without a git process: on Windows a child's pipe is read on a blocking
+/// thread, which stops paused test time from advancing.
+async fn pump_progress(
+    mut stderr: impl tokio::io::AsyncRead + Unpin,
+    parser: &mut ProgressParser,
+    cancel: &mut watch::Receiver<bool>,
+    send: &impl Fn(ClonePhase, Option<u8>),
+) -> Pumped {
+    let mut buffer = [0u8; 4096];
+    let mut quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+    loop {
+        tokio::select! {
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
+                    return Pumped::Cancelled;
+                }
+            }
+            read = stderr.read(&mut buffer) => match read {
+                Ok(0) | Err(_) => return Pumped::Closed,
+                Ok(n) => {
+                    for (phase, percent) in parser.feed(&buffer[..n]) {
+                        send(phase, percent);
+                        quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+                    }
+                }
+            },
+            () = tokio::time::sleep_until(quiet_until) => {
+                let (phase, percent) = parser.last.unwrap_or((ClonePhase::Connecting, None));
+                send(phase, percent);
+                quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+            }
+        }
+    }
+}
+
+/// Ends a cancelled clone. On Windows git may run behind a launcher
+/// (Git for Windows' `cmd\git.exe`) and start helpers of its own, so the
+/// whole process tree is stopped; killing only the child would leave
+/// `git.exe` writing into a folder being removed.
+async fn kill_clone(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ =
+            tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
+    }
+    let _ = child.kill().await;
 }
 
 /// Reads `git clone --progress` stderr: lines end in `\r` (a progress

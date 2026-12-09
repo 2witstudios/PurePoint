@@ -1104,49 +1104,80 @@ async fn given_two_clones_into_one_new_parent_a_failed_one_should_leave_its_sibl
 #[tokio::test(start_paused = true)]
 async fn given_a_quiet_clone_should_send_a_keepalive_progress_at_least_every_30_seconds() {
     // Review finding 6: a client's idle timeout must never see a running
-    // clone go quiet. Time is paused, so a minute passes at once while the
-    // server never answers.
-    let tmp = tempfile::TempDir::new().unwrap();
-    let engine = std::sync::Arc::new(Engine::new());
-    let (url, server) = silent_git_server().await;
-    let dest = tmp.path().join("quiet").join("repo");
-    let (sink, mut updates) = tokio::sync::mpsc::unbounded_channel();
-    let clone = tokio::spawn({
-        let engine = engine.clone();
-        let dest = dest.clone();
-        async move {
-            engine
-                .clone_project("ck", &url, &dest.to_string_lossy(), Some(sink))
-                .await
+    // clone go quiet. Time is paused and git's stderr is an in-memory pipe,
+    // not a process: on Windows a child's pipe is read on a blocking thread,
+    // which stops paused time from advancing (the #470 hang).
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(600), async {
+        let (mut git, stderr) = tokio::io::duplex(64);
+        let (cancel_tx, mut cancel) = tokio::sync::watch::channel(false);
+        let sent = std::sync::Mutex::new(Vec::new());
+        let send = |phase, percent| {
+            sent.lock()
+                .unwrap()
+                .push((tokio::time::Instant::now(), phase, percent))
+        };
+        let start = tokio::time::Instant::now();
+        let mut parser = ProgressParser::default();
+        let pump = pump_progress(stderr, &mut parser, &mut cancel, &send);
+        tokio::pin!(pump);
+
+        // Quiet from the start: Connecting again every 30 s.
+        let quiet = tokio::time::sleep(std::time::Duration::from_secs(61));
+        tokio::select! {
+            ended = &mut pump => panic!("ended early: {ended:?}"),
+            () = quiet => {}
         }
-    });
-    let mut at = Vec::new();
-    while at.len() < 3 {
-        let update = updates.recv().await.expect("progress");
-        assert!(
-            matches!(update, Response::CloneProgress { .. }),
-            "{update:?}"
-        );
-        at.push(tokio::time::Instant::now());
-    }
-    for pair in at.windows(2) {
-        assert!(
-            pair[1] - pair[0] <= std::time::Duration::from_secs(30),
-            "{:?} without a frame",
-            pair[1] - pair[0]
-        );
-    }
-    assert!(
-        at[2] - at[0] >= std::time::Duration::from_secs(30),
-        "keep-alives, not a burst of progress"
+        // One progress line, then quiet again: that progress is repeated.
+        tokio::io::AsyncWriteExt::write_all(&mut git, b"Receiving objects:  40% (4/10)\r")
+            .await
+            .unwrap();
+        let quiet = tokio::time::sleep(std::time::Duration::from_secs(31));
+        tokio::select! {
+            ended = &mut pump => panic!("ended early: {ended:?}"),
+            () = quiet => {}
+        }
+        cancel_tx.send(true).unwrap();
+        let ended = pump.await;
+        let sent = sent.lock().unwrap().clone();
+        (ended, start, sent)
+    })
+    .await;
+    let (ended, start, sent) = outcome.expect("the pump ends instead of hanging");
+
+    assert_eq!(ended, Pumped::Cancelled);
+    let at: Vec<_> = sent
+        .iter()
+        .map(|(at, ..)| at.duration_since(start).as_secs())
+        .collect();
+    let frames: Vec<_> = sent
+        .iter()
+        .map(|(_, phase, percent)| (*phase, *percent))
+        .collect();
+    assert_eq!(at, [30, 60, 61, 91], "{sent:?}");
+    assert_eq!(
+        frames,
+        [
+            (ClonePhase::Connecting, None),
+            (ClonePhase::Connecting, None),
+            (ClonePhase::Receiving, Some(40)),
+            (ClonePhase::Receiving, Some(40)),
+        ]
     );
-    engine
-        .handle_request(Request::CancelClone {
-            request_id: "ck".into(),
-        })
-        .await;
-    let _ = clone.await;
-    server.abort();
+}
+
+#[tokio::test]
+async fn given_git_closes_its_stderr_the_pump_should_end_closed() {
+    let (git, stderr) = tokio::io::duplex(64);
+    drop(git);
+    let (_cancel_tx, mut cancel) = tokio::sync::watch::channel(false);
+    let mut parser = ProgressParser::default();
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        pump_progress(stderr, &mut parser, &mut cancel, &|_, _| {}),
+    )
+    .await
+    .expect("ends");
+    assert_eq!(ended, Pumped::Closed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
