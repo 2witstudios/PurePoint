@@ -343,7 +343,8 @@ impl EngineState {
 
     /// C12 step 1: reserve capacity and record the operation and the run.
     /// `CAPACITY` when `max_runs` runs are live; `OP_CONFLICT` when the op ID
-    /// was used with a different request.
+    /// was used with a different request; `OP_WINDOW_CLOSED` when its window
+    /// is closed or unknown.
     pub async fn accept_launch(&self, launch: Launch) -> Result<LaunchAccepted, StateError> {
         let incarnation_id = self.incarnation.incarnation_id.clone();
         let mechanism = self.incarnation.lifetime_mechanism.clone();

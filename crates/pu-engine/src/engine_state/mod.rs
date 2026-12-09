@@ -38,6 +38,8 @@ pub const RUN_ID_ENV: &str = "PU_RUN_ID";
 pub mod codes {
     pub const CAPACITY: &str = "CAPACITY";
     pub const OP_CONFLICT: &str = "OP_CONFLICT";
+    /// A write in an operation window that is closed or unknown (Rev 2.2.1).
+    pub const OP_WINDOW_CLOSED: &str = "OP_WINDOW_CLOSED";
     pub const STALE_EPOCH: &str = "STALE_EPOCH";
     pub const STALE_RUN: &str = "STALE_RUN";
     pub const STALE_WRITER: &str = "STALE_WRITER";
@@ -110,7 +112,8 @@ impl StateError {
             Self::Capacity { .. } => Some(codes::CAPACITY),
             // A write in a closed window is a conflict with the receiver's
             // record, whether or not its receipt is still kept.
-            Self::OpConflict { .. } | Self::WindowClosed { .. } => Some(codes::OP_CONFLICT),
+            Self::OpConflict { .. } => Some(codes::OP_CONFLICT),
+            Self::WindowClosed { .. } => Some(codes::OP_WINDOW_CLOSED),
             _ => None,
         }
     }

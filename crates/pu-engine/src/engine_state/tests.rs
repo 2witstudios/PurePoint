@@ -256,7 +256,9 @@ fn given_write_in_closed_or_unknown_window_should_be_rejected() {
                 1_500,
                 10,
             );
-            assert!(matches!(late, Err(StateError::WindowClosed { .. })));
+            let late = late.unwrap_err();
+            assert!(matches!(late, StateError::WindowClosed { .. }));
+            assert_eq!(late.code(), Some(codes::OP_WINDOW_CLOSED));
             // Compacted away: still rejected.
             operations::compact(conn, 10_000)?;
             let gone = operations::begin(
@@ -687,6 +689,7 @@ fn given_c15_codes_should_be_the_contract_strings() {
         [
             codes::CAPACITY,
             codes::OP_CONFLICT,
+            codes::OP_WINDOW_CLOSED,
             codes::STALE_EPOCH,
             codes::STALE_RUN,
             codes::STALE_WRITER,
@@ -698,6 +701,7 @@ fn given_c15_codes_should_be_the_contract_strings() {
         [
             "CAPACITY",
             "OP_CONFLICT",
+            "OP_WINDOW_CLOSED",
             "STALE_EPOCH",
             "STALE_RUN",
             "STALE_WRITER",
