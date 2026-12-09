@@ -164,6 +164,22 @@ struct ProjectGroupTests {
         #expect(row.notes.contains(.init(text: "No remote", tone: .quiet)))
     }
 
+    @Test func givenAnIdentityOnlyPushShouldRegroupTheSameRootsWithoutAnInventoryRead() throws {
+        // The daemon pushes projects_changed when only an identity changed; the roots are the same.
+        let project = checkout("/srv/pp", machine: UUID(), identity: nil)
+        let studio = machine("studio", projects: [project])
+        let legacy = project.groupKey
+        studio.applyIdentities(["/srv/pp": repo])
+        #expect(project.groupKey == repo.projectId && project.groupKey != legacy)
+        // A later push with a new branch, same roots, updates the row's branch.
+        studio.applyIdentities(["/srv/pp": ProjectIdentity(
+            projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: "feature/next")])
+        #expect(project.identity?.branchTitle == "feature/next")
+        // Roots the push leaves out keep what they had.
+        studio.applyIdentities([:])
+        #expect(project.groupKey == repo.projectId)
+    }
+
     // MARK: - Tree (MESH-TREE.1)
 
     @Test func givenTheMockShouldShowProjectThenBranchRowsWithLocationBadges() throws {

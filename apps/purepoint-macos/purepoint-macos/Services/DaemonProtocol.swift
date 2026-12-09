@@ -1289,11 +1289,9 @@ private nonisolated struct ProjectsChangedPayload: Decodable {
     let projects: [String]
     /// Each root's git identity, in `projects` order (MESH-PROJ.1); older daemons omit it.
     let identities: [ProjectIdentityEntryPayload]?
-    /// A briefly proposed alternative name for the same list, read only without `identities`.
-    let entries: [ProjectIdentityEntryPayload]?
 
     var identitiesByRoot: [String: ProjectIdentity]? {
-        (identities ?? entries).map { entries in
+        identities.map { entries in
             Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
         }
     }
