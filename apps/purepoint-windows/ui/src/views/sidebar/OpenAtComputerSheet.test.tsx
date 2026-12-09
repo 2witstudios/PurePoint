@@ -147,6 +147,21 @@ describe('OpenAtComputerSheet', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it('given Esc or a click outside while cloning, should go through Cancel and never just close', async () => {
+    const { cancel, onDismiss, open } = await show();
+    fireEvent.click(open);
+    const dialog = screen.getByRole('dialog');
+    const backdrop = dialog.parentElement;
+    if (backdrop === null) throw new Error('no backdrop');
+    fireEvent.pointerDown(backdrop);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(cancel).toHaveBeenCalledWith('r-1');
+    expect(screen.getByText('Cancelling…')).toBeTruthy();
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
   it('given a cancel sent after the clone finished, should close on its result as a success', async () => {
     const { pending, cancelled, onDismiss, open } = await show();
     fireEvent.click(open);
