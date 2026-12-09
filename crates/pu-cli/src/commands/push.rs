@@ -36,6 +36,12 @@ pub enum PushAction {
 
 pub async fn run(socket: &Path, action: PushAction) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    daemon_ctrl::ensure_protocol(
+        socket,
+        daemon_ctrl::PUSH_PROTOCOL,
+        "push notification devices",
+    )
+    .await?;
     let (request, json) = match action {
         PushAction::Devices { json } => (Request::PushDevices, json),
         PushAction::Test { device, json } => (Request::PushTest { device_id: device }, json),
