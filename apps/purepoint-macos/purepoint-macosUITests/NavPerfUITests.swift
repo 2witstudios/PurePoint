@@ -1,6 +1,6 @@
 import XCTest
 
-/// The navigation budgets (PERF-NAV-1, PERF-NAV-2, PERF-NAV-6), measured by the fixture's
+/// The navigation budgets (PERF-NAV-1, PERF-NAV-2, PERF-NAV-6, PERF-NAV-7), measured by the fixture's
 /// in-app script (`PP_PERF_SCRIPT`, see `PerfUITests`): four first opens of live agents, then
 /// ten switches between the terminals they opened. Each step selects its sidebar row through
 /// the selection change a click makes and waits for that agent's own intervals before the
@@ -18,6 +18,10 @@ final class NavPerfUITests: XCTestCase {
     /// After the first opens, ten switches around the open terminals.
     private static let switches = (0..<10).map { liveAgents[($0 + 1) % liveAgents.count] }
     private static let awaits = ["nav.switch", "nav.terminal.content"]
+    /// PERF-NAV-7: project 03's root agent as a chat holding `PerfLongChat.json`.
+    private static let longChat = "ag-perf-03"
+    /// The chat's first open, then ten switches back to it from the restored terminal.
+    private static let longChatSteps = [longChat] + (0..<10).flatMap { _ in [liveAgents[0], longChat] }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -55,15 +59,50 @@ final class NavPerfUITests: XCTestCase {
         Self.report("nav.switch", run.switches("nav.switch"), budgetP95: 50, context: "switch under load (NAV-6), \(context)")
     }
 
+    /// The reference load plus a long chat (400 items scrubbed from a real Claude session, the
+    /// newest window a chat subscribes to): NAV-7 first open and switches back to it.
+    @MainActor
+    func testLongChatPerf() throws {
+        let snapshot = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "PerfLongChat", withExtension: "json"),
+            "PerfLongChat.json is missing from the UI test bundle")
+        let steps = Self.longChatSteps.map { agent in
+            "/workspace:ws-\(agent)|" + (agent == Self.longChat ? "nav.chat.content" : "nav.switch")
+        }
+        let run = try runScript(steps: steps, streamingAll: false, environment: ["PP_PERF_LONG_CHAT": snapshot.path])
+        let context = "400-item chat, reference load \(run.load)"
+        let chatSteps = Set(Self.longChatSteps.indices.filter { Self.longChatSteps[$0] == Self.longChat })
+        let samples = Array((run.values["nav.chat.content"] ?? []).suffix(chatSteps.count))
+        XCTAssertEqual(samples.count, chatSteps.count, "One nav.chat.content per chat step")
+
+        Self.report(
+            "nav.chat.content", Array(samples.prefix(1)), budgetP95: 150,
+            context: "click to the transcript of a long chat opened for the first time (NAV-7), \(context)")
+        Self.reportStalls(run.stalls(inSteps: [0]), over: 33, budget: 0, context: "during the long chat's first open (NAV-7)")
+        Self.report(
+            "nav.chat.content", Array(samples.dropFirst()), budgetP95: 100,
+            context: "switch back to a long chat (NAV-7), \(context)")
+        Self.reportStalls(
+            run.stalls(inSteps: chatSteps.subtracting([0])), over: 33, budget: 0,
+            context: "during \(chatSteps.count - 1) switches to the long chat (NAV-7)")
+    }
+
     // MARK: - Script
+
+    @MainActor
+    private func runScript(streamingAll: Bool) throws -> ScriptRun {
+        let steps = (Self.firstOpens + Self.switches).map { "/workspace:ws-\($0)|" + Self.awaits.joined(separator: "+") }
+        return try runScript(steps: steps, streamingAll: streamingAll)
+    }
 
     /// Launches the fixture once to build its repositories, then again with the script, sleeps
     /// through the script without touching the app, and reads what it recorded.
     @MainActor
-    private func runScript(streamingAll: Bool) throws -> ScriptRun {
+    private func runScript(steps: [String], streamingAll: Bool, environment: [String: String] = [:]) throws -> ScriptRun {
         let app = XCUIApplication()
         app.launchEnvironment["PP_PERF_FIXTURE"] = UUID().uuidString
         if streamingAll { app.launchEnvironment["PP_PERF_STREAMING"] = "all" }
+        app.launchEnvironment.merge(environment) { _, new in new }
         addTeardownBlock { app.terminate() }
 
         // Setup, outside the measurement: the first launch builds the fixture's repositories.
@@ -72,7 +111,6 @@ final class NavPerfUITests: XCTestCase {
         waitForCount(app, "launch.firstTerminal", timeout: 120)
         app.terminate()
 
-        let steps = (Self.firstOpens + Self.switches).map { "/workspace:ws-\($0)|" + Self.awaits.joined(separator: "+") }
         app.launchEnvironment["PP_PERF_SCRIPT"] = steps.joined(separator: ",")
         app.launch()
         // Off the app's main thread until the script is likely done, then rarely.
@@ -130,10 +168,16 @@ final class NavPerfUITests: XCTestCase {
 
         /// Values of a record noted with its step, for the steps in `range`.
         private func inSteps(_ name: String, _ range: Range<Int>) -> [Double] {
-            let samples = values[name] ?? []
-            let steps = (values[name + ".step"] ?? []).map { Int($0) }
-            return zip(samples, steps).filter { range.contains($0.1) }.map(\.0)
+            inSteps(name, Set(range))
         }
+
+        private func inSteps(_ name: String, _ steps: Set<Int>) -> [Double] {
+            let samples = values[name] ?? []
+            let noted = (values[name + ".step"] ?? []).map { Int($0) }
+            return zip(samples, noted).filter { steps.contains($0.1) }.map(\.0)
+        }
+
+        func stalls(inSteps steps: Set<Int>) -> [Double] { inSteps("main.stall", steps) }
 
         var firstOpenStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps) }
         var switchStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps.upperBound..<Self.stepCount) }

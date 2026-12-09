@@ -320,8 +320,8 @@ jobs:
 
       - name: Execute compiled tests
         # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks;
-        # NavPerfUITests: the NAV budgets, two more scripted fixture runs).
-        timeout-minutes: 15
+        # NavPerfUITests: the NAV budgets, three more scripted fixture runs).
+        timeout-minutes: 20
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \

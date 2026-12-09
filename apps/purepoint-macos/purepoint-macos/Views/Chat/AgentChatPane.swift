@@ -57,6 +57,8 @@ struct AgentChatPane: View {
             }
         }
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
+        .onAppear(perform: claimNavigation)
+        .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
         .task(id: clientSocket) {
             conversation.workspace = place.workspace
             if let client = appState.client(forAgentId: agent.id) {
@@ -108,6 +110,13 @@ struct AgentChatPane: View {
               project === appState.projectState(forAgentId: agent.id),
               !project.isUnavailable else { return [:] }
         return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// A sidebar click on this chat's workspace lands once the frame drawing its transcript is
+    /// committed (PERF-NAV-7). Before the first snapshot there is nothing to draw yet.
+    private func claimNavigation() {
+        guard conversation.snapshot != nil else { return }
+        AppPerf.endAfterCommit(AppPerf.claim(.navChatContent, key: agent.id))
     }
 
     // MARK: - Transcript

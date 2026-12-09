@@ -24,7 +24,7 @@ final class AppPerfTests: XCTestCase {
             AppPerf.Name.allCases.map(\.rawValue),
             [
                 "nav.switch", "nav.terminal.firstPaint", "nav.terminal.content", "nav.terminal.spinner",
-                "nav.files.content", "nav.worktree.review",
+                "nav.chat.content", "nav.files.content", "nav.worktree.review",
                 "sidebar.reload", "launch.sidebar", "launch.firstTerminal", "launch.pointGuard",
                 "launch.daemonHealthy",
             ])

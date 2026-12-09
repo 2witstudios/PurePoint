@@ -20,6 +20,11 @@ struct PerfFixture {
     static let streamingAgents: Set<String> =
         ProcessInfo.processInfo.environment["PP_PERF_STREAMING"] == "all"
         ? Set(liveAgents) : ["ag-perf-01-b", "ag-perf-02-a"]
+    /// With `PP_PERF_LONG_CHAT` set to a conversation snapshot's path (the UI tests'
+    /// `PerfLongChat.json`, 400 items scrubbed from a real Claude session), project 03's root
+    /// agent is a live chat showing it (PERF-NAV-7: open and switch to a long chat).
+    static let longChatAgent = "ag-perf-03"
+    static let longChatPath = ProcessInfo.processInfo.environment["PP_PERF_LONG_CHAT"].flatMap { $0.isEmpty ? nil : $0 }
 
     let root: URL
     var defaults: UserDefaults { UserDefaults(suiteName: root.lastPathComponent) ?? .standard }
@@ -71,6 +76,7 @@ struct PerfFixture {
         }
         appState.projects = projects
         appState.activeProjectRoot = projects.first?.projectRoot
+        Self.installLongChat()
         for project in projects {
             registry.reconcile(projectRoot: project.projectRoot, rootAgents: project.rootAgents, worktrees: project.worktrees)
         }
@@ -80,11 +86,27 @@ struct PerfFixture {
     }
 
     private func agent(_ id: String, worktree: String?) -> AgentModel {
-        let live = Self.liveAgents.contains(id)
-        return AgentModel(
+        let chat = id == Self.longChatAgent && Self.longChatPath != nil
+        let live = Self.liveAgents.contains(id) || chat
+        var agent = AgentModel(
             id: id, name: "Perf " + id.replacingOccurrences(of: "ag-perf-", with: ""), agentType: "claude",
             status: live ? .running : .broken, prompt: "", startedAt: "",
             signal: Self.streamingAgents.contains(id) ? Self.workingSignal(agentId: id, worktreeId: worktree) : nil)
+        agent.isChat = chat
+        return agent
+    }
+
+    /// The long chat's conversation, installed before any pane subscribes. Its offline project
+    /// has no daemon, so the subscription never replaces it.
+    private static func installLongChat() {
+        guard let path = longChatPath else { return }
+        guard let data = FileManager.default.contents(atPath: path),
+            let snapshot = try? JSONDecoder().decode(ConversationSnapshot.self, from: data)
+        else {
+            NSLog("PP_PERF_LONG_CHAT: no conversation snapshot at %@", path)
+            return
+        }
+        AgentConversationStore.shared.conversation(for: longChatAgent).installFixtureSnapshot(snapshot)
     }
 
     private static func workingSignal(agentId: String, worktreeId: String?) -> AgentSignalSnapshot? {
