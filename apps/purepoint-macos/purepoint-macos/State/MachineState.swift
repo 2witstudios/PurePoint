@@ -326,7 +326,12 @@ final class MachineState: Identifiable {
         let wasRunning = state.isDaemonRunning
         setState(newState)
         if newState.isDaemonRunning {
-            if !wasRunning { startRefreshing() }
+            if !wasRunning {
+                startRefreshing()
+                #if os(iOS)
+                PushRegistrar.shared.machineRunning(self)
+                #endif
+            }
         } else {
             stopRefreshing()
             // An incompatible daemon gets no further requests; a stopped one (after several
