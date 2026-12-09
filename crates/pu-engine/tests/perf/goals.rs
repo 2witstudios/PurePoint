@@ -248,9 +248,14 @@ async fn ag4(ctx: &Ctx) -> Result<Samples> {
             return Err(format!("run {i}: swarm spawned {spawned_agents:?}"));
         }
         for agent in spawned_agents.iter().chain([&one]) {
-            if submits(&p, agent) != [text.clone()] {
+            // The fake is a wrapper command, so the engine follows the task
+            // with its workspace-context pointer (`terminal_prompt`): one
+            // submit that starts with the task. A duplicate is two submits,
+            // a drop none.
+            let got = submits(&p, agent);
+            if got.len() != 1 || !got[0].starts_with(&text) {
                 return Err(format!(
-                    "run {i}: {agent} did not get its prompt exactly once"
+                    "run {i}: {agent} did not get its prompt exactly once: {got:?}"
                 ));
             }
         }
