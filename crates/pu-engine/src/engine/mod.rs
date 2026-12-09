@@ -763,6 +763,15 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
+            // Protocol 24 placement requests (plan §9 C4, C5): decoded now so
+            // clients can build against them; served by the goals that follow.
+            Request::PublishProject { .. }
+            | Request::SuggestCloneDir { .. }
+            | Request::CloneProject { .. }
+            | Request::CancelClone { .. } => Self::inventory_error(
+                "UNSUPPORTED",
+                "project placement is not served by this daemon yet".into(),
+            ),
             Request::Status {
                 project_root,
                 agent_id,
@@ -775,6 +784,7 @@ impl Engine {
                 project_root,
                 name,
                 base,
+                ..
             } => {
                 self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
                     .await
@@ -1341,6 +1351,7 @@ impl Engine {
             placement,
             mode,
             prefer_chat: _,
+            ..
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
@@ -1678,6 +1689,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -1741,6 +1754,8 @@ mod tests {
                 no_trigger: true,
                 trigger: None,
                 placement: Some(placement.clone()),
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let agent_id = match resp {
@@ -2281,6 +2296,8 @@ mod workspace_catalog_tests {
                 project_root: root.clone(),
                 name: Some("terminal-fixture".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         else {

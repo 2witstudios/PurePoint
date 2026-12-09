@@ -884,6 +884,8 @@ mod tests {
                 project_root: root.into(),
                 name: Some(name.into()),
                 base: base.map(str::to_owned),
+                fetch_base: false,
+                allow_local_base: false,
             }),
         }
     }
@@ -938,6 +940,8 @@ mod tests {
                     project_root: root.clone(),
                     name: Some("colliding".into()),
                     base: None,
+                    fetch_base: false,
+                    allow_local_base: false,
                 },
                 spawn,
                 create_child(&root, &parent, "colliding", None),

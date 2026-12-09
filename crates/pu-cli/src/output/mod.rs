@@ -261,6 +261,26 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         } => {
             agents::print_assign_trigger_result(agent_id, trigger_name, *sequence_len);
         }
+        Response::PublishProjectResult {
+            project_root,
+            identity,
+            pushed_branch,
+        } => system::print_publish_result(project_root, identity, pushed_branch.as_deref()),
+        Response::SuggestedCloneDir { path } => println!("{path}"),
+        Response::CloneProgress { phase, percent, .. } => {
+            system::print_clone_progress(*phase, *percent);
+        }
+        Response::CloneProjectResult {
+            project_root,
+            identity,
+            ..
+        } => system::print_clone_result(project_root, identity),
+        Response::WorktreeFetchFailed {
+            base,
+            reason,
+            local_tip,
+            ..
+        } => system::print_worktree_fetch_failed(base, reason, local_tip.as_deref()),
         Response::CreateWorktreeResult { worktree_id } => {
             agents::print_create_worktree_result(worktree_id);
         }

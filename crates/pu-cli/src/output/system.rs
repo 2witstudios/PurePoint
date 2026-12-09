@@ -106,6 +106,46 @@ pub(crate) fn print_shutting_down() {
     println!("Daemon shutting down");
 }
 
+/// `pu projects publish`: where the project now points, and what was pushed.
+pub(super) fn print_publish_result(
+    project_root: &str,
+    identity: &pu_core::protocol::ProjectGitIdentity,
+    pushed_branch: Option<&str>,
+) {
+    let remote = identity.remote_url.as_deref().unwrap_or("(no remote)");
+    let id = identity.project_id.as_deref().unwrap_or("-");
+    println!("Published {project_root} to {remote} ({id})");
+    if let Some(branch) = pushed_branch {
+        println!("Pushed {branch}");
+    }
+}
+
+/// One `CloneProgress` line, on stderr so stdout carries only the project ID.
+pub(super) fn print_clone_progress(phase: pu_core::protocol::ClonePhase, percent: Option<u8>) {
+    let phase = phase.as_str();
+    match percent {
+        Some(percent) => eprintln!("{phase} {percent}%"),
+        None => eprintln!("{phase}"),
+    }
+}
+
+/// `pu projects clone` prints the new checkout's project ID.
+pub(super) fn print_clone_result(
+    project_root: &str,
+    identity: &pu_core::protocol::ProjectGitIdentity,
+) {
+    eprintln!("Cloned into {project_root}");
+    println!("{}", identity.project_id.as_deref().unwrap_or("-"));
+}
+
+/// A fetch-first worktree whose base could not be fetched: nothing was made.
+pub(super) fn print_worktree_fetch_failed(base: &str, reason: &str, local_tip: Option<&str>) {
+    eprintln!("Could not fetch {base}: {reason}");
+    if let Some(tip) = local_tip {
+        eprintln!("Retry with --allow-local-base to use local {base} at {tip}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

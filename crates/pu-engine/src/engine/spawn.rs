@@ -1740,6 +1740,8 @@ mod project_lock_tests {
             project_root: root.clone(),
             name: Some("same".into()),
             base: None,
+            fetch_base: false,
+            allow_local_base: false,
         };
 
         // when

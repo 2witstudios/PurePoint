@@ -1785,6 +1785,8 @@ mod tests {
             project_root: root.clone(),
             name: Some("wt".into()),
             base: None,
+            fetch_base: false,
+            allow_local_base: false,
         };
         for refused in [spawn, worktree] {
             let response = engine.handle_request(refused).await;
@@ -1832,6 +1834,8 @@ mod tests {
                 project_root: root.clone(),
                 name: None,
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             },
         ] {
             let allowed = allowed_on_too_broad_root(&refused);

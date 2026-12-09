@@ -2253,6 +2253,8 @@ mod tests {
             no_trigger: false,
             trigger: None,
             placement: None,
+            fetch_base: false,
+            allow_local_base: false,
         }
     }
 
@@ -2729,6 +2731,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = response else {
@@ -3032,6 +3036,8 @@ mod tests {
                 project_root: pr.clone(),
                 name: Some("sidebar-signals".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::CreateWorktreeResult { worktree_id } = worktree else {
@@ -3330,6 +3336,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -3722,6 +3730,8 @@ done
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -3782,6 +3792,8 @@ done
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
     }
@@ -4991,6 +5003,8 @@ esac
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 

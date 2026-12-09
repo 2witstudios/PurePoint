@@ -113,6 +113,8 @@ pub async fn run(
         no_trigger,
         trigger,
         placement: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let request = if home {
         Request::SpawnMachineHome {

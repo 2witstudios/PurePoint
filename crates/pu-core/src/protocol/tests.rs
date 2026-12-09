@@ -260,6 +260,8 @@ fn given_spawn_request_with_all_fields_should_round_trip() {
         no_trigger: false,
         trigger: None,
         placement: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -314,6 +316,8 @@ fn given_spawn_request_with_no_auto_true_should_round_trip() {
         no_trigger: false,
         trigger: None,
         placement: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -352,6 +356,8 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
         no_trigger: false,
         trigger: None,
         placement: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -382,6 +388,8 @@ fn given_spawn_request_with_plan_mode_should_round_trip() {
         no_trigger: false,
         trigger: None,
         placement: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -737,7 +745,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 23);
+    assert_eq!(PROTOCOL_VERSION, 24);
 }
 
 #[test]
@@ -2072,6 +2080,8 @@ fn given_create_worktree_request_should_round_trip() {
         project_root: "/test".into(),
         name: Some("feature-x".into()),
         base: Some("develop".into()),
+        fetch_base: false,
+        allow_local_base: false,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -2080,6 +2090,7 @@ fn given_create_worktree_request_should_round_trip() {
             project_root,
             name,
             base,
+            ..
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(name.as_deref(), Some("feature-x"));
@@ -3084,4 +3095,180 @@ fn given_review_sources_should_round_trip_the_request_and_reply() {
     let bare = r#"{"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":0,"added":0,"removed":0},"branches":[],"commits":[]}}"#;
     let response: Response = serde_json::from_str(bare).unwrap();
     assert_eq!(serde_json::to_string(&response).unwrap(), bare);
+}
+
+// Protocol 24: project placement (plan §9 C4 to C6).
+
+fn round_trip_request(json: &str) -> Request {
+    let parsed: Request = serde_json::from_str(json).unwrap();
+    let again: Request = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        serde_json::to_value(&again).unwrap()
+    );
+    parsed
+}
+
+fn round_trip_response(json: &str) -> Response {
+    let parsed: Response = serde_json::from_str(json).unwrap();
+    let again: Response = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        serde_json::to_value(&again).unwrap()
+    );
+    parsed
+}
+
+#[test]
+fn given_a_publish_project_request_should_default_the_remote_name_and_push() {
+    let req = round_trip_request(
+        r#"{"type":"publish_project","project_root":"/p","remote_url":"git@github.com:o/r.git"}"#,
+    );
+    let Request::PublishProject {
+        project_root,
+        remote_url,
+        remote_name,
+        push,
+    } = req
+    else {
+        panic!("{req:?}")
+    };
+    assert_eq!(project_root, "/p");
+    assert_eq!(remote_url, "git@github.com:o/r.git");
+    assert_eq!(remote_name, None);
+    assert!(!push);
+
+    let full = round_trip_request(
+        r#"{"type":"publish_project","project_root":"/p","remote_url":"u","remote_name":"up","push":true}"#,
+    );
+    assert!(matches!(
+        full,
+        Request::PublishProject { remote_name: Some(ref n), push: true, .. } if n == "up"
+    ));
+}
+
+#[test]
+fn given_a_publish_project_request_should_be_project_scoped() {
+    let mut req =
+        round_trip_request(r#"{"type":"publish_project","project_root":"/p","remote_url":"u"}"#);
+    assert_eq!(req.project_root_mut().map(|r| r.as_str()), Some("/p"));
+}
+
+#[test]
+fn given_clone_requests_should_round_trip() {
+    assert!(matches!(
+        round_trip_request(r#"{"type":"suggest_clone_dir","remote_url":"https://h/o/r.git"}"#),
+        Request::SuggestCloneDir { ref remote_url } if remote_url == "https://h/o/r.git"
+    ));
+    let clone = round_trip_request(
+        r#"{"type":"clone_project","request_id":"c1","remote_url":"u","dest_dir":"/d/r"}"#,
+    );
+    assert!(matches!(
+        clone,
+        Request::CloneProject { ref request_id, ref dest_dir, .. }
+            if request_id == "c1" && dest_dir == "/d/r"
+    ));
+    assert!(matches!(
+        round_trip_request(r#"{"type":"cancel_clone","request_id":"c1"}"#),
+        Request::CancelClone { ref request_id } if request_id == "c1"
+    ));
+}
+
+#[test]
+fn given_placement_responses_should_round_trip() {
+    let published = round_trip_response(
+        r#"{"type":"publish_project_result","project_root":"/p","identity":{"project_id":"p-abc","remote_key":"github.com/o/r","remote_url":"https://github.com/o/r.git"},"pushed_branch":"main"}"#,
+    );
+    let Response::PublishProjectResult {
+        identity,
+        pushed_branch,
+        ..
+    } = published
+    else {
+        panic!("{published:?}")
+    };
+    assert_eq!(identity.project_id.as_deref(), Some("p-abc"));
+    assert_eq!(pushed_branch.as_deref(), Some("main"));
+
+    assert!(matches!(
+        round_trip_response(r#"{"type":"suggested_clone_dir","path":"/home/u/r"}"#),
+        Response::SuggestedCloneDir { ref path } if path == "/home/u/r"
+    ));
+    assert!(matches!(
+        round_trip_response(r#"{"type":"clone_project_result","request_id":"c1","project_root":"/d/r","identity":{"project_id":"p-abc"}}"#),
+        Response::CloneProjectResult { ref request_id, .. } if request_id == "c1"
+    ));
+    assert!(matches!(
+        round_trip_response(r#"{"type":"worktree_fetch_failed","project_root":"/p","base":"main","reason":"network","local_tip":"abc123"}"#),
+        Response::WorktreeFetchFailed { local_tip: Some(ref tip), .. } if tip == "abc123"
+    ));
+    assert!(matches!(
+        round_trip_response(
+            r#"{"type":"worktree_fetch_failed","project_root":"/p","base":"main","reason":"network"}"#
+        ),
+        Response::WorktreeFetchFailed {
+            local_tip: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn given_clone_progress_should_carry_each_phase_by_its_wire_name() {
+    for (phase, name) in [
+        (ClonePhase::Connecting, "connecting"),
+        (ClonePhase::Receiving, "receiving"),
+        (ClonePhase::Resolving, "resolving"),
+        (ClonePhase::Checkout, "checkout"),
+    ] {
+        assert_eq!(phase.as_str(), name);
+        let json = format!(
+            r#"{{"type":"clone_progress","request_id":"c1","phase":"{name}","percent":40}}"#
+        );
+        assert!(matches!(
+            round_trip_response(&json),
+            Response::CloneProgress { phase: p, percent: Some(40), .. } if p == phase
+        ));
+    }
+    assert!(matches!(
+        round_trip_response(r#"{"type":"clone_progress","request_id":"c1","phase":"connecting"}"#),
+        Response::CloneProgress { percent: None, .. }
+    ));
+}
+
+#[test]
+fn given_fetch_flags_should_default_off_and_stay_off_the_wire_when_off() {
+    // An older client's requests parse with both flags off, and a request
+    // with them off serializes exactly as it did before protocol 24.
+    for json in [
+        r#"{"type":"create_worktree","project_root":"/p"}"#,
+        r#"{"type":"spawn","project_root":"/p","prompt":"x"}"#,
+    ] {
+        let req = round_trip_request(json);
+        let value = serde_json::to_value(&req).unwrap();
+        assert!(value.get("fetch_base").is_none(), "{value}");
+        assert!(value.get("allow_local_base").is_none(), "{value}");
+    }
+    let create = round_trip_request(
+        r#"{"type":"create_worktree","project_root":"/p","base":"main","fetch_base":true,"allow_local_base":true}"#,
+    );
+    assert!(matches!(
+        create,
+        Request::CreateWorktree {
+            fetch_base: true,
+            allow_local_base: true,
+            ..
+        }
+    ));
+    let spawn = round_trip_request(
+        r#"{"type":"spawn","project_root":"/p","prompt":"x","fetch_base":true}"#,
+    );
+    assert!(matches!(
+        spawn,
+        Request::Spawn {
+            fetch_base: true,
+            allow_local_base: false,
+            ..
+        }
+    ));
 }

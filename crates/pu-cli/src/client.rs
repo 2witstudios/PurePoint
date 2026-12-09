@@ -188,6 +188,8 @@ mod tests {
             no_trigger: false,
             trigger: None,
             placement: None,
+            fetch_base: false,
+            allow_local_base: false,
         };
         assert_eq!(timeout_for(&spawn("review", false)), DELIVERY_TIMEOUT);
         assert_eq!(timeout_for(&spawn("  ", true)), DELIVERY_TIMEOUT);

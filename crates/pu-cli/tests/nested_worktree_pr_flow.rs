@@ -155,6 +155,8 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
                 project_root,
                 name: Some("existing".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             },
         )
         .await
@@ -375,6 +377,8 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         project_root: project_root.clone(),
         name: Some(name.into()),
         base: None,
+        fetch_base: false,
+        allow_local_base: false,
     };
     let Response::CreateWorktreeResult {
         worktree_id: parent_id,

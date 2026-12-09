@@ -9,11 +9,13 @@ import type { AgentStatusReport } from './AgentStatusReport';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ChannelMessage } from './ChannelMessage';
+import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
+import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
@@ -91,6 +93,27 @@ export type Response =
        * `inventory(kind: projects)` after each change.
        */
       identities?: Array<ProjectIdentityEntry> | null;
+    }
+  | {
+      type: 'publish_project_result';
+      project_root: string;
+      identity: ProjectGitIdentity;
+      pushed_branch: string | null;
+    }
+  | { type: 'suggested_clone_dir'; path: string }
+  | { type: 'clone_progress'; request_id: string; phase: ClonePhase; percent: number | null }
+  | {
+      type: 'clone_project_result';
+      request_id: string;
+      project_root: string;
+      identity: ProjectGitIdentity;
+    }
+  | {
+      type: 'worktree_fetch_failed';
+      project_root: string;
+      base: string;
+      reason: string;
+      local_tip: string | null;
     }
   | { type: 'spawn_result'; worktree_id: string | null; agent_id: string; status: AgentStatus }
   | { type: 'status_report'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }

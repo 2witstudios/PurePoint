@@ -2,6 +2,7 @@ mod browser;
 mod encoding;
 mod inventory;
 mod payloads;
+mod placement;
 mod push;
 mod targets;
 mod workspace;
@@ -13,6 +14,7 @@ pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, Channel
 pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
+pub use placement::*;
 pub use push::*;
 pub use targets::*;
 pub use workspace::*;
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -150,6 +152,35 @@ pub enum Request {
     },
     /// Stream the registered project roots: once now, then on every change.
     SubscribeProjects,
+    /// Add a remote to a registered project after `git ls-remote` reads it,
+    /// and optionally push the current branch (C4, protocol 24). Answers
+    /// `PublishProjectResult`, then pushes `ProjectsChanged`.
+    PublishProject {
+        project_root: String,
+        remote_url: String,
+        /// The remote's name; `origin` when left out.
+        #[serde(default)]
+        remote_name: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        push: bool,
+    },
+    /// Where `CloneProject` would put `remote_url` by default (C5, protocol 24).
+    SuggestCloneDir {
+        remote_url: String,
+    },
+    /// Clone `remote_url` into `dest_dir` and register it (C5, protocol 24).
+    /// Streams `CloneProgress`, then ends with `CloneProjectResult` or `Error`.
+    CloneProject {
+        request_id: String,
+        remote_url: String,
+        dest_dir: String,
+    },
+    /// Cancel a `CloneProject`. Answers `Ok` at once, also for an unknown or
+    /// finished `request_id`; the clone's own stream ends with `CANCELLED`.
+    CancelClone {
+        request_id: String,
+    },
     Spawn {
         project_root: String,
         prompt: String,
@@ -195,6 +226,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         prefer_chat: bool,
+        /// Fetch `base` from the identifying remote first and branch from the
+        /// remote-tracking ref (C6, protocol 24). A failed fetch answers
+        /// `WorktreeFetchFailed` and creates nothing.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        fetch_base: bool,
+        /// With `fetch_base`, the explicit "Use local <base>" choice after a
+        /// `WorktreeFetchFailed`: branch from the local base without fetching.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        allow_local_base: bool,
     },
     /// Local Point Guard bridge only. The inner request is an allowlisted conversation
     /// operation; it cannot resolve a manifest agent or another host.
@@ -534,6 +576,17 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         base: Option<String>,
+        /// Fetch `base` from the identifying remote first and branch from the
+        /// remote-tracking ref (C6, protocol 24). A failed fetch answers
+        /// `WorktreeFetchFailed` and creates nothing.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        fetch_base: bool,
+        /// With `fetch_base`, the explicit "Use local <base>" choice after a
+        /// `WorktreeFetchFailed`: branch from the local base without fetching.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        allow_local_base: bool,
     },
     /// Create a checkout under a managed worktree. Older daemons reject the
     /// operation instead of ignoring a parent field on a top-level request.
@@ -925,6 +978,37 @@ pub enum Response {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         identities: Option<Vec<ProjectIdentityEntry>>,
     },
+    /// `PublishProject` added the remote (and pushed `pushed_branch`).
+    PublishProjectResult {
+        project_root: String,
+        identity: ProjectGitIdentity,
+        #[serde(default)]
+        pushed_branch: Option<String>,
+    },
+    SuggestedCloneDir {
+        path: String,
+    },
+    CloneProgress {
+        request_id: String,
+        phase: ClonePhase,
+        #[serde(default)]
+        percent: Option<u8>,
+    },
+    CloneProjectResult {
+        request_id: String,
+        project_root: String,
+        identity: ProjectGitIdentity,
+    },
+    /// A `fetch_base` worktree request could not fetch `base`; nothing was
+    /// created. `local_tip` is the local base's commit, for a retry with
+    /// `allow_local_base`.
+    WorktreeFetchFailed {
+        project_root: String,
+        base: String,
+        reason: String,
+        #[serde(default)]
+        local_tip: Option<String>,
+    },
     SpawnResult {
         worktree_id: Option<String>,
         agent_id: String,
@@ -1284,6 +1368,7 @@ impl Request {
             | Self::AddProject { project_root, .. }
             | Self::Init { project_root, .. }
             | Self::ReopenProject { project_root, .. }
+            | Self::PublishProject { project_root, .. }
             | Self::Spawn { project_root, .. }
             | Self::Status { project_root, .. }
             | Self::Kill { project_root, .. }
