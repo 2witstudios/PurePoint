@@ -375,6 +375,7 @@ impl Engine {
                 ..Default::default()
             }),
             workspace_context: Some(context),
+            idle_stop: chat_idle_stop(Path::new(project_root)),
         })
     }
 
@@ -1453,6 +1454,13 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
 /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set: Claude Code
 /// 2.1.337 ignores it in `-p` mode (checked live). A bypass chat gets the kit's
 /// `allow_safety_checks` instead (`Launch::allow_safety_checks`).
+/// How long a chat agent's process may sit idle before the daemon stops it
+/// (`chatIdleStopMinutes` in `.pu/config.yaml`). Unset, or a config that
+/// cannot be read, keeps it running between turns.
+fn chat_idle_stop(project_root: &Path) -> Option<std::time::Duration> {
+    config::load_config(project_root).chat_idle_stop()
+}
+
 fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
     const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
     if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {

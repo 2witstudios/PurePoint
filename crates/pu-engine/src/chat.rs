@@ -35,8 +35,9 @@ use crate::chat_revision::RevisionWindow;
 #[path = "chat_sessions.rs"]
 mod sessions;
 
-/// How long a process with nothing to do is kept before it is stopped.
-const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
+/// How long a process with nothing to do is kept before it is stopped, for
+/// launches that ask to be stopped when idle (`Launch::idle_stop`).
+pub(crate) const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_FOR_BACKGROUND_START: Duration = Duration::from_secs(20);
 const EMPTY_SESSION_DELETE_TIMEOUT: Duration = Duration::from_millis(400);
@@ -102,6 +103,12 @@ pub struct Launch {
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
     pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
+    /// Stop the process after this long with nothing to do. `None` keeps it
+    /// running between turns for as long as the agent is in play, so what
+    /// the agent left running (background shell commands, watches, session
+    /// jobs) keeps running too. Even when set, a process that still has
+    /// processes of its own running is never stopped for being idle.
+    pub idle_stop: Option<Duration>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -1086,7 +1093,8 @@ impl ChatSession {
 
     #[cfg(all(test, unix))]
     pub(crate) async fn age_past_idle_deadline(&self) {
-        self.inner.lock().await.last_activity = Instant::now() - IDLE_STOP;
+        let after = self.launch.idle_stop.unwrap_or(IDLE_STOP);
+        self.inner.lock().await.last_activity = Instant::now() - after;
     }
 
     /// Submit a message, starting the agent's process if it is not running.
@@ -4198,8 +4206,19 @@ impl ChatSession {
                         })
                         && inner.conversation.snapshot().requests.is_empty()
                         && inner.queue.is_empty()
-                        && inner.last_activity.elapsed() >= IDLE_STOP;
+                        && self.launch.idle_stop.is_some_and(|after| inner.last_activity.elapsed() >= after);
+                    // Stopping the process ends everything it started: an
+                    // agent with background work keeps its process. Checked
+                    // again after another idle period.
+                    let idle = idle && if has_running_descendants(pid) {
+                        tracing::info!(agent = %self.agent_id, pid, "idle chat agent kept running: it has background processes");
+                        inner.last_activity = Instant::now();
+                        false
+                    } else {
+                        true
+                    };
                     if idle {
+                        tracing::info!(agent = %self.agent_id, pid, "stopping idle chat agent process");
                         // Taken under the same lock that decided, so a message
                         // sent from here on starts a new process instead of
                         // being written to this one as it dies.
@@ -4531,6 +4550,19 @@ async fn collect_stderr(
 /// UUID, since a shortened one can repeat across a long conversation.
 fn process_scope() -> String {
     pu_core::id::session_id().replace('-', "")
+}
+
+/// Whether the agent's process has any process of its own still running: a
+/// background shell command, a watch, a server it started. When the process
+/// table cannot be read the answer is yes, so nothing is stopped on a guess.
+fn has_running_descendants(pid: u32) -> bool {
+    let Ok(root) = i32::try_from(pid) else {
+        return true;
+    };
+    let Some(tree) = crate::os::proc_process_tree() else {
+        return true;
+    };
+    tree.get(&root).is_some_and(|children| !children.is_empty())
 }
 
 /// Signal the agent's process group without waiting, for an agent that has
@@ -5175,6 +5207,7 @@ done
             session_id: None,
             origin: None,
             host_capabilities: Capabilities::default(),
+            idle_stop: Some(IDLE_STOP),
         }
     }
 
@@ -5388,6 +5421,204 @@ done
             1
         );
         chat.stop().await;
+    }
+
+    /// A fake `claude -p` stream-json driver whose first turn leaves a
+    /// command running in the background, as Claude Code's
+    /// `run_in_background` does, and writes its PID to `bg.pid`.
+    #[cfg(unix)]
+    const CLAUDE_WITH_BACKGROUND_TASK: &str = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"current_permission_mode":"default"}}}\n' "$id" ;;
+    *'"type":"user"'*)
+      if [ ! -f bg.pid ]; then
+        sleep 300 >/dev/null 2>&1 &
+        echo $! > bg.pid
+      fi
+      echo '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn background_pid(dir: &Path) -> i32 {
+        std::fs::read_to_string(dir.join("bg.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn chat_turn(chat: &Arc<ChatSession>, updates: &mut broadcast::Receiver<Update>) {
+        chat.send("go").await.unwrap();
+        until(updates, |event| matches!(event, Event::TurnEnded { .. })).await;
+    }
+
+    /// Let the idle supervisor (a 60 s tick) look at a chat that has been
+    /// idle past its deadline.
+    #[cfg(unix)]
+    async fn run_idle_supervisor(chat: &ChatSession) {
+        chat.age_past_idle_deadline().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+    }
+
+    /// A fake ACP agent (OpenCode and other ACP agents) whose first prompt
+    /// leaves a command running in the background and writes its PID to
+    /// `bg.pid`.
+    #[cfg(unix)]
+    const ACP_WITH_BACKGROUND_TASK: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_bg\"}}" ;;
+    *'"session/prompt"'*)
+      if [ ! -f bg.pid ]; then
+        sleep 300 >/dev/null 2>&1 &
+        echo $! > bg.pid
+      fi
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+    /// Two turns on a chat at the default launch (no idle stop), with an
+    /// idle period past the old 15-minute deadline between them: the same
+    /// process runs both, and what the first turn left running survives.
+    #[cfg(unix)]
+    async fn assert_keeps_background_work_across_turns(kind: DriverKind, script: &str) {
+        // given: a chat whose first turn leaves a background command running
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = kind;
+        launch.idle_stop = None;
+        let chat = ChatSession::new(
+            "ag-keep-bg",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat_turn(&chat, &mut updates).await;
+        let first = chat.pid().await.expect("the agent is running");
+        let background = background_pid(dir.path());
+
+        // when: it sits idle past the old deadline, then gets a second turn
+        run_idle_supervisor(&chat).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        chat_turn(&chat, &mut updates).await;
+
+        // then: the same process ran both turns and its background
+        // command is still running
+        assert_eq!(
+            chat.pid().await,
+            Some(first),
+            "{kind:?}: the agent process was restarted"
+        );
+        assert!(
+            alive(background),
+            "{kind:?}: the background command was killed"
+        );
+        chat.stop().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while alive(background) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "{kind:?}: stopping the agent ends what it started"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_claude_chat_with_a_background_task_should_keep_its_process_across_turns() {
+        assert_keeps_background_work_across_turns(DriverKind::Claude, CLAUDE_WITH_BACKGROUND_TASK)
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_acp_chat_with_a_background_task_should_keep_its_process_across_turns() {
+        assert_keeps_background_work_across_turns(DriverKind::Acp, ACP_WITH_BACKGROUND_TASK).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_idle_stop_should_not_stop_a_claude_process_with_background_work() {
+        // given: a Claude chat configured to stop when idle, whose first
+        // turn leaves a background command running
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), CLAUDE_WITH_BACKGROUND_TASK);
+        launch.kind = DriverKind::Claude;
+        launch.idle_stop = Some(IDLE_STOP);
+        let chat = ChatSession::new(
+            "ag-claude-bg-idle",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat_turn(&chat, &mut updates).await;
+        let first = chat.pid().await.expect("the agent is running");
+        let background = background_pid(dir.path());
+
+        // when: the idle supervisor runs past the deadline
+        run_idle_supervisor(&chat).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while chat.inner.lock().await.last_activity.elapsed() >= IDLE_STOP {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the idle supervisor looked at the agent");
+
+        // then: the process and its background command survive, and the
+        // next turn runs on the same process
+        assert!(alive(background), "the background command was killed");
+        chat_turn(&chat, &mut updates).await;
+        assert_eq!(
+            chat.pid().await,
+            Some(first),
+            "the agent process was restarted"
+        );
+
+        // and when the background work is done, an idle agent is stopped
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(background),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while alive(background) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the background command ended");
+        run_idle_supervisor(&chat).await;
+        tokio::time::timeout(Duration::from_secs(5), chat.exited())
+            .await
+            .expect("an idle agent with nothing running is stopped");
+        assert_eq!(chat.pid().await, None);
     }
 
     #[tokio::test]
@@ -8768,6 +8999,7 @@ rl.on('line', (line) => {
             allow_safety_checks: false,
             launch_notes: Vec::new(),
             workspace_context: None,
+            idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
         (chat, pid_file)
