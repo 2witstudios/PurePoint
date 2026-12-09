@@ -1,0 +1,337 @@
+use super::*;
+
+/// (remote URL, expected key). Every spelling of one repository must give one
+/// key; every credential must be gone.
+const KEY_CASES: &[(&str, Option<&str>)] = &[
+    // The three spellings of one GitHub repository.
+    (
+        "git@github.com:2witstudios/purepoint.git",
+        Some("github.com/2witstudios/purepoint"),
+    ),
+    (
+        "ssh://git@github.com/2witstudios/purepoint.git",
+        Some("github.com/2witstudios/purepoint"),
+    ),
+    (
+        "https://github.com/2witstudios/purepoint",
+        Some("github.com/2witstudios/purepoint"),
+    ),
+    // Host case, path case on case-insensitive hosts, trailing slashes, `.git`.
+    (
+        "https://GitHub.com/2WitStudios/PurePoint.git/",
+        Some("github.com/2witstudios/purepoint"),
+    ),
+    (
+        "git@GITLAB.com:Group/Sub/Repo.git",
+        Some("gitlab.com/group/sub/repo"),
+    ),
+    (
+        "https://bitbucket.org/Team/Repo",
+        Some("bitbucket.org/team/repo"),
+    ),
+    (
+        "https://example.com/Team/Repo.GIT",
+        Some("example.com/Team/Repo"),
+    ),
+    (
+        "https://example.com//team//repo//",
+        Some("example.com/team/repo"),
+    ),
+    // Credentials and tokens in userinfo.
+    (
+        "https://ghp_SECRET@github.com/o/r.git",
+        Some("github.com/o/r"),
+    ),
+    (
+        "https://x-access-token:ghs_SECRET@github.com/o/r",
+        Some("github.com/o/r"),
+    ),
+    (
+        "https://user:p%40ss@example.com/o/r",
+        Some("example.com/o/r"),
+    ),
+    ("ssh://git:SECRET@example.com/o/r", Some("example.com/o/r")),
+    ("git:SECRET@github.com:o/r.git", Some("github.com/o/r")),
+    // Tokens in a query or fragment.
+    (
+        "https://gitlab.example.com/o/r.git?private_token=SECRET",
+        Some("gitlab.example.com/o/r"),
+    ),
+    ("https://example.com/o/r#SECRET", Some("example.com/o/r")),
+    // Default and non-default ports.
+    ("https://github.com:443/o/r", Some("github.com/o/r")),
+    ("ssh://git@github.com:22/o/r.git", Some("github.com/o/r")),
+    ("git://example.com:9418/o/r", Some("example.com/o/r")),
+    ("http://example.com:80/o/r", Some("example.com/o/r")),
+    (
+        "ssh://git@example.com:2222/o/r.git",
+        Some("example.com:2222/o/r"),
+    ),
+    ("https://example.com:8443/o/r", Some("example.com:8443/o/r")),
+    ("git+ssh://git@example.com/o/r", Some("example.com/o/r")),
+    // IPv6 hosts.
+    (
+        "ssh://git@[2001:DB8::1]:2222/o/r.git",
+        Some("[2001:db8::1]:2222/o/r"),
+    ),
+    ("ssh://git@[::1]/o/r", Some("[::1]/o/r")),
+    ("git@[::1]:o/r.git", Some("[::1]/o/r")),
+    ("https://[fe80::1]:443/o/r", Some("[fe80::1]/o/r")),
+    // scp-like without a user, and a user's home path.
+    ("example.com:o/r.git", Some("example.com/o/r")),
+    (
+        "ssh://host.example/~alice/r.git",
+        Some("host.example/~alice/r"),
+    ),
+    // Local paths and file:// URLs.
+    ("/srv/git/repo.git", Some("file:/srv/git/repo.git")),
+    ("/srv/git/repo/", Some("file:/srv/git/repo")),
+    ("file:///srv/git/repo", Some("file:/srv/git/repo")),
+    ("file://localhost/srv/git/repo", Some("file:/srv/git/repo")),
+    ("../upstream", Some("file:../upstream")),
+    ("upstream-dir", Some("file:upstream-dir")),
+    // Windows paths.
+    (r"C:\repos\project", Some("file:C:/repos/project")),
+    ("C:/repos/project/", Some("file:C:/repos/project")),
+    ("file:///C:/repos/project", Some("file:C:/repos/project")),
+    (r"\\server\share\repo", Some("file://server/share/repo")),
+    // Not a repository.
+    ("", None),
+    ("   ", None),
+    ("https://github.com", None),
+    ("https://github.com/", None),
+    ("git@github.com:", None),
+    ("https://user:pa/ss@example.com/o/r", None),
+    ("https://bad host/o/r", None),
+];
+
+#[test]
+fn given_remote_urls_should_give_one_key_per_repository() {
+    assert!(KEY_CASES.len() >= 25);
+    for (url, expected) in KEY_CASES {
+        assert_eq!(remote_key(url).as_deref(), *expected, "remote_key({url:?})");
+    }
+}
+
+#[test]
+fn given_any_remote_key_should_never_contain_a_secret() {
+    for (url, _) in KEY_CASES {
+        if let Some(key) = remote_key(url) {
+            assert!(
+                !key.contains("SECRET") && !key.contains('@'),
+                "{url:?} gave {key:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn given_urls_should_strip_credentials_for_display() {
+    let cases = [
+        (
+            "https://ghp_SECRET@github.com/o/r.git",
+            Some("https://github.com/o/r.git"),
+        ),
+        (
+            "https://x-access-token:SECRET@github.com/o/r",
+            Some("https://github.com/o/r"),
+        ),
+        (
+            "https://github.com/o/r?token=SECRET#frag",
+            Some("https://github.com/o/r"),
+        ),
+        (
+            "ssh://git:SECRET@example.com:2222/o/r",
+            Some("ssh://git@example.com:2222/o/r"),
+        ),
+        (
+            "ssh://git@example.com/o/r",
+            Some("ssh://git@example.com/o/r"),
+        ),
+        ("git@github.com:o/r.git", Some("git@github.com:o/r.git")),
+        (
+            "git:SECRET@github.com:o/r.git",
+            Some("git@github.com:o/r.git"),
+        ),
+        ("/srv/git/repo", Some("/srv/git/repo")),
+        ("file:///srv/git/repo", Some("file:///srv/git/repo")),
+        ("https://user:pa/ss@example.com/o/r", None),
+        ("", None),
+    ];
+    for (url, expected) in cases {
+        assert_eq!(
+            strip_credentials(url).as_deref(),
+            expected,
+            "strip_credentials({url:?})"
+        );
+    }
+}
+
+#[test]
+fn given_local_remotes_should_expose_their_path_for_canonicalizing() {
+    assert_eq!(local_remote_path("../up").as_deref(), Some("../up"));
+    assert_eq!(
+        local_remote_path("file:///srv/r").as_deref(),
+        Some("/srv/r")
+    );
+    assert_eq!(local_remote_path("git@github.com:o/r"), None);
+    assert_eq!(local_remote_key("/srv/r/"), "file:/srv/r");
+    assert_eq!(local_remote_key("/"), "file:/");
+}
+
+#[test]
+fn given_a_remote_key_should_derive_a_stable_project_id() {
+    let id = project_id("github.com/2witstudios/purepoint");
+    assert!(id.starts_with("p-"));
+    assert_eq!(id.len(), 2 + PROJECT_ID_HASH_LEN);
+    assert!(id[2..].chars().all(|c| matches!(c, 'a'..='z' | '2'..='7')));
+    // Fixed: every computer must derive the same ID for the same key.
+    assert_eq!(id, project_id("github.com/2witstudios/purepoint"));
+    assert_ne!(id, project_id("github.com/2witstudios/pagespace"));
+    // base32(SHA-256("")) starts 4oymiquy7qobjgx3.
+    assert_eq!(project_id(""), "p-4oymiquy7qobjgx3");
+}
+
+#[test]
+fn given_no_remote_should_derive_a_local_id_from_install_and_root() {
+    let id = local_project_id("install-a", "/work/repo");
+    assert!(id.starts_with("l-"));
+    assert_eq!(id.len(), 2 + PROJECT_ID_HASH_LEN);
+    assert_eq!(id, local_project_id("install-a", "/work/repo"));
+    assert_ne!(id, local_project_id("install-b", "/work/repo"));
+    assert_ne!(id, local_project_id("install-a", "/work/other"));
+}
+
+#[test]
+fn given_rfc4648_vectors_should_encode_base32() {
+    for (input, expected) in [
+        ("", ""),
+        ("f", "my"),
+        ("fo", "mzxq"),
+        ("foo", "mzxw6"),
+        ("foob", "mzxw6yq"),
+        ("fooba", "mzxw6ytb"),
+        ("foobar", "mzxw6ytboi"),
+    ] {
+        assert_eq!(base32_lower(input.as_bytes()), expected, "{input:?}");
+    }
+}
+
+// --- config ---
+
+const CONFIG: &str = r#"
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = https://ghp_SECRET@github.com/2witstudios/purepoint.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[remote "upstream"]
+	url = "git@github.com:other/purepoint.git" ; a comment
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+[Branch "Feature/X"]
+	remote = upstream
+[init]
+	defaultBranch = trunk
+"#;
+
+#[test]
+fn given_a_config_should_read_remotes_and_branches() {
+    let config = GitConfig::parse(CONFIG).unwrap();
+    assert_eq!(config.remotes(), vec!["origin", "upstream"]);
+    assert_eq!(
+        config.remote_url("upstream").as_deref(),
+        Some("git@github.com:other/purepoint.git")
+    );
+    assert_eq!(config.branch_remote("main"), Some("origin"));
+    assert_eq!(config.branch_remote("Feature/X"), Some("upstream"));
+    assert_eq!(config.get("init", None, "defaultbranch"), Some("trunk"));
+    assert_eq!(config.get("core", None, "bare"), Some("false"));
+}
+
+#[test]
+fn given_values_should_handle_quotes_escapes_comments_and_continuations() {
+    let config = GitConfig::parse(
+        "[a]\n x = \"  spaced \" # c\n y = one\\\n two\n z\n w = say \\\"hi\\\"\n v = tail   \n",
+    )
+    .unwrap();
+    assert_eq!(config.get("a", None, "x"), Some("  spaced "));
+    assert_eq!(config.get("a", None, "y"), Some("one two"));
+    assert_eq!(config.get("a", None, "z"), None);
+    assert!(
+        config
+            .entries
+            .iter()
+            .any(|e| e.key == "z" && e.value.is_none())
+    );
+    assert_eq!(config.get("a", None, "w"), Some("say \"hi\""));
+    assert_eq!(config.get("a", None, "v"), Some("tail"));
+}
+
+#[test]
+fn given_legacy_and_inline_section_headers_should_parse_them() {
+    let config = GitConfig::parse("[Remote.Origin]\nurl = a:b\n[x] k = v\n").unwrap();
+    assert_eq!(config.remotes(), vec!["origin"]);
+    assert_eq!(config.get("x", None, "k"), Some("v"));
+}
+
+#[test]
+fn given_a_broken_config_should_report_the_line_without_its_text() {
+    for text in [
+        "[remote \"origin\"\nurl = https://ghp_SECRET@github.com/o/r\n",
+        "url = https://ghp_SECRET@github.com/o/r\n",
+        "[remote \"origin\"]\n  url https://ghp_SECRET@github.com/o/r\n",
+        "[remote \"origin\"]\n  url = \"https://ghp_SECRET@github.com/o/r\n",
+        "[]\n",
+    ] {
+        let error = GitConfig::parse(text).unwrap_err();
+        let shown = error.to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.starts_with("git config line "), "{shown}");
+    }
+}
+
+#[test]
+fn given_instead_of_rules_should_rewrite_the_remote_url() {
+    let config = GitConfig::parse(
+        "[url \"git@github.com:\"]\n insteadOf = gh:\n[url \"https://github.com/\"]\n insteadOf = g\n[remote \"origin\"]\n url = gh:o/r\n",
+    )
+    .unwrap();
+    assert_eq!(
+        config.remote_url("origin").as_deref(),
+        Some("git@github.com:o/r")
+    );
+}
+
+#[test]
+fn given_remotes_should_choose_the_identifying_one() {
+    let parse = |text: &str| GitConfig::parse(text).unwrap();
+    // origin wins over any other.
+    let config = parse("[remote \"upstream\"]\nurl=a:b\n[remote \"origin\"]\nurl=c:d\n");
+    assert_eq!(identifying_remote(&config, None), Some("origin"));
+    // the only remote.
+    let config = parse("[remote \"fork\"]\nurl=a:b\n");
+    assert_eq!(identifying_remote(&config, Some("main")), Some("fork"));
+    // the remote the default branch tracks.
+    let config =
+        parse("[remote \"a\"]\nurl=a:b\n[remote \"b\"]\nurl=c:d\n[branch \"main\"]\nremote = b\n");
+    assert_eq!(identifying_remote(&config, Some("main")), Some("b"));
+    assert_eq!(identifying_remote(&config, Some("other")), None);
+    assert_eq!(identifying_remote(&config, None), None);
+    // a tracked remote with no URL is no remote.
+    let config = parse(
+        "[remote \"a\"]\nurl=a:b\n[remote \"b\"]\nurl=c:d\n[branch \"main\"]\nremote = gone\n",
+    );
+    assert_eq!(identifying_remote(&config, Some("main")), None);
+    // no remote, or a remote without a URL.
+    assert_eq!(
+        identifying_remote(&parse("[core]\nbare=false\n"), None),
+        None
+    );
+    assert_eq!(
+        identifying_remote(&parse("[remote \"origin\"]\nfetch=x\n"), None),
+        None
+    );
+}
