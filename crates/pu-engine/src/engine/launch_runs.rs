@@ -392,6 +392,17 @@ impl RunGuard {
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
         match ProcessIdentity::capture_leader(pid).await {
             Some(identity) => {
+                // A root started responsible for itself (it may not have
+                // exec'd yet): learn its members while it lives (C14 Rev
+                // 2.2.6).
+                #[cfg(target_os = "macos")]
+                if let ProcessIdentity::Unix {
+                    pid, start_time, ..
+                } = &identity
+                    && crate::run_responsibility::local_runs_disclaim()
+                {
+                    crate::guardian::responsibility::tracker::track(&run_id, (*pid, *start_time));
+                }
                 state
                     .mark_running(&run_id, identity)
                     .await
@@ -491,6 +502,21 @@ async fn watch_exit(
         leaf,
     } = run;
     let code = *exit_rx.borrow();
+    // A root responsible for itself: its detached descendants stopped naming
+    // it when it exited, so sweep what was learned while it lived before the
+    // run is settled and its capacity released (C14 Rev 2.2.6).
+    #[cfg(target_os = "macos")]
+    if let Some(tree) = crate::guardian::responsibility::tracker::finish(&run_id) {
+        use crate::guardian::sweep;
+        let left = tokio::task::spawn_blocking(move || {
+            crate::guardian::kill_runs(&[tree], sweep::current_uid(), &sweep::own_ids())
+        })
+        .await
+        .unwrap_or_default();
+        if !left.is_empty() {
+            tracing::warn!(%run_id, left = left.len(), "processes of an exited run survived its sweep");
+        }
+    }
     // An empty leaf goes with its run; one its descendants still hold stays
     // for the guardian or the next daemon to sweep.
     if let Some(dir) = leaf {

@@ -499,6 +499,74 @@ async fn macos_fast_double_fork_escape_rate() {
     eprintln!("macOS fast double-fork escapes: {escaped} of {TRIES}");
 }
 
+/// C14 Rev 2.2.6 (macOS, `macos_responsibility` = `all`): a run's root that
+/// exits normally while a detached escapee lives. macOS then reports the
+/// escapee responsible for itself, so the daemon sweeps the members it
+/// learned while the root lived before it records the run exited: when the
+/// run reads `exited` (its capacity released), the escapee is already gone.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_root_exits_normally_should_sweep_its_escapees_before_the_run_is_exited() {
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.display().to_string();
+    let marks = home.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let script = detached(&marks, "detached", false) + "sleep 2; exit 0";
+    let command = format!("sh -c {}", shell_quote(&script));
+
+    let mut daemon = engine(home.path(), &socket).spawn().unwrap();
+    wait_healthy(&socket, &mut daemon).await;
+    assert!(matches!(
+        send(
+            &socket,
+            &Request::Init {
+                project_root: root.clone()
+            }
+        )
+        .await
+        .unwrap(),
+        Response::InitResult { .. }
+    ));
+    let spawn: Request = serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "terminal",
+        "prompt": "", "root": true, "command": command,
+    }))
+    .unwrap();
+    let Response::SpawnResult { agent_id, .. } = send(&socket, &spawn).await.unwrap() else {
+        panic!("spawn failed");
+    };
+    let escapee = wait_for_pids(&[marks.join("detached")]).await[0];
+    let before = status(&socket, &root, &agent_id).await;
+    assert_eq!(before.run.lifecycle.as_deref(), Some("running"));
+    assert!(alive(escapee), "the escapee is up while the root lives");
+
+    let lifecycle = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let report = status(&socket, &root, &agent_id).await;
+            if report.run.lifecycle.as_deref() != Some("running") {
+                // Read before anything else can stop it.
+                return (report.run.lifecycle, alive(escapee));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let survived = alive(escapee);
+    if survived {
+        unsafe { libc::kill(escapee as i32, libc::SIGKILL) };
+    }
+    let (lifecycle, alive_when_settled) = lifecycle.expect("the run never settled");
+    assert_eq!(lifecycle.as_deref(), Some("exited"));
+    assert!(
+        !alive_when_settled,
+        "the run was exited (capacity released) while its escapee lived"
+    );
+    assert!(!survived, "the escapee outlived its run");
+}
+
 #[cfg(unix)]
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
