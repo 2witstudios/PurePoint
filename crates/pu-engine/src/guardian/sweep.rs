@@ -82,12 +82,25 @@ pub fn members(
     let root_pid = run.root.map(|(pid, _)| pid);
     let pgid = usable(run.pgid.filter(|id| Some(*id) == root_pid), own);
     let sid = usable(run.sid.filter(|id| Some(*id) == root_pid), own);
+    // macOS, a root started responsible for itself (C14 Rev 2.2.6): whatever
+    // it started names it as responsible, however it forked, detached or
+    // cleared its environment. Only while the root itself (pid plus start
+    // time) is alive: once it exits its pid can be reused, and macOS reports
+    // its descendants responsible for themselves anyway.
+    let responsible = run.root.filter(|root| {
+        table
+            .iter()
+            .any(|entry| !entry.zombie && (entry.pid, entry.start_time) == *root)
+    });
     let mut found: HashSet<Member> = table
         .iter()
         .filter(live)
         .filter(|entry| {
             let member = (entry.pid, entry.start_time);
             Some(member) == run.root
+                || responsible.is_some_and(|(pid, started)| {
+                    entry.responsible == pid && entry.start_time >= started
+                })
                 || run.known.contains(&member)
                 || Some(entry.pgid) == pgid
                 || Some(entry.sid) == sid

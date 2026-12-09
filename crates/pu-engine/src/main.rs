@@ -12,8 +12,24 @@ use pu_engine::daemon_lifecycle;
 use pu_engine::engine::Engine;
 use pu_engine::ipc_server::IpcServer;
 
+fn main() {
+    // `pu-engine responsible-exec -- program args...`: start a chat host or
+    // sidecar responsible for itself (C14 Rev 2.2.6). Before any runtime
+    // starts: it only replaces itself with the program.
+    #[cfg(target_os = "macos")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("responsible-exec") {
+            let error = pu_engine::guardian::responsibility::responsible_exec(&args[2..]);
+            eprintln!("pu-engine responsible-exec: {error}");
+            std::process::exit(127);
+        }
+    }
+    daemon_main();
+}
+
 #[tokio::main]
-async fn main() {
+async fn daemon_main() {
     // Parse args
     let args: Vec<String> = std::env::args().collect();
     // `pu-engine guardian ...`: the run guardian (C14), started by the daemon.
@@ -135,6 +151,13 @@ async fn main() {
             Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
             Err(error) => engine.machine_identity_failed(&error),
         }
+    }
+    // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
+    // trampoline chats and sidecars start through when they do.
+    pu_engine::run_responsibility::set(pu_engine::run_responsibility::configured());
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        pu_engine::guardian::responsibility::set_trampoline(exe);
     }
     // Durable runs and operations (MESH-STATE). Runs an earlier daemon left
     // behind are settled before this one admits any request (C12).

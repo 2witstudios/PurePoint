@@ -551,6 +551,14 @@ impl NativePtyHost {
             .collect::<Result<Vec<_>, std::io::Error>>()?;
 
         let cgroup_fd = config.cgroup_procs.as_ref().map(|file| file.as_raw_fd());
+        // macOS: the agent replaces the child in place responsible for itself,
+        // so the guardian can follow everything it starts (C14 Rev 2.2.6).
+        // Prepared before the fork: the child allocates nothing.
+        #[cfg(target_os = "macos")]
+        let disclaim = crate::run_responsibility::local_runs_disclaim()
+            .then(crate::guardian::responsibility::DisclaimingExec::new)
+            .flatten()
+            .map(|exec| (exec, crate::guardian::responsibility::Argv::new(&c_args)));
         let (exit_tx, exit_rx) = watch::channel(None);
 
         // Fork — safe because:
@@ -618,6 +626,13 @@ impl NativePtyHost {
                     }
                 }
 
+                // Become the agent, responsible for itself, in place; if the
+                // spawn is refused, exec as before.
+                #[cfg(target_os = "macos")]
+                if let Some((exec, argv)) = &disclaim {
+                    // SAFETY: `argv` is null-terminated over `c_args`, alive here.
+                    unsafe { exec.exec(&c_cmd, argv.as_ptr()) };
+                }
                 // Exec (execvp is async-signal-safe)
                 unistd::execvp(&c_cmd, &c_args).ok();
                 unsafe { libc::_exit(127) };

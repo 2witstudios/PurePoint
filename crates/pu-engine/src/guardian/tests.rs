@@ -17,6 +17,7 @@ fn entry(pid: u32, ppid: u32, pgid: u32, sid: u32, start_time: u64) -> Entry {
         start_time,
         uid: UID,
         zombie: false,
+        responsible: 0,
     }
 }
 
@@ -55,6 +56,35 @@ fn given_table_should_find_root_group_session_descendants_known_and_marked() {
     let mut expected = expected;
     expected.insert((105, 15));
     assert_eq!(with_env, expected);
+}
+
+#[test]
+fn given_a_root_responsible_for_itself_should_find_its_detached_descendants_while_it_lives() {
+    let escaped = |pid, start_time, responsible| Entry {
+        responsible,
+        ..entry(pid, 1, pid, pid, start_time)
+    };
+    let mut run = RunTree::new("r-x");
+    run.root = Some((100, 10));
+    // A double-forked, setsid, environment-cleared descendant: reparented,
+    // in a session of its own, found only by naming the root responsible.
+    let table = vec![
+        Entry {
+            responsible: 100,
+            ..entry(100, 1, 100, 100, 10)
+        },
+        escaped(300, 30, 100),
+        escaped(301, 5, 100),  // older than the root: not the root's
+        escaped(302, 31, 999), // another process's
+    ];
+    let found = sweep::members(&run, &table, UID, &[], None);
+    assert_eq!(found, HashSet::from([(100, 10), (300, 30)]));
+
+    // The root is gone, or its pid now names another process: never match.
+    let gone = vec![escaped(300, 30, 100)];
+    assert!(sweep::members(&run, &gone, UID, &[], None).is_empty());
+    let reused = vec![escaped(100, 50, 100), escaped(300, 60, 100)];
+    assert!(sweep::members(&run, &reused, UID, &[], None).is_empty());
 }
 
 #[test]

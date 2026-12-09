@@ -24,6 +24,7 @@ pub mod perf;
 pub mod principal;
 pub mod pty_manager;
 pub mod read_source;
+pub mod run_responsibility;
 pub mod screen;
 
 #[cfg(test)]

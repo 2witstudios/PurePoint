@@ -19,6 +19,51 @@ pub struct GlobalAgentSettings {
     /// project's `.pu/config.yaml` leaves `launchArgs` unset.
     #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
     pub launch_args: indexmap::IndexMap<String, LaunchArgs>,
+    /// macOS only: which runs start responsible for themselves, so the
+    /// guardian can follow every process they start (C14 Rev 2.2.6). A run
+    /// that is responsible for itself also needs its own privacy (TCC)
+    /// grants instead of the app's. Default `remote`.
+    #[serde(default, skip_serializing_if = "MacosResponsibility::is_default")]
+    pub macos_responsibility: MacosResponsibility,
+}
+
+/// Which runs disclaim macOS process responsibility (C14 Rev 2.2.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MacosResponsibility {
+    /// None: every run keeps the daemon's responsible process.
+    Off,
+    /// Only runs spawned on behalf of another machine (MESH-BRIDGE).
+    #[default]
+    Remote,
+    /// Every run.
+    All,
+}
+
+impl MacosResponsibility {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `off`, `remote` or `all`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "off" => Some(Self::Off),
+            "remote" => Some(Self::Remote),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// Whether a run spawned locally (`remote == false`) or for another
+    /// machine disclaims responsibility.
+    pub fn disclaims(self, remote: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Remote => remote,
+            Self::All => true,
+        }
+    }
 }
 
 impl Default for GlobalAgentSettings {
@@ -27,6 +72,7 @@ impl Default for GlobalAgentSettings {
             agent_status_tracking: true,
             commands: indexmap::IndexMap::new(),
             launch_args: indexmap::IndexMap::new(),
+            macos_responsibility: MacosResponsibility::default(),
         }
     }
 }

@@ -10,6 +10,8 @@
 //! Windows needs none of this: each run is in a kill-on-close job.
 
 pub mod cgroup;
+#[cfg(target_os = "macos")]
+pub mod responsibility;
 pub mod sweep;
 pub mod table;
 
@@ -87,7 +89,7 @@ pub fn run(args: &Args) {
             read_runs(&mut runs, &args.database, &args.incarnation_id);
             last_read = Some(std::time::Instant::now());
         }
-        scan(&mut runs, uid, &own);
+        scan(&mut runs, uid, &own, args.daemon_pid);
         watch.follow(runs.values().flat_map(|tree| tree.known.iter().copied()));
         if watch.exited_within(next_wait()) {
             break;
@@ -96,7 +98,7 @@ pub fn run(args: &Args) {
     // Runs that started since the last scan are read once more; the
     // environment sweep finds processes no scan saw.
     read_runs(&mut runs, &args.database, &args.incarnation_id);
-    scan(&mut runs, uid, &own);
+    scan(&mut runs, uid, &own, args.daemon_pid);
     let trees: Vec<RunTree> = runs.into_values().collect();
     let left = kill_runs(&trees, uid, &own);
     if !left.is_empty() {
@@ -143,11 +145,50 @@ fn next_wait() -> Duration {
 }
 
 /// Extend each run's known members with what the process table shows now.
-fn scan(runs: &mut HashMap<String, RunTree>, uid: u32, own: &[u32]) {
+fn scan(runs: &mut HashMap<String, RunTree>, uid: u32, own: &[u32], daemon_pid: u32) {
     let table = table::snapshot();
-    for tree in runs.values_mut() {
+    #[cfg(target_os = "macos")]
+    discover_responsible_roots(runs, &table, daemon_pid);
+    #[cfg(not(target_os = "macos"))]
+    let _ = daemon_pid;
+    runs.retain(|run_id, tree| {
         let found = sweep::members(tree, &table, uid, own, None);
+        // A discovered root and everything it started are gone: forget it.
+        if run_id.starts_with(RESPONSIBLE_ROOT) && found.is_empty() {
+            return false;
+        }
         tree.known.extend(found);
+        true
+    });
+}
+
+/// Key prefix of a run root found in the process table rather than the
+/// database (macOS, C14 Rev 2.2.6).
+const RESPONSIBLE_ROOT: &str = "responsible:";
+
+/// macOS: a direct child of the daemon that is responsible for itself is a
+/// run root that disclaimed responsibility (a PTY agent, a chat host or a
+/// sidecar). Track it from the first scan that sees it, without waiting for
+/// the database, while its descendants still name it: once the daemon dies
+/// its PTY hangs up, the root exits and that link is gone.
+#[cfg(target_os = "macos")]
+fn discover_responsible_roots(
+    runs: &mut HashMap<String, RunTree>,
+    table: &[table::Entry],
+    daemon_pid: u32,
+) {
+    for entry in table
+        .iter()
+        .filter(|entry| !entry.zombie && entry.ppid == daemon_pid && entry.responsible == entry.pid)
+    {
+        let key = format!("{RESPONSIBLE_ROOT}{}:{}", entry.pid, entry.start_time);
+        runs.entry(key.clone()).or_insert_with(|| RunTree {
+            root: Some((entry.pid, entry.start_time)),
+            // It leads its own session and process group.
+            pgid: Some(entry.pid),
+            sid: Some(entry.pid),
+            ..RunTree::new(key)
+        });
     }
 }
 
@@ -158,7 +199,9 @@ fn read_runs(runs: &mut HashMap<String, RunTree>, database: &Path, incarnation_i
         // make the guardian forget runs.
         return;
     };
-    runs.retain(|run_id, _| live.iter().any(|(id, _)| id == run_id));
+    runs.retain(|run_id, _| {
+        run_id.starts_with(RESPONSIBLE_ROOT) || live.iter().any(|(id, _)| id == run_id)
+    });
     for (run_id, identity) in live {
         let tree = runs
             .entry(run_id.clone())

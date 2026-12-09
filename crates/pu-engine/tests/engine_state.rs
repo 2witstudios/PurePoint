@@ -18,6 +18,8 @@ fn engine(home: &Path, socket: &Path) -> tokio::process::Command {
         .arg("--socket")
         .arg(socket)
         .env("HOME", home)
+        // macOS: every run starts responsible for itself (C14 Rev 2.2.6).
+        .env(pu_engine::run_responsibility::ENV, "all")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -223,6 +225,10 @@ async fn kill_daemon_under_a_run(
         "the tree is up: {pids:?}"
     );
 
+    // The guardian has scanned the run at least once (every 100 ms on
+    // macOS, 500 ms elsewhere): a process that escapes before a run's first
+    // scan is the documented gap, not what this proves.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     first.start_kill().unwrap();
     first.wait().await.unwrap();
     let killed = std::time::Instant::now();
@@ -297,21 +303,25 @@ fn detached(marks: &Path, name: &str, clear: bool) -> String {
 
 /// C14 proof (tree-sweep): with no daemon left to clean up, the guardian
 /// kills the run's whole tree within 3 s: a direct child, a descendant in
-/// the run's session that ignores HUP and TERM and, where the run's marker is
-/// searchable (Linux), a double-forked descendant in a session of its own.
+/// the run's session that ignores HUP and TERM, and a double-forked
+/// descendant in a session of its own (Linux: found by the run's marker;
+/// macOS: by naming the run's root responsible, with the daemon's
+/// `macos_responsibility` set to `all`, which also finds one that cleared its
+/// environment).
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_daemon_killed_should_have_the_guardian_kill_the_whole_run_tree() {
-    let linux = cfg!(target_os = "linux");
+    let macos = cfg!(target_os = "macos");
     let mut names = STUBBORN_TREE.to_vec();
-    if linux {
-        names.push("detached");
+    names.push("detached");
+    if macos {
+        names.push("cleared");
     }
     prove_tree_dies_with_the_daemon(
         |marks| {
-            let mut script = stubborn_tree(marks);
-            if linux {
-                script += &detached(marks, "detached", false);
+            let mut script = stubborn_tree(marks) + &detached(marks, "detached", false);
+            if macos {
+                script += &detached(marks, "cleared", true);
             }
             script + "sleep 120"
         },
@@ -399,6 +409,40 @@ async fn given_daemon_killed_should_have_the_guardian_kill_its_opencode_sidecar(
     assert!(state.owned_processes().await.unwrap().is_empty());
 }
 
+/// C14 Rev 2.2.6: chats and sidecars start through `pu-engine
+/// responsible-exec`, which becomes the program in place (same pid) and
+/// responsible for itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_responsible_exec_should_become_the_program_in_place_responsible_for_itself() {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+        .args(["responsible-exec", "--", "sleep", "30"])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    // The trampoline starts the daemon binary first; wait for the exec.
+    let started = std::time::Instant::now();
+    let deadline = started + Duration::from_secs(5);
+    let mut responsible = None;
+    while std::time::Instant::now() < deadline {
+        responsible = pu_engine::guardian::responsibility::responsible_for(pid);
+        if responsible == Some(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("responsible for itself after {:?}", started.elapsed());
+    let running = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        running,
+        "the program replaced the trampoline and kept running"
+    );
+    assert_eq!(responsible, Some(pid));
+}
+
 /// C14 proof (cgroup): in a delegated cgroup v2, the run's leaf takes
 /// everything with it within 2 s, including a double-forked descendant that
 /// cleared its environment. Skipped, by name, where no cgroup is delegated.
@@ -427,9 +471,10 @@ async fn given_delegated_cgroup_and_daemon_killed_should_kill_the_whole_run_leaf
 }
 
 /// The macOS gap (C14, Rev 2.2.4), measured, not gated: a descendant that
-/// double-forks, calls `setsid` and whose parent exits at once can escape
-/// before the guardian's fork-triggered rescan. Reports the escape rate;
-/// MESH-ISSUE.12 closes the gap.
+/// double-forks, calls `setsid` and whose parent exits at once. With
+/// `macos_responsibility` off it can escape before the guardian's
+/// fork-triggered rescan; with the run responsible for itself (here, `all`;
+/// MESH-ISSUE.12, Rev 2.2.6) it should never escape. Reports the rate.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "reports the macOS double-fork escape rate; run with --ignored"]

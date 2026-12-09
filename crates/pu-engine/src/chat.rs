@@ -4790,6 +4790,16 @@ pub(crate) fn agent_command(
 ) -> std::io::Result<Command> {
     let program = unix_agent_program(command, env, cwd)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
+    // macOS: start through the daemon's trampoline, which becomes the program
+    // in place, responsible for itself (C14 Rev 2.2.6).
+    #[cfg(target_os = "macos")]
+    if crate::run_responsibility::local_runs_disclaim()
+        && let Some(trampoline) = crate::guardian::responsibility::trampoline()
+    {
+        let mut cmd = Command::new(trampoline);
+        cmd.args(["responsible-exec", "--"]).arg(program).args(args);
+        return Ok(cmd);
+    }
     let mut cmd = Command::new(program);
     cmd.args(args);
     Ok(cmd)

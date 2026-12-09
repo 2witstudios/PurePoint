@@ -16,6 +16,9 @@ pub struct Entry {
     pub start_time: u64,
     pub uid: u32,
     pub zombie: bool,
+    /// macOS: the process responsible for it (C14 Rev 2.2.6); 0 where
+    /// unknown or on other platforms.
+    pub responsible: u32,
 }
 
 /// Whether this platform shows other processes' environments to this user.
@@ -65,6 +68,7 @@ mod imp {
                     start_time: fields.get(19)?.parse().ok()?,
                     uid,
                     zombie: *fields.first()? == "Z",
+                    responsible: 0,
                 })
             })
             .collect()
@@ -136,6 +140,8 @@ mod imp {
                     start_time: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
                     uid: info.pbi_uid,
                     zombie: info.pbi_status == libc::SZOMB,
+                    responsible: crate::guardian::responsibility::responsible_for(pid as u32)
+                        .unwrap_or(0),
                 })
             })
             .collect()
