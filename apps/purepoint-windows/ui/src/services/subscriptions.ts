@@ -99,6 +99,55 @@ export type PublishProjectResult = {
   pushed_branch: string | null;
 };
 
+// Clone a project onto a computer (contract C5, MESH-PROJ.4). Replace each with the generated
+// `Request`/`Response` variant (generated/Request.ts, generated/Response.ts) once the daemon lane
+// lands C5 (protocol 24).
+
+/** Where a clone of `remote_url` would go by default on the daemon's computer (C5). */
+export type SuggestCloneDirRequest = {
+  type: 'suggest_clone_dir';
+  remote_url: string;
+};
+
+/** The answer to `suggest_clone_dir`: beside the last project registered there, else Home. */
+export type SuggestedCloneDir = {
+  type: 'suggested_clone_dir';
+  path: string;
+};
+
+/** Clone `remote_url` into `dest_dir` with that computer's own git credentials, then register it. */
+export type CloneProjectRequest = {
+  type: 'clone_project';
+  request_id: string;
+  remote_url: string;
+  dest_dir: string;
+};
+
+/** The phases a clone reports, in order. */
+export type ClonePhase = 'connecting' | 'receiving' | 'resolving' | 'checkout';
+
+/** One progress frame of a clone; `percent` is absent while git reports none. */
+export type CloneProgress = {
+  type: 'clone_progress';
+  request_id: string;
+  phase: ClonePhase;
+  percent: number | null;
+};
+
+/** The clone's last frame: the registered checkout and its identity (a C2 push follows). */
+export type CloneProjectResult = {
+  type: 'clone_project_result';
+  request_id: string;
+  project_root: string;
+  identity: ProjectGitIdentity;
+};
+
+/** Stop a clone; the daemon removes its folder only if the clone created it. */
+export type CancelCloneRequest = {
+  type: 'cancel_clone';
+  request_id: string;
+};
+
 /**
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each
  * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none). Defined

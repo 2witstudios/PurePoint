@@ -19,6 +19,7 @@ import {
 } from './sidebarItem.ts';
 import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
 import { isUnpublished } from './publishProject.ts';
+import type { OpenAtTarget } from './openAtComputer.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -56,6 +57,8 @@ export type SidebarMenuAction =
   | { readonly kind: 'removeProject'; readonly projectId: string }
   /** Add a remote to a checkout with none, and push (MESH-PROJ.3, contract C4). */
   | { readonly kind: 'publishProject'; readonly projectId: string }
+  /** Open at <computer>… (MESH-PROJ.4): clone the project there; null `machineId` is this PC. */
+  | { readonly kind: 'openAtComputer'; readonly groupId: string; readonly machineId: string | null }
   /** Projects move whole, by project ID, in this client's order (D-H18). */
   | { readonly kind: 'moveProjectUp'; readonly groupId: string }
   | { readonly kind: 'moveProjectDown'; readonly groupId: string };
@@ -110,6 +113,11 @@ export interface SidebarMenuContext {
   readonly isPointGuardFolder?: (root: string) => boolean;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
   readonly unsavedFileNames?: (project: ProjectSnapshot) => readonly string[];
+  /**
+   * The computers "Open at <computer>…" offers for a project (MESH-PROJ.4): connected, with a
+   * running daemon and no checkout of it (`AppState.openAtTargets`).
+   */
+  readonly openAtTargets?: (group: ProjectGroup) => readonly OpenAtTarget[];
 }
 
 /** A row's context menu, top to bottom. Empty for rows without one. */
@@ -170,13 +178,24 @@ export function unreachable(
 }
 
 /**
- * A project row's menu: Publish… for a project with no remote (its one checkout's), then moving
- * the whole project among the others (by project ID).
+ * A project row's menu: Open at <computer>… for each connected computer without a checkout of it,
+ * Publish… for a project with no remote (its one checkout's), then moving the whole project among
+ * the others (by project ID).
  */
 function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): SidebarMenuEntry[] {
   const entries: SidebarMenuEntry[] = [];
+  for (const target of context.openAtTargets?.(group) ?? []) {
+    entries.push(
+      item(`Open at ${target.name}…`, {
+        kind: 'openAtComputer',
+        groupId: group.id,
+        machineId: target.machineId,
+      }),
+    );
+  }
   const only = group.checkouts.length === 1 ? group.checkouts[0] : undefined;
   if (group.remoteKey === null && only !== undefined && isUnpublished(only.project)) {
+    if (entries.length > 0) entries.push(SEPARATOR);
     // Disabled, like every daemon action, while its computer cannot be reached.
     entries.push(
       item(

@@ -64,8 +64,20 @@ import type {
   SidebarSelection,
   WorktreeDestination,
 } from '../model/sidebarItem';
-import { projectGroupRowKey, selection as sidebarSelection } from '../model/sidebarItem';
+import {
+  isDaemonRunning,
+  projectGroupRowKey,
+  selection as sidebarSelection,
+} from '../model/sidebarItem';
 import { PublishProjectError } from '../model/publishProject';
+import {
+  type OpenAtTarget,
+  CloneProjectError,
+  cancelCloneRequest,
+  cloneProjectRequest,
+  openAtTargets,
+  suggestCloneDirRequest,
+} from '../model/openAtComputer';
 import { updateActiveProject } from '../model/sidebarOutline';
 import {
   loadWorktreeSelection,
@@ -76,9 +88,12 @@ import {
 } from '../model/workspaceSelection';
 import { daemonBannerMessage, onDaemonState, type DaemonConnectionState } from '../services/daemon';
 import {
+  decodeCloneFrame,
   decodePublishProjectResult,
+  decodeSuggestedCloneDir,
   localDaemonClient,
   type DaemonRequester,
+  type DaemonStreamRequester,
 } from '../services/daemonConnection';
 import type { Request } from '../protocol';
 import {
@@ -89,6 +104,8 @@ import {
   onWorkspaceEvent,
   startProjectsSubscription,
   stopProjectsSubscription,
+  type CloneProgress,
+  type CloneProjectResult,
   type ProjectsChanged,
   type PublishProjectRequest,
   type PublishProjectResult,
@@ -124,6 +141,8 @@ export interface MachineState {
   readonly homeWorkspace?: ProjectState | null;
   /** Gives each project the identity its daemon reported (by root). */
   applyIdentities?(identities: ReadonlyMap<string, ProjectIdentity | null>): void;
+  /** Read the daemon's projects again (a clone just registered one, MESH-PROJ.4). */
+  refreshProjects?(): Promise<void>;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
@@ -236,6 +255,11 @@ export interface AppStateOptions {
   readonly sidebarExpansion?: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
   };
+  /**
+   * The streamed-reply channel to a computer's daemon (null `machineId`: this PC), which a C5
+   * clone needs for its progress frames; null where there is none.
+   */
+  readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester | null;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
@@ -348,6 +372,7 @@ export class AppState implements ProjectStateOwner {
   private readonly projectUnsubscribers = new Map<ProjectState, () => void>();
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
+  private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester | null;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
   };
@@ -374,6 +399,8 @@ export class AppState implements ProjectStateOwner {
     this.projectEnvironment = options.projectEnvironment;
     this.signalNotifications = options.signalNotifications ?? null;
     this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
+    // The backend has no streamed-request command yet, so the app has no clone channel (MESH-PROJ.4).
+    this.cloneStreams = options.cloneStreams ?? (() => null);
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -1006,6 +1033,138 @@ export class AppState implements ProjectStateOwner {
     if (machine === null) this.applyLocalIdentities(identities);
     else machine.applyIdentities?.(identities);
     return result;
+  }
+
+  // MARK: Open at <computer> (MESH-PROJ.4, contract C5)
+
+  /**
+   * The computers "Open at <computer>…" offers for `group` (desktop-app APP-022): this PC while
+   * its daemon is up, then by name each machine whose daemon is connected and running with its
+   * projects read, less those with a checkout of it. None for a project without a remote to clone.
+   */
+  openAtTargets(group: ProjectGroup): OpenAtTarget[] {
+    const machines = this.machines
+      .map((machine) => {
+        const snapshot = machine.snapshot();
+        return {
+          machineId: machine.machine.id,
+          name: machine.machine.name,
+          isRunning: isDaemonRunning(snapshot.state) && snapshot.hasLoadedProjects,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return openAtTargets(group, [
+      {
+        machineId: null,
+        name: LOCAL_COMPUTER_NAME,
+        isRunning: this.s.localDaemonHealth.kind === 'online',
+      },
+      ...machines,
+    ]);
+  }
+
+  /** The request channel to a computer's daemon; null for a machine no longer in the sidebar. */
+  private computerClient(machineId: string | null): DaemonRequester | null {
+    if (machineId === null) return this.daemon;
+    return this.machines.find((machine) => machine.machine.id === machineId)?.client ?? null;
+  }
+
+  /** Where a clone of `remoteUrl` would go on that computer by default; null when it cannot say. */
+  async suggestCloneDir(machineId: string | null, remoteUrl: string): Promise<string | null> {
+    const client = this.computerClient(machineId);
+    if (client === null) return null;
+    // C5 is not in the generated `Request` until the daemon lane lands it (protocol 24).
+    const response: unknown = await client
+      .send(suggestCloneDirRequest(remoteUrl) as unknown as Request)
+      .catch(() => null);
+    return decodeSuggestedCloneDir(response)?.path ?? null;
+  }
+
+  /**
+   * Clone `remoteUrl` into `destDir` on that computer (contract C5), reporting each progress frame.
+   * The daemon registers the clone once it completes; the computer's projects are then read again
+   * and the returned identity applied, so the checkout joins its project at once, and the project
+   * row is selected with the new checkout pinned. Rejects with a `CloneProjectError` carrying the
+   * daemon's code; then nothing was registered and the sidebar is unchanged.
+   */
+  async cloneProject(
+    machineId: string | null,
+    remoteUrl: string,
+    destDir: string,
+    requestId: string,
+    onProgress: (progress: CloneProgress) => void = () => undefined,
+  ): Promise<CloneProjectResult> {
+    const machine =
+      machineId === null
+        ? null
+        : (this.machines.find((candidate) => candidate.machine.id === machineId) ?? null);
+    const name =
+      machineId === null ? LOCAL_COMPUTER_NAME : (machine?.machine.name ?? 'That computer');
+    if (machineId !== null && machine === null) {
+      throw new CloneProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+    }
+    const streams = this.cloneStreams(machineId);
+    if (streams === null) {
+      throw new CloneProjectError(
+        'UNSUPPORTED',
+        `This app can't follow a clone on ${name} yet. Use pu projects clone there.`,
+      );
+    }
+    let outcome: CloneProjectResult | CloneProjectError | null = null;
+    await streams.stream(cloneProjectRequest(requestId, remoteUrl, destDir), (value) => {
+      const frame = decodeCloneFrame(value);
+      if (frame === null) return false;
+      if (frame.type === 'error') {
+        outcome = new CloneProjectError(frame.code, frame.message);
+        return true;
+      }
+      if (frame.request_id !== requestId) return false;
+      if (frame.type === 'clone_progress') {
+        onProgress(frame);
+        return false;
+      }
+      outcome = frame;
+      return true;
+    });
+    const result = outcome as CloneProjectResult | CloneProjectError | null;
+    if (result === null) {
+      throw new CloneProjectError('UNEXPECTED', `${name} did not finish cloning ${remoteUrl}.`);
+    }
+    if (result instanceof CloneProjectError) throw result;
+    await this.showClonedCheckout(machine, result);
+    return result;
+  }
+
+  /** Stop a clone; the reply (or its failure) means the daemon has heard. */
+  async cancelClone(machineId: string | null, requestId: string): Promise<void> {
+    const client = this.computerClient(machineId);
+    if (client === null) return;
+    await client.send(cancelCloneRequest(requestId) as unknown as Request).catch(() => null);
+  }
+
+  /** The cloned checkout, in the sidebar with its identity and its project row selected. */
+  private async showClonedCheckout(
+    machine: MachineState | null,
+    result: CloneProjectResult,
+  ): Promise<void> {
+    const identity = identityFromWire(result.identity);
+    const identities = new Map([[result.project_root, identity]]);
+    if (machine === null) {
+      const roots = this.projects.map((project) => project.projectRoot);
+      if (!roots.some((root) => samePath(root, result.project_root))) {
+        this.applyLocalProjects([...roots, result.project_root]);
+      }
+      this.applyLocalIdentities(identities);
+    } else {
+      await machine.refreshProjects?.();
+      machine.applyIdentities?.(identities);
+    }
+    const checkout = projectKeyId(projectKey(result.project_root, machine?.machine.id ?? null));
+    const project = this.projectState(checkout);
+    if (project === null) return;
+    this.store.setState({
+      activeSidebarSelection: sidebarSelection.projectGroup(project.groupKey, checkout),
+    });
   }
 
   /**

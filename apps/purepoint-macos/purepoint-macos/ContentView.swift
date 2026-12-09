@@ -250,6 +250,9 @@ struct ContentView: View {
         .sheet(item: Bindable(appState).publishProject) { model in
             PublishProjectSheet(model: model).environment(appState)
         }
+        .sheet(item: Bindable(appState).openAtComputer) { model in
+            OpenAtComputerSheet(model: model).environment(appState)
+        }
         .onChange(of: selection) { _, newValue in
             // A sidebar click has already applied this in the same transaction (one body
             // pass); programmatic selections are applied here.

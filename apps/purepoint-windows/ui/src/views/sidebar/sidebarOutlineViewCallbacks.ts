@@ -158,5 +158,9 @@ export function wireCallbacks(
     onPublishProject: (projectId) => {
       useMachineSheets.getState().openPublishProject(projectId);
     },
+
+    onOpenAtComputer: (groupId, machineId) => {
+      useMachineSheets.getState().openOpenAt({ groupId, machineId });
+    },
   };
 }

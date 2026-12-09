@@ -206,6 +206,8 @@ export interface SidebarOutlineCallbacks {
   readonly onShowConnectionLog?: (machineId: string) => void;
   /** Publish… on a checkout with no remote: the Publish sheet (MESH-PROJ.3). */
   readonly onPublishProject?: (projectId: string) => void;
+  /** Open at <computer>… on a project row: the Open at dialog (MESH-PROJ.4). */
+  readonly onOpenAtComputer?: (groupId: string, machineId: string | null) => void;
 }
 
 export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbacks {

@@ -237,6 +237,24 @@ struct ProjectGroup {
         return checkout
     }
 
+    /// The URL Open at <computer>… clones (MESH-PROJ.4): the identifying remote's URL, as any
+    /// checkout's daemon reported it (credentials already stripped). Nil for a project with no
+    /// remote, or from a daemon that reports no identity: there is nothing to clone.
+    var cloneRemoteURL: String? {
+        guard remoteKey != nil else { return nil }
+        return checkouts.lazy.compactMap { $0.project.identity?.remoteURL }.first { !$0.isEmpty }
+    }
+
+    /// The computers Open at <computer>… offers (MESH-PROJ.4): of `computers`, each one that is
+    /// reachable and holds no checkout of this project, Local first, then by name. None when
+    /// there is no remote to clone.
+    func openAtLocations(among computers: [CheckoutLocation]) -> [CheckoutLocation] {
+        guard cloneRemoteURL != nil else { return [] }
+        let held = Set(checkouts.map(\.location.machineId))
+        return computers.filter { $0.isReachable && !held.contains($0.machineId) }
+            .sorted(by: CheckoutLocation.precedes)
+    }
+
     /// The keys this project's rows and order were saved under before projects had IDs.
     var legacyKeys: [String] { checkouts.map(\.project.key.id) }
 }

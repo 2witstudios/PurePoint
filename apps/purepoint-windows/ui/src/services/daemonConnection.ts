@@ -25,9 +25,12 @@ import type {
 import { normalizeAgentStatus } from '../model/agentStatus';
 import { daemonRequest } from './daemon';
 import type {
+  CloneProgress,
+  CloneProjectResult,
   ProjectGitIdentity,
   ProjectIdentityEntry,
   PublishProjectResult,
+  SuggestedCloneDir,
 } from './subscriptions';
 
 // MARK: - Requesters
@@ -42,6 +45,40 @@ export const localDaemonClient: DaemonRequester = { send: daemonRequest };
 
 // A machine's daemon is `machineDaemonClient` (services/machines.ts, WIN-8.14): the backend's
 // ssh relay carries every request to it.
+
+/**
+ * A request whose reply is a stream of frames (a C5 `clone_project`): `onFrame` gets each reply,
+ * parsed, until it returns true. Rejects when the stream ends first.
+ */
+export interface DaemonStreamRequester {
+  stream(request: unknown, onFrame: (frame: unknown) => boolean): Promise<void>;
+}
+
+/** A {@link DaemonStreamRequester} over a line-framed transport: one stream for the request. */
+export function transportStreamRequester(transport: DaemonTransport): DaemonStreamRequester {
+  return {
+    async stream(request, onFrame) {
+      const stream = await transport.openStream();
+      try {
+        await stream.send(new TextEncoder().encode(JSON.stringify(request) + '\n'));
+        const reader = new DaemonLineReader(stream);
+        const decoder = new TextDecoder();
+        for (;;) {
+          const line = decoder.decode(await reader.readLine());
+          let frame: unknown;
+          try {
+            frame = JSON.parse(line);
+          } catch {
+            frame = undefined;
+          }
+          if (onFrame(frame)) return;
+        }
+      } finally {
+        stream.close();
+      }
+    },
+  };
+}
 
 // MARK: - Errors
 
@@ -418,6 +455,68 @@ export function decodePublishProjectResult(value: unknown): PublishProjectResult
       identity: at(o, 'identity', projectGitIdentity, '$'),
       pushed_branch: at(o, 'pushed_branch', lenient(string), '$'),
     };
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
+
+/**
+ * `suggested_clone_dir` (contract C5): where a clone would go by default. Null when `value` is not
+ * one. Moves into `DECODERS` once the daemon lane lands C5 (protocol 24).
+ */
+export function decodeSuggestedCloneDir(value: unknown): SuggestedCloneDir | null {
+  try {
+    const o = object(value, '$');
+    if (o.type !== 'suggested_clone_dir') return null;
+    return { type: 'suggested_clone_dir', path: at(o, 'path', string, '$') };
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
+
+/** One reply a `clone_project` stream carries: progress, the result, or the daemon's refusal. */
+export type CloneFrame =
+  | CloneProgress
+  | CloneProjectResult
+  | { readonly type: 'error'; readonly code: string; readonly message: string };
+
+const CLONE_PHASES = ['connecting', 'receiving', 'resolving', 'checkout'] as const;
+
+/**
+ * One frame of a `clone_project` stream (contract C5). Null for anything else, including a phase
+ * this client does not know. Moves into `DECODERS` once the daemon lane lands C5 (protocol 24).
+ */
+export function decodeCloneFrame(value: unknown): CloneFrame | null {
+  try {
+    const o = object(value, '$');
+    switch (o.type) {
+      case 'clone_progress': {
+        const percent = at(o, 'percent', lenient(number), '$');
+        return {
+          type: 'clone_progress',
+          request_id: at(o, 'request_id', string, '$'),
+          phase: at(o, 'phase', oneOf(CLONE_PHASES), '$'),
+          percent: percent === null ? null : Math.min(100, Math.max(0, Math.round(percent))),
+        };
+      }
+      case 'clone_project_result':
+        return {
+          type: 'clone_project_result',
+          request_id: at(o, 'request_id', string, '$'),
+          project_root: at(o, 'project_root', string, '$'),
+          identity: at(o, 'identity', projectGitIdentity, '$'),
+        };
+      case 'error':
+        return {
+          type: 'error',
+          code: at(o, 'code', lenient(string), '$') ?? '',
+          message: at(o, 'message', lenient(string), '$') ?? '',
+        };
+      default:
+        return null;
+    }
   } catch (error) {
     if (error instanceof DecodeError) return null;
     throw error;

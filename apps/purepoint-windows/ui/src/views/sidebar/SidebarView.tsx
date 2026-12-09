@@ -30,6 +30,8 @@ import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
 import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
 import { PublishProjectSheet } from './PublishProjectSheet.tsx';
+import { OpenAtComputerSheet } from './OpenAtComputerSheet.tsx';
+import { cloneRemoteUrl } from '../../model/openAtComputer.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import { SidebarOutlineView } from './SidebarOutlineView.tsx';
 import type {
@@ -205,6 +207,7 @@ function MachineSheets() {
   const homeScope = useMachineSheets((state) => state.folderPickerHomeScope);
   const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
   const publishProjectId = useMachineSheets((state) => state.publishProjectId);
+  const openAt = useMachineSheets((state) => state.openAt);
   const machines = useStore(app.store, (state) => state.machines);
   const publishProject = publishProjectId === null ? null : app.projectState(publishProjectId);
   const publishGroup =
@@ -216,6 +219,13 @@ function MachineSheets() {
   const publishCheckout = publishGroup?.checkouts.find(
     (checkout) => checkout.project.projectId === publishProjectId,
   );
+  const openAtGroup =
+    openAt === null ? undefined : app.projectGroups.find((group) => group.id === openAt.groupId);
+  const openAtRemote = openAtGroup === undefined ? null : cloneRemoteUrl(openAtGroup);
+  const openAtTarget =
+    openAt === null || openAtGroup === undefined
+      ? undefined
+      : app.openAtTargets(openAtGroup).find((target) => target.machineId === openAt.machineId);
   const pickerMachine =
     pickerMachineId === null
       ? undefined
@@ -264,6 +274,25 @@ function MachineSheets() {
           }}
         />
       )}
+      {openAt !== null &&
+        openAtGroup !== undefined &&
+        openAtRemote !== null &&
+        openAtTarget !== undefined && (
+          <OpenAtComputerSheet
+            key={`${openAtGroup.id}@${openAtTarget.machineId ?? 'local'}`}
+            projectName={openAtGroup.name}
+            computer={openAtTarget.name}
+            remoteUrl={openAtRemote}
+            suggest={() => app.suggestCloneDir(openAtTarget.machineId, openAtRemote)}
+            clone={(destDir, requestId, onProgress) =>
+              app.cloneProject(openAtTarget.machineId, openAtRemote, destDir, requestId, onProgress)
+            }
+            cancel={(requestId) => app.cancelClone(openAtTarget.machineId, requestId)}
+            onDismiss={() => {
+              useMachineSheets.getState().openOpenAt(null);
+            }}
+          />
+        )}
       {logMachine !== undefined && (
         <ConnectionLogDialog
           key={logMachine.machine.id}

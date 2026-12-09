@@ -96,6 +96,8 @@ final class AppState {
     var pendingSelectProjectGroup: SidebarSelection?
     /// The Publish sheet on screen, if any (MESH-PROJ.3).
     var publishProject: PublishProjectModel?
+    /// The Open at <computer> sheet on screen, if any (MESH-PROJ.4).
+    var openAtComputer: OpenAtComputerModel?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
     private var pendingWorktreeRestore: SidebarSelection?
@@ -732,6 +734,98 @@ final class AppState {
         guard let identity else { return }
         applyPublished(identity, to: project)
         if publishProject === model { publishProject = nil }
+    }
+
+    // MARK: - Open at <computer> (MESH-PROJ.4)
+
+    /// The computers a project can be cloned onto, as checkout locations: this Mac while its
+    /// daemon answers (an iPad has no local daemon), and every computer connected with a running
+    /// daemon and its live inventory.
+    var openAtComputers: [CheckoutLocation] {
+        var computers: [CheckoutLocation] = []
+        #if os(macOS)
+        var local = CheckoutLocation.local(name: localMachineName)
+        local.health = localDaemonHealth
+        computers.append(local)
+        #endif
+        computers += machines.map(CheckoutLocation.machine)
+        return computers.filter(\.isReachable)
+    }
+
+    /// Opens the sheet to clone `group` onto the computer `machineId` names (nil: Local).
+    /// `suggest` replaces the computer's daemon for the suggested folder in tests.
+    func beginOpenAt(
+        _ group: ProjectGroup, machineId: UUID?, suggest: ((DaemonRequest) async throws -> DaemonResponse)? = nil
+    ) {
+        guard let remoteURL = group.cloneRemoteURL,
+            let location = group.openAtLocations(among: openAtComputers).first(where: { $0.machineId == machineId })
+        else { return }
+        let model = OpenAtComputerModel(
+            projectName: group.name, groupId: group.id, remoteURL: remoteURL, machineId: machineId,
+            computerName: location.name)
+        openAtComputer = model
+        let client = openAtClient(machineId)
+        Task { await model.loadSuggestion(send: suggest ?? { try await client.send($0) }) }
+    }
+
+    /// The daemon that clones onto `machineId` (nil: Local).
+    private func openAtClient(_ machineId: UUID?) -> DaemonClient {
+        machineId.map { DaemonEndpoint.machine($0).makeClient() } ?? DaemonEndpoint.local.makeClient()
+    }
+
+    /// Clones through the chosen computer's daemon. On success the clone, which that daemon
+    /// registered, is read in at once and takes its identity, so it shows as another checkout of
+    /// the same project; the project row is selected, pinned to it, and the sheet closes. On a
+    /// failure the sheet stays open with the reason; on Cancel it closes. `stream` and `refresh`
+    /// replace the daemon in tests: `refresh` reads the computer's projects again.
+    func confirmOpenAt(
+        _ model: OpenAtComputerModel,
+        stream: ((DaemonRequest) -> AsyncThrowingStream<DaemonResponse, any Error>)? = nil,
+        refresh: (() async -> Void)? = nil
+    ) async {
+        let client = openAtClient(model.machineId)
+        let result = await model.clone(stream: stream ?? { client.responses(for: $0) })
+        guard let result else {
+            if model.wasCancelled, openAtComputer === model { openAtComputer = nil }
+            return
+        }
+        await applyCloned(root: result.root, identity: result.identity, model: model, refresh: refresh)
+        if openAtComputer === model { openAtComputer = nil }
+    }
+
+    /// Cancel on the sheet: stops a clone in flight (`cancel_clone`, on its own connection), whose
+    /// answer then closes the sheet; with nothing in flight, closes it.
+    func cancelOpenAt(_ model: OpenAtComputerModel, send: ((DaemonRequest) async throws -> DaemonResponse)? = nil) async {
+        guard model.isCloning else {
+            if openAtComputer === model { openAtComputer = nil }
+            return
+        }
+        let client = openAtClient(model.machineId)
+        await model.cancel(send: send ?? { try await client.send($0) })
+    }
+
+    /// The clone the daemon registered: read its computer's projects so it appears now, give it
+    /// the identity the clone reported, and select the project row pinned to it. Order and
+    /// expansion are the project's own and stay as they were.
+    private func applyCloned(
+        root: String, identity: ProjectIdentity, model: OpenAtComputerModel, refresh: (() async -> Void)?
+    ) async {
+        let machine = model.machineId.flatMap { id in machines.first { $0.machine.id == id } }
+        if let refresh {
+            await refresh()
+        } else if let machine {
+            await machine.refreshProjects()
+        } else {
+            openProject(root, resumingSuspendedAgents: false, fromRegistry: true)
+        }
+        let checkout =
+            machine.flatMap { machine in machine.projects.first { $0.key.root == root } }
+            ?? (model.machineId == nil ? projects.first { $0.projectRoot == root } : nil)
+        guard let checkout else { return }
+        checkout.applyIdentity(identity)
+        let selection = SidebarSelection.projectGroup(checkout.groupKey, checkout: checkout.projectId)
+        updateActiveProject(for: selection)
+        pendingSelectProjectGroup = selection
     }
 
     /// A publish result's identity, applied to its checkout.

@@ -12,6 +12,7 @@ const {
   bytesFromHex,
   hexString,
   parseDaemonResponse,
+  transportStreamRequester,
 } = await import('./daemonConnection');
 type DaemonByteStream = import('./daemonConnection').DaemonByteStream;
 type DaemonTransport = import('./daemonConnection').DaemonTransport;
@@ -539,5 +540,45 @@ describe('DaemonClientError', () => {
     expect(new DaemonClientError('notRunning').message).toBe('Daemon is not running');
     expect(new DaemonClientError('connectTimeout').message).toBe('Timed out connecting to daemon');
     expect(new DaemonClientError('cancelled').message).toBe('Connection cancelled');
+  });
+});
+
+describe('transportStreamRequester (MESH-PROJ.4)', () => {
+  /** Answers a clone with two progress frames split across chunks, then the result. */
+  async function cloneDaemon(server: InMemoryByteStream): Promise<void> {
+    const request = text(await new DaemonLineReader(server).readLine());
+    expect(JSON.parse(request)).toMatchObject({ type: 'clone_project', request_id: 'r-1' });
+    await server.send(utf8('{"type":"clone_progress","request_id":"r-1",'));
+    await server.send(utf8('"phase":"connecting"}\n{"type":"clone_progress",'));
+    await server.send(utf8('"request_id":"r-1","phase":"receiving","percent":42}\n'));
+    await server.send(utf8('{"type":"clone_project_result","request_id":"r-1"}\n'));
+  }
+
+  it('should pass each frame until the caller is done', async () => {
+    const frames: unknown[] = [];
+    await transportStreamRequester(inMemoryTransport(cloneDaemon)).stream(
+      { type: 'clone_project', request_id: 'r-1' },
+      (frame) => {
+        frames.push(frame);
+        return (frame as { type?: string }).type === 'clone_project_result';
+      },
+    );
+    expect(frames.map((frame) => (frame as { type: string }).type)).toEqual([
+      'clone_progress',
+      'clone_progress',
+      'clone_project_result',
+    ]);
+  });
+
+  it('should reject when the stream ends first', async () => {
+    const requester = transportStreamRequester(
+      inMemoryTransport(async (server) => {
+        await new DaemonLineReader(server).readLine();
+        server.close();
+      }),
+    );
+    await expect(requester.stream({ type: 'clone_project' }, () => false)).rejects.toBeInstanceOf(
+      DaemonClientError,
+    );
   });
 });

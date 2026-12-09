@@ -89,6 +89,7 @@ export function SidebarOutlineView({
         return machines.find((machine) => machine.machine.id === machineId)?.machine.name ?? null;
       },
       isPointGuardFolder: (root) => app.isPointGuardFolder(root),
+      openAtTargets: (group) => app.openAtTargets(group),
       // Move Up/Down steps among the projects the location filter shows.
       projectGroupIds: () =>
         filteredGroups(

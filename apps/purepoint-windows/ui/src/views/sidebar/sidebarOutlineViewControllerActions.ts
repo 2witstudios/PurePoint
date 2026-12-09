@@ -199,6 +199,9 @@ export function performSidebarMenuAction(
     case 'publishProject':
       callbacks.onPublishProject?.(action.projectId);
       return;
+    case 'openAtComputer':
+      callbacks.onOpenAtComputer?.(action.groupId, action.machineId);
+      return;
     case 'hideProject': {
       const project = findProject(nodes, action.projectId);
       if (project === null) return;

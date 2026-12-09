@@ -189,6 +189,13 @@ nonisolated enum DaemonRequest: Encodable {
     /// Adds a remote to a checkout with none and, with `push`, pushes its current branch (C4,
     /// MESH-PROJ.3). `remoteName` nil is the daemon's default, `origin`.
     case publishProject(projectRoot: String, remoteUrl: String, remoteName: String? = nil, push: Bool)
+    /// Where the daemon would clone `remoteUrl` by default (C5, MESH-PROJ.4).
+    case suggestCloneDir(remoteUrl: String)
+    /// Clones `remoteUrl` into `destDir` with the daemon's own git credentials and registers it;
+    /// streams `cloneProgress` until `cloneProjectResult` or an error (C5, MESH-PROJ.4).
+    case cloneProject(requestId: String, remoteUrl: String, destDir: String)
+    /// Stops a clone in flight; its folder goes only if the clone created it (C5).
+    case cancelClone(requestId: String)
     /// Streams the daemon's registered project roots, now and on every change (protocol 13).
     case subscribeProjects
     case status(projectRoot: String, agentId: String? = nil)
@@ -384,6 +391,17 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(remoteUrl, forKey: .key("remote_url"))
             if let remoteName { try container.encode(remoteName, forKey: .key("remote_name")) }
             try container.encode(push, forKey: .key("push"))
+        case .suggestCloneDir(let remoteUrl):
+            try container.encode("suggest_clone_dir", forKey: .key("type"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+        case .cloneProject(let requestId, let remoteUrl, let destDir):
+            try container.encode("clone_project", forKey: .key("type"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+            try container.encode(destDir, forKey: .key("dest_dir"))
+        case .cancelClone(let requestId):
+            try container.encode("cancel_clone", forKey: .key("type"))
+            try container.encode(requestId, forKey: .key("request_id"))
         case .subscribeProjects:
             try container.encode("subscribe_projects", forKey: .key("type"))
         case .status(let projectRoot, let agentId):
@@ -780,6 +798,12 @@ nonisolated enum DaemonResponse: Decodable {
     case projectsSubscribed
     /// A published checkout's new identity, and the branch pushed (C4, MESH-PROJ.3).
     case publishProjectResult(projectRoot: String, identity: ProjectIdentity, pushedBranch: String?)
+    /// The default folder for a clone (C5, MESH-PROJ.4).
+    case suggestedCloneDir(path: String)
+    /// A clone's progress: `phase` is connecting, receiving, resolving or checkout (C5).
+    case cloneProgress(requestId: String, phase: String, percent: Int?)
+    /// A finished clone, already registered on its daemon, with its identity (C5).
+    case cloneProjectResult(requestId: String, projectRoot: String, identity: ProjectIdentity)
     /// The registered roots, with each root's git identity from a daemon that reports it (nil from
     /// an older one, whose clients then read identity from the inventory).
     case projectsChanged(projects: [String], identities: [String: ProjectIdentity]?)
@@ -877,6 +901,15 @@ nonisolated enum DaemonResponse: Decodable {
         case "publish_project_result":
             let p = try PublishProjectResultPayload(from: decoder)
             self = .publishProjectResult(projectRoot: p.projectRoot, identity: p.identity, pushedBranch: p.pushedBranch)
+        case "suggested_clone_dir":
+            let p = try SuggestedCloneDirPayload(from: decoder)
+            self = .suggestedCloneDir(path: p.path)
+        case "clone_progress":
+            let p = try CloneProgressPayload(from: decoder)
+            self = .cloneProgress(requestId: p.requestId, phase: p.phase, percent: p.percent)
+        case "clone_project_result":
+            let p = try CloneProjectResultPayload(from: decoder)
+            self = .cloneProjectResult(requestId: p.requestId, projectRoot: p.projectRoot, identity: p.identity)
         case "projects_changed":
             let payload = try ProjectsChangedPayload(from: decoder)
             self = .projectsChanged(projects: payload.projects, identities: payload.identitiesByRoot)
@@ -1320,6 +1353,49 @@ private nonisolated struct ProjectsChangedPayload: Decodable {
         identities.map { entries in
             Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
         }
+    }
+}
+
+private nonisolated struct SuggestedCloneDirPayload: Decodable {
+    let path: String
+}
+
+/// `clone_progress` (C5): a percent of the wrong type reads as absent.
+private nonisolated struct CloneProgressPayload: Decodable {
+    let requestId: String
+    let phase: String
+    let percent: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case phase, percent
+        case requestId = "request_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? ""
+        percent = (try? c.decodeIfPresent(Int.self, forKey: .percent)) ?? nil
+    }
+}
+
+/// `clone_project_result` (C5): the identity is nested and read leniently, like C4's.
+private nonisolated struct CloneProjectResultPayload: Decodable {
+    let requestId: String
+    let projectRoot: String
+    let identity: ProjectIdentity
+
+    enum CodingKeys: String, CodingKey {
+        case identity
+        case requestId = "request_id"
+        case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        projectRoot = try c.decode(String.self, forKey: .projectRoot)
+        identity = (try? c.decodeIfPresent(ProjectIdentity.self, forKey: .identity)) ?? ProjectIdentity()
     }
 }
 

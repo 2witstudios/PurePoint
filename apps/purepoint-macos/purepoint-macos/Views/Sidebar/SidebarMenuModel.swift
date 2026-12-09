@@ -26,6 +26,8 @@ enum SidebarMenuAction: Equatable {
     case moveProjectDown
     /// Add a remote to a checkout that has none, and push it (MESH-PROJ.3).
     case publishProject
+    /// Clone the project onto a computer that has no checkout of it (MESH-PROJ.4): nil is Local.
+    case openAt(machineId: UUID?)
 }
 
 extension SidebarMenuAction {
@@ -39,6 +41,9 @@ extension SidebarMenuAction {
         // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
             .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+            false
+        // It runs on the chosen computer's daemon, which is offered only while it answers.
+        case .openAt:
             false
         }
     }
@@ -78,9 +83,10 @@ enum SidebarMenus {
         [.action(reason, .showConnectionLog, isEnabled: false), .separator] + awaitingDaemon(entries)
     }
 
-    /// A project row's menu: Publish… for a project with no remote (MESH-PROJ.3), then moving
-    /// the whole project among the others (by project ID). Moves step among the projects
-    /// `shown` (the location filter may hide others).
+    /// A project row's menu: Publish… for a project with no remote (MESH-PROJ.3), Open at
+    /// <computer>… for each reachable computer without a checkout of it (MESH-PROJ.4), then
+    /// moving the whole project among the others (by project ID). Moves step among the
+    /// projects `shown` (the location filter may hide others).
     private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
         if let checkout = group.publishableCheckout {
@@ -90,6 +96,11 @@ enum SidebarMenus {
             } else {
                 entries = checkout.project.isProvisional ? awaitingDaemon(publish) : publish
             }
+        }
+        let openAt = openAtEntries(group)
+        if !openAt.isEmpty {
+            if !entries.isEmpty { entries.append(.separator) }
+            entries += openAt
         }
         guard let groups = shown.isEmpty ? group.primary?.appState?.projectGroups.map(\.id) : shown,
             groups.count > 1, let index = groups.firstIndex(of: group.id),
@@ -103,6 +114,14 @@ enum SidebarMenus {
     }
 
     private static let publishEntry = SidebarMenuEntry.action("Publish\u{2026}", .publishProject)
+
+    /// "Open at <computer>…" for each computer the project can be cloned onto (MESH-PROJ.4).
+    static func openAtEntries(_ group: ProjectGroup) -> [SidebarMenuEntry] {
+        guard let appState = group.checkouts.lazy.compactMap(\.project.appState).first else { return [] }
+        return group.openAtLocations(among: appState.openAtComputers).map {
+            .action("Open at \($0.name)\u{2026}", .openAt(machineId: $0.machineId))
+        }
+    }
 
     /// `entries` for a row drawn before the daemon confirmed its project (PERF-LAUNCH-1):
     /// every action the daemon carries out is shown, but disabled until it does.
