@@ -99,6 +99,12 @@ function mergeAcrossRoots<T extends { id: string; name: string }>(
 export class AgentsHubState {
   readonly store: StoreApi<AgentsHubStateFields>;
   private readonly client: DaemonRequester;
+  /**
+   * The latest load of each list. A load applies its reply only if no later load of the same list
+   * started meanwhile: the hub's opening load can reply after a save's own reload, and its older
+   * list must not drop what the save added.
+   */
+  private readonly loads = { prompts: 0, agents: 0, swarms: 0 };
 
   constructor(client: DaemonRequester = localDaemonClient) {
     this.client = client;
@@ -231,6 +237,7 @@ export class AgentsHubState {
   }
 
   async loadTemplates(projectRoots: readonly string[]): Promise<void> {
+    const load = ++this.loads.prompts;
     try {
       const lists = [];
       for (const root of projectRoots) {
@@ -247,16 +254,19 @@ export class AgentsHubState {
         projectRoot: root,
         projectName,
       }));
+      if (load !== this.loads.prompts) return;
       this.set({ prompts });
       if (this.selectedPromptId === null && prompts[0] !== undefined) {
         this.selectedPromptId = prompts[0].id;
       }
     } catch (error) {
+      if (load !== this.loads.prompts) return;
       this.error = `Failed to load templates: ${describeError(error)}`;
     }
   }
 
   async loadAgentDefs(projectRoots: readonly string[]): Promise<void> {
+    const load = ++this.loads.agents;
     try {
       const lists = [];
       for (const root of projectRoots) {
@@ -273,16 +283,19 @@ export class AgentsHubState {
         projectRoot: root,
         projectName,
       }));
+      if (load !== this.loads.agents) return;
       this.set({ agents });
       if (this.selectedAgentId === null && agents[0] !== undefined) {
         this.selectedAgentId = agents[0].id;
       }
     } catch (error) {
+      if (load !== this.loads.agents) return;
       this.error = `Failed to load agent defs: ${describeError(error)}`;
     }
   }
 
   async loadSwarmDefs(projectRoots: readonly string[]): Promise<void> {
+    const load = ++this.loads.swarms;
     try {
       const lists = [];
       for (const root of projectRoots) {
@@ -299,11 +312,13 @@ export class AgentsHubState {
         projectRoot: root,
         projectName,
       }));
+      if (load !== this.loads.swarms) return;
       this.set({ swarms });
       if (this.selectedSwarmId === null && swarms[0] !== undefined) {
         this.selectedSwarmId = swarms[0].id;
       }
     } catch (error) {
+      if (load !== this.loads.swarms) return;
       this.error = `Failed to load swarm defs: ${describeError(error)}`;
     }
   }
