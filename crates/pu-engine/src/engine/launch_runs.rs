@@ -47,7 +47,8 @@ impl Engine {
         self.init_engine_state_with(home, Limits::default()).await
     }
 
-    /// The default daemon's start: like [`Engine::init_engine_state`], and on
+    /// The default daemon's start: like [`Engine::init_engine_state`] with the
+    /// configured [`Limits`], and on
     /// Unix every run is guarded by `pu-engine guardian` (`engine_exe`),
     /// started before any launch is admitted (C14, mechanism `tree-sweep`).
     pub async fn init_engine_state_guarded(
@@ -65,7 +66,7 @@ impl Engine {
                 "tree-sweep"
             };
             let report = self
-                .open_engine_state(home, Limits::default(), mechanism)
+                .open_engine_state(home, Limits::configured(), mechanism)
                 .await?;
             if let (Some(own), Some(state)) = (delegated, self.engine_state.get()) {
                 match cgroup::Delegation::create(&own, &state.incarnation().incarnation_id) {
@@ -84,7 +85,8 @@ impl Engine {
         #[cfg(not(unix))]
         {
             let _ = engine_exe;
-            self.init_engine_state(home).await
+            self.init_engine_state_with(home, Limits::configured())
+                .await
         }
     }
 

@@ -25,6 +25,31 @@ pub struct GlobalAgentSettings {
     /// grants instead of the app's. Default `remote`.
     #[serde(default, skip_serializing_if = "MacosResponsibility::is_default")]
     pub macos_responsibility: MacosResponsibility,
+    /// The daemon's capacity limits (C15 Rev 2.2.7), read when it starts.
+    #[serde(default, skip_serializing_if = "DaemonLimits::is_unset")]
+    pub daemon_limits: DaemonLimits,
+}
+
+/// The daemon's capacity limits (C15 Rev 2.2.7). An unset or zero value keeps
+/// the daemon's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonLimits {
+    /// Live runs per worker; a launch beyond this gets `CAPACITY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<u32>,
+    /// How long an operation window stays open, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_window_secs: Option<u64>,
+    /// How long a finished operation's receipt is kept, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_ttl_secs: Option<u64>,
+}
+
+impl DaemonLimits {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Which runs disclaim macOS process responsibility (C14 Rev 2.2.6).
@@ -73,6 +98,7 @@ impl Default for GlobalAgentSettings {
             commands: indexmap::IndexMap::new(),
             launch_args: indexmap::IndexMap::new(),
             macos_responsibility: MacosResponsibility::default(),
+            daemon_limits: DaemonLimits::default(),
         }
     }
 }

@@ -767,3 +767,21 @@ async fn given_takeover_should_durably_advance_epoch_and_revision() {
         .unwrap();
     assert_eq!((chat.control_epoch, chat.run_id), (1, None));
 }
+
+/// P0 gate A7 (C15 Rev 2.2.7): the capacity limits come from the daemon's
+/// `daemonLimits` setting; an unset or zero value keeps the default.
+#[test]
+fn given_daemon_limits_in_settings_should_apply_them_over_the_defaults() {
+    let settings: pu_core::config::GlobalAgentSettings = serde_json::from_value(
+        json!({"daemonLimits": {"maxRuns": 3, "opWindowSecs": 60, "receiptTtlSecs": 0}}),
+    )
+    .unwrap();
+    let limits = Limits::from_settings(&settings.daemon_limits);
+    assert_eq!(limits.max_runs, 3);
+    assert_eq!(limits.op_window, Duration::from_secs(60));
+    assert_eq!(limits.receipt_ttl, Limits::default().receipt_ttl);
+    assert_eq!(
+        Limits::from_settings(&Default::default()),
+        Limits::default()
+    );
+}

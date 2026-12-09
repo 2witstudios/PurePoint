@@ -50,7 +50,8 @@ pub mod codes {
     pub const GUARDIAN_DOWN: &str = "GUARDIAN_DOWN";
 }
 
-/// Limits from C15 that the state layer enforces. Configurable in daemon config.
+/// Limits from C15 that the state layer enforces, read from daemon config
+/// ([`Limits::configured`], C15 Rev 2.2.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Live runs per worker; a launch beyond this gets `CAPACITY`.
@@ -67,6 +68,38 @@ impl Default for Limits {
             max_runs: 32,
             op_window: Duration::from_secs(24 * 60 * 60),
             receipt_ttl: Duration::from_secs(7 * 24 * 60 * 60),
+        }
+    }
+}
+
+impl Limits {
+    /// The limits this daemon starts with: the machine's `daemonLimits`
+    /// setting over the defaults (C15 Rev 2.2.7).
+    pub fn configured() -> Self {
+        match pu_core::config::load_global_agent_settings() {
+            Ok(settings) => Self::from_settings(&settings.daemon_limits),
+            Err(error) => {
+                tracing::warn!(%error, "could not read daemon limits; using the defaults");
+                Self::default()
+            }
+        }
+    }
+
+    /// `settings` over the defaults; a zero is ignored.
+    pub fn from_settings(settings: &pu_core::config::DaemonLimits) -> Self {
+        let defaults = Self::default();
+        let secs = |value: Option<u64>, default: Duration| {
+            value
+                .filter(|&secs| secs > 0)
+                .map_or(default, Duration::from_secs)
+        };
+        Self {
+            max_runs: settings
+                .max_runs
+                .filter(|&runs| runs > 0)
+                .unwrap_or(defaults.max_runs),
+            op_window: secs(settings.op_window_secs, defaults.op_window),
+            receipt_ttl: secs(settings.receipt_ttl_secs, defaults.receipt_ttl),
         }
     }
 }
