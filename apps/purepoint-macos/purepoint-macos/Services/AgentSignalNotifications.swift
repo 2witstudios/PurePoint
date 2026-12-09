@@ -15,6 +15,9 @@ import UserNotifications
     private var knownNotificationKeys = Set<String>()
     private var routes: [String: AgentSignalAlertPolicy.Agent] = [:]
     var open: ((AgentSignalAlertPolicy.Agent) async -> Bool)?
+    /// Whether a daemon already pushes this agent's events to this device (PUSH-4.3): its local
+    /// alert would arrive twice.
+    var pushCovers: ((AgentSignalAlertPolicy.Agent) -> Bool)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -62,7 +65,7 @@ import UserNotifications
             let key = kind == "Finished" ? "completion" : kind.lowercased()
             guard agent.destination != nil, agent.qualificationKey.map(qualified.contains) == true,
                 defaults.bool(forKey: "PP_signal_\(key)Notifications"),
-                agent.identity != foregroundIdentity else { continue }
+                agent.identity != foregroundIdentity, pushCovers?(agent) != true else { continue }
             routes[eventKey] = agent
             knownNotificationKeys.insert(eventKey)
             Task {
@@ -139,6 +142,15 @@ import UserNotifications
     ) {
         let key = response.notification.request.identifier
         let shouldOpen = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        #if os(iOS)
+        if let route = PushRoute(userInfo: response.notification.request.content.userInfo) {
+            Task { @MainActor in
+                if shouldOpen { PushRegistrar.shared.open(route) }
+                completionHandler()
+            }
+            return
+        }
+        #endif
         Task { @MainActor [weak self] in
             if let self, shouldOpen {
                 pendingTaps.enqueue(key)
