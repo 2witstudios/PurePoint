@@ -421,6 +421,11 @@ describe('PointGuardServiceState', () => {
 
   it('given LAN changed while running idle, should save it and restart once', async () => {
     const { state, fake } = await readyState(standard());
+    // The backend's restart publishes a child that launched with the saved value.
+    fake.mocks.restart.mockImplementationOnce(() => {
+      fake.emit({ ...ready('run-2'), allowsLan: false, launchedAllowsLan: false });
+      return Promise.resolve(undefined);
+    });
     await state.setAllowsLAN(false);
     expect(fake.mocks.setAllowsLAN).toHaveBeenCalledWith(false);
     expect(state.store.getState().allowsLAN).toBe(false);
@@ -456,6 +461,46 @@ describe('PointGuardServiceState', () => {
     // A launch that read the saved value and became ready has applied it.
     fake.emit({ ...ready('run-2'), allowsLan: false, launchedAllowsLan: false });
     expect(state.store.getState().restartRequired).toBe(false);
+  });
+
+  it('given a child published with an older LAN setting than the saved one, should ask for Apply and restart', async () => {
+    const { state, fake } = await readyState(standard());
+    // The launch read "on", then LAN was turned off before the child was published.
+    fake.emit({ ...ready('run-1'), allowsLan: false, launchedAllowsLan: true });
+    expect(state.store.getState().lanRestartPending).toBe(true);
+    expect(state.store.getState().restartRequired).toBe(true);
+  });
+
+  it('given LAN changed again while a restart is in flight, should keep the newer change pending', async () => {
+    const { state, fake } = await readyState(standard());
+    // The replacement child launched with "on", then the saved value became "off".
+    fake.mocks.restart.mockImplementationOnce(() => {
+      fake.emit({ ...ready('run-2'), allowsLan: false, launchedAllowsLan: true });
+      return Promise.resolve(undefined);
+    });
+    await state.restart();
+    expect(state.store.getState().restartRequired).toBe(true);
+    fake.emit({ ...ready('run-3'), allowsLan: false, launchedAllowsLan: false });
+    expect(state.store.getState().restartRequired).toBe(false);
+  });
+
+  it('given overlapping refreshes finishing out of order, should keep the newest routes', async () => {
+    const answers: ((value: JsonValue) => void)[] = [];
+    let hold = false;
+    const { state } = await readyState((operation, fields) =>
+      hold && operation === 'status'
+        ? new Promise<JsonValue>((resolve) => answers.push(resolve))
+        : standard()(operation, fields),
+    );
+    hold = true;
+    const older = state.refresh();
+    const newer = state.refresh();
+    await flush();
+    answers[1]?.({ ...STATUS, endpoints: ['wss://new.local:8787/v1'] });
+    await newer;
+    answers[0]?.({ ...STATUS, endpoints: ['wss://old.local:8787/v1'] });
+    await older;
+    expect(state.store.getState().endpoints).toEqual(['wss://new.local:8787/v1']);
   });
 
   it('testAllowPhonesOnThisNetworkDefaultsOnAndPersists: given no running bridge, should save LAN for the next start without restarting', async () => {

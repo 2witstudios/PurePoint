@@ -59,9 +59,8 @@ struct PointGuardSetupView: View {
                             set: { allowed in Task { await service.setAllowsLAN(allowed, chat: chat) } }
                         ))
                         .toggleStyle(.switch)
-                        Text(service.allowsLAN
-                             ? "Phones and tablets on the same Wi-Fi or Tailscale network can reach this Mac. Turn off to allow Tailscale only."
-                             : "Only phones and tablets on your Tailscale network can reach this Mac.")
+                        Text(PointGuardPhoneNetwork.caption(allowsLAN: service.allowsLAN,
+                                                            pending: service.lanRestartPending, computer: "Mac"))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if let onOpenDevices {
                             HStack {

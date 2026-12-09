@@ -47,8 +47,16 @@ const PAYLOAD = '{"type":"pi-mobile-pairing","version":2}';
 
 function fake({ devices = [] as JsonValue[] } = {}) {
   const sent: { operation: string; fields: JsonObject }[] = [];
-  const setAllowsLAN = vi.fn(() => Promise.resolve());
-  const restart = vi.fn(() => Promise.resolve());
+  let saved = STOPPED.allowsLan;
+  const setAllowsLAN = vi.fn((allowed: boolean) => {
+    saved = allowed;
+    return Promise.resolve();
+  });
+  // Like the backend: a restart publishes a child that launched with the saved LAN setting.
+  const restart = vi.fn(() => {
+    service.apply({ ...READY, instanceId: 'run-2', allowsLan: saved, launchedAllowsLan: saved });
+    return Promise.resolve();
+  });
   const start = vi.fn(() => Promise.resolve());
   const backend: PointGuardBackend = {
     status: () => Promise.resolve(STOPPED),
@@ -174,15 +182,16 @@ describe('SettingsDevicesView', () => {
     await waitFor(() => {
       expect(sent.some((r) => r.operation === 'devices.terminals')).toBe(true);
     });
-    fireEvent.click(within(phone).getByRole('switch', { name: 'Home on linux-box' }));
+    fireEvent.click(within(phone).getByRole('switch', { name: 'Home on this PC' }));
     await waitFor(() => {
       expect(sent.find((r) => r.operation === 'devices.machineHome')?.fields).toEqual({
         deviceId: 'p1',
-        machineId: 'm-1',
+        machineId: 'local',
         enabled: true,
       });
     });
-    expect(within(phone).getByRole('switch', { name: 'Home on this PC' })).toBeVisible();
+    // The Windows SSH relay has no per-computer daemon socket for Home yet (plan F7).
+    expect(within(phone).queryByRole('switch', { name: 'Home on linux-box' })).toBeNull();
     fireEvent.click(within(phone).getByRole('button', { name: 'Revoke' }));
     await waitFor(() => {
       expect(sent.find((r) => r.operation === 'devices.revoke')?.fields).toEqual({
@@ -206,6 +215,19 @@ describe('SettingsDevicesView', () => {
       'Only phones and tablets on your Tailscale network can reach this PC.',
     );
     expect(phones).not.toHaveTextContent(FIREWALL_CAPTION);
+  });
+
+  it('given a LAN change the bridge has not applied, should say LAN access continues until restart', async () => {
+    const { restart } = await renderDevices();
+    restart.mockRejectedValueOnce(new Error('Point Guard could not start.'));
+    const phones = screen.getByTestId('devices-phones');
+    fireEvent.click(within(phones).getByRole('switch', { name: 'Allow phones on this network' }));
+    expect(
+      await within(phones).findByText(
+        'Saved. Phones and tablets on this network can still reach this PC until Point Guard restarts.',
+      ),
+    ).toBeVisible();
+    expect(within(phones).getByRole('button', { name: 'Apply and restart' })).toBeVisible();
   });
 
   it('given a stopped Point Guard, should offer Start / Retry instead of starting it', async () => {
@@ -236,6 +258,9 @@ describe('SettingsDevicesView', () => {
       expect(writeText).toHaveBeenCalledWith('purepoint-pair:' + PAYLOAD);
     });
     expect(await within(sheet).findByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(within(sheet).getByRole('textbox', { name: 'Pairing code text' })).toHaveValue(
+      'purepoint-pair:' + PAYLOAD,
+    );
 
     fireEvent.click(within(sheet).getByRole('radio', { name: 'Computer over SSH' }));
     expect(within(sheet).getByTestId('add-machine-sheet')).toBeVisible();

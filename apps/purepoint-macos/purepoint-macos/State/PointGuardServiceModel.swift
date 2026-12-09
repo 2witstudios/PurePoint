@@ -25,7 +25,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     /// clears only its own reason.
     @Published private(set) var restartRequired = false
     private var settingsRestartRequired = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
-    private var lanRestartPending = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
+    /// A saved "Allow phones on this network" the running bridge has not picked up yet.
+    @Published private(set) var lanRestartPending = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
     @Published private(set) var hasPendingAuthCleanup = false
     @Published private(set) var hasPendingEnrollmentCleanup = false
     @Published private(set) var cwd = ""

@@ -134,5 +134,14 @@ final class DevicesTests: XCTestCase {
         // Toggled back to what is running: nothing to apply.
         XCTAssertFalse(PointGuardPhoneNetwork.needsRestart(launched: false, allowed: false))
     }
+
+    func testTheCaptionSaysAPendingChangeIsNotInEffectYet() {
+        XCTAssertEqual(PointGuardPhoneNetwork.caption(allowsLAN: false, pending: false, computer: "Mac"),
+                       "Only phones and tablets on your Tailscale network can reach this Mac.")
+        XCTAssertEqual(PointGuardPhoneNetwork.caption(allowsLAN: false, pending: true, computer: "Mac"),
+                       "Saved. Phones and tablets on this network can still reach this Mac until Point Guard restarts.")
+        XCTAssertEqual(PointGuardPhoneNetwork.caption(allowsLAN: true, pending: true, computer: "Mac"),
+                       "Saved. Phones and tablets on this network can reach this Mac after Point Guard restarts.")
+    }
     #endif
 }

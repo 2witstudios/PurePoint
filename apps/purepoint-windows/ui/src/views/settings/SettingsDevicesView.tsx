@@ -38,7 +38,12 @@ import './settings.css';
 export const DEVICES_REFRESH_MS = 10_000;
 
 /** The caption under "Allow phones on this network". */
-export function allowsLANCaption(allowsLAN: boolean): string {
+/** While a change waits for Apply and restart (`pending`), the running bridge keeps the other setting. */
+export function allowsLANCaption(allowsLAN: boolean, pending = false): string {
+  if (pending)
+    return allowsLAN
+      ? 'Saved. Phones and tablets on this network can reach this PC after Point Guard restarts.'
+      : 'Saved. Phones and tablets on this network can still reach this PC until Point Guard restarts.';
   return allowsLAN
     ? 'Phones and tablets on the same Wi-Fi or Tailscale network can reach this PC. Turn off to allow Tailscale only.'
     : 'Only phones and tablets on your Tailscale network can reach this PC.';
@@ -181,7 +186,7 @@ export function SettingsDevicesView({
           checked={pg.allowsLAN}
           onChange={(allowed) => void service.setAllowsLAN(allowed, busy)}
         />
-        <SettingsCaption>{allowsLANCaption(pg.allowsLAN)}</SettingsCaption>
+        <SettingsCaption>{allowsLANCaption(pg.allowsLAN, pg.lanRestartPending)}</SettingsCaption>
         {pg.allowsLAN && <SettingsCaption>{FIREWALL_CAPTION}</SettingsCaption>}
         {pg.restartRequired && (
           <div className="settings-row">
@@ -212,13 +217,7 @@ export function SettingsDevicesView({
         {catalog.phonesAndTablets.map((entry) => {
           const device = pg.devices.find((d) => text(field(d, 'deviceId')) === entry.id);
           return device === undefined ? null : (
-            <ControllerRow
-              key={entry.id}
-              entry={entry}
-              device={device}
-              service={service}
-              machines={machines}
-            />
+            <ControllerRow key={entry.id} entry={entry} device={device} service={service} />
           );
         })}
       </SettingsGroup>
@@ -283,12 +282,10 @@ function ControllerRow({
   entry,
   device,
   service,
-  machines,
 }: {
   entry: DeviceEntry;
   device: JsonValue;
   service: PointGuardServiceState;
-  machines: readonly MachineState[];
 }) {
   const id = entry.id;
   const updating = useStore(service.store, (state) => state.deviceUpdates.has(id));
@@ -335,17 +332,8 @@ function ControllerRow({
         name="this PC"
         disabled={updating}
       />
-      {machines.map((machine) => (
-        <HomeToggle
-          key={machine.machine.id}
-          service={service}
-          device={device}
-          deviceId={id}
-          machineId={machine.machine.id}
-          name={machine.machine.name}
-          disabled={updating}
-        />
-      ))}
+      {/* Home on an SSH computer needs that computer's daemon socket, which the Windows SSH
+          relay does not expose yet (plan F7); only this PC's Home is offered here. */}
     </div>
   );
 }

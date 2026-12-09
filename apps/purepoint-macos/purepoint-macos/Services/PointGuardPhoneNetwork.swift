@@ -52,6 +52,21 @@ nonisolated enum PointGuardPhoneNetwork {
             ? "No Wi-Fi or wired network address is available on this Mac. Join a network or connect Tailscale; phone access starts automatically."
             : "Phones on this network are turned off, and Tailscale is not connected. Connect Tailscale, or turn on Allow phones on this network in Point Guard settings."
     }
+    /// The caption under "Allow phones on this network". While a change waits for Apply and
+    /// restart (`pending`), it says the running bridge still uses the other setting.
+    static func caption(allowsLAN: Bool, pending: Bool, computer: String) -> String {
+        switch (allowsLAN, pending) {
+        case (true, false):
+            return "Phones and tablets on the same Wi-Fi or Tailscale network can reach this \(computer). Turn off to allow Tailscale only."
+        case (false, false):
+            return "Only phones and tablets on your Tailscale network can reach this \(computer)."
+        case (true, true):
+            return "Saved. Phones and tablets on this network can reach this \(computer) after Point Guard restarts."
+        case (false, true):
+            return "Saved. Phones and tablets on this network can still reach this \(computer) until Point Guard restarts."
+        }
+    }
+
     /// Whether changing the setting to `allowed` needs a restart: only when a launch already
     /// passed a different value to the bridge (nil: no launch has read it yet).
     static func needsRestart(launched: Bool?, allowed: Bool) -> Bool {

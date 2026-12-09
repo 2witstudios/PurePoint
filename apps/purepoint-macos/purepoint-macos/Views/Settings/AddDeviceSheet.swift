@@ -78,6 +78,11 @@ struct DevicePairingCodeView: View {
                             copied = true
                         }
                         .help("Copy the code to paste or type on your phone or tablet")
+                        // The same code as text, to read or type when the phone can't scan.
+                        Text(DevicePairingText.text(payload: payload))
+                            .font(.caption.monospaced()).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("Pairing code text")
                     }
                 }
             } else {

@@ -375,6 +375,8 @@ const PASSTHROUGH: &[&str] = &[
     "OS",
     "LANG",
     "TZ",
+    // `PI_MOBILE_LAN=off` (a user environment variable) keeps the bridge tailnet-only (LANP-6).
+    "PI_MOBILE_LAN",
 ];
 
 /// Strip the `\\?\` prefix `canonicalize` adds (kept for UNC paths).
@@ -945,6 +947,7 @@ pub(crate) mod fakes {
             passthrough: vec![
                 ("TEMP".into(), r"C:\t".into()),
                 ("NODE_OPTIONS".into(), "--require evil".into()),
+                ("PI_MOBILE_LAN".into(), "off".into()),
             ],
             home,
             autostart: Box::new(registry.clone()),
@@ -1162,6 +1165,7 @@ mod tests {
         assert_eq!(launch.var("TEMP"), Some(r"C:\t"));
         assert_eq!(launch.var("NODE_OPTIONS"), None, "never passed through");
         assert_eq!(launch.var("PI_MOBILE_HOST"), None, "the bridge discovers");
+        assert_eq!(launch.var("PI_MOBILE_LAN"), Some("off"), "tailnet-only passes through");
         assert_eq!(launch.var("POINT_GUARD_SUPERVISOR"), None);
         drop(launches);
         assert!(f.host.running().is_some());

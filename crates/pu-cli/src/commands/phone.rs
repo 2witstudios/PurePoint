@@ -644,7 +644,8 @@ fn run_foreground(port: u16) -> Result<(), CliError> {
     }
     // Foreground runs have no systemd restart overlap to wait for.
     command.env_remove("POINT_GUARD_SUPERVISOR");
-    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ"] {
+    // `PI_MOBILE_LAN=off pu phone run` keeps the bridge tailnet-only (LANP-6).
+    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "PI_MOBILE_LAN"] {
         if let Ok(value) = std::env::var(key) {
             command.env(key, value);
         }

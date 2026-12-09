@@ -728,6 +728,15 @@
   background: #fff;
 }
 
+.devices-pairing-text {
+  width: 100%;
+  max-width: 420px;
+  resize: none;
+  font-family: var(--pp-font-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+
 .devices-pairing-buttons {
   align-self: flex-end;
 }

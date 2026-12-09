@@ -39,6 +39,8 @@ export interface PointGuardServiceFields {
   /** Devices with an access change or revoke in flight; their row stays disabled until it lands. */
   readonly deviceUpdates: ReadonlySet<string>;
   readonly restartRequired: boolean;
+  /** A saved "Allow phones on this network" the running bridge has not picked up yet. */
+  readonly lanRestartPending: boolean;
   readonly hasPendingAuthCleanup: boolean;
   readonly hasPendingEnrollmentCleanup: boolean;
   readonly cwd: string;
@@ -72,6 +74,7 @@ const INITIAL: PointGuardServiceFields = {
   devices: [],
   deviceUpdates: new Set(),
   restartRequired: false,
+  lanRestartPending: false,
   hasPendingAuthCleanup: false,
   hasPendingEnrollmentCleanup: false,
   cwd: '',
@@ -253,6 +256,7 @@ export class PointGuardServiceState {
   private readonly onConnection: PointGuardServiceOptions['onConnection'];
   private readonly onDisconnect: PointGuardServiceOptions['onDisconnect'];
   private runtimeGeneration = 0;
+  private refreshSequence = 0;
   private authGeneration = 0;
   private enrollmentGeneration = 0;
   private activeAttemptId: string | null = null;
@@ -290,7 +294,10 @@ export class PointGuardServiceState {
   private setRestartReasons(reasons: { settings?: boolean; lan?: boolean }): void {
     if (reasons.settings !== undefined) this.settingsRestartRequired = reasons.settings;
     if (reasons.lan !== undefined) this.lanRestartPending = reasons.lan;
-    this.set({ restartRequired: this.settingsRestartRequired || this.lanRestartPending });
+    this.set({
+      restartRequired: this.settingsRestartRequired || this.lanRestartPending,
+      lanRestartPending: this.lanRestartPending,
+    });
   }
 
   get phase(): string {
@@ -339,14 +346,13 @@ export class PointGuardServiceState {
       ...(snapshot.error !== (previous?.error ?? null) ? { error: snapshot.error } : {}),
       ...(snapshot.ready ? { remoteEndpoint: snapshot.remoteEndpoint } : {}),
     });
-    // A launch that read the saved value and became ready (a restart, or the backend's own
-    // restart after a crash) has applied it.
-    if (
-      this.lanRestartPending &&
-      snapshot.ready &&
-      snapshot.launchedAllowsLan === snapshot.allowsLan
-    )
-      this.setRestartReasons({ lan: false });
+    // A running child says which LAN setting it launched with, so the LAN reason follows it: a
+    // launch that read the saved value (a restart, or the backend's own restart after a crash)
+    // clears it, and a change saved after that launch read the old value keeps it.
+    if (snapshot.running && snapshot.launchedAllowsLan !== null) {
+      const pending = lanNeedsRestart(snapshot.launchedAllowsLan, snapshot.allowsLan);
+      if (pending !== this.lanRestartPending) this.setRestartReasons({ lan: pending });
+    }
     if (snapshot.ready && previous?.ready !== true) void this.becameReady();
   }
 
@@ -385,9 +391,13 @@ export class PointGuardServiceState {
 
   async refresh(): Promise<void> {
     const generation = this.runtimeGeneration;
+    // Overlapping refreshes (the Devices timer) can finish out of order; only the latest writes.
+    const sequence = ++this.refreshSequence;
+    const current = () =>
+      generation === this.runtimeGeneration && sequence === this.refreshSequence;
     try {
       const status = await this.request('status');
-      if (generation !== this.runtimeGeneration) return;
+      if (!current()) return;
       const activeCwd = text(field(status, 'cwd')) ?? '';
       const recovery = field(status, 'remoteRecovery');
       const remoteRecovery = [text(field(recovery, 'message')), text(field(recovery, 'recovery'))]
@@ -404,11 +414,13 @@ export class PointGuardServiceState {
         selectedModel: text(field(status, 'model')) ?? '',
       });
       const providers = values(field(await this.request('providers'), 'providers'));
+      if (!current()) return;
       this.set({ providers });
       const devices = values(field(await this.request('devices.list'), 'devices'));
+      if (!current()) return;
       this.set({ devices });
     } catch (error) {
-      this.error = describeError(error);
+      if (current()) this.error = describeError(error);
     }
   }
 
@@ -775,7 +787,9 @@ export class PointGuardServiceState {
     }
     try {
       await this.backend.restart(this.launchCwd ?? undefined);
-      this.setRestartReasons({ settings: false, lan: false });
+      // The LAN reason follows the new child's snapshot (`apply`): a change saved while this
+      // restart was in flight stays pending.
+      this.setRestartReasons({ settings: false });
     } catch (error) {
       this.error = describeError(error);
     }

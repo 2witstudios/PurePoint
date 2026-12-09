@@ -172,6 +172,17 @@ export function DevicePairingCodeView({ service }: { service: PointGuardServiceS
             >
               {copied ? 'Copied' : 'Copy code'}
             </button>
+            {/* The same code as text, to read or type when the phone can't scan. */}
+            <textarea
+              className="devices-pairing-text"
+              aria-label="Pairing code text"
+              readOnly
+              rows={3}
+              value={pairingText(payload)}
+              onFocus={(event) => {
+                event.currentTarget.select();
+              }}
+            />
           </>
         )
       ) : pg.ready ? (
