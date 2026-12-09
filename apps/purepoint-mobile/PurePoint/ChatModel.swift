@@ -583,7 +583,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         case .envelope(let envelope): record = envelope
         }
         if record.type == "permissions" { applyChatGrant(ChatGrant.from(record.chat), resync: true) }
-        if record.type == "permissions" || record.type.hasPrefix("terminal.") { agentControl.receive(record); return }
+        if record.type == "permissions" || record.type.hasPrefix("terminal.") || record.type.hasPrefix("browser.") { agentControl.receive(record); return }
         switch record.type {
         case "receipt":
             guard let id = record.id, let continuation = pending.removeValue(forKey: id) else { return }

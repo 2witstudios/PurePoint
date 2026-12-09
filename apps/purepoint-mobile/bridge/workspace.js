@@ -13,6 +13,8 @@ export const workspaceFeatures = Object.freeze({
   removeWorktreeLocal: true,
   layout: true,
   layoutSelection: true,
+  // Browser streams (browser.* operations) and saved workspaces opened by ID.
+  browser: true,
 });
 export const workspaceOperations = [
   "workspace.catalog",
@@ -150,6 +152,17 @@ const inventoryWorktree = (w) => ({
   status: w.status,
   agentIds: w.agent_ids,
 });
+
+/**
+ * Whether `projectId` is a registered, available project on `machine` (browser streams).
+ * @param {any} machine
+ * @param {string} projectId
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function registeredAvailableProject(machine, projectId, { signal } = {}) {
+  const { projects } = await readInventory(machine, "projects", { signal });
+  return projects.some((p) => p.project_root === projectId && p.available === true);
+}
 
 /** Projects whose saved layouts one metadata read loads; more keep the agent list. */
 const maxLayoutReads = 64;
@@ -624,6 +637,14 @@ export function workspaceConnection({
           fail("target", "Agent must belong to the registered project");
         return anchor;
       };
+      if (r.op === "workspace.layout" && r.agentId === undefined) {
+        // A workspace with no agent (browser tabs only) opens by its saved ID.
+        if (!bounded(r.workspaceId, 4096))
+          fail("invalid", "Exact agent or saved workspace required");
+        const result = await layout.projectById(r.workspaceId);
+        await registeredProject(machine, r, abort.signal, check);
+        return result;
+      }
       if (r.op === "workspace.layout") {
         const anchor = await layoutAnchor(r.agentId);
         const result = await layout.project(anchor.id, anchor.worktree_id);

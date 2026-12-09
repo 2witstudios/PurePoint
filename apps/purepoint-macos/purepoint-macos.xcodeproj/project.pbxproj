@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B7055E0000000000000000A2 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000A1 /* BrowserInput.swift */; };
+		B7055E0000000000000000A3 /* BrowserInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000A1 /* BrowserInput.swift */; };
+		B7055E0000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */; };
+		B7055E0000000000000000B3 /* BrowserCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */; };
 		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
 		C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
 		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
@@ -135,6 +139,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		B7055E0000000000000000A1 /* BrowserInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserInput.swift"; path = "../shared/Browser/BrowserInput.swift"; sourceTree = SOURCE_ROOT; };
+		B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserCanvas+iOS.swift"; path = "../shared/Browser/BrowserCanvas+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
 		C0A7C0A70000000000000001 /* AgentConversationControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentConversationControls.swift; path = ../shared/AgentChat/AgentConversationControls.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
@@ -304,6 +310,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		B7055E0000000000000000F0 /* Browser */ = {
+			isa = PBXGroup;
+			children = (
+				B7055E0000000000000000A1 /* BrowserInput.swift */,
+				B7055E0000000000000000B1 /* BrowserCanvas+iOS.swift */,
+			);
+			name = Browser;
+			sourceTree = "<group>";
+		};
 		AA11223344556677889900AF /* AgentChat */ = {
 			isa = PBXGroup;
 			children = (
@@ -338,6 +353,7 @@
 			isa = PBXGroup;
 			children = (
 				AA11223344556677889900AF /* AgentChat */,
+				B7055E0000000000000000F0 /* Browser */,
 				AA1122334455667788990001 /* ChatMarkdownView.swift */,
 				AA1122334455667788990002 /* ChatBubble.swift */,
 				AA1122334455667788990000 /* ChatMarkdown.swift */,
@@ -682,6 +698,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */,
+				B7055E0000000000000000A3 /* BrowserInput.swift in Sources */,
+				B7055E0000000000000000B3 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000003 /* AgentConversationControls.swift in Sources */,
 				FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */,
 				C3B600000000000000000803 /* AgentChatScreen.swift in Sources */,
@@ -723,6 +741,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				B7055E0000000000000000A2 /* BrowserInput.swift in Sources */,
+				B7055E0000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
 				C3B600000000000000000802 /* AgentChatScreen.swift in Sources */,

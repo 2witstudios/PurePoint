@@ -261,3 +261,27 @@ Inventory timing budget: at most32 machines in sequential batches of4; each mach
 These sums bound bridge daemon waits, with local registry reads/projection/transport overhead additional. Spawn can commit its manifest entry and then wait for screen-confirmed prompt delivery before returning SpawnResult, for all three target forms. Its360s cap allows the approximately312s configured delivery path plus margin; the 440s phone deadline includes placement waits plus transport overhead. Target validation reads registration, then scoped inventory, then rechecks registration before dispatch or returning the read. CreateWorktree does not spawn an embedded agent; newWorktree selected in workspace.spawn uses the same long Spawn cap. Other short workspace mutations retain their 100s phone deadlines, independent of catalog/status/generic35s and agents150s.
 
 The360s/65s dispatch values are operational bridge wait caps, **not** complete daemon execution bounds. Even root/existing-worktree Spawn may resolve its default base with multiple Git requests; new worktree creation has further prune/branch/add/hooks operations, each with its own120s Git cap. The complete Git path can exceed these bridge caps, and filesystem/manifest work has no comparable total bound. Closing the management request socket does not cancel_on_disconnect or roll back Spawn/CreateWorktree. Work may commit after timeout, disconnect or permission loss. All dispatched failures, including PROMPT_DELIVERY_FAILED after a committed spawn, remain conservatively uncertain, retained in the operation ledger; status/inventory review never automatically replays them.
+
+## Browser streams (iPhone browser, PHBR)
+
+The bridge relays a project's browser tabs to the phone when `permissions.workspace.browser` is true. Older bridges omit it; the phone then shows the browser tab's name with "Update PurePoint on that computer to view its browser from iPhone." and nothing else.
+
+| Request | Fields | Reply | Needs |
+| --- | --- | --- | --- |
+| browser.open | machine, projectId, tabId | {streamId, tab} | View or Control |
+| browser.ack | streamId, seq | {} | View or Control |
+| browser.input | streamId, event (mouse, wheel, key or text, rebuilt from known fields) | {} | Control |
+| browser.resize | streamId, width and height 200–4000, scale 1–3 | {} | Control |
+| browser.control | streamId, driver `human` or `agent` | {} | Control |
+| browser.navigate | streamId, url (http, https or about:blank) | {} | Control |
+| browser.history | streamId, direction `back`, `forward` or `reload` | {} | Control |
+| browser.close | streamId | {} | Any |
+
+Events: `browser.frame {streamId, seq, data (base64 JPEG), width, height}`, `browser.state {streamId, tab}`, `browser.error {streamId, code, message}`, `browser.closed {streamId, reason}`. The tab object keeps only `tab_id`, `url`, `title`, `loading`, `driver`, `can_go_back`, `can_go_forward`, `width` and `height`.
+
+- A socket holds at most 4 streams; frames over 8 MB are dropped.
+- Pacing: the bridge forwards one frame at a time and relays the phone's `browser.ack` to the daemon as `frame_ack` only once that frame has been sent; a newer frame replaces one still waiting. The phone acknowledges each frame after drawing it.
+- `browser.open` is bounded by two request waits (registration check, then attach) against the phone's 35 s; the other operations do not wait on the daemon.
+- Permission: dropping to View hands any tab this socket drives back to agents; dropping to Off closes the streams with "Terminal permission removed". A closed socket leaves its streams without handing back; the daemon hands the tab back when its last viewer leaves.
+- An older daemon that does not know `browser_attach` gets "Update PurePoint on that computer to view its browser".
+- `workspace.layout` also accepts `workspaceId` with no `agentId`, for a saved workspace that holds only browser tabs. Browser tabs in a layout carry `browserTab` and `url`; saved-workspace summaries carry `browserTabs`.

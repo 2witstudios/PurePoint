@@ -700,6 +700,7 @@ struct HomeView: View {
     let pointGuardTone: Color
     let openPointGuard: () -> Void
     let openAgent: (AgentMachine, ControlledAgent) -> Void
+    var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
@@ -899,7 +900,7 @@ struct HomeView: View {
         if !collapsed.contains(projectKey) {
             let worktrees = (machine.worktrees ?? []).filter { $0.projectId == project.id }
             let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
-            ForEach(rows[nil] ?? []) { row in agentRow(machine, row, indent: 58) }
+            ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 58) }
             startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
             ForEach(WorkspaceWorktreeRow.hierarchy(worktrees)) { row in
                 if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
@@ -910,7 +911,7 @@ struct HomeView: View {
                 .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
             if !orphans.isEmpty {
                 Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 58).frame(minHeight: 32)
-                ForEach(orphans) { row in agentRow(machine, row, indent: 74) }
+                ForEach(orphans) { row in sidebarRow(machine, project, row, indent: 74) }
             }
         }
     }
@@ -943,7 +944,7 @@ struct HomeView: View {
             }
         }
         if !collapsed.contains(worktreeKey) {
-            ForEach(rows) { row in agentRow(machine, row, indent: indent + 42) }
+            ForEach(rows) { row in sidebarRow(machine, project, row, indent: indent + 42) }
             startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: indent + 42)
         }
     }
@@ -960,6 +961,34 @@ struct HomeView: View {
 
     private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat) -> some View {
         agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent)
+    }
+
+    @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+        if row.isBrowserOnly {
+            browserRow(machine, project, row, indent: indent)
+        } else {
+            agentRow(machine, row, indent: indent)
+        }
+    }
+
+    /// A saved workspace showing only browser tabs: opens the browser, not an agent (PHBR-12).
+    private func browserRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+        let available = model.connected && machine.online && machine.metadataStatus != "error"
+            && model.browserSupported && model.permission != .off
+        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id, browserTabs: row.browserTabs)
+        return Button { if available { openBrowser(route) } } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
+                Text("Browser").font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                WorkspaceCounts(panes: row.panes, tabs: row.tabs)
+                if !available {
+                    Text(model.browserSupported ? "Unavailable" : "Update needed").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                }
+                Spacer()
+            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspaceSidebarButtonStyle(selected: false)).disabled(!available)
+        .accessibilityLabel((["Browser", machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
     }
 
     private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
@@ -1106,9 +1135,24 @@ struct AgentScreen: View {
                 }
                 .opacity(coversChat ? 0 : 1).accessibilityHidden(coversChat).allowsHitTesting(!coversChat)
                 if coversChat, let inactiveSurface {
-                    Text(tabLabel(inactiveSurface, full: true))
-                        .font(.subheadline).foregroundStyle(Theme.muted)
+                    if inactiveSurface.kind == "browser", let browserTab = inactiveSurface.browserTab,
+                       model.browserSupported, let scope = model.selected, let target {
+                        PhoneBrowserView(model: model, machine: scope.machine, project: target.project,
+                                         tabId: browserTab, url: inactiveSurface.url)
+                            .id(browserTab)
+                    } else {
+                        VStack(spacing: 6) {
+                            Text(tabLabel(inactiveSurface, full: true))
+                                .font(.subheadline).foregroundStyle(Theme.muted)
+                            if inactiveSurface.kind == "browser" {
+                                Text(model.browserSupported ? "This browser has not opened a page yet."
+                                     : PhoneBrowserDriver.updateNeeded)
+                                    .font(.caption).foregroundStyle(Theme.faint).multilineTextAlignment(.center)
+                            }
+                        }
+                        .padding(24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
         }
@@ -1282,7 +1326,9 @@ struct AgentScreen: View {
             guard let path = tab.path, !path.isEmpty else { return "File" }
             return full ? path : URL(fileURLWithPath: path).lastPathComponent
         case "point_guard": return "Point Guard"
-        case "browser": return "Browser"
+        case "browser":
+            guard let url = tab.url, !url.isEmpty else { return "Browser" }
+            return full ? url : PhoneBrowserAddress.host(of: url)
         case "empty": return "Empty pane"
         default: return "Workspace tab"
         }

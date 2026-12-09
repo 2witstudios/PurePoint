@@ -384,6 +384,8 @@ struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
     let panes: [[String?]]
+    /// The daemon browser tabs its browser tabs show (PHBR-12). Older bridges send none.
+    var browserTabs: [String]? = nil
 }
 
 /// One sidebar row, as the desktop draws it: a workspace named after its first agent, with
@@ -391,9 +393,12 @@ struct SavedWorkspace: Codable, Equatable, Sendable {
 struct WorkspaceSidebarRow: Identifiable {
     let id: String
     /// The workspace's live agents in tab order; the first names the row and opens on tap.
+    /// Empty for a workspace holding only browser tabs, which opens its browser instead.
     let agents: [ControlledAgent]
     let panes: Int
     let tabs: Int
+    var browserTabs: [String] = []
+    var isBrowserOnly: Bool { agents.isEmpty }
     var primary: ControlledAgent { agents[0] }
     /// The agent whose status the row shows: one asking for attention, else the first.
     func statusAgent(available: Bool, now: Date = .now) -> ControlledAgent {
@@ -418,9 +423,17 @@ struct WorkspaceSidebarRow: Identifiable {
                     return true
                 }
             }.filter { !$0.isEmpty }
-            guard let first = members.first else { continue }
+            let tabCount = panes.reduce(0) { $0 + $1.count }
+            guard let first = members.first else {
+                // No live agent: still a row when it shows a browser the phone can open.
+                if let browsers = workspace.browserTabs, !browsers.isEmpty {
+                    rows[workspace.worktreeId, default: []].append(
+                        Self(id: workspace.id, agents: [], panes: panes.count, tabs: tabCount, browserTabs: browsers))
+                }
+                continue
+            }
             rows[first.worktreeId, default: []].append(
-                Self(id: workspace.id, agents: members, panes: panes.count, tabs: panes.reduce(0) { $0 + $1.count }))
+                Self(id: workspace.id, agents: members, panes: panes.count, tabs: tabCount))
         }
         for agent in agents where !claimed.contains(agent.id) {
             rows[agent.worktreeId, default: []].append(Self(id: "agent:" + agent.id, agents: [agent], panes: 1, tabs: 1))
@@ -498,6 +511,10 @@ struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
         let kind: String
         let agentId: String?
         let path: String?
+        /// A browser tab's daemon tab and its last address (PHBR-2). A browser tab that has
+        /// not opened its page yet has neither.
+        var browserTab: String? = nil
+        var url: String? = nil
     }
 
     let id: String
@@ -796,4 +813,83 @@ extension ControlledAgent {
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
     }
+}
+
+/// What the person types into the phone's address field, as the http or https URL the bridge
+/// accepts: `localhost:3000` and `example.com/docs` get a scheme; anything else is refused.
+enum PhoneBrowserAddress {
+    static func normalized(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(" ") else { return nil }
+        let lower = trimmed.lowercased()
+        let candidate: String
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            candidate = trimmed
+        } else if trimmed.contains("://") || lower.hasPrefix("javascript:") || lower.hasPrefix("file:") || lower.hasPrefix("data:") {
+            return nil
+        } else {
+            let host = lower.split(separator: "/", maxSplits: 1).first.map(String.init) ?? lower
+            let local = host.hasPrefix("localhost") || host.hasPrefix("127.") || host.hasPrefix("[::1]")
+            candidate = (local ? "http://" : "https://") + trimmed
+        }
+        guard let url = URL(string: candidate), let host = url.host, !host.isEmpty,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return candidate
+    }
+
+    /// The host and port shown under the title.
+    static func host(of url: String) -> String {
+        guard let parsed = URL(string: url), let host = parsed.host else { return url }
+        return parsed.port.map { "\(host):\($0)" } ?? host
+    }
+}
+
+/// Who drives a browser tab, in the phone's words (PHBR-7, PHBR-8).
+enum PhoneBrowserDriver {
+    static func label(driver: String, mine: Bool) -> String {
+        guard driver == "human" else { return "Agent is driving" }
+        return mine ? "You are driving" : "A person is driving"
+    }
+    static let viewOnlyReason = "View only on this iPhone. Taking control needs Agents and terminals: Control."
+    static let updateNeeded = "Update PurePoint on that computer to view its browser from iPhone."
+}
+
+/// One `browser.*` event from the bridge, for the browser stream it names.
+struct PhoneBrowserEvent: Sendable {
+    enum Kind: Sendable {
+        case frame(seq: Int, data: String, width: Double, height: Double)
+        case state(JSONValue)
+        case error(code: String, message: String)
+        case closed(reason: String)
+    }
+    let streamId: String
+    let kind: Kind
+
+    init?(_ envelope: WireEnvelope) {
+        guard let streamId = envelope.streamId else { return nil }
+        self.streamId = streamId
+        switch envelope.type {
+        case "browser.frame":
+            guard let seq = envelope.seq, seq >= 0, let data = envelope.data?.text,
+                  let width = envelope.width, let height = envelope.height,
+                  width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+            kind = .frame(seq: seq, data: data, width: width, height: height)
+        case "browser.state":
+            guard let tab = envelope.tab else { return nil }
+            kind = .state(tab)
+        case "browser.error":
+            kind = .error(code: envelope.code ?? "BROWSER_ERROR", message: envelope.message ?? "Browser error")
+        case "browser.closed":
+            kind = .closed(reason: envelope.reason ?? "Browser closed")
+        default:
+            return nil
+        }
+    }
+}
+
+/// A browser view's live stream, as the agent model routes events to it. The model holds it
+/// weakly and tells it when the bridge connection changes.
+@MainActor protocol PhoneBrowserStream: AnyObject {
+    func receive(_ event: PhoneBrowserEvent)
+    func transportChanged()
 }

@@ -424,6 +424,34 @@ const layoutDocument = (tree) => ({
   workspaces: [layoutWorkspace(tree)],
 });
 
+test("View opens a browser-only workspace by its saved ID", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0002" }));
+  const page = { id: 3, kind: "browser", browserTab: "T-9", url: "http://localhost:5173/" };
+  f.updateLayout({
+    version: 4,
+    workspaces: [{ ...layoutWorkspace(layoutPane(0, page)), id: "ws-browser" }],
+  });
+  f.grant("view", false);
+  const value = await phone.request({
+    op: "workspace.layout",
+    machine: "local",
+    projectId: "/registered",
+    workspaceId: "ws-browser",
+  });
+  assert.equal(value.id, "ws-browser");
+  assert.deepEqual(value.panes[0].tabs, [page]);
+  await assert.rejects(
+    phone.request({ op: "workspace.layout", machine: "local", projectId: "/registered", workspaceId: "ws-gone" }),
+    /workspace_target/,
+  );
+  await assert.rejects(
+    phone.request({ op: "workspace.layout", machine: "local", projectId: "/elsewhere", workspaceId: "ws-browser" }),
+    /workspace_target|workspace_invalid/,
+  );
+});
+
 test("View projects saved tabs through scoped read-only inventory", async (t) => {
   const f = await fixture(t);
   const phone = f.connect();
@@ -667,7 +695,7 @@ test("fleet metadata carries each project's saved workspaces in the same stage",
   f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"), { id: 8, kind: "file", path: "docs/notes.md" })));
   const metadata = await projectMetadata(machine, { agentsInventory });
   assert.deepEqual(metadata.projects[0].workspaces, [
-    { id: "ws-ag-1", worktreeId: null, panes: [["ag-1", ""]] },
+    { id: "ws-ag-1", worktreeId: null, panes: [["ag-1", ""]], browserTabs: [] },
   ]);
   assert.doesNotMatch(JSON.stringify(metadata), /notes\.md/);
   // Without the agents inventory's project list nothing is read, and nothing is guessed.

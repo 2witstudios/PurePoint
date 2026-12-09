@@ -13,11 +13,13 @@ Give agents and the person directing them one shared web browser per project, ru
 - **Browser pane** = a pane tab (`SurfaceContent.browser(tabId, url)`) showing one tab: a live screencast plus the person's input. The pane remembers the tab id and its last URL, so it reattaches after an app relaunch and reopens the page if the tab is gone.
 - **Driver** = who is in control of a tab: `agent` (default) or `human`. While a person drives, ops that act on the page from anywhere but a viewer stream are refused; reading the page still works.
 - **Viewer stream** = a `browser_attach` connection: frames and tab state out, viewer ops in.
+- **iPhone view** = the same viewer stream relayed by the mobile bridge. The phone watches a tab with View and drives it with Control (Agents and terminals grant); a workspace holding only browser tabs gets its own sidebar row.
 
 ```
 agent in a worktree ── pu browser click e3 ──┐
                                                ├─► machine's pu-engine ──DevTools pipe──► headless Chromium
-browser pane (Mac / iPad / Windows) ──────────┘        ▲                                              (profile per project)
+browser pane (Mac / iPad / Windows) ──────────┤        ▲
+iPhone ── mobile bridge ── browser_attach ─────┘        │                                              (profile per project)
    └── over the machine's existing daemon connection (local socket, ssh -L forward, or ssh relay)
 ```
 
@@ -84,6 +86,15 @@ Alternatives considered:
 - REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
 - REQ-BROWSER-026: Given an op on a pane's attach stream that names another tab, or an `open`, should refuse it and leave the other tab untouched.
 
+### iPhone
+- REQ-BROWSER-028: Given a browser tab selected on the iPhone with Agents and terminals: View, should show the page live with its title, host and who is driving, and let the person zoom and pan the picture without touching the page.
+- REQ-BROWSER-029: Given Agents and terminals: Control, should offer Take Control; while this phone drives, taps, drags, typing, back, forward, reload and the address field act on the page, and the page is resized to the phone's view.
+- REQ-BROWSER-030: Given View only, should explain that taking control needs Control, and the bridge should refuse every driving op.
+- REQ-BROWSER-031: Given the grant drops to View while the phone drives, should hand the tab back to agents; dropping to Off should close the stream.
+- REQ-BROWSER-032: Given a saved workspace that holds only browser tabs, should list it in the sidebar and open its browser tabs.
+- REQ-BROWSER-033: Given a bridge or daemon that predates browser streams, should say the computer needs an update instead of failing.
+- REQ-BROWSER-034: Given the app goes to the background or the screen is left, should close the stream, and reopen it on return.
+
 ## Sum Sheet
 
 ```
@@ -102,7 +113,7 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 - Protocol 20: `Request::Browser { project_root, op: BrowserOp }`, `Request::BrowserAttach { project_root, tab_id? }`; responses `browser_tab` (with `reused`), `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_eval_result`, `browser_attached`, `browser_frame`, `browser_tab_state`, `browser_tab_closed`; `BrowserOp::Open` carries `opener` (the calling agent), recorded on the tab; `WorkspaceCommand::ShowPage` places a page on screen. See [ipc-api.md](../reference/ipc-api.md#browser).
 - CLI: `pu browser open|show|tabs|close|goto|back|forward|reload|snapshot|click|type|press|scroll|screenshot|console|eval|wait|control`, with `--tab`, `--json` and the global `--machine`/`--project`. See [cli-reference.md](../guide/cli-reference.md#browser).
 - Files on the daemon's machine: `~/.pu/browser/profiles/`, `~/.pu/browser/screenshots/`, `~/.pu/browser/chromium.log`.
-- Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; Windows `apps/purepoint-windows`.
+- Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; shared iOS canvas `apps/shared/Browser/`; iPhone `apps/purepoint-mobile/PurePoint/PhoneBrowserView.swift` and bridge `apps/purepoint-mobile/bridge/browsers.js` (see the [bridge contract](../../apps/purepoint-mobile/docs/contract.md#browser-streams-iphone-browser-phbr)); Windows `apps/purepoint-windows`.
 
 Managed agents' [workspace context](configuration.md#inspecting-managed-workspace-context) includes basic `pu browser` commands, the shared workspace guidance (`pu workspace`, `pu browser show`, keeping the workspace usable) and a pointer to the design skill at `.pu/agent-context/design.md` when the daemon can locate a supported browser executable and has a profile directory. This check does not launch Chromium. Agents use the project browser through the CLI on their daemon host. ACP sessions continue to use the same CLI path.
 
