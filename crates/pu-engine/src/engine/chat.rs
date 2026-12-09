@@ -2912,6 +2912,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_chat_request_should_reach_push_with_its_text_and_devices_should_round_trip() {
+        let (engine, pr, tmp) = project().await;
+        let engine = engine.with_push_dir(tmp.path().join("push"));
+        let request = serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": pr, "agent": "fake",
+            "prompt": "list the files", "root": true, "no_trigger": true,
+        }))
+        .unwrap();
+        let spawned = engine.handle_request(request).await;
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("expected chat agent, got {spawned:?}");
+        };
+        let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        let pending = &waiting.requests[0];
+        let observed = engine.push_observations().await;
+        let agent = observed
+            .iter()
+            .find(|o| o.agent_id == agent_id)
+            .expect("chat observed");
+        assert!(
+            agent
+                .project_root
+                .as_deref()
+                .is_some_and(|root| root.ends_with("/project"))
+        );
+        let events = crate::push::events::current(&observed, chrono::Utc::now().timestamp_millis());
+        let event = events
+            .iter()
+            .find(|e| e.key == format!("a:{agent_id}:{}", pending.id))
+            .expect("the request is a push event");
+        let expected = crate::signals::preview_text(
+            pending
+                .questions
+                .first()
+                .map_or(pending.title.as_str(), |q| q.question.as_str()),
+        );
+        assert!(!expected.is_empty());
+        assert_eq!(event.preview.as_deref(), Some(expected.as_str()));
+
+        let device = crate::push::registry::tests::registration("device-0001");
+        let registered = engine
+            .handle_request(Request::PushRegister {
+                device: device.clone(),
+            })
+            .await;
+        let Response::PushDevices { devices } = registered else {
+            panic!("expected devices, got {registered:?}");
+        };
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].label, "Jono's iPad");
+        let refused = engine
+            .handle_request(Request::PushRegister {
+                device: pu_core::protocol::PushDeviceRegistration {
+                    relay: "http://evil.dev".into(),
+                    ..device
+                },
+            })
+            .await;
+        assert!(
+            matches!(refused, Response::Error { ref code, .. } if code == "PUSH_INVALID"),
+            "{refused:?}"
+        );
+        let missing = engine
+            .handle_request(Request::PushTest {
+                device_id: "device-9999".into(),
+            })
+            .await;
+        assert!(
+            matches!(missing, Response::Error { ref code, .. } if code == "PUSH_DEVICE_NOT_FOUND")
+        );
+        let removed = engine
+            .handle_request(Request::PushUnregister {
+                device_id: "device-0001".into(),
+            })
+            .await;
+        assert!(matches!(removed, Response::PushDevices { ref devices } if devices.is_empty()));
+        assert!(matches!(engine.handle_request(Request::PushDevices).await,
+            Response::PushDevices { ref devices } if devices.is_empty()));
+        allow(&engine, &agent_id).await;
+    }
+
+    #[tokio::test]
     async fn given_chat_in_a_worktree_should_scope_working_and_finished_signals_to_its_row() {
         let (engine, pr, _tmp) = project().await;
         for args in [

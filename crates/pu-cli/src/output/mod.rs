@@ -46,6 +46,15 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     }
     match response {
         Response::Resync | Response::PtySize { .. } => {}
+        Response::PushDevices { devices } => {
+            print!("{}", crate::commands::push::device_lines(devices));
+        }
+        Response::PushTestResult { result, reason } => {
+            println!(
+                "{}",
+                crate::commands::push::test_line(result, reason.as_deref())
+            );
+        }
         Response::Conversation { snapshot } | Response::ConversationSubscribed { snapshot } => {
             conversation::print_snapshot(snapshot);
         }
