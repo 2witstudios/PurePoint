@@ -1,8 +1,11 @@
 //! Durable engine state (MESH-STATE, contract C11; D-H28).
 //!
-//! One SQLite database per daemon home, `<home>/state/engine.db`, in WAL mode
-//! with `synchronous=FULL`. The file is `0600` in a `0700` directory, and both
-//! are checked for owner, mode and type before use. Every read and write goes
+//! One SQLite database per daemon socket, `<socket dir>/state/<socket
+//! name>/engine.db` ([`state_dir_for_socket`]), in WAL mode with
+//! `synchronous=FULL`, held under an exclusive lock for the daemon's life, so
+//! two daemons never share or reconcile each other's runs (C15 Rev 2.2.7). The
+//! file is `0600` in a `0700` directory, and both are checked for owner, mode
+//! and type before use. Every read and write goes
 //! through one state task (a dedicated thread that owns the connection), so
 //! reserving capacity, recording an operation and recording its run always
 //! commit together or not at all. Migrations only move forward.
@@ -121,6 +124,8 @@ pub enum StateError {
         found: i64,
         known: i64,
     },
+    #[error("engine state {0} is held by another daemon")]
+    Locked(PathBuf),
     #[error("no capacity: {live} of {max} runs are live")]
     Capacity { live: u32, max: u32 },
     #[error("operation {op_id} was already used with a different request")]
@@ -186,6 +191,8 @@ pub struct EngineState {
     incarnation: std::sync::Arc<Incarnation>,
     limits: Limits,
     path: std::sync::Arc<PathBuf>,
+    /// The exclusive lock on `engine.db.lock`, released with the last handle.
+    _lock: std::sync::Arc<std::fs::File>,
 }
 
 impl std::fmt::Debug for EngineState {
@@ -209,22 +216,38 @@ pub(crate) struct Faults {
     pub(crate) partial_input: std::sync::Mutex<Option<usize>>,
 }
 
-/// `<home>/state/engine.db`.
-pub fn database_path(home: &Path) -> PathBuf {
-    home.join("state").join("engine.db")
+/// The engine state directory of the daemon on `socket`: `<socket
+/// dir>/state/<socket file name>`. Each socket has its own (P0 gate C2).
+pub fn state_dir_for_socket(socket: &Path) -> PathBuf {
+    let dir = socket
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = socket
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "daemon".into());
+    dir.join("state").join(name)
+}
+
+/// `<state dir>/engine.db`.
+pub fn database_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("engine.db")
 }
 
 impl EngineState {
-    /// Open (creating if needed) the database under `home`, migrate it forward
-    /// and record a new incarnation for this daemon start.
+    /// Open (creating if needed) the database in `state_dir`, take its
+    /// exclusive lock, migrate it forward and record a new incarnation for
+    /// this daemon start. A database another live handle holds is refused
+    /// with [`StateError::Locked`].
     pub fn open(
-        home: &Path,
+        state_dir: &Path,
         lifetime_mechanism: &str,
         guardian_pid: Option<u32>,
         limits: Limits,
     ) -> Result<Self, StateError> {
-        let path = database_path(home);
-        let mut conn = open_connection(&path)?;
+        let path = database_path(state_dir);
+        let (mut conn, lock) = open_connection(&path)?;
         schema::migrate(&mut conn, &path)?;
         let incarnation = Incarnation {
             incarnation_id: new_id("i"),
@@ -260,6 +283,7 @@ impl EngineState {
             incarnation: std::sync::Arc::new(incarnation),
             limits,
             path: std::sync::Arc::new(path),
+            _lock: std::sync::Arc::new(lock),
         })
     }
 
@@ -334,15 +358,33 @@ impl EngineState {
 
 /// Open the database file, enforcing the C11 placement: a private `state`
 /// directory owned by this user, and a private regular file (never a link).
-fn open_connection(path: &Path) -> Result<Connection, StateError> {
+fn open_connection(path: &Path) -> Result<(Connection, std::fs::File), StateError> {
     let dir = path.parent().expect("database path has a parent");
     pu_core::private_fs::create_private_dir(dir)?;
+    // Refuses a directory another user owns or can reach.
     pu_core::private_fs::check_private(dir)?;
     // SQLite's NOFOLLOW refuses a link anywhere in the path (macOS `/var`,
     // a linked home), so resolve the checked directory once and refuse links
     // only from there on.
     let dir = pu_core::canon::canonicalize(dir)?;
     let path = &dir.join(path.file_name().expect("database path has a file name"));
+    let lock_path = dir.join("engine.db.lock");
+    let lock = match std::fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a regular file", lock_path.display()),
+            )
+            .into());
+        }
+        _ => pu_core::private_fs::open_private_file(&lock_path)?,
+    };
+    pu_core::private_fs::check_private_file(&lock, &lock_path)?;
+    match fs4::FileExt::try_lock(&lock) {
+        Ok(()) => {}
+        Err(fs4::TryLockError::WouldBlock) => return Err(StateError::Locked(path.clone())),
+        Err(fs4::TryLockError::Error(error)) => return Err(error.into()),
+    }
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {}
         Ok(_) => {
@@ -385,5 +427,5 @@ fn open_connection(path: &Path) -> Result<Connection, StateError> {
          PRAGMA foreign_keys=ON;
          PRAGMA busy_timeout=5000;",
     )?;
-    Ok(conn)
+    Ok((conn, lock))
 }

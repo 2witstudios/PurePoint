@@ -785,3 +785,36 @@ fn given_daemon_limits_in_settings_should_apply_them_over_the_defaults() {
         Limits::default()
     );
 }
+
+/// P0 gate C2: engine state is per daemon socket. A second daemon on another
+/// socket in the same directory has its own database and never settles the
+/// first one's runs; a second opener of the same state is refused.
+#[tokio::test]
+async fn given_two_daemons_on_different_sockets_should_never_touch_each_others_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_dir = state_dir_for_socket(&dir.path().join("daemon.sock"));
+    let second_dir = state_dir_for_socket(&dir.path().join("dev.sock"));
+    assert_ne!(first_dir, second_dir);
+
+    let first = open(&first_dir);
+    let run_id = new_run(&first, "ag-first").await;
+
+    let second = open(&second_dir);
+    let report = second
+        .reconcile(Arc::new(FakeSweeper::default()))
+        .await
+        .unwrap();
+    assert!(report.is_empty(), "{report:?}");
+    assert!(second.run(&run_id).await.unwrap().is_none());
+    assert_eq!(
+        first.run(&run_id).await.unwrap().unwrap().stage,
+        RunStage::Accepted,
+        "the other daemon left this run alone"
+    );
+
+    let again = EngineState::open(&first_dir, "tree-sweep", None, Limits::default()).unwrap_err();
+    assert!(matches!(again, StateError::Locked(_)), "{again}");
+    drop(first);
+    let reopened = open(&first_dir);
+    assert!(reopened.run(&run_id).await.unwrap().is_some());
+}

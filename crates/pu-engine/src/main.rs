@@ -161,9 +161,12 @@ async fn daemon_main() {
     }
     // Durable runs and operations (MESH-STATE). Runs an earlier daemon left
     // behind are settled before this one admits any request (C12).
-    if let Some(state_dir) = socket.parent() {
+    // Each socket has its own state (P0 gate C2), so a daemon on another
+    // socket never settles this one's runs.
+    {
+        let state_dir = pu_engine::engine_state::state_dir_for_socket(&socket);
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-        match engine.init_engine_state_guarded(state_dir, exe).await {
+        match engine.init_engine_state_guarded(&state_dir, exe).await {
             Ok(report) if report.is_empty() => {}
             Ok(report) => tracing::info!(?report, "reconciled runs left by an earlier daemon"),
             Err(e) => {

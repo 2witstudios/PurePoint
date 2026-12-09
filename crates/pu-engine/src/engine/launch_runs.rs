@@ -40,7 +40,8 @@ fn state_error(error: &StateError) -> Response {
 }
 
 impl Engine {
-    /// Open `<home>/state/engine.db`, settle runs earlier daemons left behind
+    /// Open `<home>/engine.db` (`home` is the daemon's state directory,
+    /// [`crate::engine_state::state_dir_for_socket`]), settle runs earlier daemons left behind
     /// (C12), and load each agent's run for status. Call before the daemon
     /// admits any request.
     pub async fn init_engine_state(&self, home: &Path) -> Result<ReconcileReport, StateError> {
