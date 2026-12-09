@@ -207,4 +207,27 @@ extension ChatMarkdownTests {
         XCTAssertEqual(display(assembled, names: ["ag-f8luidyr": "Renamed"]), "Checking Renamed.")
         XCTAssertEqual(display(assembled, names: [:]), assembled)
     }
+    func testGivenNeighbouringParagraphsAndHeadingsShouldJoinOneSelectableSection() {
+        let blocks: [ChatMarkdownBlock] = [.heading(level: 2, text: "Plan"), .paragraph("First"), .paragraph("Second")]
+        XCTAssertEqual(ChatMarkdown.segments(blocks), [.prose(blocks)])
+    }
+    func testGivenCodeTablesImagesQuotesListsAndRulesShouldStandAloneBetweenProseRunsInOrder() {
+        let image = URL(string: "https://example.com/a.png")!
+        let blocks: [ChatMarkdownBlock] = [
+            .paragraph("Intro"), .code(language: "sh", text: "ls"),
+            .heading(level: 3, text: "Data"), .paragraph("Below"),
+            .table(headers: ["A"], alignments: [.leading], rows: [["1"]]),
+            .listItem(depth: 0, marker: "•", checked: nil, text: "Item"),
+            .quote([.paragraph("Quoted")]), .rule, .image(alt: "", url: image), .paragraph("End")]
+        XCTAssertEqual(ChatMarkdown.segments(blocks), [
+            .prose([.paragraph("Intro")]), .standalone(.code(language: "sh", text: "ls")),
+            .prose([.heading(level: 3, text: "Data"), .paragraph("Below")]),
+            .standalone(.table(headers: ["A"], alignments: [.leading], rows: [["1"]])),
+            .standalone(.listItem(depth: 0, marker: "•", checked: nil, text: "Item")),
+            .standalone(.quote([.paragraph("Quoted")])), .standalone(.rule), .standalone(.image(alt: "", url: image)),
+            .prose([.paragraph("End")])])
+    }
+    func testGivenNoBlocksShouldHaveNoSegments() {
+        XCTAssertEqual(ChatMarkdown.segments([]), [])
+    }
 }
