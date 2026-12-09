@@ -82,6 +82,8 @@ pub fn run(args: &Args) {
     let mut own = sweep::own_ids();
     own.extend(daemon_ids);
     let uid = sweep::current_uid();
+    // Starts empty, also after a restart: MESH-ISSUE.19 (deferred, P0 gate
+    // A8) persists known members so a restarted guardian remembers them.
     let mut runs: HashMap<String, RunTree> = HashMap::new();
     let mut watch = DaemonWatch::new(args.daemon_pid);
     let mut last_read: Option<std::time::Instant> = None;

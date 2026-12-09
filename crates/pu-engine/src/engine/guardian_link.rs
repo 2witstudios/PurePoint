@@ -73,6 +73,11 @@ impl Engine {
                     tracing::error!(?status, "the run guardian died again; launches are refused");
                     return;
                 }
+                // MESH-ISSUE.19 (deferred, P0 gate A8): the restarted guardian
+                // starts with no memory of the members this one saw, so on
+                // macOS a `setsid` descendant whose parent exited before the
+                // restart cannot be reached by later scans. Fix: persist known
+                // members (`owned_processes` or a sibling table).
                 tracing::warn!(?status, "the run guardian died; restarting it once");
                 restarted = true;
                 match spawn() {
