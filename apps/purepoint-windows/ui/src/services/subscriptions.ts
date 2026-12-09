@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
+import type { ProjectIdentityWire } from '../model/projectGroup';
 import type { Response, WorkspaceAnswer } from '../protocol';
 
 export const SUBSCRIPTION_EVENTS = {
@@ -43,8 +44,17 @@ export type WorkspaceEvent = EventSource & {
   workspace: string | null;
 } & Pick<WorkspaceEventResponse, 'command'>;
 
-/** `projects-changed`: the local daemon's registered project roots, in registry order. */
-export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'>;
+/** One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1). */
+export type ProjectsChangedIdentity = ProjectIdentityWire & { readonly project_root: string };
+
+/**
+ * `projects-changed`: the local daemon's registered project roots, in registry order, with each
+ * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none). Defined
+ * here until the generated bindings name the field.
+ */
+export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'> & {
+  readonly identities?: readonly ProjectsChangedIdentity[] | null;
+};
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 

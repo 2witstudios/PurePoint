@@ -1,0 +1,412 @@
+// The project-first sidebar (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2). Port of
+// purepoint-macosTests/ProjectGroupTests.swift and the project-first cases of
+// SidebarOutlineModelTests.swift.
+import { describe, expect, it } from 'vitest';
+import { makeMachine, makeProject } from './sidebarFixtures.ts';
+import { makeWorktreeModel } from './workspaceModel.ts';
+import { adoptingWorkspace, PROJECT_ROOT } from './workspace.ts';
+import {
+  ALL_LOCATIONS,
+  branchTitle,
+  filteredGroups,
+  groupIndexBefore,
+  groupKey,
+  groupPrimary,
+  stepTarget,
+  identitiesByRoot,
+  identityFromWire,
+  machineLocation,
+  migrateExpansion,
+  movingGroup,
+  parseLocationFilter,
+  locationFilterRaw,
+  resolvedLocationFilter,
+  type ProjectIdentity,
+} from './projectGroup.ts';
+import {
+  checkoutRowKey,
+  legacyMachineKey,
+  rowKey,
+  type MachineSnapshot,
+  type ProjectSnapshot,
+  type SidebarNode,
+} from './sidebarItem.ts';
+import {
+  buildSidebarTree,
+  isSettled,
+  migrationRows,
+  projectDrop,
+  sidebarProjectGroups,
+  sidebarRowPresentation,
+} from './sidebarOutline.ts';
+import { contextMenu } from './sidebarMenu.ts';
+
+const RUNNING = { kind: 'connected', daemon: { kind: 'running' } } as const;
+
+function identity(
+  projectId: string | null,
+  overrides: Partial<ProjectIdentity> = {},
+): ProjectIdentity {
+  return {
+    projectId,
+    remoteKey: projectId?.startsWith('p-') === true ? `github.com/o/${projectId.slice(2)}` : null,
+    remoteUrl: null,
+    defaultBranch: 'main',
+    currentBranch: 'main',
+    head: '0123456789abcdef',
+    gitIdentityError: null,
+    ...overrides,
+  };
+}
+
+/** A checkout on this computer (projects passed to the tree directly are local). */
+function local(root: string, id: ProjectIdentity | null, worktreeCount = 0): ProjectSnapshot {
+  return { ...makeProject(root, { machineId: null, worktreeCount }), identity: id };
+}
+
+/** A checkout on `machine`. */
+function remote(machine: string, root: string, id: ProjectIdentity | null): ProjectSnapshot {
+  return { ...makeProject(root, { machineId: machine }), identity: id };
+}
+
+function computer(
+  name: string,
+  projects: readonly ProjectSnapshot[] = [],
+  overrides: Partial<MachineSnapshot> = {},
+): MachineSnapshot {
+  const machine = makeMachine(name, { state: RUNNING, statusText: 'Connected', ...overrides });
+  // Re-key the projects onto this machine's id, as its daemon would report them.
+  return { ...machine, projects: projects.map((p) => ({ ...p, ...rekey(p, machine.id) })) };
+}
+
+function rekey(project: ProjectSnapshot, machineId: string): Pick<ProjectSnapshot, 'projectId'> {
+  return { projectId: makeProject(project.projectRoot, { machineId }).projectId };
+}
+
+function groupRows(nodes: readonly SidebarNode[]) {
+  return nodes.flatMap((node) => (node.kind === 'projectGroup' ? [node] : []));
+}
+
+function badge(node: SidebarNode | undefined): string | undefined {
+  if (node === undefined) throw new Error('missing row');
+  return sidebarRowPresentation(node, true).badge?.text;
+}
+
+describe('ProjectIdentity', () => {
+  it('given wire fields, should decode them and treat an empty report as no identity', () => {
+    expect(identityFromWire({})).toBeNull();
+    expect(identityFromWire({ project_id: '', remote_key: null })).toBeNull();
+    expect(identityFromWire({ project_id: 'p-x', current_branch: 'dev' })).toMatchObject({
+      projectId: 'p-x',
+      currentBranch: 'dev',
+      remoteKey: null,
+    });
+    const map = identitiesByRoot([
+      { project_root: '/a', project_id: 'p-a' },
+      { project_root: '/b' },
+    ]);
+    expect(map.get('/a')?.projectId).toBe('p-a');
+    expect(map.has('/b')).toBe(true);
+    expect(map.get('/b')).toBeNull();
+  });
+
+  it('given a detached HEAD, should title the checkout by its short SHA', () => {
+    expect(branchTitle(identity('p-r', { currentBranch: null }))).toBe('detached at 0123456');
+    expect(branchTitle(null)).toBeNull();
+  });
+
+  it('given no project ID (an older daemon), should group by the legacy ProjectKey', () => {
+    const project = local('/repo', null);
+    expect(groupKey(project)).toBe(project.projectId);
+    expect(groupKey({ ...project, identity: identity('p-r') })).toBe('p-r');
+  });
+});
+
+describe('ProjectGroupTests', () => {
+  it('given one repo on two computers, should show one project with both checkouts, Local first', () => {
+    const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))]);
+    const groups = sidebarProjectGroups([local('/repo', identity('p-repo'))], [studio]);
+    expect(groups.map((group) => group.id)).toEqual(['p-repo']);
+    expect(groups[0]?.name).toBe('repo');
+    expect(groups[0]?.checkouts.map((checkout) => checkout.location.machineId)).toEqual([
+      null,
+      studio.id,
+    ]);
+  });
+
+  it('given the same branch at two locations, should show two rows with Local first', () => {
+    const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))]);
+    const nodes = buildSidebarTree([local('/repo', identity('p-repo'))], [studio], {});
+    const [group] = groupRows(nodes);
+    const mains = group?.children.filter((child) => child.kind === 'project') ?? [];
+    expect(mains.map((row) => sidebarRowPresentation(row, true).title)).toEqual(['main', 'main']);
+    expect(mains.map((row) => badge(row))).toEqual(['Local', 'studio']);
+  });
+
+  it('given an offline computer, should keep its checkout greyed with the reason', () => {
+    const offline = computer('laptop', [remote('x', '/l/repo', identity('p-repo'))], {
+      state: { kind: 'offline', reason: 'timed out' },
+      statusText: 'Offline',
+    });
+    const nodes = buildSidebarTree([local('/repo', identity('p-repo'))], [offline], {});
+    const [group] = groupRows(nodes);
+    const row = group?.children[1];
+    if (row === undefined) throw new Error('missing offline checkout');
+    const presentation = sidebarRowPresentation(row, true);
+    expect(presentation.isDimmed).toBe(true);
+    expect(presentation.tooltip).toContain('laptop is offline: timed out');
+    expect(presentation.accessibilityLabel).toContain('laptop is offline');
+    // Actions that need its daemon are disabled under a first line that says why.
+    const menu = contextMenu(row, {});
+    const [first] = menu;
+    expect(first).toMatchObject({ type: 'action', isEnabled: false });
+    expect(first?.type === 'action' ? first.title : '').toContain('laptop is offline');
+    // The local checkout stays the project's primary.
+    expect(group === undefined ? null : groupPrimary(group.group)?.projectRoot).toBe('/repo');
+  });
+
+  it('given nested worktrees, should keep each child under its parent', () => {
+    const base = local('/repo', identity('p-repo'));
+    const parent = makeWorktreeModel({
+      id: 'wt-parent',
+      name: 'parent',
+      path: '/w/p',
+      branch: 'pu/parent',
+      status: 'active',
+      agents: [],
+    });
+    const child = { ...parent, id: 'wt-child', name: 'child', parentWorktreeId: 'wt-parent' };
+    const nodes = buildSidebarTree([{ ...base, worktrees: [parent, child] }], [], {});
+    const [group] = groupRows(nodes);
+    expect(group?.children.map((row) => row.id)).toEqual([base.projectId, 'wt-parent']);
+    const parentRow = group?.children[1];
+    expect(parentRow?.children.map((row) => row.id)).toEqual(['wt-child']);
+    expect(parentRow?.children[0]?.rowKey).toBe(
+      rowKey('worktree', 'wt-child', checkoutRowKey(base.projectId)),
+    );
+  });
+
+  it('given no project IDs, should fall back to one project per ProjectKey', () => {
+    const groups = sidebarProjectGroups([local('/a', null), local('/b', null)], []);
+    expect(groups.map((group) => group.id)).toEqual([
+      local('/a', null).projectId,
+      local('/b', null).projectId,
+    ]);
+  });
+
+  it('given a checkout whose origin changes, should split it out and keep its row key', () => {
+    const a = local('/a', identity('p-repo'));
+    const b = local('/b', identity('p-repo'));
+    const before = groupRows(buildSidebarTree([a, b], [], {}));
+    expect(before).toHaveLength(1);
+    const after = groupRows(buildSidebarTree([a, { ...b, identity: identity('p-fork') }], [], {}));
+    expect(after.map((row) => row.group.id)).toEqual(['p-repo', 'p-fork']);
+    const keyOf = (rows: typeof before, root: string) =>
+      rows
+        .flatMap((row) => row.children)
+        .find((row) => row.kind === 'project' && row.project.projectRoot === root)?.rowKey;
+    expect(keyOf(after, '/b')).toBe(keyOf(before, '/b'));
+    expect(keyOf(after, '/b')).toBe(checkoutRowKey(b.projectId));
+  });
+
+  it('given a saved order, should rank projects by ID or by a legacy key', () => {
+    const a = local('/a', identity('p-a'));
+    const b = local('/b', identity('p-b'));
+    const c = local('/c', null);
+    expect(sidebarProjectGroups([a, b, c], [], ['p-b']).map((g) => g.id)).toEqual([
+      'p-b',
+      'p-a',
+      c.projectId,
+    ]);
+    // An order saved before the migration names the checkouts' legacy keys.
+    expect(
+      sidebarProjectGroups([a, b, c], [], [c.projectId, a.projectId]).map((g) => g.id),
+    ).toEqual([c.projectId, 'p-a', 'p-b']);
+  });
+
+  it('given a move or drop while a filter hides some projects, should keep the hidden in place', () => {
+    const studio = computer('studio', [remote('x', '/s/hidden', identity('p-hidden'))]);
+    const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
+    const all = sidebarProjectGroups(projects, [studio], ['p-a', 'p-hidden', 'p-b']);
+    expect(all.map((g) => g.id)).toEqual(['p-a', 'p-hidden', 'p-b']);
+
+    // Filtered to Local, the tree shows a and b; dropping b before a works on the full list.
+    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-a', 'p-hidden', 'p-b'], {
+      kind: 'local',
+    });
+    expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-b']);
+    const drop = projectDrop('p-b', null, 0, nodes);
+    expect(drop).toEqual({ groupId: 'p-b', before: 'p-a' });
+    if (drop === null) throw new Error('no drop');
+    const index = groupIndexBefore(all, drop.groupId, drop.before);
+    expect(movingGroup([], 'p-b', index, all)).toEqual(['p-b', 'p-a', 'p-hidden']);
+
+    // Move Up on a by ID: the hidden project keeps its place relative to the rest.
+    expect(movingGroup(['p-a', 'p-hidden', 'p-b'], 'p-a', 2, all)).toEqual([
+      'p-hidden',
+      'p-b',
+      'p-a',
+    ]);
+    // A key of a project not on screen at all stays after the ones shown.
+    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-b', 'p-a', 'p-hidden', 'p-gone']);
+    expect(movingGroup([], 'p-a', 0, all)).toBeNull();
+  });
+
+  it('given a location filter, should hide projects with no checkout there', () => {
+    const studio = computer('studio', [
+      remote('x', '/s/both', identity('p-both')),
+      remote('x', '/s/only', identity('p-only')),
+    ]);
+    const groups = sidebarProjectGroups([local('/both', identity('p-both'))], [studio]);
+    expect(filteredGroups(groups, { kind: 'local' }).map((g) => g.id)).toEqual(['p-both']);
+    const onStudio = filteredGroups(groups, { kind: 'machine', id: studio.id });
+    expect(onStudio.map((g) => g.id)).toEqual(['p-both', 'p-only']);
+    expect(onStudio[0]?.checkouts).toHaveLength(1);
+    // A filter naming a removed computer shows everything.
+    expect(resolvedLocationFilter({ kind: 'machine', id: 'gone' }, [studio.id])).toEqual(
+      ALL_LOCATIONS,
+    );
+    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: studio.id }))).toEqual({
+      kind: 'machine',
+      id: studio.id,
+    });
+    expect(parseLocationFilter('nonsense')).toEqual(ALL_LOCATIONS);
+  });
+
+  it('given computers, should list this computer first then the others by name, with only Home sessions', () => {
+    const home = { ...makeProject('/home/me', { machineId: null }), identity: null };
+    const here: MachineSnapshot = {
+      ...makeMachine('Windows', { state: RUNNING }),
+      id: 'local',
+      isLocal: true,
+      home,
+    };
+    const zed = computer('zed', [remote('x', '/z/repo', identity('p-repo'))]);
+    const alpha = computer('alpha');
+    const workspace = adoptingWorkspace('home-agent', PROJECT_ROOT);
+    const nodes = buildSidebarTree([], [zed, here, alpha], { [home.projectId]: [workspace] });
+    const sectionIndex = nodes.findIndex((node) => node.kind === 'sectionHeader');
+    const section = nodes[sectionIndex];
+    expect(section?.kind === 'sectionHeader' ? section.title : null).toBe('Computers');
+    const machines = nodes.slice(sectionIndex + 1);
+    expect(machines.map((node) => (node.kind === 'machine' ? node.machine.name : null))).toEqual([
+      'Windows',
+      'alpha',
+      'zed',
+    ]);
+    const herePresentation = sidebarRowPresentation(machines[0] as SidebarNode, true);
+    expect(herePresentation.notes).toContainEqual({ text: '(this computer)', tone: 'quiet' });
+    expect(herePresentation.accessibilityLabel).toBe('Windows (this computer)');
+    // A computer holds only its Home sessions; its projects are in the project tree.
+    expect(machines[0]?.children.map((node) => node.id)).toEqual([workspace.id]);
+    expect(machines[2]?.children).toEqual([]);
+    expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-repo']);
+  });
+
+  it('given no projects, should show the add-project prompt', () => {
+    const nodes = buildSidebarTree([], [], {});
+    expect(nodes.map((node) => node.kind)).toEqual(['addProjectPrompt']);
+    expect(isSettled(nodes)).toBe(true);
+    const node = nodes[0];
+    if (node === undefined) throw new Error('missing prompt');
+    expect(sidebarRowPresentation(node, true).title).toBe('No projects yet');
+    expect(contextMenu(node, {})).toEqual([]);
+  });
+
+  it('given a machine that is reachable, should place its checkout in the same project', () => {
+    const machine = computer('studio');
+    expect(machineLocation(machine).health).toEqual({ kind: 'online' });
+    const stopped = computer('studio', [], {
+      state: { kind: 'connected', daemon: { kind: 'stopped' } },
+      statusText: 'Daemon stopped',
+    });
+    expect(machineLocation(stopped).health).toEqual({
+      kind: 'needsAttention',
+      detail: 'Daemon stopped',
+    });
+  });
+});
+
+describe('Move Up and Down among the shown projects', () => {
+  const all = ['a', 'hidden', 'b', 'c'];
+  const shown = ['a', 'b', 'c'];
+
+  it('given a filter hiding a project, should step past the shown neighbour only', () => {
+    // Up: before the shown neighbour.
+    expect(stepTarget('b', -1, shown, all)).toEqual({ before: 'a' });
+    // Down: before whatever follows the shown neighbour in the full order (null: the end).
+    expect(stepTarget('a', 1, shown, all)).toEqual({ before: 'c' });
+    expect(stepTarget('b', 1, shown, all)).toEqual({ before: null });
+    // No shown neighbour that way: no move.
+    expect(stepTarget('a', -1, shown, all)).toBeNull();
+    expect(stepTarget('c', 1, shown, all)).toBeNull();
+    expect(stepTarget('hidden', 1, shown, all)).toBeNull();
+  });
+
+  it('given a step, should leave hidden projects where they were', () => {
+    const groups = all.map((id) => ({ id, name: id, remoteKey: null, checkouts: [] }));
+    const place = (groupId: string, step: number) => {
+      const target = stepTarget(groupId, step, shown, all);
+      if (target === null) throw new Error('no step');
+      return movingGroup([], groupId, groupIndexBefore(groups, groupId, target.before), groups);
+    };
+    expect(place('a', 1)).toEqual(['hidden', 'b', 'a', 'c']);
+    expect(place('b', -1)).toEqual(['b', 'a', 'hidden', 'c']);
+  });
+
+  it('given the shown list, should enable Move Up and Down from it', () => {
+    const studio = computer('studio', [remote('x', '/s/h', identity('p-hidden'))]);
+    const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
+    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-hidden', 'p-a', 'p-b'], {
+      kind: 'local',
+    });
+    const [first, second] = groupRows(nodes);
+    if (first === undefined || second === undefined) throw new Error('missing rows');
+    const context = { projectGroupIds: () => ['p-a', 'p-b'] };
+    const state = (node: SidebarNode) =>
+      contextMenu(node, context).map((entry) =>
+        entry.type === 'action' ? `${entry.title}:${String(entry.isEnabled)}` : '-',
+      );
+    // p-a is first among the shown projects even though a hidden one precedes it in the order.
+    expect(state(first)).toEqual(['Move Up:false', 'Move Down:true']);
+    expect(state(second)).toEqual(['Move Up:true', 'Move Down:false']);
+  });
+});
+
+describe('Project row unread channel count', () => {
+  it('given a closed project row, should show the sum of its checkouts; open, none', () => {
+    const studio = computer('studio', [
+      { ...remote('x', '/s/repo', identity('p-repo')), channelUnread: 2 },
+    ]);
+    const nodes = buildSidebarTree(
+      [{ ...local('/repo', identity('p-repo')), channelUnread: 3 }],
+      [studio],
+      {},
+    );
+    const [group] = groupRows(nodes);
+    if (group === undefined) throw new Error('missing project');
+    expect(sidebarRowPresentation(group, false).unreadCount).toBe(5);
+    expect(sidebarRowPresentation(group, true).unreadCount).toBe(0);
+    const checkouts = group.children.filter((row) => row.kind === 'project');
+    expect(checkouts.map((row) => sidebarRowPresentation(row, true).unreadCount)).toEqual([3, 2]);
+  });
+});
+
+describe('Expansion migration', () => {
+  it('given closed rows in the machine-first tree, should carry them over once', () => {
+    const project = local('/repo', identity('p-repo'), 1);
+    const nodes = buildSidebarTree([project], [], {});
+    const rows = migrationRows(nodes);
+    const legacyProject = rowKey('project', project.projectId, legacyMachineKey(null));
+    const legacyWorktree = rowKey('worktree', 'wt-0', legacyProject);
+    const first = migrateExpansion(rows, new Set([legacyProject, legacyWorktree]), new Set());
+    const [group] = groupRows(nodes);
+    const worktreeRow = group?.children.find((row) => row.kind === 'worktree');
+    expect(first.closed).toEqual(new Set([group?.rowKey, worktreeRow?.rowKey]));
+
+    // Run again with its own output: nothing changes, so the user's later choice stands.
+    const again = migrateExpansion(rows, new Set([legacyProject, legacyWorktree]), first.migrated);
+    expect(again.closed).toEqual(new Set());
+    expect(again.migrated).toEqual(new Set());
+  });
+});

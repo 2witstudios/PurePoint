@@ -24,6 +24,7 @@ import type {
 } from '../protocol';
 import { normalizeAgentStatus } from '../model/agentStatus';
 import { daemonRequest } from './daemon';
+import type { ProjectsChangedIdentity } from './subscriptions';
 
 // MARK: - Requesters
 
@@ -365,6 +366,47 @@ function passthrough<K extends Response['type']>(): VariantDecoder<K> {
   return (o) => o as Variant<K>;
 }
 
+const IDENTITY_FIELDS = [
+  'project_id',
+  'remote_key',
+  'remote_url',
+  'default_branch',
+  'current_branch',
+  'head',
+  'git_identity_error',
+] as const;
+
+/**
+ * One root's git identity (MESH-PROJ.1): its root plus whichever identity fields the daemon
+ * sent. A field that is absent stays absent; one that is not a string is dropped.
+ */
+const projectIdentityEntry: Decoder<ProjectsChangedIdentity> = (v, p) => {
+  const o = object(v, p);
+  const entry: Record<string, string | null> = { project_root: at(o, 'project_root', string, p) };
+  for (const field of IDENTITY_FIELDS) {
+    if (field in o) entry[field] = lenient(string)(o[field], `${p}.${field}`);
+  }
+  return entry as unknown as ProjectsChangedIdentity;
+};
+
+/**
+ * `projects_changed` with each root's git identity (`identities`) when the daemon sends it. A
+ * daemon without the identity push leaves the field undefined, so the app reads identities from
+ * `inventory(kind: projects)` instead.
+ */
+type ProjectsChangedWire = Variant<'projects_changed'> & {
+  readonly identities?: ProjectsChangedIdentity[];
+};
+
+function decodeProjectsChanged(o: Record<string, unknown>): ProjectsChangedWire {
+  const identities = at(o, 'identities', optional(array(projectIdentityEntry), undefined), '$');
+  return {
+    type: 'projects_changed',
+    projects: at(o, 'projects', strings, '$'),
+    ...(identities === undefined ? {} : { identities }),
+  };
+}
+
 const statusPayload = (o: Record<string, unknown>) => ({
   worktrees: at(o, 'worktrees', optional(array(decodeWorktreeEntry), []), '$'),
   agents: at(o, 'agents', optional(array(decodeAgentStatusReport), []), '$'),
@@ -400,10 +442,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   init_result: (o) => ({ type: 'init_result', created: at(o, 'created', boolean, '$') }),
   project_removed: passthrough(),
   projects_subscribed: () => ({ type: 'projects_subscribed' }),
-  projects_changed: (o) => ({
-    type: 'projects_changed',
-    projects: at(o, 'projects', strings, '$'),
-  }),
+  projects_changed: decodeProjectsChanged,
   spawn_result: (o) => ({
     type: 'spawn_result',
     worktree_id: at(o, 'worktree_id', optional(string, null), '$'),

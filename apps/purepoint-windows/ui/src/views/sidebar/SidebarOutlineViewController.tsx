@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarOutlineViewController.swift
 // (WIN-7.2).
 //
-// The project tree: projects, their worktrees, the workspaces (agents) in each, and a Machines
-// section. The Mac hosts an `NSOutlineView`; here it is a virtualized list of 26px rows drawn from
+// The project tree: projects by project ID, their checkouts (main checkout and worktrees, each by
+// branch with a location badge), the workspaces (agents) in each, and a Computers section. The Mac hosts an `NSOutlineView`; here it is a virtualized list of 26px rows drawn from
 // the outline model (`model/sidebarOutline.ts`), which already holds everything platform-free —
 // the tree, which rows are open, what a row's selection means. This file only draws it and turns
 // clicks and keys into the model's operations.
@@ -54,12 +54,19 @@ import {
   contextMenu,
 } from '../../model/sidebarMenu.ts';
 import {
+  ALL_LOCATIONS,
+  type SidebarLocationFilter,
+  isReachable,
+  resolvedLocationFilter,
+} from '../../model/projectGroup.ts';
+import {
   hasDisclosure,
   type WorkspacesByProject,
   buildSidebarTree,
   isSelectable,
   isSettled,
   makeSidebarRenderState,
+  migrationRows,
   selectionFor,
   sidebarAncestors,
   sidebarExpansion,
@@ -184,8 +191,13 @@ export interface SidebarOutlineCallbacks {
   /** Hide on This PC: a remote project leaves this PC's sidebar only. */
   readonly onHideProject?: (projectId: string) => void;
   readonly onRetryLayout?: (projectId: string) => void;
-  /** Move a project to `index` among its siblings (Move Up/Down, and a drag). */
-  readonly onMoveProject?: (projectId: string, index: number) => void;
+  /**
+   * Move Up (`step` -1) / Move Down (+1): a whole project, by project ID, one place among the
+   * projects `shown` (the ones the location filter leaves).
+   */
+  readonly onStepProjectGroup?: (groupId: string, step: number, shown: readonly string[]) => void;
+  /** A drag dropped a project just before another (null: at the end), by project ID. */
+  readonly onDropProjectGroup?: (groupId: string, before: string | null) => void;
   readonly onConnectMachine?: (machineId: string) => void;
   readonly onDisconnectMachine?: (machineId: string) => void;
   readonly onShowHiddenProjects?: (machineId: string) => void;
@@ -206,6 +218,10 @@ export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbac
   readonly expansionStore?: SidebarExpansionStoreApi;
   /** What the confirmations read beyond the row (machine names, Point Guard folders). */
   readonly menuContext?: SidebarMenuContext;
+  /** Project order by project ID on this client (D-H18). */
+  readonly order?: readonly string[];
+  /** The sidebar header's location filter. */
+  readonly filter?: SidebarLocationFilter;
 }
 
 /** One visible row. */
@@ -331,6 +347,10 @@ function rowTestId(node: SidebarNode, title: string): string {
       return `sidebar-row-agent-${title}`;
     case 'sectionHeader':
       return `sidebar-row-section-${node.title.toUpperCase()}`;
+    case 'projectGroup':
+      return `sidebar-row-project-${title}`;
+    case 'project':
+      return `sidebar-row-checkout-${title}`;
     default:
       return `sidebar-row-${node.kind}-${title}`;
   }
@@ -395,14 +415,20 @@ function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps)
     );
   }
   if (
-    node.kind === 'project' ||
-    node.kind === 'worktree' ||
-    node.kind === 'workspace' ||
+    ((node.kind === 'project' || node.kind === 'worktree' || node.kind === 'workspace') &&
+      isReachable(node.location)) ||
+    node.kind === 'addProjectPrompt' ||
     (node.kind === 'machine' && isDaemonRunning(node.machine.state))
   ) {
     return (
       <AddButton
-        label={node.kind === 'machine' ? 'Open Machine Launcher' : 'Add'}
+        label={
+          node.kind === 'machine'
+            ? 'Open Machine Launcher'
+            : node.kind === 'addProjectPrompt'
+              ? 'Add Project'
+              : 'Add'
+        }
         tabIndex={tabIndex}
         onClick={() => {
           onAdd(node);
@@ -547,6 +573,7 @@ interface TreeCache {
 
 const EMPTY_MACHINES: readonly MachineSnapshot[] = [];
 const EMPTY_WORKSPACES: WorkspacesByProject = {};
+const EMPTY_ORDER: readonly string[] = [];
 
 export function SidebarOutlineViewController({
   projects,
@@ -556,6 +583,8 @@ export function SidebarOutlineViewController({
   selection = null,
   expansionStore = useSidebarExpansionStore,
   menuContext,
+  order = EMPTY_ORDER,
+  filter = ALL_LOCATIONS,
   ...callbacks
 }: SidebarOutlineViewControllerProps) {
   // Rebuild the tree only when what the rows show has changed (Swift `lastRenderState`), so an
@@ -568,16 +597,25 @@ export function SidebarOutlineViewController({
     workspacesByProject,
     activeWorkspaceId,
     now,
+    order,
+    filter,
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
     setTree({ renderState, nodes });
   }
+  // While the location filter hides rows, the tree is not the whole tree: their closed state is
+  // kept rather than pruned.
+  const isFiltered =
+    resolvedLocationFilter(
+      filter,
+      machines.filter((machine) => machine.isLocal !== true).map((machine) => machine.id),
+    ).kind !== 'all';
 
   const closedRowKeys = useStore(expansionStore, (state) => state.closedRowKeys);
   const rows = visibleRows(nodes, closedRowKeys);
@@ -630,10 +668,12 @@ export function SidebarOutlineViewController({
   // Record the rows that are closed once the tree is settled, dropping rows that are gone
   // (Swift `restoreExpansionState`).
   useEffect(() => {
-    if (!isSettled(nodes)) return;
+    // Rows the machine-first tree saved closed stay closed under their new keys.
+    expansionStore.getState().migrate(migrationRows(nodes));
+    if (!isSettled(nodes) || isFiltered) return;
     const store = expansionStore.getState();
     store.record(sidebarExpansion(nodes, store.closedRowKeys).closed);
-  }, [nodes, expansionStore]);
+  }, [nodes, expansionStore, isFiltered]);
 
   // A row inside a closed row has no row of its own yet, so its ancestors are opened first.
   useEffect(() => {
@@ -757,6 +797,9 @@ export function SidebarOutlineViewController({
   const add = (node: SidebarNode) => {
     if (node.kind === 'machine') {
       callbacks.onShowMachinePalette?.(node.machine.id);
+    } else if (node.kind === 'addProjectPrompt') {
+      // The launcher at this computer's Home, whose Add Project… registers a folder here.
+      callbacks.onShowMachinePalette?.('local');
     } else if (node.kind === 'project') {
       callbacks.onShowCommandPalette?.(node.project.projectId, null, true);
     } else if (node.kind === 'worktree' || node.kind === 'workspace') {
@@ -776,11 +819,11 @@ export function SidebarOutlineViewController({
     event: ReactDragEvent<HTMLElement>,
     node: SidebarNode,
   ): ProjectDropTarget | null => {
-    const projectId = dragging.current ?? draggedProjectId(event.dataTransfer);
-    if (projectId === null) return null;
+    const groupId = dragging.current ?? draggedProjectId(event.dataTransfer);
+    if (groupId === null) return null;
     const rect = event.currentTarget.getBoundingClientRect();
     return projectDropTarget(
-      projectId,
+      groupId,
       node,
       dropPositionAt(event.clientY, rect.top, rect.height),
       nodes,
@@ -808,7 +851,7 @@ export function SidebarOutlineViewController({
     dragging.current = null;
     if (target === null) return;
     event.preventDefault();
-    callbacks.onMoveProject?.(target.drop.project.projectId, target.drop.index);
+    callbacks.onDropProjectGroup?.(target.drop.groupId, target.drop.before);
   };
 
   const endRename = (value: string | null) => {
@@ -930,7 +973,8 @@ export function SidebarOutlineViewController({
         data-drop-position={
           dropIndicator?.rowKey === node.rowKey ? dropIndicator.position : undefined
         }
-        draggable={node.kind === 'project' && renaming === null ? true : undefined}
+        data-dimmed={cell.isDimmed === true ? 'true' : undefined}
+        draggable={node.kind === 'projectGroup' && renaming === null ? true : undefined}
         onMouseDown={(event) => {
           if (event.button !== 0) return;
           choose(node, event.ctrlKey);
@@ -942,9 +986,9 @@ export function SidebarOutlineViewController({
           openContextMenu(node, { x: event.clientX, y: event.clientY });
         }}
         onDragStart={(event) => {
-          if (node.kind !== 'project') return;
-          dragging.current = node.project.projectId;
-          startProjectDrag(event.dataTransfer, node.project.projectId);
+          if (node.kind !== 'projectGroup') return;
+          dragging.current = node.group.id;
+          startProjectDrag(event.dataTransfer, node.group.id);
         }}
         onDragEnd={() => {
           dragging.current = null;
@@ -1038,6 +1082,17 @@ export function SidebarOutlineViewController({
             {cell.unreadCount}
           </span>
         )}
+        {cell.badge !== undefined && (
+          // Read as part of the row's label, which names the location.
+          <span
+            className="sidebar-location-badge"
+            data-testid="sidebar-location-badge"
+            aria-hidden="true"
+          >
+            <Icon name={cell.badge.symbol} size={9} />
+            {cell.badge.text}
+          </span>
+        )}
         <CellActions
           node={node}
           tabIndex={tabIndex}
@@ -1054,7 +1109,7 @@ export function SidebarOutlineViewController({
         ref={scroller}
         className="sidebar-outline"
         role="tree"
-        aria-label="Environments"
+        aria-label="Projects"
         tabIndex={0}
         aria-activedescendant={
           selectedKey !== null && selectedIndex !== null && selectedIndex >= 0

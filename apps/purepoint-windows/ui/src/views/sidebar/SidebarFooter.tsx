@@ -19,6 +19,7 @@ import { useAppState } from '../shell/appContext.ts';
 import { type CommandPaletteRequest, openCommandPalette } from '../palette/openPalette.ts';
 import { appLifecycleHooks } from '../../services/appLifecycle.ts';
 import { useMachineSheets } from './machineSheets.ts';
+import { groupPrimary } from '../../model/projectGroup.ts';
 
 /** The project New opens the palette for (Swift `activeProject`). */
 export function footerActiveProjectId(
@@ -35,6 +36,10 @@ export function footerActiveProjectId(
     case 'project':
     case 'channel':
       return app.projectState(selection.id)?.projectId ?? null;
+    case 'projectGroup': {
+      const group = app.projectGroups.find((candidate) => candidate.id === selection.id);
+      return (group === undefined ? null : groupPrimary(group)?.projectId) ?? null;
+    }
     default:
       return app.projects[0]?.projectId ?? null;
   }

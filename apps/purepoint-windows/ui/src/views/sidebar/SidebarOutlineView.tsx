@@ -9,7 +9,9 @@ import { useMemo } from 'react';
 import { createStore, useStore } from 'zustand';
 import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
+import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
+import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
 import { useAppState } from '../shell/appContext.ts';
 import {
   type SidebarExpansionStoreApi,
@@ -43,6 +45,8 @@ export function SidebarOutlineView({
   const app = useAppState();
   const projects = useStore(app.store, (state) => state.projects);
   const machines = useStore(app.store, (state) => state.machines);
+  const order = useStore(app.store, (state) => state.projectGroupOrder);
+  const filter = useSidebarLocationFilterStore((state) => state.filter);
   // Any project's own state (agents, worktrees) or a layout error changing re-renders the rows.
   useStore(app.store, (state) => state.projectRevision);
   const registryStore = app.registry?.store ?? NO_REGISTRY;
@@ -59,7 +63,7 @@ export function SidebarOutlineView({
     sshHost: '',
     isLocal: true,
     state: { kind: 'connected', daemon: { kind: 'running' } },
-    statusText: 'This machine',
+    statusText: 'This computer',
     actionError: null,
     isStartingDaemon: false,
     hiddenProjectCount: 0,
@@ -82,10 +86,15 @@ export function SidebarOutlineView({
         return machines.find((machine) => machine.machine.id === machineId)?.machine.name ?? null;
       },
       isPointGuardFolder: (root) => app.isPointGuardFolder(root),
-      siblingProjectIds: (project) => {
-        const state = app.projectState(project.projectId);
-        return state === null ? [] : app.siblingProjects(state).map((p) => p.projectId);
-      },
+      // Move Up/Down steps among the projects the location filter shows.
+      projectGroupIds: () =>
+        filteredGroups(
+          app.projectGroups,
+          resolvedLocationFilter(
+            filter,
+            machines.map((machine) => machine.machine.id),
+          ),
+        ).map((group) => group.id),
       unsavedFileNames: (project) => {
         const state = app.projectState(project.projectId);
         const machine = machines.find((m) => m.machine.id === state?.machineId);
@@ -94,7 +103,7 @@ export function SidebarOutlineView({
       machineUnsavedFileNames: (snapshot) =>
         machines.find((machine) => machine.machine.id === snapshot.id)?.unsavedFileNames ?? [],
     }),
-    [app, machines],
+    [app, machines, filter],
   );
 
   return (
@@ -105,6 +114,8 @@ export function SidebarOutlineView({
       activeWorkspaceId={activeWorkspaceId}
       selection={selection}
       menuContext={menuContext}
+      order={order}
+      filter={filter}
       {...(expansionStore === undefined ? {} : { expansionStore })}
       {...callbacks}
     />

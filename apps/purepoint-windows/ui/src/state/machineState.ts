@@ -37,7 +37,7 @@ import {
   nextConnectionLog,
   resumeDelayMs,
 } from '../model/machineConnectionPolicy';
-import { ProjectOrderSaver, movingProject, sortedByProjectOrder } from '../model/projectOrder';
+import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
 import {
   type MachineConnectionState,
   type MachineSnapshot,
@@ -193,10 +193,7 @@ export class LiveMachineState implements MachineState {
   private readonly resumeDelay: () => number;
   private readonly now: () => number;
   private isUserDisconnecting = false;
-  /** Bumped by each local move, so a project list fetched before it can't undo it. */
-  private orderRevision = 0;
   private projectListRevision = 0;
-  private readonly orderSaver: ProjectOrderSaver;
   private pendingDisconnect: Promise<void> = Promise.resolve();
 
   constructor(options: LiveMachineStateOptions) {
@@ -222,13 +219,6 @@ export class LiveMachineState implements MachineState {
       connectionLog: [],
     }));
     this.connection = this.newConnection();
-    this.orderSaver = new ProjectOrderSaver(async (roots) => {
-      const response = await this.client.send({
-        type: 'reorder_projects',
-        project_roots: [...roots],
-      });
-      return response.type === 'project_order';
-    });
   }
 
   // MARK: Observable accessors
@@ -447,12 +437,8 @@ export class LiveMachineState implements MachineState {
 
   /** Discover the daemon's registered projects (`inventory`, kind projects, all roots). */
   async refreshProjects(): Promise<void> {
-    const order = this.orderRevision;
     const revision = ++this.projectListRevision;
-    const current = () =>
-      isDaemonRunning(this.state) &&
-      revision === this.projectListRevision &&
-      order === this.orderRevision;
+    const current = () => isDaemonRunning(this.state) && revision === this.projectListRevision;
     try {
       const response = await this.client.send({ type: 'inventory', kind: 'projects' });
       if (!current()) return;
@@ -461,8 +447,10 @@ export class LiveMachineState implements MachineState {
       } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;
         const roots = response.projects.map((entry) => entry.project_root);
+        const identities = identitiesByRoot(response.projects);
         if (response.complete) {
           this.setProjects(roots);
+          this.applyIdentities(identities);
           return;
         }
         // Registry membership is independent of whether a manifest was readable.
@@ -474,10 +462,23 @@ export class LiveMachineState implements MachineState {
           // A failed membership check cannot remove any projects.
           this.setProjects(roots, false);
         }
+        this.applyIdentities(identities);
       }
     } catch (error) {
       if (current()) {
         this.actionError = `Could not list projects on ${this.machine.name}: ${errorMessage(error)}`;
+      }
+    }
+  }
+
+  /**
+   * Gives each project the identity its daemon reported. A root the report leaves out keeps its
+   * last-known identity, so an offline or partial report never splits a project.
+   */
+  applyIdentities(identities: ReadonlyMap<string, ProjectIdentity | null>): void {
+    for (const project of this.projects) {
+      if (identities.has(project.projectRoot)) {
+        project.applyIdentity(identities.get(project.projectRoot) ?? null);
       }
     }
   }
@@ -498,11 +499,6 @@ export class LiveMachineState implements MachineState {
   private setProjects(roots: readonly string[], complete = true): void {
     const current = this.projects;
     let visible = roots.filter((root) => !this.hiddenRoots.has(root));
-    if (this.orderSaver.pending > 0) {
-      // The list may predate a move still being saved: keep the order on screen.
-      const order = current.map((project) => project.projectRoot);
-      visible = sortedByProjectOrder(visible, order, (root) => root);
-    }
     const observed = new Set(visible);
     if (!complete) {
       visible = [
@@ -543,26 +539,6 @@ export class LiveMachineState implements MachineState {
       project.isUnavailable = false;
       project.startWatching();
     }
-  }
-
-  /**
-   * Move a project to `index` among this machine's projects and save the order on the machine,
-   * so every device lists its projects the same way.
-   */
-  moveProject(root: string, index: number): void {
-    const next = movingProject(root, index, this.projects, (project) => project.projectRoot);
-    if (next === null) return;
-    this.set({ projects: next });
-    this.orderRevision += 1;
-    void this.orderSaver.save(
-      next.map((project) => project.projectRoot),
-      () => {
-        // Show the order the machine kept.
-        void this.refreshProjects().then(() => {
-          this.actionError = `Could not save the project order on ${this.machine.name}.`;
-        });
-      },
-    );
   }
 
   async discoverHome(): Promise<ProjectState> {

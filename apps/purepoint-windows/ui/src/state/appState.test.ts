@@ -171,20 +171,101 @@ describe('AppState project management', () => {
     expect(isTooBroadProjectRoot('C:\\Users\\meet', 'C:\\Users\\me')).toBe(false);
   });
 
-  it('moves a project and saves the order, reverting when the save fails', async () => {
-    const { app, requests } = setup(() => ({ type: 'error', code: 'X', message: 'no' }));
+  it('moves a whole project by its ID and keeps the order on this PC', () => {
+    const { app, requests, storage } = setup();
     for (const root of ['C:\\a', 'C:\\b', 'C:\\c']) app.openProject(root);
     app.applyLocalProjects(['C:\\a', 'C:\\b', 'C:\\c']);
-    app.moveProject(app.projects[2] as ProjectState, 0);
-    expect(app.projects.map((p) => p.projectRoot)).toEqual(['C:\\c', 'C:\\a', 'C:\\b']);
-    await tick();
-    await tick();
-    expect(requests[0]).toEqual({
-      type: 'reorder_projects',
-      project_roots: ['C:\\c', 'C:\\a', 'C:\\b'],
+    const [a, b, c] = app.projectGroups.map((group) => group.id);
+    if (a === undefined || b === undefined || c === undefined) throw new Error('missing groups');
+    requests.length = 0;
+
+    app.moveProjectGroup(c, 0);
+    expect(app.projectGroups.map((group) => group.id)).toEqual([c, a, b]);
+    app.moveProjectGroupBefore(a, null);
+    expect(app.projectGroups.map((group) => group.id)).toEqual([c, b, a]);
+    // The order is this client's: saved locally, and the daemon is not asked to reorder.
+    expect(JSON.parse(storage.map.get('PurePointProjectGroupOrder') ?? '[]')).toEqual([c, b, a]);
+    expect(requests.filter((request) => request.type === 'reorder_projects')).toEqual([]);
+  });
+});
+
+describe('AppState project identities (MESH-PROJ.1)', () => {
+  const inventory =
+    (projects: readonly Record<string, unknown>[]): ((request: Request) => Response) =>
+    (request) =>
+      (request.type === 'inventory'
+        ? { type: 'inventory', project_root: null, projects, worktrees: [] }
+        : { type: 'ok' }) as Response;
+
+  it('applies the identities a push carries without asking the inventory', () => {
+    const { app, requests } = setup();
+    app.handleProjectsChanged({
+      projects: ['C:\\a', 'C:\\b'],
+      identities: [
+        { project_root: 'C:\\a', project_id: 'p-repo', remote_key: 'github.com/o/repo' },
+        { project_root: 'C:\\b', project_id: 'p-repo', remote_key: 'github.com/o/repo' },
+      ],
     });
-    expect(app.daemonError).toBeNull();
-    expect(app.projects.map((p) => p.projectRoot)).toEqual(['C:\\a', 'C:\\b', 'C:\\c']);
+    expect(app.projectGroups.map((group) => [group.id, group.checkouts.length])).toEqual([
+      ['p-repo', 2],
+    ]);
+    expect(requests.some((request) => request.type === 'inventory')).toBe(false);
+  });
+
+  it('regroups on an identity-only push with the same roots', () => {
+    const { app } = setup();
+    const push = (b: string) => {
+      app.handleProjectsChanged({
+        projects: ['C:\\a', 'C:\\b'],
+        identities: [
+          { project_root: 'C:\\a', project_id: 'p-repo' },
+          { project_root: 'C:\\b', project_id: b },
+        ],
+      });
+    };
+    push('p-repo');
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+    const revision = app.store.getState().projectRevision;
+    push('p-fork');
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo', 'p-fork']);
+    expect(app.store.getState().projectRevision).toBeGreaterThan(revision);
+  });
+
+  it('reads identities from the inventory when a push has none (an older daemon)', async () => {
+    const { app, requests } = setup(
+      inventory([
+        { project_root: 'C:\\a', name: 'a', available: true, project_id: 'p-repo' },
+        { project_root: 'C:\\b', name: 'b', available: true, project_id: 'p-repo' },
+      ]),
+    );
+    app.handleProjectsChanged({ projects: ['C:\\a', 'C:\\b'] });
+    await tick();
+    expect(requests).toContainEqual({ type: 'inventory', kind: 'projects' });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
+  });
+
+  it('keeps one project per ProjectKey when no identity is reported anywhere', async () => {
+    const { app } = setup(
+      inventory([
+        { project_root: 'C:\\a', name: 'a', available: true },
+        { project_root: 'C:\\b', name: 'b', available: true },
+      ]),
+    );
+    app.handleProjectsChanged({ projects: ['C:\\a', 'C:\\b'] });
+    await tick();
+    expect(app.projectGroups.map((group) => group.id)).toEqual(
+      app.projects.map((project) => project.projectId),
+    );
+  });
+
+  it('keeps the last-known identity of a root a report leaves out', () => {
+    const { app } = setup();
+    app.handleProjectsChanged({
+      projects: ['C:\\a'],
+      identities: [{ project_root: 'C:\\a', project_id: 'p-repo' }],
+    });
+    app.handleProjectsChanged({ projects: ['C:\\a'], identities: [] });
+    expect(app.projectGroups.map((group) => group.id)).toEqual(['p-repo']);
   });
 });
 
@@ -488,7 +569,6 @@ describe('AppState machines', () => {
           },
           hideProject: () => {},
           removeProject: () => Promise.resolve(),
-          moveProject: () => {},
           client: { send: () => Promise.reject(new Error('no daemon')) },
           startDaemon: () => {},
           showHiddenProjects: () => {},

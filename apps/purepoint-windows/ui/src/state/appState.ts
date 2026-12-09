@@ -41,7 +41,16 @@ import { opaqueKey, signalQualificationKey } from '../model/agentSignalSnapshot'
 import { isPointGuard, workspaceSurfaces } from '../model/workspace';
 import type { AgentSignalNotifications } from '../services/agentSignalNotifications';
 import { parseProjectKey, projectKey, projectKeyId } from '../model/projectKey';
-import { ProjectOrderSaver, movingProject, sortedByProjectOrder } from '../model/projectOrder';
+import { sortedByProjectOrder } from '../model/projectOrder';
+import {
+  type ProjectGroup,
+  type ProjectIdentity,
+  groupIndexBefore,
+  identitiesByRoot,
+  movingGroup,
+  stepTarget,
+} from '../model/projectGroup';
+import { sidebarProjectGroups } from '../model/sidebarOutline';
 import type {
   MachineSnapshot,
   ProjectSnapshot,
@@ -112,7 +121,6 @@ export interface MachineState {
   openProject(root: string): Promise<void>;
   hideProject(root: string): void;
   removeProject(root: string, suspendAgents: boolean): Promise<void>;
-  moveProject(root: string, index: number): void;
   /** Swift `unsavedFileNames`: files with unsaved edits across the machine's projects. */
   readonly unsavedFileNames?: readonly string[];
   /** Swift `unsavedFileNames(in:)`. */
@@ -161,6 +169,11 @@ export interface AppStateFields {
   readonly pendingSignalDestination: AgentSignalDestination | null;
   /** Advances when any project's (or machine's) own state changes. */
   readonly projectRevision: number;
+  /**
+   * Project order by project ID on this client (D-H18: order is per client until a hub syncs it).
+   * Before the first move it is empty and the daemons' saved order stands.
+   */
+  readonly projectGroupOrder: readonly string[];
 }
 
 /** Key/value storage (Swift `UserDefaults.standard`). */
@@ -188,6 +201,8 @@ export interface AppStateOptions {
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
+/** Swift `ProjectGroupOrderStore.storageKey`. */
+export const PROJECT_GROUP_ORDER_KEY = 'PurePointProjectGroupOrder';
 const POINT_GUARD_FOLDERS_KEY = 'PurePointPointGuardFolders';
 
 function defaultStorage(): AppStorage | null {
@@ -292,8 +307,6 @@ export class AppState implements ProjectStateOwner {
   private followingLocalProjects = false;
   /** The local daemon's projects as last reported; null until the first report. */
   private lastLocalProjects: Set<string> | null = null;
-  private localProjectOrder: readonly string[] = [];
-  private readonly localOrderSaver: ProjectOrderSaver;
   private readonly projectUnsubscribers = new Map<ProjectState, () => void>();
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
@@ -319,13 +332,6 @@ export class AppState implements ProjectStateOwner {
     this.machineDirectory = options.machines ?? null;
     this.projectEnvironment = options.projectEnvironment;
     this.signalNotifications = options.signalNotifications ?? null;
-    this.localOrderSaver = new ProjectOrderSaver(async (roots) => {
-      const response = await this.daemon.send({
-        type: 'reorder_projects',
-        project_roots: [...roots],
-      });
-      return response.type === 'project_order';
-    });
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -342,6 +348,7 @@ export class AppState implements ProjectStateOwner {
       pendingFocusAgentId: null,
       pendingSignalDestination: null,
       projectRevision: 0,
+      projectGroupOrder: readList(this.storage, PROJECT_GROUP_ORDER_KEY) ?? [],
     }));
   }
 
@@ -579,6 +586,14 @@ export class AppState implements ProjectStateOwner {
 
   handleProjectsChanged(event: ProjectsChanged): void {
     this.applyLocalProjects(event.projects);
+    // A current daemon sends each root's git identity with the push (and pushes again when only
+    // an identity changed); an older one names roots only, so read them from the inventory.
+    const identities = event.identities ?? null;
+    if (identities === null) {
+      void this.refreshLocalIdentities();
+    } else {
+      this.applyLocalIdentities(identitiesByRoot(identities));
+    }
     if (this.localHome === null && this.followsLocalDaemon) {
       void this.discoverLocalHome().catch(() => undefined);
     }
@@ -781,32 +796,67 @@ export class AppState implements ProjectStateOwner {
     this.homeDirectory = path;
   }
 
-  // MARK: Project order
+  // MARK: Projects by project ID (RF-6)
 
-  /** The projects listed beside `project`: the local ones, or its machine's. */
-  siblingProjects(project: ProjectState): readonly ProjectState[] {
-    if (project.machineId === null) return this.projects;
-    return this.machines.find((m) => m.machine.id === project.machineId)?.projects ?? [];
+  /** The sidebar's projects, one per project ID, in this client's order (unfiltered). */
+  get projectGroups(): ProjectGroup[] {
+    return sidebarProjectGroups(
+      this.projectSnapshots(),
+      this.machineSnapshots(),
+      this.s.projectGroupOrder,
+    );
   }
 
-  /** Move a project among its siblings. The order is saved on the machine that owns it. */
-  moveProject(project: ProjectState, index: number): void {
-    const machine = this.machine(project);
-    if (machine !== null) {
-      machine.moveProject(project.projectRoot, index);
-      return;
-    }
-    const next = movingProject(project.projectRoot, index, this.projects, (p) => p.projectRoot);
+  /**
+   * Move a whole project, every checkout with it, to `index` among the projects. The order is this
+   * client's (D-H18) until a hub syncs it.
+   */
+  moveProjectGroup(groupId: string, index: number): void {
+    const next = movingGroup(this.s.projectGroupOrder, groupId, index, this.projectGroups);
     if (next === null) return;
-    this.store.setState({ projects: next });
-    // On success the daemon pushes the new order to every device following it.
-    void this.localOrderSaver.save(
-      next.map((p) => p.projectRoot),
-      () => {
-        this.reportBackground('Could not save the project order.', 'project order');
-        this.sortLocalProjects(this.localProjectOrder);
-      },
-    );
+    this.store.setState({ projectGroupOrder: next });
+    writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+  }
+
+  /**
+   * Move a whole project to just before another (null: to the end), as a drop places it. Works from
+   * the full list, so a drop made while the location filter hides some projects keeps the hidden
+   * ones where they were.
+   */
+  moveProjectGroupBefore(groupId: string, before: string | null): void {
+    this.moveProjectGroup(groupId, groupIndexBefore(this.projectGroups, groupId, before));
+  }
+
+  /**
+   * Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`, past the
+   * neighbour there; projects the location filter hides keep their places.
+   */
+  stepProjectGroup(groupId: string, step: number, shown: readonly string[]): void {
+    const all = this.projectGroups.map((group) => group.id);
+    const target = stepTarget(groupId, step, shown, all);
+    if (target !== null) this.moveProjectGroupBefore(groupId, target.before);
+  }
+
+  /** Reads each local project's git identity (MESH-PROJ.1) from the local daemon. */
+  async refreshLocalIdentities(): Promise<void> {
+    const response = await this.daemon
+      .send({ type: 'inventory', kind: 'projects' })
+      .catch(() => null);
+    if (response?.type !== 'inventory' || response.project_root !== null) return;
+    this.applyLocalIdentities(identitiesByRoot(response.projects));
+  }
+
+  /** Apply reported git identities to the local projects by root. */
+  applyLocalIdentities(identities: ReadonlyMap<string, ProjectIdentity | null>): void {
+    // A root the report leaves out keeps its last-known identity.
+    for (const project of this.projects) {
+      for (const [root, identity] of identities) {
+        if (samePath(root, project.projectRoot)) {
+          project.applyIdentity(identity);
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -878,10 +928,9 @@ export class AppState implements ProjectStateOwner {
       const owner = [...this.pointGuardProjects.keys()].find((path) => samePath(path, root));
       this.openProject(owner ?? root, resuming, 'registry');
     }
-    // The daemon's list is in its saved order, which every device shows, unless it may predate a
-    // move this PC is still saving.
-    this.localProjectOrder = roots;
-    if (this.localOrderSaver.pending === 0) this.sortLocalProjects(roots);
+    // The daemon's list is in its saved order. Projects are shown in this client's order by project
+    // ID (`projectGroupOrder`), which starts from this one.
+    this.sortLocalProjects(roots);
     this.lastLocalProjects = registered;
   }
 
@@ -1007,6 +1056,7 @@ export class AppState implements ProjectStateOwner {
       {
         projects: this.managedProjects.map((project) => project.snapshot()),
         workspacesByProject: this.registry?.workspacesByProject ?? {},
+        groups: this.projectGroups,
       },
     );
     this.store.setState(next);

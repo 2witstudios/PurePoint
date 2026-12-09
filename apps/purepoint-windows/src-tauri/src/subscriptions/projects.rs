@@ -8,7 +8,7 @@ use pu_core::protocol::{Request, Response};
 
 use super::{Emit, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState};
 use super::{emit_state, next_reply};
-use crate::daemon::client::{DaemonClient, DaemonError, write_request};
+use crate::daemon::client::{DaemonClient, DaemonError, parse, write_request};
 
 /// Runs until the task is aborted.
 pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
@@ -58,14 +58,27 @@ async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
         SubscriptionState::Subscribed,
     );
     loop {
-        match next_reply(&mut reader).await {
-            Ok(Ok(Response::ProjectsChanged { projects })) => {
-                // Before the front end hears of them, so its first reads are allowed.
-                crate::files::roots::global().set_daemon_projects(&projects);
-                emit(SubscriptionEvent::Projects { projects });
-            }
-            Ok(_) => {}
-            Err(error) => return error,
+        let line = match reader.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => return DaemonError::Eof,
+            Err(e) => return DaemonError::Io(format!("Reading from the daemon failed: {e}")),
+        };
+        let identities = identities(line);
+        if let Ok(Response::ProjectsChanged { projects, .. }) = parse(line) {
+            // Before the front end hears of them, so its first reads are allowed.
+            crate::files::roots::global().set_daemon_projects(&projects);
+            emit(SubscriptionEvent::Projects {
+                projects,
+                identities,
+            });
         }
     }
+}
+
+/// The push's per-root git identities (MESH-PROJ.1), read from the raw line so they reach the
+/// front end before this build's protocol types name the field. A push without them (an older
+/// daemon) gives `None`.
+pub(super) fn identities(line: &[u8]) -> Option<Vec<serde_json::Value>> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    value.get("identities")?.as_array().cloned()
 }
