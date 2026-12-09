@@ -1154,8 +1154,7 @@ export class AppState implements ProjectStateOwner {
       throw new PublishProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
     }
     const client = machine?.client ?? this.daemon;
-    // C4 is not in the generated `Request` until the daemon lane lands it (protocol 24).
-    const response: unknown = await client.send(request as unknown as Request);
+    const response: unknown = await client.send(request);
     const error = response as { type?: unknown; code?: unknown; message?: unknown };
     if (error.type === 'error') {
       throw new PublishProjectError(
