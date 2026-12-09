@@ -1411,8 +1411,9 @@ nonisolated enum DaemonProtocol {
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's
     // capabilities list them, v21 the workspace commands, which an older
-    // daemon never sends, and v23 each project's git identity, which an older
-    // daemon leaves out. Remote v17 daemons can still open projects via
+    // daemon never sends, and v23 the project git identity (ProjectsChanged
+    // identities, ProjectInventoryEntry identity fields), which an older
+    // daemon omits. Remote v17 daemons can still open projects via
     // Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
