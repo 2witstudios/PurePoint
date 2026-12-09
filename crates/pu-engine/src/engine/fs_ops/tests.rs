@@ -219,7 +219,8 @@ fn given_worktree_candidates_should_trust_only_children_of_worktrees_dir() {
     for dir in [&wt, &home] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let trust = |path: &Path| trusted_worktree(path, &worktrees, &project, Some(&home));
+    let homes = [worktrees.clone()];
+    let trust = |path: &Path| trusted_worktree(path, &homes, &project, Some(&home));
     assert_eq!(trust(&wt), Some(wt.clone()));
     assert_eq!(trust(&worktrees), None);
     assert_eq!(trust(&project), None);
@@ -228,9 +229,19 @@ fn given_worktree_candidates_should_trust_only_children_of_worktrees_dir() {
     assert_eq!(trust(&base), None);
     // `..` inside the recorded path resolves before the check.
     assert_eq!(trust(&wt.join("../../..")), None);
+    // With two homes, a child of either is trusted and neither home is.
+    let second = base.join("second-home");
+    let other = second.join("wt-b");
+    std::fs::create_dir_all(&other).unwrap();
+    let both = [worktrees.clone(), second.clone()];
+    let trust_both = |path: &Path| trusted_worktree(path, &both, &project, Some(&home));
+    assert_eq!(trust_both(&wt), Some(wt.clone()));
+    assert_eq!(trust_both(&other), Some(other.clone()));
+    assert_eq!(trust_both(&second), None);
+    assert_eq!(trust(&other), None);
     // A worktrees dir that is itself `/` (symlinked) cannot vouch for ancestors.
     assert_eq!(
-        trusted_worktree(&base, Path::new("/"), &project, Some(&home)),
+        trusted_worktree(&base, &[PathBuf::from("/")], &project, Some(&home)),
         None
     );
 }
@@ -238,7 +249,7 @@ fn given_worktree_candidates_should_trust_only_children_of_worktrees_dir() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_worktree_inside_worktrees_dir_should_allow_it() {
     let (engine, _tmp, root, _outside) = setup().await;
-    let wt_dir = pu_core::paths::worktree_path(&root, "wt-y");
+    let wt_dir = pu_core::worktree_layout::new_worktree_path(&root, "wt-y");
     std::fs::create_dir_all(&wt_dir).unwrap();
     std::fs::write(wt_dir.join("a.txt"), "wt").unwrap();
     register_worktree(&root, "wt-y", &wt_dir);
