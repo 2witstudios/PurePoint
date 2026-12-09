@@ -346,8 +346,11 @@ const fingerprint = (request) =>
 export const fetchFirstProtocol = 24;
 
 /**
- * The C6 flags for a new worktree. Asking to fetch from a daemon that cannot is refused rather
- * than sent without the fetch, so the base is never silently a stale local tip.
+ * The C6 flags for a new worktree (Rev 2.1). `fetchBase` fetches the base from the remote first;
+ * `allowLocalBase` is the explicit "Use local <base> at <sha>" choice: create from the local tip
+ * and do not fetch, so the daemon gets `fetch_base: false, allow_local_base: true`. Both need
+ * protocol 24; an older daemon is refused rather than sent the request without the fetch.
+ * Nested worktrees never fetch, so the flags are refused there.
  */
 async function fetchFirst(machine, r, signal, check) {
   if (r.fetchBase === undefined && r.allowLocalBase === undefined) return {};
@@ -356,18 +359,23 @@ async function fetchFirst(machine, r, signal, check) {
     (r.allowLocalBase !== undefined && typeof r.allowLocalBase !== "boolean")
   )
     fail("invalid", "fetchBase and allowLocalBase must be booleans");
-  if (r.allowLocalBase === true && r.fetchBase !== true)
-    fail("invalid", "allowLocalBase answers a failed fetch and needs fetchBase");
-  if (r.fetchBase !== true) return {};
+  if (r.parentWorktreeId !== undefined)
+    fail("invalid", "A child worktree starts from its parent and never fetches");
+  if (r.allowLocalBase === true && r.fetchBase === true)
+    fail("invalid", "Use the local base or fetch it, not both");
+  if (r.fetchBase !== true && r.allowLocalBase !== true) return {};
   const health = await daemonRequest(machine.socket, { type: "health" }, { signal });
   check();
   if (!Number.isInteger(health.protocol_version) || health.protocol_version < fetchFirstProtocol)
     fail("unsupported", "Update the machine's daemon to fetch the base before creating a worktree");
-  return { fetch_base: true, ...(r.allowLocalBase === true ? { allow_local_base: true } : {}) };
+  return r.allowLocalBase === true
+    ? { fetch_base: false, allow_local_base: true }
+    : { fetch_base: true };
 }
 
+/** Only a top-level create or spawn that fetches can answer `worktree_fetch_failed` (C6 Rev 2.1). */
 const ipcFetches = (ipc) =>
-  ipc?.fetch_base === true || ipc?.request?.fetch_base === true || ipc?.launch?.fetch_base === true;
+  ["create_worktree", "spawn"].includes(ipc?.type) && ipc.fetch_base === true;
 
 /** `worktree_fetch_failed` (C6) as the phone sees it; anything malformed is an unexpected receipt. */
 function fetchFailure(reply, projectRoot) {

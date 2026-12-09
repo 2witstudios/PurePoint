@@ -659,11 +659,19 @@ final class PhoneWorktreeLocationTests: XCTestCase {
                                  worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature", fetchBase: true)
         XCTAssertEqual(launch.fields["fetchBase"] as? Bool, true)
         XCTAssertNil(launch.fields["allowLocalBase"])
+        // "Use local <base> at <sha>": the tip shown, without fetching (C6 Rev 2.1).
         let retry = launch.usingLocalBase(id: "op-2")
         XCTAssertEqual(retry.id, "op-2")
-        XCTAssertEqual(retry.fields["fetchBase"] as? Bool, true)
+        XCTAssertEqual(retry.fields["fetchBase"] as? Bool, false)
         XCTAssertEqual(retry.fields["allowLocalBase"] as? Bool, true)
         XCTAssertEqual(retry.fields["name"] as? String, "feature")
+        // A child worktree never fetches.
+        let child = QuickLaunch(id: "op-4", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                worktree: "wt-parent", branch: "pu/parent", kind: "createWorktree", label: "Worktree",
+                                name: "child", fetchBase: true)
+        XCTAssertNil(child.fields["fetchBase"])
+        XCTAssertNil(child.fields["allowLocalBase"])
+        XCTAssertEqual(child.fields["parentWorktreeId"] as? String, "wt-parent")
         let plain = QuickLaunch(id: "op-3", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
                                 worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature")
         XCTAssertNil(plain.fields["fetchBase"])

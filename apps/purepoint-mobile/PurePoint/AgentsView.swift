@@ -265,10 +265,11 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     /// Set once the person refreshed the authoritative workspace after an uncertain outcome.
     var reviewed = false
     var opensAgent: Bool { kind == "spawn" || kind == "terminal" }
-    /// The same new worktree, as a new request that starts from the local base tip (C6).
+    /// The same new worktree, as a new request that starts from the local base at the tip shown,
+    /// without fetching (C6 Rev 2.1: `fetch_base: false, allow_local_base: true`).
     func usingLocalBase(id: String) -> Self {
         Self(id: id, host: host, machine: machine, machineName: machineName, project: project, projectName: projectName,
-             worktree: worktree, branch: branch, kind: kind, label: label, name: name, fetchBase: true, allowLocalBase: true)
+             worktree: worktree, branch: branch, kind: kind, label: label, name: name, fetchBase: false, allowLocalBase: true)
     }
     /// Launches that create work; an unconfirmed one must be reviewed before another runs in the same place.
     var createsWork: Bool { opensAgent || kind == "createWorktree" }
@@ -304,9 +305,10 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
         if let name, kind == "createWorktree" || kind == "rename" { fields["name"] = name }
         if kind == "createWorktree", let worktree { fields["parentWorktreeId"] = worktree }
-        if kind == "createWorktree", fetchBase == true {
-            fields["fetchBase"] = true
-            if allowLocalBase == true { fields["allowLocalBase"] = true }
+        // Nested worktrees never fetch (C6 Rev 2.1); the local-base choice never fetches either.
+        if kind == "createWorktree", worktree == nil {
+            if allowLocalBase == true { fields["fetchBase"] = false; fields["allowLocalBase"] = true }
+            else if fetchBase == true { fields["fetchBase"] = true }
         }
         if let agentId { fields["agentId"] = agentId }
         if kind == "removeWorktreeLocal", let worktree { fields["worktreeId"] = worktree }
