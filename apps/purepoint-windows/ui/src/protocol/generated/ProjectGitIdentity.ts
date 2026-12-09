@@ -10,7 +10,9 @@ export type ProjectGitIdentity = {
   /**
    * `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
    * remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
-   * Always set by a protocol 23 daemon.
+   * Set by a protocol 23 daemon, except when the read timed out or
+   * panicked (`git_identity_error` says so; C1 Rev 2.1.2): then clients
+   * keep the last identity they had for the root.
    */
   project_id?: string | null;
   /**
@@ -21,6 +23,13 @@ export type ProjectGitIdentity = {
    * The identifying remote's URL with userinfo, tokens and query removed.
    */
   remote_url?: string | null;
+  /**
+   * The repository's name in its original case, from the identifying
+   * remote's path (`PurePoint` for `github.com/2witstudios/purepoint`'s
+   * `…/PurePoint.git`), for project titles (C1 Rev 2.1.2). Clients fall
+   * back to the tail of `remote_key`.
+   */
+  repo_name?: string | null;
   default_branch?: string | null;
   /**
    * `None` when HEAD is detached (show `head` instead).

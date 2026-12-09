@@ -549,3 +549,35 @@ fn given_remote_urls_should_name_the_folder_a_clone_gets() {
         assert_eq!(repository_name(url).as_deref(), name, "{url}");
     }
 }
+
+#[test]
+fn given_a_password_or_token_in_the_userinfo_should_say_the_url_carries_credentials() {
+    // D-H29: refused by publish and clone; a bare SSH login is fine.
+    for (url, carries) in [
+        ("https://ghp_TOKEN@github.com/o/r.git", true),
+        ("https://user:secret@github.com/o/r.git", true),
+        ("https://x-access-token:tok@github.com/o/r", true),
+        ("http://user@host.example/r", true),
+        ("ssh://user:secret@host.example/r", true),
+        ("user:secret@host.example:o/r", true),
+        ("hg::https://TOKEN@host.example/r", true),
+        ("https://github.com/o/r.git", false),
+        ("git@github.com:o/r.git", false),
+        ("ssh://git@github.com/o/r", false),
+        ("git://host.example/r", false),
+        ("codecommit::us-east-1://MyRepo", false),
+        // D-H29 exception: codecommit's userinfo names an AWS profile.
+        ("codecommit://profile@MyRepo", false),
+        ("CodeCommit://profile@MyRepo", false),
+        ("codecommit::us-east-1://profile@MyRepo", false),
+        ("codecommit://profile:secret@MyRepo", true),
+        ("codecommit::us-east-1://profile:secret@MyRepo", true),
+        ("codecommit::https://TOKEN@host.example/r", true),
+        ("/srv/repos/r.git", false),
+        ("./a@b/r", false),
+        ("file:///srv/r.git", false),
+        ("C:\\repos\\r", false),
+    ] {
+        assert_eq!(carries_credentials(url), carries, "{url}");
+    }
+}

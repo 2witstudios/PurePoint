@@ -197,6 +197,9 @@ fn read_remote(
     if identity.remote_key.is_none() {
         identity.remote_url = None;
         errors.push(format!("the URL of remote {remote:?} could not be parsed"));
+    } else {
+        // In its original case: the key lowercases paths on some hosts.
+        identity.repo_name = gid::repository_name(&url);
     }
 }
 
@@ -250,11 +253,13 @@ fn is_local_key(key: &str) -> bool {
 /// project push report it as unreadable rather than wait.
 const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The identity of a root whose read failed: the local ID, `reason`, and a
-/// watch on the root so a later change reads it again.
-fn fallback_identity(root: &str, install_id: &str, reason: &str) -> (ProjectGitIdentity, WatchSet) {
+/// The identity of a root whose read timed out or panicked: `reason` and no
+/// `project_id` (C1 Rev 2.1.2). A substitute local ID would move a checkout
+/// of a remote repository into a project of its own; with none, clients
+/// keep the last identity they had. Also a watch on the root, so a later
+/// change reads it again.
+fn fallback_identity(root: &str, reason: &str) -> (ProjectGitIdentity, WatchSet) {
     let identity = ProjectGitIdentity {
-        project_id: Some(gid::local_project_id(install_id, root)),
         git_identity_error: Some(reason.to_owned()),
         ..Default::default()
     };
@@ -525,8 +530,9 @@ impl Engine {
 
     /// Reads `root` off the async workers, for at most
     /// [`IDENTITY_READ_TIMEOUT`]. A read that fails or stalls (a sleeping
-    /// disk, a dead network mount) gives [`fallback_identity`]; `false` then
-    /// says it is not to be cached as the root's settled identity.
+    /// disk, a dead network mount) or panics gives [`fallback_identity`];
+    /// `false` then says it is not to be cached as the root's settled
+    /// identity, so the next caller reads again.
     async fn read_identity_blocking(&self, root: &str) -> (ProjectGitIdentity, WatchSet, bool) {
         let path = PathBuf::from(root);
         let install_id = self.install_id().to_owned();
@@ -538,13 +544,11 @@ impl Engine {
         match tokio::time::timeout(IDENTITY_READ_TIMEOUT, read).await {
             Ok(Ok((identity, watch))) => (identity, watch, true),
             Ok(Err(_)) => {
-                let (identity, watch) =
-                    fallback_identity(root, self.install_id(), "git identity read failed");
-                (identity, watch, true)
+                let (identity, watch) = fallback_identity(root, "git identity read failed");
+                (identity, watch, false)
             }
             Err(_) => {
-                let (identity, watch) =
-                    fallback_identity(root, self.install_id(), "git identity read timed out");
+                let (identity, watch) = fallback_identity(root, "git identity read timed out");
                 (identity, watch, false)
             }
         }
@@ -581,7 +585,7 @@ impl Engine {
         .await
         {
             Ok((_, identity)) => identity,
-            Err(_) => fallback_identity(root, self.install_id(), "git identity read timed out").0,
+            Err(_) => fallback_identity(root, "git identity read timed out").0,
         }
     }
 
