@@ -43,6 +43,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 - Point Guard setup, its pane and its settings keep agent options only and link to Devices; "Connect phone" is gone. The iPhone camera prompt names PurePoint. The bridge listens on each allowed address separately (never `0.0.0.0`) and accepts private-network, Tailscale, loopback and `.local` addresses; public and link-local addresses are still refused.
+- In a focused chat pane on macOS, typing goes to the message box even when it is not selected (after clicking the transcript, a button or the sidebar), and Shift+Tab changes the mode. Shortcuts, navigation keys and other text inputs, terminals and web pages keep their keys.
 - **Breaking:** `pu grid` is replaced by `pu workspace`, `pu pane` and `pu tab`, and `pu browser open --show` by `pu browser show`. The daemon protocol is now version 21; update the apps, CLI and daemon together.
 - The macOS sidebar no longer reloads in full on every agent update, and switching workspaces, opening files and reviewing worktrees reuse cached state. Agent status changes are batched and pushed instead of polled.
 - At launch the macOS app draws the sidebar and last workspace from disk while it waits for the daemon, and starts the daemon at once when none is running. Pending agent launches show progress in tabs and the sidebar.

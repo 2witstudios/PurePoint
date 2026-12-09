@@ -76,6 +76,45 @@ nonisolated enum ChatComposerKeyHandling {
 /// The keys the iPhone and iPad composer claims from a hardware keyboard (`UIKeyCommand`; the
 /// on-screen keyboard has no Shift+Tab). The text view registers exactly these, and a claimed key
 /// the composer leaves alone types as usual.
+/// Type-ahead into the composer: a key typed while the chat pane is focused but nothing that
+/// takes text has the keyboard (the transcript, a button, the sidebar, the window itself) moves
+/// the keyboard to the composer and types there, as a chat app does. Shortcuts, navigation keys
+/// and keys meant for another text input are left alone.
+nonisolated enum ChatComposerTypeAhead {
+    /// Whether a key press with these `characters` and `modifiers` goes to the composer.
+    /// `responderTakesText` is true when the keyboard is in a text field, editor, terminal or
+    /// web page, which keeps its keys.
+    static func redirects(
+        characters: String, modifiers: ChatComposerModifiers, paneFocused: Bool, composerEditable: Bool,
+        responderTakesText: Bool
+    ) -> Bool {
+        guard paneFocused, composerEditable, !responderTakesText else { return false }
+        guard modifiers.isDisjoint(with: [.command, .control]) else { return false }
+        return isTyping(characters)
+    }
+
+    /// Whether a Tab press with these `modifiers` steps the composer's mode from outside it:
+    /// Shift+Tab does what it does in the composer (`ChatComposerKeyHandling`), under the same
+    /// conditions as typed text, when the composer has modes to step.
+    static func cyclesMode(
+        isTab: Bool, modifiers: ChatComposerModifiers, paneFocused: Bool, composerEditable: Bool,
+        canCycle: Bool, responderTakesText: Bool
+    ) -> Bool {
+        guard isTab, canCycle, paneFocused, composerEditable, !responderTakesText else { return false }
+        return ChatComposerKeyHandling.action(
+            for: .tab, modifiers: modifiers, hasMarkedText: false, completionOpen: false) == .cycleMode
+    }
+
+    /// Printable text. A lone space is left to the focused control (it presses buttons), and
+    /// control characters and the function-key range (arrows, F-keys, Home, End) are not text.
+    static func isTyping(_ characters: String) -> Bool {
+        guard !characters.isEmpty, characters != " " else { return false }
+        return characters.unicodeScalars.allSatisfy { scalar in
+            !(scalar.value < 0x20 || scalar.value == 0x7F || (0xF700...0xF8FF).contains(scalar.value))
+        }
+    }
+}
+
 nonisolated enum ChatComposerHardwareKeys {
     nonisolated struct Press: Equatable, Sendable {
         let key: ChatComposerKey
