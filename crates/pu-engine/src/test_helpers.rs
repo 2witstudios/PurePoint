@@ -64,9 +64,13 @@ pub(crate) const ECHO_COMMAND: &str = "/bin/cat";
 pub(crate) const ECHO_COMMAND: &str = "findstr.exe x*";
 
 /// Type `marker` and Enter into an [`ECHO_COMMAND`] session and wait until
-/// the terminal echoes it: the terminal's startup paint (a ConPTY clears the
-/// screen first) is in the buffer by then. (conhost may still retitle the
-/// window afterwards, which draws nothing.)
+/// the session is quiet again: the terminal's startup paint (a ConPTY clears
+/// the screen first) is in the buffer by then. The marker shows up twice: the
+/// terminal echoes the typed line, then the program (`cat`, `findstr`) prints
+/// its own copy. Waiting for the first alone let the program's copy land after
+/// the caller's next step (an attach replay or a baseline), as one stray
+/// Output frame. (conhost may still retitle the window afterwards, which
+/// draws nothing.)
 pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]) {
     let mut line = marker.to_vec();
     // The console's line editing ends a line on Enter (`\r`); a tty on `\n`.
@@ -84,11 +88,13 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
     ));
     let buffer = engine.get_attach_handles(agent_id).await.unwrap().0;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while !buffer
+        while buffer
             .read_from(0)
             .0
             .windows(marker.len())
-            .any(|w| w == marker)
+            .filter(|w| *w == marker)
+            .count()
+            < 2
         {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -96,7 +102,7 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "echo session never echoed its marker: {:?}",
+            "echo session never echoed and printed its marker: {:?}",
             String::from_utf8_lossy(&buffer.read_from(0).0)
         )
     });
