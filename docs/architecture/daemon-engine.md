@@ -18,6 +18,8 @@ PurePoint coordinates AI coding agents, worktrees, and project state across mult
 
 ! [DAEMON-005] `Request::Health` returns `Response::HealthReport` with PID, uptime seconds, protocol version, project list, and agent count — lightweight liveness check used by CLI auto-start and `pu health` command. Implemented in `pu-core/src/protocol.rs` (`HealthReport` variant).
 
+! [DAEMON-009] Each daemon install owns one P-256 machine key outside every repository (`pu-core/src/identity`, Hub mesh MESH-ID), behind one `MachineIdentity` trait: a Secure Enclave key on macOS (the enclave's token blob is kept in `~/.pu/identity/machine-key.se` and reopened without a keychain entry, so the daemon needs no keychain entitlement), a TPM key through CNG's Microsoft Platform Crypto Provider on Windows (its name in `machine-key.tpm`), and a 0600 PKCS#8 file (`machine-key.p8`) on Linux. The file key works everywhere but only when chosen explicitly (`PU_MACHINE_KEY=file`); an unavailable enclave or TPM is an error, never a silent file key. The machine ID is `m-` + the first 16 lowercase base32 characters of SHA-256 over the key's DER SubjectPublicKeyInfo, so renames and address changes keep it. `~/.pu/identity/machine.json` (0600) binds the key to the install ID (`~/.pu/install-id`); a lost or replaced key, or a record from another install, is an explicit re-enrolment error, never a new identity. The default daemon enrols at startup; a daemon on its own socket only loads an existing enrolment unless `PU_MACHINE_KEY` is set. A failure is reported, not fatal.
+
 ## Open Questions
 
 ? [DAEMON-002] How should the daemon handle multi-project state?
