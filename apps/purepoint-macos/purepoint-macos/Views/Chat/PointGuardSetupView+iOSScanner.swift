@@ -98,8 +98,8 @@ private struct PointGuardQRScanner: UIViewControllerRepresentable {
                 guard case .barcode(let barcode) = item, let payload = barcode.payloadStringValue, payload != lastPayload
                 else { continue }
                 lastPayload = payload
-                guard let code = PiEnrollmentCode.parse(payload) else {
-                    onError("This code is expired or unsupported. Create a new Connect phone QR in PurePoint on your Mac.")
+                guard let code = PiEnrollmentCode.parse(DevicePairingText.json(from: payload)) else {
+                    onError("This code is expired or unsupported. On your Mac, choose Add device in Settings › Devices for a new code.")
                     continue
                 }
                 finished = true; scanner.stopScanning(); onPair(code); return

@@ -34,7 +34,7 @@ jobs:
     outputs:
       raw: ${{ steps.version.outputs.raw }}
       build_number: ${{ steps.version.outputs.build_number }}
-      upgrade_notes: ${{ steps.notes.outputs.upgrade_notes }}
+      release_notes: ${{ steps.notes.outputs.release_notes }}
     steps:
       - name: Extract version from tag
         id: version
@@ -62,29 +62,43 @@ jobs:
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${TAG} (build_number=${BUILD_NUMBER})"
 
-      - name: Checkout release notes
+      - name: Checkout changelog
         if: github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Keep the notice for upgrades that skip releases. Use the tagged
-      # changelog in every feed and in GitHub's generated release notes.
-      - name: Read worktree migration notice
+      # The release notes are the tagged changelog's section for this version,
+      # followed by the notice for upgrades that skip releases. Every feed and
+      # the GitHub release use them. A tag without its own changelog section
+      # fails here, before anything is built.
+      - name: Read release notes
         if: github.event_name == 'push'
         id: notes
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.raw }}
         run: |
-          NOTES="$(awk '
+          SECTION="$(awk -v heading="## [${RELEASE_VERSION}]" '
+            index($0, heading) == 1 { in_section = 1; next }
+            in_section && /^## / { exit }
+            in_section { print }
+          ' CHANGELOG.md | sed '/./,$!d')"
+          if [[ "$SECTION" != *'- '* ]]; then
+            echo "::error::CHANGELOG.md has no entries under '## [${RELEASE_VERSION}]'. Move this release's entries out of [Unreleased] into that section, then tag again."
+            exit 1
+          fi
+          NOTICE="$(awk '
             /^## Upgrading from before v0\.14\.0$/ { in_notice = 1; print; next }
             in_notice && /^## / { exit }
             in_notice { print }
           ' CHANGELOG.md)"
-          if [[ "$NOTES" != *'pu migrate-worktrees --all --apply'* ]]; then
+          if [[ "$NOTICE" != *'pu migrate-worktrees --all --apply'* ]]; then
             echo "::error::the changelog is missing the worktree migration notice"
             exit 1
           fi
+          NOTES="$(printf "## What's new in v%s\n\n%s\n\n%s" "$RELEASE_VERSION" "$SECTION" "$NOTICE")"
           DELIMITER="$(openssl rand -hex 16)"
-          printf 'upgrade_notes<<%s\n%s\n%s\n' "$DELIMITER" "$NOTES" "$DELIMITER" >> "$GITHUB_OUTPUT"
+          printf 'release_notes<<%s\n%s\n%s\n' "$DELIMITER" "$NOTES" "$DELIMITER" >> "$GITHUB_OUTPUT"
 
   # Compiles every third-party dependency (crates, Swift packages, npm runtime),
   # so it gets no secrets, no signing identity and no write token. Release
@@ -362,11 +376,11 @@ jobs:
       - name: Generate and sign appcast
         env:
           SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
-          UPGRADE_NOTES: ${{ needs.version.outputs.upgrade_notes }}
+          RELEASE_NOTES: ${{ needs.version.outputs.release_notes }}
         run: |
           DMG_URL="https://github.com/2witstudios/purepoint/releases/download/v${VERSION}/PurePoint-${VERSION}.dmg"
           PUB_DATE="$(date -u '+%a, %d %b %Y %H:%M:%S %z')"
-          DESCRIPTION="$(python3 -c 'import os; from xml.sax.saxutils import escape; print(escape(os.environ["UPGRADE_NOTES"]))')"
+          DESCRIPTION="$(python3 -c 'import os; from xml.sax.saxutils import escape; print(escape(os.environ["RELEASE_NOTES"]))')"
 
           mkdir -p build/appcast
           cat > build/appcast/appcast.xml << APPCAST_EOF
@@ -945,7 +959,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
           PUREPOINT_RELEASE_NOTES: |-
-            ${{ needs.version.outputs.upgrade_notes }}
+            ${{ needs.version.outputs.release_notes }}
 
             See https://github.com/2witstudios/PurePoint/releases/tag/v${{ needs.version.outputs.raw }}
         run: |
@@ -1133,15 +1147,14 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          UPGRADE_NOTES: ${{ needs.version.outputs.upgrade_notes }}
+          RELEASE_NOTES: ${{ needs.version.outputs.release_notes }}
         run: |
           TAG="v${VERSION}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" dist/* \
               --verify-tag \
               --title "PurePoint $TAG" \
-              --notes "$UPGRADE_NOTES" \
-              --generate-notes
+              --notes "$(printf '%s\n\n**Full changelog**: https://github.com/%s/blob/%s/CHANGELOG.md' "$RELEASE_NOTES" "$GH_REPO" "$TAG")"
             exit 0
           fi
           echo "::notice::$TAG already exists; its assets are left unchanged"

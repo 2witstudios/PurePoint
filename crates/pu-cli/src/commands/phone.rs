@@ -126,7 +126,7 @@ pub enum PhoneAction {
 pub async fn run(action: PhoneAction) -> Result<(), CliError> {
     if !cfg!(target_os = "linux") && !cfg!(windows) {
         return Err(CliError::Other(
-            "`pu phone` runs Point Guard on headless Linux hosts. On a Mac, use the PurePoint app: Point Guard → Connect phone."
+            "`pu phone` runs Point Guard on headless Linux hosts. On a Mac, use the PurePoint app: Settings › Devices › Add device."
                 .into(),
         ));
     }
@@ -357,7 +357,9 @@ fn install(now: bool, port: u16) -> Result<(), CliError> {
         && !Path::new("/usr/local/bin/tailscale").exists()
         && !Path::new("/snap/bin/tailscale").exists()
     {
-        println!("Tailscale is not installed; phones reach this host only over your tailnet");
+        println!(
+            "Tailscale is not installed; phones reach this host on the same Wi-Fi or wired network (install Tailscale to reach it from anywhere)"
+        );
     }
     Ok(())
 }
@@ -514,6 +516,15 @@ fn status(as_json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The remote route's message and recovery, indented under the `phones:` line.
+fn push_remote_detail(lines: &mut Vec<String>, remote: &Value) {
+    for key in ["message", "recovery"] {
+        if let Some(text) = remote[key].as_str() {
+            lines.push(format!("           {text}"));
+        }
+    }
+}
+
 /// The bridge's own status (`status` admin operation) as `pu phone status` lines.
 pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
     let mut lines = vec![
@@ -524,16 +535,28 @@ pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
         ),
         format!("phase:     {}", s["phase"].as_str().unwrap_or("?")),
     ];
-    match s["chatURL"].as_str() {
-        Some(url) => lines.push(format!("phones:    ready at {url}")),
-        None => {
+    // Every route the bridge listens on (LANP-2), falling back to the single
+    // compatibility endpoint older bridges report.
+    let endpoints: Vec<&str> = s["endpoints"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match (endpoints.split_first(), s["chatURL"].as_str()) {
+        (Some((first, rest)), _) => {
+            lines.push(format!("phones:    ready at {first}"));
+            lines.extend(rest.iter().map(|url| format!("           also {url}")));
+            if s["remote"]["lan"].as_bool() == Some(false) {
+                lines.push("           phones on this network are off (Tailscale only)".into());
+            }
+            // Recovery is reported even while other routes work (an address another program holds).
+            if s["remote"]["recovery"].is_string() {
+                push_remote_detail(&mut lines, &s["remote"]);
+            }
+        }
+        (None, Some(url)) => lines.push(format!("phones:    ready at {url}")),
+        (None, None) => {
             lines.push("phones:    not reachable".into());
-            if let Some(m) = s["remote"]["message"].as_str() {
-                lines.push(format!("           {m}"));
-            }
-            if let Some(r) = s["remote"]["recovery"].as_str() {
-                lines.push(format!("           {r}"));
-            }
+            push_remote_detail(&mut lines, &s["remote"]);
         }
     }
     let model = match (s["provider"].as_str(), s["model"].as_str()) {
@@ -621,7 +644,8 @@ fn run_foreground(port: u16) -> Result<(), CliError> {
     }
     // Foreground runs have no systemd restart overlap to wait for.
     command.env_remove("POINT_GUARD_SUPERVISOR");
-    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ"] {
+    // `PI_MOBILE_LAN=off pu phone run` keeps the bridge tailnet-only (LANP-6).
+    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "PI_MOBILE_LAN"] {
         if let Ok(value) = std::env::var(key) {
             command.env(key, value);
         }
@@ -1219,6 +1243,39 @@ mod tests {
 
     pub(super) const PAYLOAD: &str =
         r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.64.1.2:8787/v1"}"#;
+
+    #[test]
+    fn given_a_bridge_on_wifi_and_tailscale_status_should_list_every_endpoint() {
+        let lines = super::bridge_status_lines(&serde_json::json!({
+            "phase": "ready", "hostLabel": "studio", "hostKind": "linux", "cwd": "/w",
+            "chatURL": "wss://100.64.1.2:8787/v1",
+            "endpoints": ["wss://192.168.1.20:8787/v1", "wss://100.64.1.2:8787/v1"],
+            "remote": {"state": "listening", "lan": true},
+        }))
+        .join("\n");
+        assert!(
+            lines.contains("phones:    ready at wss://192.168.1.20:8787/v1"),
+            "{lines}"
+        );
+        assert!(lines.contains("also wss://100.64.1.2:8787/v1"), "{lines}");
+        let held = super::bridge_status_lines(&serde_json::json!({
+            "endpoints": ["wss://192.168.1.20:8787/v1"],
+            "remote": {"state": "listening", "lan": true, "code": "remote_bind_failed",
+                "message": "Phones cannot reach this computer on its network address 10.0.0.5.",
+                "recovery": "Quit the program using the phone port."},
+        }))
+        .join("\n");
+        assert!(held.contains("address 10.0.0.5"), "{held}");
+        assert!(held.contains("Quit the program"), "{held}");
+        let old = super::bridge_status_lines(&serde_json::json!({
+            "chatURL": "wss://100.64.1.2:8787/v1",
+        }))
+        .join("\n");
+        assert!(
+            old.contains("phones:    ready at wss://100.64.1.2:8787/v1"),
+            "{old}"
+        );
+    }
 
     #[test]
     fn given_pairing_payload_should_print_qr_or_paste_code() {

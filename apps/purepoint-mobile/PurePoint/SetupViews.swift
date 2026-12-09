@@ -109,7 +109,7 @@ struct ConnectionView: View {
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .contain)
                 }.listRowBackground(Color.clear)
                 if !model.machines.isEmpty {
-                    Section("Your computers") {
+                    Section("Computers") {
                         ForEach(model.machines) { machine in
                             let selected = model.selectedMachine?.id == machine.id
                             HStack(spacing: 12) {
@@ -131,26 +131,26 @@ struct ConnectionView: View {
                     }.listRowBackground(Theme.surface)
                 }
                 Section {
-                    Button { Task { await openScanner() } } label: { Label("Scan pairing code", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
-                        .disabled(requestingCamera || model.pairing)
+                    Button { Task { await openScanner() } } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
+                        .disabled(requestingCamera || model.pairing).accessibilityIdentifier("devices-add-scan")
                     Button { pasteFromClipboard() } label: { Label("Paste code", systemImage: "doc.on.clipboard").font(.body.weight(.medium)).foregroundStyle(Theme.ink) }
-                        .disabled(model.pairing)
+                        .disabled(model.pairing).accessibilityIdentifier("devices-add-paste")
                     DisclosureGroup("Enter code manually") {
-                        TextField("purepoint-pair:…", text: $enrollment, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Pairing code")
-                        Button("Pair") { pairPasted(enrollment) }.disabled(model.pairing)
-                    }.tint(Theme.muted)
+                        TextField("purepoint-pair:…", text: $enrollment, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Pairing code").accessibilityIdentifier("devices-add-code")
+                        Button("Add computer") { pairPasted(enrollment) }.disabled(model.pairing).accessibilityIdentifier("devices-add-submit")
+                    }.tint(Theme.muted).accessibilityIdentifier("devices-add-manual")
                     if model.pairing {
-                        ProgressView("Pairing with your computer…")
-                        Button("Cancel pairing", role: .cancel) { model.cancelPairing() }
+                        ProgressView("Adding your computer…")
+                        Button("Cancel", role: .cancel) { model.cancelPairing() }
                     }
                     if let error = model.pairingError { Text(error).foregroundStyle(Theme.danger).textSelection(.enabled) }
-                } header: { Text(model.machines.isEmpty ? "Pair a computer" : "Pair another computer") } footer: {
-                    Text("On a Mac, open Connect phone in PurePoint. On Linux, run pu phone pair, or pu phone pair --text for a code to paste. Both devices must be on the same Tailscale network.")
+                } header: { Text(model.machines.isEmpty ? "Add computer" : "Add another computer") } footer: {
+                    Text("On a Mac, open Devices in PurePoint and choose Add device. On Linux, run pu phone pair, or pu phone pair --text for a code to paste. Keep this iPhone on the same Wi-Fi or Tailscale network as the computer.")
                 }.listRowBackground(Theme.surface)
                 if let error = model.error { Section { Label { Text(error).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning) } }.listRowBackground(Theme.surface) }
             }
             .scrollContentBackground(.hidden).background(Theme.ground)
-            .navigationTitle("Connections").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Devices").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { model.cancelPairing(); dismiss() }.fontWeight(.semibold) } }
             .onDisappear { model.cancelPairing() }
             .alert("Computer name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -209,7 +209,7 @@ private struct PairingScannerView: View {
                 .safeAreaInset(edge: .bottom) {
                     if let error { Text(error).font(.callout).foregroundStyle(Theme.ink).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface) }
                 }
-                .navigationTitle("Scan pairing code").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle("Scan QR code").navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Theme.ground.opacity(0.92), for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { dismiss() } } }
         }

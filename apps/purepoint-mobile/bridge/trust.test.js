@@ -59,6 +59,23 @@ test("short-lived enrollment is single use under concurrent attempts; credential
         0o600,
       );
   }));
+test("given every route, enrollment should carry the ordered endpoint list and keep the pin and one-time token", async () =>
+  fixture(async (store) => {
+    const endpoints = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", endpoint];
+    const code = JSON.parse(store.createEnrollment({ endpoint, endpoints }).payload);
+    assert.deepEqual(code.endpoints, endpoints);
+    assert.equal(code.endpoint, endpoint);
+    assert.equal(code.certificateSHA256, store.certificateSHA256);
+    assert.equal(code.hostId, store.hostId);
+    // Old callers that pass one endpoint get a one-entry list.
+    assert.deepEqual(JSON.parse(store.createEnrollment({ endpoint }).payload).endpoints, [endpoint]);
+    // A LAN-only host advertises its LAN address as the compatibility endpoint.
+    const lan = "wss://192.168.1.20:8787/v1";
+    assert.equal(JSON.parse(store.createEnrollment({ endpoint: lan, endpoints: [lan] }).payload).endpoint, lan);
+    assert.throws(() => store.createEnrollment({ endpoint, endpoints: ["wss://203.0.113.9:8787/v1", endpoint] }));
+    assert.throws(() => store.createEnrollment({ endpoint: "wss://203.0.113.9:8787/v1" }));
+    assert.throws(() => store.createEnrollment({ endpoint, endpoints: [lan] }));
+  }));
 test("expiry and explicit enrollment revocation reject without creating devices", async () =>
   fixture(async (store, _directory, advance) => {
     const expired = store.createEnrollment({ endpoint, ttlSeconds: 1 });

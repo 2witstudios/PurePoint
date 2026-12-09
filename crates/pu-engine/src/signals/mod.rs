@@ -5,6 +5,7 @@ mod codex;
 mod install;
 mod normalize;
 mod opencode;
+mod preview;
 mod qualification;
 
 use pu_core::signals::*;
@@ -221,6 +222,8 @@ pub(crate) struct LaunchState {
     reducer: Mutex<Option<SignalReducer>>,
     identity: Mutex<SignalIdentity>,
     native_snapshot: Mutex<Option<SignalSnapshot>>,
+    /// Host-only text of pending requests, for push previews.
+    previews: Mutex<preview::Previews>,
     macos_qualification: Option<qualification::Grant>,
     // Dropping the last state removes only exact owned artifacts.
     _artifacts: install::Artifacts,
@@ -229,6 +232,18 @@ pub(crate) struct LaunchState {
 impl LaunchState {
     pub(crate) fn launch_id(&self) -> String {
         self.identity.lock().unwrap().launch_id.clone()
+    }
+    /// The text of a pending request (its question or command), for push
+    /// previews. Never part of the snapshot.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the push dispatcher (PUSH-3.2)")
+    )]
+    pub(crate) fn preview(&self, request: &PendingAttention) -> Option<String> {
+        self.previews
+            .lock()
+            .ok()?
+            .get(&request.request_id, request.kind, now_ms())
     }
     pub(crate) fn snapshot(&self) -> Option<SignalSnapshot> {
         let native = self.native_snapshot.lock().ok()?.clone();
@@ -506,6 +521,7 @@ pub(crate) async fn prepare(
             reducer: Mutex::new(reducer),
             identity: Mutex::new(identity),
             native_snapshot: Mutex::new(None),
+            previews: Mutex::default(),
             macos_qualification,
             _artifacts: artifacts,
         }),
@@ -718,6 +734,11 @@ impl Intake {
                 reducer.invalidate(ObservationState::Lost);
             }
         }
+        if let Some(captured) = preview::extract(&self.tool, payload)
+            && let Ok(mut previews) = state.previews.lock()
+        {
+            previews.insert(captured, now_ms());
+        }
         if let Some((mut kind, confidence)) = normalize::kind(&self.tool, payload) {
             self.sequence += 1;
             let event_id = if self.tool == "claude" {
@@ -833,6 +854,7 @@ pub mod testing {
                     reducer: Mutex::new(reducer),
                     identity: Mutex::new(identity),
                     native_snapshot: Mutex::new(None),
+                    previews: Mutex::default(),
                     macos_qualification: None,
                     _artifacts: artifacts,
                 }),
@@ -893,6 +915,7 @@ mod tests {
                     reducer: Mutex::new(reducer),
                     identity: Mutex::new(identity),
                     native_snapshot: Mutex::new(None),
+                    previews: Mutex::default(),
                     macos_qualification: None,
                     _artifacts: artifacts,
                 }),
@@ -1433,6 +1456,43 @@ mod tests {
                 .unwrap(),
             "private-fixture-token",
         );
+    }
+    #[tokio::test]
+    async fn given_a_hook_question_should_keep_its_text_for_the_request_and_off_the_snapshot() {
+        let (prepared, _tmp) = fixture("claude", Some("root"));
+        let mut adapter = intake("claude");
+        let question = "Ship the migration tonight?";
+        receive(
+            &mut adapter,
+            &prepared.state,
+            json!({"session_id":"root","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+                "tool_use_id":"toolu_9","tool_input":{"questions":[{"question":question}]}}),
+        );
+        let request = PendingAttention {
+            request_id: "toolu_9".into(),
+            kind: AttentionKind::Question,
+            event_id: "claude-request:t:toolu_9".into(),
+            turn_id: None,
+            confidence: SignalConfidence::Authoritative,
+            actionability: AttentionActionability::default(),
+        };
+        assert_eq!(prepared.state.preview(&request).as_deref(), Some(question));
+        let wire = serde_json::to_string(&prepared.state.snapshot()).unwrap();
+        assert!(!wire.contains(question), "{wire}");
+        // A payload with the wrong token is never captured.
+        adapter.receive(
+            &prepared.state,
+            &serde_json::to_vec(&json!({"token":"wrong","payload":{"session_id":"root",
+                "hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"toolu_x",
+                "tool_input":{"questions":[{"question":"forged"}]}}}))
+            .unwrap(),
+            "private-fixture-token",
+        );
+        let forged = PendingAttention {
+            request_id: "toolu_x".into(),
+            ..request
+        };
+        assert_eq!(prepared.state.preview(&forged), None);
     }
     #[tokio::test]
     async fn given_rejectable_submit_after_completion_should_not_clear_confirmed_outcome() {

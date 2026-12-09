@@ -4,7 +4,9 @@ struct SidebarFooter: View {
     @Environment(SettingsState.self) private var settingsState
     @Environment(AppState.self) private var appState
     let selection: SidebarSelection?
-    @State private var showAddMachine = false
+    @State private var showAddDevice = false
+    /// Add device opens on pairing; the DEBUG Add Machine routes open it on SSH.
+    @State private var addMethod: AddDeviceSheet.Method = .code
 
     var width: CGFloat = SidebarWidth.ideal
     private var iconOnly: Bool { width < 104 }
@@ -51,23 +53,24 @@ struct SidebarFooter: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar-footer")
-        .sheet(isPresented: $showAddMachine) {
+        .sheet(isPresented: $showAddDevice) {
             #if os(iOS) && DEBUG
-            AddMachineSheet(flow: debugAddMachine.flow)
+            AddDeviceSheet(method: addMethod, sshFlow: debugAddMachine.flow)
             #else
-            AddMachineSheet()
+            AddDeviceSheet(method: addMethod)
             #endif
         }
         #if os(iOS) && DEBUG
         // `-PUDebugAddMachine` shows the sheet it is submitting (Debug launch arguments).
         .onChange(of: debugAddMachine.flow == nil, initial: true) { _, isNil in
-            if !isNil { showAddMachine = true }
+            if !isNil { addMethod = .ssh; showAddDevice = true }
         }
         // `-PUDebugOpen add-machine` shows it empty, as this footer's button does.
         .onChange(of: debugAddMachine.showEmpty, initial: true) { _, show in
             if show {
                 debugAddMachine.showEmpty = false
-                showAddMachine = true
+                addMethod = .ssh
+                showAddDevice = true
             }
         }
         #endif
@@ -84,13 +87,13 @@ struct SidebarFooter: View {
     }
 
     private var machineButton: some View {
-        Button { showAddMachine = true } label: {
-            Image(systemName: "desktopcomputer")
+        Button { addMethod = .code; showAddDevice = true } label: {
+            Image(systemName: "laptopcomputer.and.iphone")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
         .buttonStyle(SidebarButtonStyle(navigation: false))
-        .help("Add Machine…")
-        .accessibilityLabel("Add Machine")
+        .help("Add device…")
+        .accessibilityLabel("Add device")
     }
 
     private var openButton: some View {

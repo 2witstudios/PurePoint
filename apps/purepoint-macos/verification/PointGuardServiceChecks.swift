@@ -76,6 +76,15 @@ import Foundation
         let oversized = PointGuardTailnet.query(executable: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", "i=0; while [ $i -lt 1000 ]; do printf '100.64.1.2\\n'; i=$((i+1)); done"], candidates: ["100.64.1.2"], timeout: 1)
         precondition(oversized == nil, "Oversized query output must not be accepted")
+        // LANP-7: the app owns the bridge's listener settings; inherited values never leak in.
+        let inherited = ["PI_MOBILE_HOST": "203.0.113.9", "PI_MOBILE_HOSTS": "203.0.113.9", "PI_MOBILE_LAN": "on", "PI_MOBILE_LOCAL_NAME": "evil", "KEEP": "1"]
+        let lanOn = PointGuardPhoneNetwork.environment(inherited, tailnet: "100.64.1.2", allowsLAN: true, localName: "studio")
+        precondition(lanOn["PI_MOBILE_HOSTS"] == "100.64.1.2" && lanOn["PI_MOBILE_HOST"] == nil && lanOn["PI_MOBILE_LAN"] == nil)
+        precondition(lanOn["PI_MOBILE_LOCAL_NAME"] == "studio" && lanOn["KEEP"] == "1")
+        let lanOff = PointGuardPhoneNetwork.environment(inherited, tailnet: nil, allowsLAN: false, localName: "studio")
+        precondition(lanOff["PI_MOBILE_LAN"] == "off" && lanOff["PI_MOBILE_HOSTS"] == nil && lanOff["PI_MOBILE_LOCAL_NAME"] == nil)
+        let decoded = try JSONDecoder().decode(PointGuardDescriptor.self, from: Data(#"{"schemaVersion":1,"contractVersion":1,"pid":42,"instanceId":"owned","adminURL":"http://127.0.0.1:1234/admin/v1","nativeChatURL":"ws://127.0.0.1:4321/v1","chatURL":"wss://100.64.1.2:8787/v1","endpoints":["wss://studio.local:8787/v1","wss://100.64.1.2:8787/v1"],"desktopClientId":"\#(UUID().uuidString)","hostId":"\#(UUID().uuidString)","certificateSHA256":"aa"}"#.utf8))
+        precondition(decoded.endpoints?.count == 2 && descriptor.endpoints == nil, "Descriptor endpoints are optional for older bridges")
         print("Point Guard runtime path, owned readiness, recovery-folder and error attribution checks passed")
     }
 }

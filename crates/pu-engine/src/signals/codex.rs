@@ -93,6 +93,7 @@ pub(super) fn prepare(
         output: None,
         state: Arc::new(LaunchState {
             reducer: Mutex::new(None),
+            previews: Mutex::default(),
             identity: Mutex::new(SignalIdentity {
                 agent_id: agent.into(),
                 worktree_id: worktree,

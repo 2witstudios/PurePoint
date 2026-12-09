@@ -1167,6 +1167,17 @@ describe('SidebarView', () => {
     expect(app.store.getState().showSettings).toBe(true);
   });
 
+  it('opens Add device on pairing a phone or tablet from the footer (LANP-12)', () => {
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: 'Add device' }));
+    const sheet = screen.getByTestId('add-device-sheet');
+    expect(within(sheet).getByRole('radio', { name: 'Phone or tablet' })).toBeChecked();
+    fireEvent.click(within(sheet).getByRole('radio', { name: 'Computer over SSH' }));
+    expect(within(sheet).getByTestId('add-machine-sheet')).toBeVisible();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('add-device-sheet')).toBeNull();
+  });
+
   it('opens the command palette for the selected project from the footer', () => {
     const app = makeTestApp();
     act(() => {

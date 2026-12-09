@@ -1,0 +1,12 @@
+{
+  "name": "purepoint-push-relay",
+  "private": true,
+  "type": "module",
+  "description": "Stateless APNs relay for PurePoint push notifications",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

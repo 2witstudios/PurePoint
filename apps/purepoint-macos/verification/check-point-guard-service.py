@@ -9,12 +9,12 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
     binary = str(Path(folder) / 'checks')
     subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
                     str(source / 'Services/PiPairingSecret.swift'), str(source / 'Models/PointGuardRuntime.swift'), str(source / 'Services/PointGuardTailnet.swift'),
-                    str(source / 'Services/BundleFingerprint.swift'),
+                    str(source / 'Services/PointGuardPhoneNetwork.swift'), str(source / 'Services/BundleFingerprint.swift'),
                     str(root / 'verification/PointGuardServiceChecks.swift'), '-o', binary], check=True)
     subprocess.run([binary], check=True, timeout=30)
 subprocess.run(['swiftc', '-typecheck', '-strict-concurrency=complete', '-warnings-as-errors',
                 *[str(source / path) for path in ['Models/PiChatDomain.swift', 'Models/PointGuardRuntime.swift',
-                'Services/PiPairingSecret.swift', 'Services/PointGuardTailnet.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift',
+                'Services/PiPairingSecret.swift', 'Services/PointGuardTailnet.swift', 'Services/PointGuardPhoneNetwork.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift',
                 'Models/AgentSignalPolicy.swift', 'Models/AgentSignalSnapshot.swift',
                 'Models/AgentSignalRouting.swift', 'Models/AgentSignalPendingTaps.swift',
                 'Services/AgentSignalNotifications.swift',
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
 }
 ''')
     paths = ['Models/PiChatDomain.swift' , 'Models/PointGuardRuntime.swift', 'Services/PiPairingSecret.swift',
-             'Services/PointGuardTailnet.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift', 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift',
+             'Services/PointGuardTailnet.swift', 'Services/PointGuardPhoneNetwork.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift', 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift',
              'Utilities/AppPerf.swift']
     subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
                     *[str(fixture_service) if path == 'State/PointGuardServiceModel.swift' else str(source / path) for path in paths], str(root / 'verification/PointGuardAuthChecks.swift'),

@@ -2,11 +2,14 @@
 import SwiftUI
 import UIKit
 
-/// iPad twin of the Mac browser canvas: tap to click, drag to scroll, and the on-screen or
-/// hardware keyboard types into the page.
+/// iPad and iPhone twin of the Mac browser canvas. Driving: tap to click, drag to scroll, and
+/// the on-screen or hardware keyboard types into the page. Watching (`drives: false`, the
+/// iPhone while an agent drives): pinch and drag zoom and pan the picture on this device only;
+/// nothing reaches the page, and the page is never resized.
 struct BrowserCanvas: UIViewRepresentable {
     let image: CGImage?
     let cssSize: CGSize
+    var drives = true
     let onInput: (BrowserInputEvent) -> Void
     let onResize: (Int, Int, Double) -> Void
     let onCopy: () -> Void
@@ -23,6 +26,7 @@ struct BrowserCanvas: UIViewRepresentable {
         view.onFocus = onFocus
         view.cssSize = cssSize
         view.image = image
+        view.drives = drives
     }
 }
 
@@ -35,9 +39,34 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
     var image: CGImage? {
         didSet {
             guard image !== oldValue else { return }
-            layer.contents = image
+            picture.contents = image
         }
     }
+    /// Whether gestures and keys act on the page. Taking control reports this view's size, so
+    /// the page lays out for it; watching never does.
+    var drives = true {
+        didSet {
+            guard drives != oldValue else { return }
+            zoom = 1; offset = .zero; applyZoom()
+            for gesture in driveGestures { gesture.isEnabled = drives }
+            for gesture in watchGestures { gesture.isEnabled = !drives }
+            // Pinching needs two touches; driving keeps the iPad's single-touch input.
+            isMultipleTouchEnabled = !drives
+            if drives {
+                lastSize = .zero
+                setNeedsLayout()
+            } else if isFirstResponder {
+                resignFirstResponder()
+            }
+        }
+    }
+    /// The frame, in its own layer so watching can zoom it without touching the page.
+    private let picture = CALayer()
+    private var driveGestures: [UIGestureRecognizer] = []
+    private var watchGestures: [UIGestureRecognizer] = []
+    private var zoom: CGFloat = 1
+    private var offset = CGPoint.zero
+    private var pinchStart: CGFloat = 1
     private var lastPan = CGPoint.zero
     private var lastSize = CGSize.zero
 
@@ -50,26 +79,35 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.contentsGravity = .resize
+        picture.contentsGravity = .resize
+        layer.addSublayer(picture)
         backgroundColor = .white
+        clipsToBounds = true
         isMultipleTouchEnabled = false
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 2
-        addGestureRecognizer(pan)
         let pointerScroll = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pointerScroll.allowedScrollTypesMask = .continuous
         pointerScroll.allowedTouchTypes = []
-        addGestureRecognizer(pointerScroll)
+        driveGestures = [tap, pan, pointerScroll]
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        let look = UIPanGestureRecognizer(target: self, action: #selector(looked(_:)))
+        let reset = UITapGestureRecognizer(target: self, action: #selector(resetZoom))
+        reset.numberOfTapsRequired = 2
+        watchGestures = [pinch, look, reset]
+        for gesture in watchGestures { gesture.isEnabled = false }
+        for gesture in driveGestures + watchGestures { addGestureRecognizer(gesture) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { drives }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.size != lastSize, bounds.width >= 1, bounds.height >= 1 else { return }
+        applyZoom()
+        guard drives, bounds.size != lastSize, bounds.width >= 1, bounds.height >= 1 else { return }
         lastSize = bounds.size
         onResize?(Int(bounds.width.rounded()), Int(bounds.height.rounded()), Double(traitCollection.displayScale))
     }
@@ -79,6 +117,49 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
         let sy = bounds.height > 0 ? cssSize.height / bounds.height : 1
         return CGPoint(x: p.x * sx, y: p.y * sy)
     }
+
+    // MARK: - Watching
+
+    private func applyZoom() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.frame = CGRect(
+            x: offset.x, y: offset.y, width: bounds.width * zoom, height: bounds.height * zoom)
+        CATransaction.commit()
+    }
+
+    /// Keeps the zoomed picture covering the view.
+    private func clampOffset() {
+        offset.x = min(0, max(bounds.width - bounds.width * zoom, offset.x))
+        offset.y = min(0, max(bounds.height - bounds.height * zoom, offset.y))
+    }
+
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began { pinchStart = zoom }
+        let anchor = gesture.location(in: self)
+        let next = min(4, max(1, pinchStart * gesture.scale))
+        // Zoom about the fingers: the picture point under them stays put.
+        offset.x = anchor.x - (anchor.x - offset.x) * next / zoom
+        offset.y = anchor.y - (anchor.y - offset.y) * next / zoom
+        zoom = next
+        clampOffset()
+        applyZoom()
+    }
+
+    @objc private func looked(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        offset.x += translation.x
+        offset.y += translation.y
+        clampOffset()
+        applyZoom()
+    }
+
+    @objc private func resetZoom() {
+        zoom = 1; offset = .zero; applyZoom()
+    }
+
+    // MARK: - Driving
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         becomeFirstResponder()
@@ -107,6 +188,7 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
+        guard drives else { return }
         if text == "\n" {
             press("Enter")
         } else {
@@ -114,7 +196,10 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
         }
     }
 
-    func deleteBackward() { press("Backspace") }
+    func deleteBackward() {
+        guard drives else { return }
+        press("Backspace")
+    }
 
     private func press(_ key: String, modifiers: Int = 0) {
         let text: String? = key == "Enter" ? "\r" : nil
@@ -125,6 +210,7 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
     // MARK: - Hardware keyboard
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard drives else { return super.pressesBegan(presses, with: event) }
         var unhandled = Set<UIPress>()
         for press in presses {
             guard let key = press.key else {

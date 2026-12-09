@@ -4,14 +4,104 @@ import CryptoKit
 
 nonisolated struct TrustedHost: Codable, Sendable {
     let version: Int
+    /// The address this host was paired at, and the Keychain account that stores this record.
+    /// It stays the storage key on purpose: records written before LAN pairing are keyed by it,
+    /// and re-keying would mean a delete-then-add across two Keychain items that can fail
+    /// halfway and lose trust. Every address, this one included, is in `endpoints`.
     let endpoint: String
     let hostId: String
     let certificateSHA256: String
     let deviceId: String
     let clientId: String
     let credential: String
+    /// Every address of this host (LANP-4). Records saved before LAN pairing have none stored
+    /// and decode as `[endpoint]`, so they migrate in place without rewriting the Keychain item.
+    var endpoints: [String] = []
+    var allEndpoints: [String] { endpoints.isEmpty ? [endpoint] : endpoints }
     var valid: Bool {
-        version == 1 && ConnectionAddress.url(endpoint)?.scheme == "wss" && UUID(uuidString: hostId) != nil && UUID(uuidString: deviceId) != nil && clientId == deviceId && certificateSHA256.count == 64 && certificateSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } && credential.utf8.count == 43 && credential.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+        version == 1 && ConnectionAddress.url(endpoint)?.scheme == "wss" && ConnectionAddress.validEndpoints(allEndpoints, including: endpoint) && UUID(uuidString: hostId) != nil && UUID(uuidString: deviceId) != nil && clientId == deviceId && certificateSHA256.count == 64 && certificateSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } && credential.utf8.count == 43 && credential.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+    }
+    private enum CodingKeys: String, CodingKey { case version, endpoint, hostId, certificateSHA256, deviceId, clientId, credential, endpoints }
+}
+extension TrustedHost {
+    // In an extension so the memberwise initializer stays available.
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let endpoint = try c.decode(String.self, forKey: .endpoint)
+        self.init(version: try c.decode(Int.self, forKey: .version), endpoint: endpoint, hostId: try c.decode(String.self, forKey: .hostId),
+                  certificateSHA256: try c.decode(String.self, forKey: .certificateSHA256), deviceId: try c.decode(String.self, forKey: .deviceId),
+                  clientId: try c.decode(String.self, forKey: .clientId), credential: try c.decode(String.self, forKey: .credential),
+                  endpoints: try c.decodeIfPresent([String].self, forKey: .endpoints) ?? [endpoint])
+    }
+}
+
+/// Why one address of a paired host was not used, ordered by what it tells the user: a
+/// certificate that does not match the pin outranks lost or changed trust, which outranks an
+/// address that could not be reached.
+nonisolated enum EndpointFailureKind: Int, Comparable, Sendable {
+    case unreachable, trust, pinMismatch
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+nonisolated struct EndpointFailure: LocalizedError {
+    let kind: EndpointFailureKind
+    let endpoint: String
+    let underlying: Error
+    var errorDescription: String? { underlying.localizedDescription }
+    /// A pin mismatch is reported by the endpoint's pinned session; `TrustFailure` means the host
+    /// answered but refused or changed this device's trust; anything else is reachability.
+    static func classify(_ error: Error, endpoint: String, identityRejected: Bool) -> EndpointFailure {
+        if let failure = error as? EndpointFailure { return failure }
+        return EndpointFailure(kind: identityRejected ? .pinMismatch : error is TrustFailure ? .trust : .unreachable, endpoint: endpoint, underlying: error)
+    }
+}
+/// Reconnects to a paired host over every address it was paired with (LANP-5). Each attempt
+/// must complete the pinned TLS handshake and confirm the expected hostId on its own; the
+/// first that does wins and the rest are cancelled. A failed attempt, including a pin
+/// mismatch, never falls back to weaker checks: it only removes that address from the race.
+nonisolated enum EndpointRace {
+    static func first<Value: Sendable>(
+        of endpoints: [String],
+        pairedAt: String? = nil,
+        attempt: @escaping @Sendable (String) async throws -> Value,
+        discard: @escaping @Sendable (Value) -> Void = { _ in }
+    ) async throws -> (endpoint: String, value: Value) {
+        guard !endpoints.isEmpty else { throw EndpointFailure(kind: .trust, endpoint: "", underlying: TrustFailure("No saved address for this computer.")) }
+        let outcome: Result<(endpoint: String, value: Value), EndpointFailure> = await withTaskGroup(of: (Int, Result<Value, Error>).self) { group in
+            for (index, endpoint) in endpoints.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await attempt(endpoint))) } catch { return (index, .failure(error)) }
+                }
+            }
+            var winner: (endpoint: String, value: Value)?
+            var failures: [(index: Int, failure: EndpointFailure)] = []
+            for await (index, result) in group {
+                switch result {
+                case .success(let value):
+                    if winner == nil { winner = (endpoints[index], value); group.cancelAll() } else { discard(value) }
+                case .failure(let error):
+                    failures.append((index, reportable(EndpointFailure.classify(error, endpoint: endpoints[index], identityRejected: false), pairedAt: pairedAt)))
+                }
+            }
+            if let winner { return .success(winner) }
+            // The most informative failure; ties go to the earlier, preferred address.
+            let reported = failures.min { $0.failure.kind != $1.failure.kind ? $0.failure.kind > $1.failure.kind : $0.index < $1.index }!
+            return .failure(reported.failure)
+        }
+        return try outcome.get()
+    }
+
+    /// A private-network IP comes from DHCP and the bridge port is fixed, so another computer
+    /// can hold an old LAN address of this one. A pin mismatch there says the address moved,
+    /// not that the paired host changed: report it as unreachable so reconnect keeps retrying.
+    /// A mismatch at the address the host was paired at, its tailnet address or its `.local`
+    /// name stays a pin mismatch. Either way the endpoint has already lost the race.
+    static func reportable(_ failure: EndpointFailure, pairedAt: String?) -> EndpointFailure {
+        // The paired address is compared by canonical identity: `:443` or a different case
+        // or IPv6 spelling is still the address the host was paired at.
+        guard failure.kind == .pinMismatch, let pairedAt,
+              (ConnectionAddress.identity(failure.endpoint) ?? failure.endpoint) != (ConnectionAddress.identity(pairedAt) ?? pairedAt),
+              ConnectionAddress.hostClass(ofEndpoint: failure.endpoint) == .privateNetwork else { return failure }
+        return EndpointFailure(kind: .unreachable, endpoint: failure.endpoint, underlying: failure.underlying)
     }
 }
 nonisolated enum PairingSecret {
