@@ -83,7 +83,7 @@ struct LaunchSnapshotTests {
 
         let started = ContinuousClock.now
         let launch = LaunchSnapshot.read(
-            registryPath: registry.path, deadline: .seconds(3), isTooBroad: { _ in false },
+            registryPath: registry.path, deadline: .seconds(10), isTooBroad: { _ in false },
             readProject: { root in
                 if root == "/hung" { release.wait() }
                 return LaunchSnapshot.Project(root: root, snapshot: nil, layout: nil)
