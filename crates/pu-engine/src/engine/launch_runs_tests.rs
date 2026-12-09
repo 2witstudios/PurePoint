@@ -267,6 +267,68 @@ async fn given_mark_running_fails_should_record_the_run_failed_and_free_its_capa
     assert!(matches!(second, Response::SpawnResult { .. }), "{second:?}");
 }
 
+/// P0 gate A2 (C14 Rev 2.2.6 for every run): a run whose root exits
+/// normally while a backgrounded child lives has that child killed before
+/// the run is recorded `exited` and its capacity released.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_run_exits_normally_should_kill_its_backgrounded_child_before_releasing_it() {
+    let project = project(Some(Limits::default())).await;
+    let mark = Path::new(&project.root).join("child.pid");
+    let command = format!(
+        "sh -c 'trap \"\" HUP TERM; sleep 120 & echo $! > {}; sleep 1; exit 0'",
+        mark.display()
+    );
+    let spawned = project
+        .engine
+        .handle_request(spawn_command(&project.root, &command))
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    let child: i32 = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(&mark)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the child started");
+    let alive = |pid: i32| {
+        crate::engine_state::ProcessIdentity::capture(pid as u32)
+            .is_some_and(|identity| identity.is_alive())
+            && crate::guardian::table::snapshot()
+                .iter()
+                .any(|entry| entry.pid == pid as u32 && !entry.zombie)
+    };
+    assert!(alive(child));
+    let alive_when_exited = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = report(&project.engine, &project.root, &agent_id).await.run;
+            if run.lifecycle.as_deref() == Some("exited") {
+                return alive(child);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the run exited");
+    let survived = alive(child);
+    if survived {
+        unsafe { libc::kill(child, libc::SIGKILL) };
+    }
+    assert!(
+        !alive_when_exited,
+        "the run was released while its child lived"
+    );
+    assert!(!survived, "the backgrounded child outlived its run");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn given_guardian_down_should_refuse_a_spawn_and_launch_nothing() {
     let project = project(Some(Limits::default())).await;

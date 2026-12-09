@@ -14,6 +14,7 @@ pub mod cgroup;
 pub mod responsibility;
 pub mod sweep;
 pub mod table;
+pub mod tracker;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,13 @@ pub fn run(args: &Args) {
     scan(&mut runs, uid, &own, args.daemon_pid);
     let trees: Vec<RunTree> = runs.into_values().collect();
     let left = kill_runs(&trees, uid, &own);
+    // Leaves of runs that already exited, and the base itself (P0 gate A2).
+    if let Some(own_cgroup) = cgroup::own_dir() {
+        let base = cgroup::base_of(&own_cgroup, &args.incarnation_id);
+        if !cgroup::kill_base(&base, std::time::Instant::now() + SWEEP_DEADLINE) {
+            eprintln!("pu-engine guardian: {} was not emptied", base.display());
+        }
+    }
     if !left.is_empty() {
         eprintln!(
             "pu-engine guardian: {} processes survived the sweep",

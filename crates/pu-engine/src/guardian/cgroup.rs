@@ -242,6 +242,44 @@ impl Delegation {
     }
 }
 
+/// The base an incarnation's leaves live in, under the daemon's cgroup.
+pub fn base_of(own: &Path, incarnation_id: &str) -> PathBuf {
+    own.join(format!("pu-{incarnation_id}"))
+}
+
+/// Kill every leaf left in an incarnation's `base`, then remove it (P0 gate
+/// A2 and C6): a dead incarnation's leftovers, or this one's at a clean
+/// shutdown. True once the base is gone or was never there.
+pub fn kill_base(base: &Path, deadline: Instant) -> bool {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return !base.exists();
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            kill(&entry.path(), deadline);
+        }
+    }
+    let _ = std::fs::remove_dir(base);
+    !base.exists()
+}
+
+/// The incarnation IDs whose bases are under `own` (`pu-i-…`).
+pub fn bases_under(own: &Path) -> Vec<String> {
+    std::fs::read_dir(own)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    name.strip_prefix("pu-")
+                        .filter(|id| id.starts_with("i-"))
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

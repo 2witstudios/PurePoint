@@ -239,6 +239,18 @@ impl EngineState {
         .await
     }
 
+    /// Every incarnation this state has recorded.
+    pub async fn incarnation_ids(&self) -> Result<Vec<String>, StateError> {
+        self.call(|conn| {
+            let mut statement = conn.prepare("SELECT incarnation_id FROM incarnations")?;
+            let ids = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(ids)
+        })
+        .await
+    }
+
     pub fn incarnation(&self) -> &Incarnation {
         &self.incarnation
     }

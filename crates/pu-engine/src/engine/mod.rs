@@ -496,6 +496,18 @@ impl Engine {
             )
         })
         .await;
+        // This incarnation's cgroup base goes with it (P0 gate C6).
+        #[cfg(unix)]
+        if let Some(delegation) = self.guardian.delegation.get() {
+            let base = delegation.base().to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::guardian::cgroup::kill_base(
+                    &base,
+                    std::time::Instant::now() + crate::guardian::SWEEP_DEADLINE,
+                )
+            })
+            .await;
+        }
     }
 
     /// Drain every active session and stop its whole tree with the `kill`

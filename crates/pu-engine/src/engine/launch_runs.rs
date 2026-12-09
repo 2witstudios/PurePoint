@@ -105,6 +105,25 @@ impl Engine {
     ) -> Result<ReconcileReport, StateError> {
         let state = EngineState::open(home, mechanism, None, limits)?;
         let report = state.reconcile(Arc::new(LocalSweeper)).await?;
+        // Cgroup bases earlier incarnations of this state left behind, with
+        // whatever their leaves still hold (P0 gate A2).
+        #[cfg(unix)]
+        if let Some(own) = crate::guardian::cgroup::own_dir() {
+            let earlier = state.incarnation_ids().await?;
+            let current = state.incarnation().incarnation_id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                use crate::guardian::cgroup;
+                for id in cgroup::bases_under(&own) {
+                    if id != current && earlier.contains(&id) {
+                        let deadline = std::time::Instant::now() + crate::guardian::SWEEP_DEADLINE;
+                        if !cgroup::kill_base(&cgroup::base_of(&own, &id), deadline) {
+                            tracing::warn!(incarnation = %id, "a dead incarnation's cgroup base was not emptied");
+                        }
+                    }
+                }
+            })
+            .await;
+        }
         let current = state.current_runs().await?;
         {
             let mut states = self.run_states.lock().unwrap_or_else(|e| e.into_inner());
@@ -394,16 +413,18 @@ impl RunGuard {
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
         match ProcessIdentity::capture_leader(pid).await {
             Some(identity) => {
-                // A root started responsible for itself (it may not have
-                // exec'd yet): learn its members while it lives (C14 Rev
-                // 2.2.6).
-                #[cfg(target_os = "macos")]
+                // Learn the run's members while its root lives, so they
+                // can be swept when it exits (C14 Rev 2.2.6, P0 gate A2).
+                #[cfg(unix)]
                 if let ProcessIdentity::Unix {
                     pid, start_time, ..
                 } = &identity
-                    && crate::run_responsibility::local_runs_disclaim()
                 {
-                    crate::guardian::responsibility::tracker::track(&run_id, (*pid, *start_time));
+                    let (run_id, root) = (run_id.clone(), (*pid, *start_time));
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::guardian::tracker::track(&run_id, root)
+                    })
+                    .await;
                 }
                 // Settled only once `running` commits: otherwise the run is
                 // recorded `failed` with the pid the caller kills, and its
@@ -509,13 +530,17 @@ async fn watch_exit(
         leaf,
     } = run;
     let code = *exit_rx.borrow();
-    // A root responsible for itself: its detached descendants stopped naming
-    // it when it exited, so sweep what was learned while it lived before the
-    // run is settled and its capacity released (C14 Rev 2.2.6).
-    #[cfg(target_os = "macos")]
-    if let Some(tree) = crate::guardian::responsibility::tracker::finish(&run_id) {
-        use crate::guardian::sweep;
+    // Before the run is settled and its capacity released: kill its cgroup
+    // leaf and sweep the members learned while the root lived, so a
+    // backgrounded or detached child does not outlive its run (C14 Rev
+    // 2.2.6 for every run, P0 gate A2). An empty leaf is removed.
+    #[cfg(unix)]
+    {
+        use crate::guardian::{sweep, tracker};
+        let run = run_id.clone();
         let left = tokio::task::spawn_blocking(move || {
+            let mut tree = tracker::finish(&run).unwrap_or_else(|| sweep::RunTree::new(&run));
+            tree.cgroup = leaf;
             crate::guardian::kill_runs(&[tree], sweep::current_uid(), &sweep::own_ids())
         })
         .await
@@ -524,11 +549,8 @@ async fn watch_exit(
             tracing::warn!(%run_id, left = left.len(), "processes of an exited run survived its sweep");
         }
     }
-    // An empty leaf goes with its run; one its descendants still hold stays
-    // for the guardian or the next daemon to sweep.
-    if let Some(dir) = leaf {
-        let _ = std::fs::remove_dir(dir);
-    }
+    #[cfg(not(unix))]
+    let _ = leaf;
     let killed_by_shutdown = shutdown_killed
         .lock()
         .unwrap_or_else(|e| e.into_inner())
