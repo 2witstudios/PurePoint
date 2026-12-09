@@ -271,19 +271,40 @@ pub(crate) fn kill_on_close_job_for(
     conpty::kill_on_close_job_for(process)
 }
 
-/// A descendant held open, so tests can check it did not survive a kill.
-#[cfg(all(test, windows))]
+/// A descendant held open, so its pid cannot be reused while it is watched.
+#[cfg(windows)]
 pub(crate) struct DescendantProbe {
     pub(crate) pid: u32,
     pub(crate) name: String,
     process: conpty::Process,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl DescendantProbe {
     pub(crate) fn is_alive(&self) -> bool {
         self.process.is_alive()
     }
+}
+
+/// The live descendants of a process known by pid and creation time, which
+/// may have exited already (Toolhelp32, by parent chain).
+#[cfg(windows)]
+pub(crate) fn descendants_of(pid: u32, created: Option<u64>) -> Vec<DescendantProbe> {
+    conpty::named_descendants_of(pid, created)
+        .into_iter()
+        .map(|(process, name)| DescendantProbe {
+            pid: process.pid,
+            name,
+            process,
+        })
+        .collect()
+}
+
+/// When a process was created (a FILETIME), to tell it from a later process
+/// that reuses its pid.
+#[cfg(windows)]
+pub(crate) fn creation_time(process: std::os::windows::io::RawHandle) -> Option<u64> {
+    conpty::creation_time(process as _)
 }
 
 /// The live descendants of `pid` (Toolhelp32, by parent chain).

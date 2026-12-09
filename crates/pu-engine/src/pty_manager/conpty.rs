@@ -195,7 +195,7 @@ fn open_process(pid: u32) -> Option<OwnedHandle> {
     (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn creation_time(process: HANDLE) -> Option<u64> {
+pub(super) fn creation_time(process: HANDLE) -> Option<u64> {
     let zero = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
@@ -269,6 +269,13 @@ fn descendants_in(table: &ProcessTable, root_pid: u32, root_created: Option<u64>
 pub(super) fn named_descendants(pid: u32) -> Vec<(Process, String)> {
     let root = open_process(pid);
     let created = root.as_ref().and_then(|r| creation_time(r.as_raw_handle()));
+    named_descendants_of(pid, created)
+}
+
+/// [`named_descendants`] of a process known by pid and creation time. It may
+/// have exited already: its children still name its pid as their parent, and
+/// the creation time keeps a process that reused that pid from counting.
+pub(super) fn named_descendants_of(pid: u32, created: Option<u64>) -> Vec<(Process, String)> {
     let table = process_table();
     descendants(pid, created)
         .into_iter()
