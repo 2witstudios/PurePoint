@@ -723,6 +723,8 @@ mod tests {
             protocol_version,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         };
         assert_eq!(
             classify(Ok(report(PROTOCOL_VERSION))),
