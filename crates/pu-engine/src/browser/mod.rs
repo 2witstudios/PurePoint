@@ -33,6 +33,11 @@ use tab::{Tab, Viewport};
 
 /// How long `open`, `navigate` and history moves wait for the page to load.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a starting browser may take to answer its first commands. A cold
+/// start on a slow machine (files not cached yet, scanned as they load) can
+/// take well over the 30 s an ordinary command gets. A browser that exits
+/// during startup fails at once instead of waiting this out.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const MAX_WAIT: Duration = Duration::from_secs(120);
 /// A browser nobody has used or watched for this long is stopped; its panes reopen
@@ -444,8 +449,16 @@ async fn stop_child(
 }
 
 /// The browser's first exchange: target discovery on, and its starting tabs.
-async fn initialize(cdp: &Cdp, executable: &Path, log: &Path) -> Result<Vec<String>> {
-    cdp.call(
+async fn initialize(
+    cdp: &Cdp,
+    executable: &Path,
+    log: &Path,
+    budget: Duration,
+) -> Result<Vec<String>> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    cdp.call_within(
+        left(),
         None,
         "Target.setDiscoverTargets",
         json!({ "discover": true }),
@@ -461,7 +474,9 @@ async fn initialize(cdp: &Cdp, executable: &Path, log: &Path) -> Result<Vec<Stri
             ),
         )
     })?;
-    let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+    let targets = cdp
+        .call_within(left(), None, "Target.getTargets", json!({}))
+        .await?;
     Ok(targets
         .get("targetInfos")
         .and_then(Value::as_array)
@@ -494,6 +509,10 @@ pub struct BrowserManager {
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
+    /// The browser to run instead of the one found on this machine (tests).
+    executable: Option<PathBuf>,
+    /// How long a starting browser may take to answer ([`STARTUP_TIMEOUT`]).
+    startup_timeout: Duration,
     idle_stop: Duration,
     /// How long a stopped browser may take to exit before it counts as still running.
     exit_wait: Duration,
@@ -519,6 +538,8 @@ impl BrowserManager {
             profile_locks: std::sync::Mutex::new(HashMap::new()),
             closing: std::sync::atomic::AtomicBool::new(false),
             base_dir,
+            executable: None,
+            startup_timeout: STARTUP_TIMEOUT,
             idle_stop: IDLE_STOP,
             exit_wait: EXIT_WAIT,
         }
@@ -535,6 +556,21 @@ impl BrowserManager {
     #[doc(hidden)]
     pub fn with_exit_wait(mut self, wait: Duration) -> Self {
         self.exit_wait = wait;
+        self
+    }
+
+    /// Run `executable` instead of the browser found on this machine, without
+    /// touching the process environment other managers read.
+    #[doc(hidden)]
+    pub fn with_executable(mut self, executable: PathBuf) -> Self {
+        self.executable = Some(executable);
+        self
+    }
+
+    /// How long a starting browser may take to answer (90 s).
+    #[doc(hidden)]
+    pub fn with_startup_timeout(mut self, timeout: Duration) -> Self {
+        self.startup_timeout = timeout;
         self
     }
 
@@ -713,11 +749,14 @@ impl BrowserManager {
     }
 
     pub(crate) fn available(&self) -> bool {
-        self.base_dir.is_some() && Self::executable().is_some()
+        self.base_dir.is_some() && (self.executable.is_some() || Self::executable().is_some())
     }
 
     async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
-        let executable = Self::executable()
+        let executable = self
+            .executable
+            .clone()
+            .or_else(Self::executable)
             .ok_or_else(|| {
                 BrowserError::new(
                     "BROWSER_NOT_FOUND",
@@ -774,7 +813,31 @@ impl BrowserManager {
         let mut child = Some(launched.child);
         let cdp = Cdp::start(launched.reader, launched.writer);
         let events = cdp.subscribe();
-        let initial = match initialize(&cdp, &executable, &log).await {
+        // The handshake gets the startup budget, but a browser that exits
+        // during it (a crash, a bad profile) fails the open at once.
+        let started = {
+            let exited = async {
+                if let Some(child) = child.as_mut()
+                    && child.wait().await.is_ok()
+                {
+                    return;
+                }
+                // Exit cannot be watched here: rely on the pipe closing.
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                started = initialize(&cdp, &executable, &log, self.startup_timeout) => started,
+                () = exited => Err(BrowserError::new(
+                    "BROWSER_LAUNCH_FAILED",
+                    format!(
+                        "{} exited while starting; see {}",
+                        executable.display(),
+                        log.display()
+                    ),
+                )),
+            }
+        };
+        let initial = match started {
             Ok(initial) => initial,
             Err(error) => {
                 // Own the process until it has exited: a retry reuses its profile.
