@@ -50,6 +50,10 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// How long a browser asked to close (`Browser.close`) may take to write its
 /// cookies and storage and exit before it is killed. Chromium writes cookies to
 /// disk only every ~30 s, so a kill loses a sign-in made just before the stop.
+/// How long a profile lock that reads as held is retried before the open fails:
+/// long enough for a forked process's copy of a just-released lock to close.
+const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(2);
+const PROFILE_LOCK_RETRY: Duration = Duration::from_millis(50);
 const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
@@ -947,7 +951,7 @@ impl BrowserManager {
             ));
         }
         // Only the profile's owner may prepare Chromium's singleton files.
-        self.own_profile(root, &profile)?;
+        self.own_profile(root, &profile).await?;
         platform::prepare_profile(&profile).await.map_err(|e| {
             BrowserError::new(
                 "BROWSER_PROFILE_IN_USE",
@@ -1030,7 +1034,25 @@ impl BrowserManager {
     /// Takes (once per daemon) an exclusive lock on the project's profile, held until
     /// shutdown. Refused while another process holds it; a lock left by a process that
     /// died is released by the kernel, so a stale profile is still reclaimed.
-    fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
+    async fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
+        // A process forked in this daemon (another project's browser, an agent)
+        // holds a copy of every descriptor, this lock's included, until it execs, so
+        // a lock just released here can still read as held for a moment.
+        let deadline = tokio::time::Instant::now() + PROFILE_LOCK_WAIT;
+        loop {
+            match self.try_own_profile(root, profile) {
+                Err(error)
+                    if error.code == "BROWSER_PROFILE_IN_USE"
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(PROFILE_LOCK_RETRY).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn try_own_profile(&self, root: &str, profile: &Path) -> Result<()> {
         let mut locks = self.profile_locks.lock().unwrap_or_else(|e| e.into_inner());
         if locks.contains_key(root) {
             return Ok(());
@@ -2179,6 +2201,57 @@ mod tests {
             params,
             session_id: Some("S1".into()),
         })
+    }
+
+    // A process forked while the daemon holds a profile lock keeps a copy of it
+    // until it execs (agents, other projects' browsers, a sibling test's Chrome).
+    // A lock released in that window must not refuse the next open.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_released_profile_lock_still_held_by_a_forked_child_should_wait_for_it() {
+        use std::os::unix::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let first = BrowserManager::new(None);
+        first.own_profile("/p", &profile).await.unwrap();
+        // Forked from another thread, as a sibling's launch is: spawn returns only
+        // once the child has exec'd.
+        let forked = std::thread::spawn(|| {
+            let mut child = std::process::Command::new("/usr/bin/true");
+            // SAFETY: nanosleep is async-signal-safe.
+            unsafe {
+                child.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(())
+                });
+            }
+            child.status().unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(first);
+        let second = BrowserManager::new(None);
+        assert_eq!(
+            second.try_own_profile("/p", &profile).map_err(|e| e.code),
+            Err("BROWSER_PROFILE_IN_USE"),
+            "the forked child still holds the lock"
+        );
+        second.own_profile("/p", &profile).await.unwrap();
+        assert!(forked.join().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn given_a_profile_another_daemon_keeps_should_still_refuse_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let other = BrowserManager::new(None);
+        other.own_profile("/p", &profile).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let refused = BrowserManager::new(None).own_profile("/p", &profile).await;
+        assert_eq!(refused.map_err(|e| e.code), Err("BROWSER_PROFILE_IN_USE"));
+        assert!(started.elapsed() >= PROFILE_LOCK_WAIT);
+        drop(other);
     }
 
     #[tokio::test]
