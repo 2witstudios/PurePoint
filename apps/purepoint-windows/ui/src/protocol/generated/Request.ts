@@ -420,6 +420,7 @@ export type Request =
       input: GitHookInput;
     }
   | { type: 'shutdown' }
+  | { type: 'recover_run'; agent_id: string; mark_interrupted?: boolean }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }
   | {

@@ -10,16 +10,21 @@ mod chat_revision;
 pub mod daemon_lifecycle;
 pub mod delivery;
 pub mod engine;
+pub mod engine_state;
 pub mod gate;
 pub mod git;
+#[cfg(unix)]
+pub mod guardian;
 pub mod ipc_server;
 pub mod opencode_route;
 pub mod opencode_sidecar;
 pub mod os;
 pub mod output_buffer;
 pub mod perf;
+pub mod principal;
 pub mod pty_manager;
 pub mod read_source;
+pub mod run_responsibility;
 pub mod screen;
 
 #[cfg(test)]

@@ -102,6 +102,7 @@ export type * from './RateLimitWindow';
 export type * from './ReadRecord';
 export type * from './ReadReport';
 export type * from './RecordKind';
+export type * from './RecoveredRun';
 export type * from './Replay';
 export type * from './Request';
 export type * from './RequestKind';

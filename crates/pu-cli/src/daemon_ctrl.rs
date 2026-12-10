@@ -1046,6 +1046,8 @@ mod tests {
                 protocol_version: version,
                 projects: vec![],
                 agent_count: 1,
+                machine_id: None,
+                machine_identity_error: None,
             })
             .unwrap()
                 + "\n";
@@ -1107,6 +1109,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION + 1,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";
@@ -1135,6 +1139,8 @@ mod tests {
             protocol_version,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n"
@@ -1283,6 +1289,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION + 1,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";
@@ -1388,6 +1396,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";

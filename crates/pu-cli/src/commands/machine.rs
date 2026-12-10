@@ -135,16 +135,19 @@ async fn run_status(name: Option<&str>, json: bool) -> Result<(), CliError> {
     };
     let mut rows = Vec::with_capacity(targets.len());
     for machine in targets {
-        let state = machine_target::probe(&machine).await;
-        rows.push((machine, state));
+        let (state, identity) = machine_target::probe_identity(&machine).await;
+        rows.push((machine, state, identity.unwrap_or_default()));
     }
     if json {
         let list: Vec<_> = rows
             .iter()
-            .map(|(machine, state)| {
+            .map(|(machine, state, identity)| {
                 let mut value = machine_json(machine);
                 value["status"] = json!(state.label());
                 value["detail"] = json!(state.detail());
+                if let Some(object) = value.as_object_mut() {
+                    identity.add_json_fields(object);
+                }
                 value
             })
             .collect();
@@ -155,8 +158,8 @@ async fn run_status(name: Option<&str>, json: bool) -> Result<(), CliError> {
         println!("No machines registered — add one with `pu machine add <name> <ssh_host>`");
         return Ok(());
     }
-    let width = rows.iter().map(|(m, _)| m.name.len()).max().unwrap_or(0);
-    for (machine, state) in &rows {
+    let width = rows.iter().map(|(m, _, _)| m.name.len()).max().unwrap_or(0);
+    for (machine, state, identity) in &rows {
         let hint = match state {
             MachineState::Stopped => {
                 format!(" — start it with `pu machine start {}`", machine.name)
@@ -166,6 +169,7 @@ async fn run_status(name: Option<&str>, json: bool) -> Result<(), CliError> {
         };
         let detail = state
             .detail()
+            .or_else(|| identity.describe())
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
         println!(

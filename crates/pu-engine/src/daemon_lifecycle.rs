@@ -116,12 +116,7 @@ pub fn prepare_socket_dir(socket_path: &Path, global_dir: Option<&Path>) -> std:
 /// socket file, so a second daemon would otherwise steal the path and orphan
 /// every agent the first one is running.
 pub fn try_acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock_path_for(socket_path))?;
+    let file = open_lock_file(&lock_path_for(socket_path))?;
     match fs4::FileExt::try_lock(&file) {
         Ok(()) => Ok(Some(DaemonLock { _lock: file })),
         Err(fs4::TryLockError::WouldBlock) => Ok(None),
@@ -129,12 +124,70 @@ pub fn try_acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>,
     }
 }
 
+/// Opens (creating, owner-only) the daemon lock file. On Unix it must be a
+/// regular file this user owns, reached without following a symlink; anything
+/// else there is refused and left as it is (MESH-LOCAL).
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> Result<File, std::io::Error> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| refuse_symlink(e, path))?;
+    let meta = file.metadata()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a regular file owned by this user",
+                path.display()
+            ),
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_lock_file(path: &Path) -> Result<File, std::io::Error> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+}
+
+/// `O_NOFOLLOW` reports a symlink as ELOOP; say what was refused.
+#[cfg(unix)]
+fn refuse_symlink(error: std::io::Error, path: &Path) -> std::io::Error {
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing to follow the symlink at {}", path.display()),
+        )
+    } else {
+        error
+    }
+}
+
 /// Record this process as the daemon. Only call while holding the
-/// [`DaemonLock`]: any existing PID file is then stale and is replaced.
+/// [`DaemonLock`]: any existing PID file is then stale and is replaced. The
+/// new file is written owner-only under a name of its own (never through an
+/// existing entry) and renamed into place, which replaces a symlink at `path`
+/// without touching what it points to.
 pub fn claim_pid_file(path: &Path) -> Result<(), std::io::Error> {
-    let tmp = path.with_extension("pid.tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
     {
-        let mut file = File::create(&tmp)?;
+        let mut file = pu_core::private_fs::create_new_private_file(&tmp)?;
         writeln!(file, "{}", std::process::id())?;
         file.sync_all()?;
     }
@@ -151,12 +204,50 @@ pub fn read_pid_file(path: &Path) -> Result<Option<u32>, std::io::Error> {
 
 /// Remove the PID file and socket on shutdown, but only if the PID file still
 /// names this process: a successor daemon may already own both paths.
+///
+/// Only this daemon's own kinds of entry are removed: on Unix the PID file must
+/// be a regular file and the socket a socket, both owned by this user. Anything
+/// else at those paths is left alone (MESH-LOCAL). The daemon lock is still
+/// held here, so no successor can have bound a socket yet.
 pub fn cleanup_files(pid_path: &Path, socket_path: &Path) {
     if !matches!(read_pid_file(pid_path), Ok(Some(pid)) if pid == std::process::id()) {
         return;
     }
-    let _ = pu_core::fs_retry::remove_file(pid_path);
-    let _ = pu_core::fs_retry::remove_file(socket_path);
+    if owned_entry(pid_path, EntryKind::File) {
+        let _ = pu_core::fs_retry::remove_file(pid_path);
+    }
+    if owned_entry(socket_path, EntryKind::Socket) {
+        let _ = pu_core::fs_retry::remove_file(socket_path);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EntryKind {
+    File,
+    Socket,
+}
+
+/// Whether `path` itself (not a symlink's target) is that kind of entry and
+/// owned by this user.
+#[cfg(unix)]
+fn owned_entry(path: &Path, kind: EntryKind) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let kind_matches = match kind {
+        EntryKind::File => meta.file_type().is_file(),
+        EntryKind::Socket => meta.file_type().is_socket(),
+    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    kind_matches && meta.uid() == unsafe { libc::geteuid() }
+}
+
+/// Windows: the "socket" path names a pipe and the files live in the private
+/// `~/.pu`; behaviour is unchanged.
+#[cfg(windows)]
+fn owned_entry(_path: &Path, _kind: EntryKind) -> bool {
+    true
 }
 
 /// Raise the open-file soft limit as far as the hard limit allows (capped, since
@@ -391,12 +482,95 @@ mod tests {
         let pid_path = tmp.path().join("daemon.pid");
         let sock_path = tmp.path().join("daemon.sock");
         claim_pid_file(&pid_path).unwrap();
+        // A real socket on Unix: cleanup removes only a socket there.
+        #[cfg(unix)]
+        drop(std::os::unix::net::UnixListener::bind(&sock_path).unwrap());
+        #[cfg(windows)]
         std::fs::write(&sock_path, "").unwrap();
 
         cleanup_files(&pid_path, &sock_path);
 
         assert!(!pid_path.exists());
         assert!(!sock_path.exists());
+    }
+
+    // --- MESH-LOCAL: only our own runtime artifacts ---------------------------
+
+    #[cfg(unix)]
+    #[test]
+    fn given_cleanup_with_a_non_socket_at_the_socket_path_should_leave_it() {
+        let tmp = TempDir::new().unwrap();
+        let pid_path = tmp.path().join("daemon.sock.pid");
+        let sock_path = tmp.path().join("daemon.sock");
+        claim_pid_file(&pid_path).unwrap();
+        std::fs::write(&sock_path, "someone else's file").unwrap();
+
+        cleanup_files(&pid_path, &sock_path);
+
+        assert!(!pid_path.exists(), "our pid file still goes");
+        assert_eq!(
+            std::fs::read_to_string(&sock_path).unwrap(),
+            "someone else's file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_cleanup_with_a_symlinked_socket_path_should_touch_neither_end() {
+        let tmp = TempDir::new().unwrap();
+        let pid_path = tmp.path().join("daemon.sock.pid");
+        let sock_path = tmp.path().join("daemon.sock");
+        let target = tmp.path().join("target");
+        claim_pid_file(&pid_path).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&target).unwrap());
+        std::os::unix::fs::symlink(&target, &sock_path).unwrap();
+
+        cleanup_files(&pid_path, &sock_path);
+
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok());
+        assert!(std::fs::symlink_metadata(&target).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_symlink_at_the_lock_path_should_refuse_without_creating_its_target() {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("daemon.sock");
+        let target = tmp.path().join("victim");
+        std::os::unix::fs::symlink(&target, lock_path_for(&sock)).unwrap();
+
+        let error = try_acquire_daemon_lock(&sock).err().expect("must refuse");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!target.exists(), "the symlink target is not created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_new_lock_and_pid_file_should_be_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("daemon.sock");
+        let _lock = try_acquire_daemon_lock(&sock).unwrap().unwrap();
+        claim_pid_file(&pid_path_for(&sock)).unwrap();
+        let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(lock_path_for(&sock)), 0o600);
+        assert_eq!(mode(pid_path_for(&sock)), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_symlink_at_the_pid_path_should_replace_the_link_and_keep_its_target() {
+        let tmp = TempDir::new().unwrap();
+        let pid_path = tmp.path().join("daemon.sock.pid");
+        let target = tmp.path().join("victim");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &pid_path).unwrap();
+
+        claim_pid_file(&pid_path).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert!(std::fs::symlink_metadata(&pid_path).unwrap().is_file());
+        assert_eq!(read_pid_file(&pid_path).unwrap(), Some(std::process::id()));
     }
 
     #[test]

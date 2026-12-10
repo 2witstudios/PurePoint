@@ -34,6 +34,8 @@ relaunch. If recovery already ran, you're done.
 - On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
 
 ### Fixed
+- Signing in to a site in the browser pane and then closing the pane, or the browser stopping after 30 idle minutes or with the daemon, no longer loses the sign-in. The daemon now asks Chrome to close, which saves cookies and site storage, instead of killing it. Chrome saves them only about every 30 seconds, so a sign-in made shortly before the stop was lost.
+- Sites that keep you signed in with a session cookie no longer sign you out each time the project's browser stops after 30 idle minutes, closes with its last tab or restarts with the daemon. PurePoint saves those cookies, readable only by you, when it closes the browser and restores them when it starts again.
 - Signing in with a passkey in the browser pane no longer freezes. The pane's browser runs without a window, so Chrome's passkey prompt had nowhere to appear and the request waited until the site gave up. Passkey requests are now refused at once, as if cancelled, so the site offers another way to sign in. The browser pane on Mac, iPad, Windows and iPhone shows a banner naming the site. Agents see the refusal in `pu browser console`.
 
 ## [0.15.0] — 2026-12-07
