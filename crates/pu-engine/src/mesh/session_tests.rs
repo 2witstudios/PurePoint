@@ -271,7 +271,7 @@ fn loopback_config() -> ListenConfig {
 }
 
 async fn listen(computer: &MeshComputer) -> (Listener, SocketAddr) {
-    let listener = Listener::start(computer.engine.clone(), loopback_config());
+    let listener = Listener::start(computer.engine.clone(), loopback_config(), None);
     let address = listener.bound().await[0];
     (listener, address)
 }

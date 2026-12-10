@@ -179,21 +179,68 @@ impl Engine {
             .mesh_listener
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if listener.is_some() || self.mesh_identity().is_err() {
+        if listener.is_some() {
             return;
         }
+        let Ok(identity) = self.mesh_identity() else {
+            return;
+        };
+        let discovery = self.start_mesh_discovery(&identity);
         match crate::mesh::edge::ListenConfig::configured() {
             Ok(Some(config)) => {
-                *listener = Some(crate::mesh::edge::Listener::start(engine, config));
+                *listener = Some(crate::mesh::edge::Listener::start(
+                    engine,
+                    config,
+                    discovery.map(|discovery| crate::mesh::edge::Advertising {
+                        discovery,
+                        member_id: identity.me.member_id.clone(),
+                        mesh_hash: crate::mesh::discovery::mesh_hash(&identity.trust.mesh_id),
+                    }),
+                ));
             }
             Ok(None) => tracing::info!("the mesh listener is off (PU_MESH_LISTEN=off)"),
             Err(error) => tracing::error!(%error, "the mesh listener cannot start"),
         }
     }
 
+    /// Browse for this mesh's members (C23), unless `PU_MESH_DISCOVERY=off`
+    /// or the system responder is unavailable (explicit peers still work).
+    fn start_mesh_discovery(
+        &self,
+        identity: &crate::mesh::Identity,
+    ) -> Option<Arc<crate::mesh::discovery::Discovery>> {
+        let mut slot = self
+            .mesh_discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(discovery) = slot.as_ref() {
+            return Some(discovery.clone());
+        }
+        if std::env::var("PU_MESH_DISCOVERY").is_ok_and(|value| value == "off") {
+            tracing::info!("mesh discovery is off (PU_MESH_DISCOVERY=off)");
+            return None;
+        }
+        let hash = crate::mesh::discovery::mesh_hash(&identity.trust.mesh_id);
+        match crate::mesh::discovery::Discovery::start(hash) {
+            Ok(discovery) => {
+                let discovery = Arc::new(discovery);
+                *slot = Some(discovery.clone());
+                Some(discovery)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "mesh discovery cannot start; explicit peers still work");
+                None
+            }
+        }
+    }
+
     /// Stop listening and close every session (`pu mesh leave`).
     fn stop_mesh_edge(&self) {
         self.mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.mesh_discovery
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
@@ -252,8 +299,9 @@ impl Engine {
             .map_err(mesh_error_box)
     }
 
-    /// The addresses to dial `member_id` at: the kept ones (C23), each
-    /// resolved and held to the address rule.
+    /// The addresses to dial `member_id` at (C23): the kept ones first, each
+    /// resolved and held to the address rule, then those DNS-SD found for
+    /// this mesh.
     pub(crate) async fn mesh_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
         let hints = self
             .mesh
@@ -277,6 +325,18 @@ impl Engine {
                 }
             }
         }
+        let discovered = self
+            .mesh_discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|discovery| discovery.candidates(member_id))
+            .unwrap_or_default();
+        for address in discovered {
+            if !candidates.contains(&address) {
+                candidates.push(address);
+            }
+        }
         candidates.dedup();
         candidates
     }
@@ -297,7 +357,9 @@ impl Engine {
         if candidates.is_empty() {
             return Err(crate::mesh::peer::PeerError::new(
                 crate::engine_state::codes::PEER_UNREACHABLE,
-                format!("no address is known for {member_id}: add one with `pu mesh peer add`"),
+                format!(
+                    "no address is known for {member_id}: it is not seen on this network; add one with `pu mesh peer add`"
+                ),
             ));
         }
         self.mesh_routes

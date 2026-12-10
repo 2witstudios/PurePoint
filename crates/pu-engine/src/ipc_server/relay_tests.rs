@@ -66,6 +66,7 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
             limits: Limits::default(),
             rescan: Duration::from_secs(10),
         },
+        None,
     );
     let address = listener.bound().await[0];
     b.store

@@ -133,6 +133,9 @@ pub struct Engine {
     mesh_routes: crate::mesh::route::Routes,
     /// The mesh listener while this computer is in a mesh (C21).
     mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// DNS-SD browsing (and advertising, through the listener) while this
+    /// computer is in a mesh (C23).
+    mesh_discovery: std::sync::Mutex<Option<Arc<crate::mesh::discovery::Discovery>>>,
     /// This engine, for the listener started by a create or join.
     mesh_self: std::sync::OnceLock<std::sync::Weak<Engine>>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
@@ -354,6 +357,7 @@ impl Engine {
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_routes: Default::default(),
             mesh_listener: std::sync::Mutex::new(None),
+            mesh_discovery: std::sync::Mutex::new(None),
             mesh_self: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),

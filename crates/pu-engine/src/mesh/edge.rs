@@ -392,14 +392,58 @@ const MINUTE: Duration = Duration::from_secs(60);
 pub struct Listener {
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     task: tokio::task::JoinHandle<()>,
+    advertising: Option<Advertising>,
+}
+
+/// What the listener advertises over DNS-SD (C23): its member ID and mesh
+/// hash, on the private-network addresses it is bound to.
+#[derive(Clone)]
+pub struct Advertising {
+    pub discovery: Arc<super::discovery::Discovery>,
+    pub member_id: String,
+    pub mesh_hash: String,
+}
+
+impl Advertising {
+    fn update(&self, bound: &[SocketAddr]) {
+        let addresses: Vec<IpAddr> = bound
+            .iter()
+            .map(SocketAddr::ip)
+            .filter(|&ip| ip_class(ip) == Some(HostClass::Private))
+            .collect();
+        let advert = bound
+            .first()
+            .filter(|_| !addresses.is_empty())
+            .map(|first| super::discovery::Advert {
+                member_id: self.member_id.clone(),
+                mesh_hash: self.mesh_hash.clone(),
+                port: first.port(),
+                addresses,
+            });
+        self.discovery.advertise(advert);
+    }
 }
 
 impl Listener {
-    /// Start listening for `engine`'s mesh. The caller checks membership.
-    pub fn start(engine: Arc<crate::engine::Engine>, config: ListenConfig) -> Self {
+    /// Start listening for `engine`'s mesh, advertising over DNS-SD when
+    /// `advertising` is given. The caller checks membership.
+    pub fn start(
+        engine: Arc<crate::engine::Engine>,
+        config: ListenConfig,
+        advertising: Option<Advertising>,
+    ) -> Self {
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let task = tokio::spawn(rebind_loop(engine, config, listening.clone()));
-        Self { listening, task }
+        let task = tokio::spawn(rebind_loop(
+            engine,
+            config,
+            listening.clone(),
+            advertising.clone(),
+        ));
+        Self {
+            listening,
+            task,
+            advertising,
+        }
     }
 
     /// The addresses being listened on now.
@@ -425,6 +469,9 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some(advertising) = &self.advertising {
+            advertising.discovery.advertise(None);
+        }
     }
 }
 
@@ -444,6 +491,7 @@ async fn rebind_loop(
     engine: Arc<crate::engine::Engine>,
     config: ListenConfig,
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    advertising: Option<Advertising>,
 ) {
     let shared = Arc::new(Accepting {
         engine,
@@ -481,7 +529,15 @@ async fn rebind_loop(
         }
         let mut addresses: Vec<SocketAddr> = bound.values().map(|b| b.address).collect();
         addresses.sort();
-        *listening.lock().unwrap_or_else(|e| e.into_inner()) = addresses;
+        let changed = {
+            let mut current = listening.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *current != addresses;
+            *current = addresses.clone();
+            changed
+        };
+        if changed && let Some(advertising) = &advertising {
+            advertising.update(&addresses);
+        }
         tokio::time::sleep(config.rescan).await;
     }
 }

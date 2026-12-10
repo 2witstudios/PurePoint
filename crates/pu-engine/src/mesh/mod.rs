@@ -4,6 +4,7 @@
 //! - [`verify`]: peer certificates against the pinned root, both ways (C21).
 //! - [`edge`]: the TLS profile and the listener (C21).
 
+pub mod discovery;
 pub mod edge;
 pub mod ingress;
 #[cfg(test)]
