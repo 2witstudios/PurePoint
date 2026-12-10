@@ -796,6 +796,14 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
         var camel: [String: Any] = [:]
         for (name, value) in fields {
             if let text = value as? String, text.isEmpty { continue }
+            // The bridge relays C16 `upstream` in camelCase too, `fetchedAtMs` null when absent.
+            if name == "upstream", let upstream = value as? [String: Any] {
+                camel["upstream"] = [
+                    "upstreamRef": upstream["upstream_ref"] ?? NSNull(), "ahead": upstream["ahead"] ?? NSNull(),
+                    "behind": upstream["behind"] ?? NSNull(), "fetchedAtMs": upstream["fetched_at_ms"] ?? NSNull(),
+                ]
+                continue
+            }
             let parts = name.split(separator: "_")
             let key = parts.enumerated().map { $0.offset == 0 ? String($0.element) : $0.element.prefix(1).uppercased() + $0.element.dropFirst() }.joined()
             camel[key] = value
@@ -862,6 +870,7 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
                             "branchTitle": checkout.project.identity?.branchTitle ?? NSNull() as Any,
                             "gitIdentityError": checkout.project.identity?.gitIdentityError ?? NSNull() as Any,
                             "fetchesBase": PhoneWorktreeLocations.fetchesBase(checkout),
+                            "upstreamRef": checkout.project.identity?.upstream?.upstreamRef ?? NSNull() as Any,
                         ]
                     },
                 ]

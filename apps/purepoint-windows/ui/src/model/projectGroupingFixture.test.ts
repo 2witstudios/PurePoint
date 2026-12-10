@@ -36,6 +36,7 @@ interface FixtureCase {
       branchTitle: string | null;
       gitIdentityError: string | null;
       fetchesBase: boolean;
+      upstreamRef: string | null;
     }[];
   }[];
 }
@@ -92,6 +93,7 @@ describe('project grouping fixture (docs/reference/fixtures/project-grouping)', 
               speaksProjectPlacement(computers.get(location.machineId ?? '')?.protocol),
               false,
             ).fetch_base === true,
+          upstreamRef: project.identity?.upstream?.upstreamRef ?? null,
         })),
       }));
       expect(actual).toEqual(fixture.expect);

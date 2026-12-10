@@ -12,9 +12,10 @@
 //! starts over once a stream stayed subscribed for [`STABLE_AFTER`]: a flapping SSH link (each
 //! drop followed at once by a reconnect) waits longer each time instead of spinning.
 //!
-//! A daemon that refuses the subscribe (an `error` reply other than `BUSY`, as an older daemon
-//! that does not know `subscribe_projects` gives, or any other reply) ends the loop as `failed`
-//! without retrying; the front end's inventory poll carries on.
+//! A machine's daemon that refuses the subscribe (an `error` reply other than `BUSY`, as an older
+//! daemon that does not know `subscribe_projects` gives, an unparseable line, or any other reply)
+//! ends the loop as `failed` without retrying; the front end's inventory poll carries on. The
+//! local stream retries those with its backoff instead, as the Mac's does.
 
 use std::time::{Duration, Instant};
 
@@ -93,14 +94,19 @@ async fn stream(
         Ok(Ok(Response::ProjectsSubscribed)) => {}
         // At its connection limit the daemon is alive: retry, don't give up.
         Ok(Err(error @ DaemonError::Busy(_))) => return Failure::Retry(error),
-        // Refused (e.g. an older daemon without `subscribe_projects`): stop; the poll carries on.
+        // Refused (an error reply, an unparseable line or another reply): a machine's stream
+        // stops (e.g. an older daemon without `subscribe_projects`; its poll carries on); the
+        // local one retries, as the Mac's `DaemonProjectsSubscription` does.
         Ok(Ok(Response::Error { message, .. })) => {
-            return Failure::Fatal(format!("Projects subscribe failed: {message}"));
+            return refused(local, format!("Projects subscribe failed: {message}"));
         }
-        Ok(Err(error)) => {
-            return Failure::Fatal(format!("Projects subscribe failed: {error}"));
+        Ok(Err(error)) => return refused(local, format!("Projects subscribe failed: {error}")),
+        Ok(Ok(_)) => {
+            return refused(
+                local,
+                "Unexpected response during projects subscribe".into(),
+            );
         }
-        Ok(Ok(_)) => return Failure::Fatal("Unexpected response during projects subscribe".into()),
         Err(error) => return Failure::Retry(error),
     }
     *subscribed_at = Some(Instant::now());
@@ -135,5 +141,14 @@ async fn stream(
                 identities,
             });
         }
+    }
+}
+
+/// A refused subscribe: the local stream retries, a machine's stream gives up.
+fn refused(local: bool, message: String) -> Failure {
+    if local {
+        Failure::Retry(DaemonError::Io(message))
+    } else {
+        Failure::Fatal(message)
     }
 }

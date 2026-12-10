@@ -994,6 +994,8 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     static func merged(_ next: Self?, previous: Self?) -> Self? {
         guard (next?.projectId ?? "").isEmpty, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
         kept.gitIdentityError = next?.gitIdentityError
+        // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
+        kept.upstream = nil
         return kept
     }
 

@@ -21,7 +21,19 @@ function relayed(report) {
   const identity = Object.fromEntries(
     Object.entries(report)
       .filter(([, value]) => value !== "" && value != null)
-      .map(([name, value]) => [camel(name), value]),
+      .map(([name, value]) =>
+        name === "upstream"
+          ? [
+              "upstream",
+              {
+                upstreamRef: value.upstream_ref,
+                ahead: value.ahead,
+                behind: value.behind,
+                fetchedAtMs: value.fetched_at_ms ?? null,
+              },
+            ]
+          : [camel(name), value],
+      ),
   );
   return Object.keys(identity).length > 0 ? identity : undefined;
 }

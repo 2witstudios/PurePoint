@@ -36,9 +36,10 @@ nonisolated struct ProjectGroupingFixture: Decodable, Sendable {
         let branchTitle: String?
         let gitIdentityError: String?
         let fetchesBase: Bool
+        let upstreamRef: String?
 
         var description: String {
-            "\(computer):\(root) branch=\(branchTitle ?? "nil") error=\(gitIdentityError ?? "nil") fetches=\(fetchesBase)"
+            "\(computer):\(root) branch=\(branchTitle ?? "nil") error=\(gitIdentityError ?? "nil") fetches=\(fetchesBase) upstream=\(upstreamRef ?? "nil")"
         }
     }
 
@@ -116,7 +117,8 @@ struct ProjectGroupingFixtureTests {
                         gitIdentityError: checkout.project.identity?.gitIdentityError,
                         fetchesBase: WorktreeLocationPicker.fetchesBase(
                             checkout.project.identity,
-                            speaksProjectPlacement: DaemonProtocol.speaksProjectPlacement(protocols[machineId] ?? nil)))
+                            speaksProjectPlacement: DaemonProtocol.speaksProjectPlacement(protocols[machineId] ?? nil)),
+                        upstreamRef: checkout.project.identity?.upstream?.upstreamRef)
                 })
         }
         #expect(actual == fixture.expect)
