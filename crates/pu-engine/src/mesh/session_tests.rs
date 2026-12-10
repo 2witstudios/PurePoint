@@ -36,7 +36,7 @@ async fn over_memory(
     let guard = a
         .engine
         .mesh_sessions()
-        .register(
+        .register_now(
             &peer.member_id,
             Direction::Inbound,
             "memory",
@@ -60,7 +60,7 @@ async fn over_memory(
     let b_guard = b
         .engine
         .mesh_sessions()
-        .register(
+        .register_now(
             &a.member_id,
             Direction::Outbound,
             "memory",
@@ -225,7 +225,7 @@ async fn given_no_hello_within_the_deadline_should_end_the_session() {
     let guard = a
         .engine
         .mesh_sessions()
-        .register(
+        .register_now(
             &b.member_id,
             Direction::Inbound,
             "m",
@@ -373,4 +373,122 @@ async fn given_a_revoked_server_should_refuse_to_open_a_session_to_it() {
         .unwrap();
 
     assert_eq!(error.code, REVOKED);
+}
+
+/// Run `land` once, at the next registration on `computer`: after its
+/// policy check admitted the member and before the session is counted.
+fn at_next_registration(computer: &MeshComputer, land: impl Fn() + Send + Sync + 'static) {
+    let fired = std::sync::atomic::AtomicBool::new(false);
+    computer
+        .engine
+        .mesh_sessions()
+        .set_before_register(move || {
+            if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                land();
+            }
+        });
+}
+
+/// Review #4: a revocation landing between the server's policy check and
+/// its registration still wins: no session is registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_revocation_racing_an_inbound_admission_should_register_nothing() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a).await;
+    let (engine, member) = (a.engine.clone(), b.member_id.clone());
+    at_next_registration(&a, move || engine.revoke_now(&member));
+
+    let dialled = dial(&b.engine, &a.member_id, &[address], DialLimits::default()).await;
+
+    assert!(dialled.is_err(), "the revoked member got a session");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(a.engine.mesh_sessions().list().is_empty());
+}
+
+/// Review #4: the same race on the dialling side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_revocation_racing_an_outbound_dial_should_refuse_it_with_revoked() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a).await;
+    let (engine, member) = (b.engine.clone(), a.member_id.clone());
+    at_next_registration(&b, move || engine.revoke_now(&member));
+
+    let error = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .err()
+        .expect("a session to a revoked member was opened");
+
+    assert_eq!(error.code, REVOKED, "{error}");
+    assert!(b.engine.mesh_sessions().list().is_empty());
+}
+
+/// Review #4: a leave landing between the policy check and the
+/// registration wins too, on both sides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_leave_racing_a_registration_should_register_nothing_either_side() {
+    use crate::engine_state::codes::NOT_IN_MESH;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let (_a_listener, a_address) = listen(&a).await;
+    let (_b_listener, b_address) = listen(&b).await;
+    let leave = |engine: std::sync::Arc<crate::engine::Engine>| {
+        move || {
+            let engine = engine.clone();
+            // The leave is async: run it to the end on its own runtime
+            // while this registration waits.
+            let left = std::thread::spawn(move || {
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(engine.handle_request(Request::MeshLeave { forget_root: false }))
+            })
+            .join()
+            .unwrap();
+            assert!(matches!(left, Response::MeshResult { .. }), "{left:?}");
+        }
+    };
+
+    // Inbound: b leaves while admitting c.
+    at_next_registration(&b, leave(b.engine.clone()));
+    let inbound = dial(&c.engine, &b.member_id, &[b_address], DialLimits::default()).await;
+
+    assert!(inbound.is_err(), "a session opened to a computer that left");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(b.engine.mesh_sessions().list().is_empty());
+
+    // Outbound: c leaves while dialling a.
+    at_next_registration(&c, leave(c.engine.clone()));
+    let outbound = dial(&c.engine, &a.member_id, &[a_address], DialLimits::default()).await;
+
+    assert_eq!(
+        outbound.err().map(|e| e.code),
+        Some(NOT_IN_MESH.to_string())
+    );
+    assert!(c.engine.mesh_sessions().list().is_empty());
+}
+
+/// Review #4: a cached route is reused only while its member is admitted:
+/// a revocation that has landed, before its close has run, already refuses
+/// the next request's route.
+#[tokio::test]
+async fn given_a_revocation_landed_before_its_close_should_not_reuse_the_route() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a).await;
+    let routes = b.engine.mesh_routes();
+    let first = routes
+        .route(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    assert!(!first.session.is_closed());
+
+    b.engine.mark_revoked(&a.member_id);
+    let again = routes
+        .route(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await;
+
+    assert_eq!(again.err().map(|e| e.code), Some(REVOKED.to_string()));
+    assert!(first.session.is_closed(), "the refused route was closed");
 }

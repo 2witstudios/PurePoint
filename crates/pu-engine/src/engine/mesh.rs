@@ -25,7 +25,7 @@ use pu_core::protocol::{Request, Response};
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
 use crate::mesh::Roster;
-use crate::principal::{Grants, Principal, peer_key};
+use crate::principal::{Grants, Principal, ResolvedProject, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
 pub(crate) type Refusal = Box<Response>;
@@ -178,6 +178,7 @@ impl Engine {
     }
 
     fn refresh_mesh_edge(&self) {
+        self.invalidate_mesh_edge();
         let Some(engine) = self.mesh_self.get().and_then(std::sync::Weak::upgrade) else {
             return;
         };
@@ -242,6 +243,7 @@ impl Engine {
 
     /// Stop listening and close every session (`pu mesh leave`).
     fn stop_mesh_edge(&self) {
+        self.invalidate_mesh_edge();
         self.mesh_listener
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -392,9 +394,58 @@ impl Engine {
         &self.mesh_sessions
     }
 
-    /// What this computer presents and trusts in a mesh session, read now
-    /// from the mesh state: `NOT_IN_MESH` without a membership.
+    /// What this computer presents and trusts in a mesh session:
+    /// `NOT_IN_MESH` without a membership.
     pub(crate) fn mesh_identity(&self) -> Result<crate::mesh::Identity, Refusal> {
+        self.mesh_edge().map(|(identity, _)| identity)
+    }
+
+    /// The session identity and the TLS server configuration, kept until
+    /// the mesh state changes ([`Self::invalidate_mesh_edge`]) or the
+    /// certificate expires, so an accept reads and verifies nothing
+    /// (review #3).
+    pub(crate) fn mesh_edge(
+        &self,
+    ) -> Result<(crate::mesh::Identity, Arc<rustls::ServerConfig>), Refusal> {
+        let mut cache = self
+            .mesh_edge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = cache.as_ref()
+            && now() < state.expires_at
+        {
+            return Ok((state.identity.clone(), state.server.clone()));
+        }
+        let (identity, expires_at) = self.load_mesh_identity()?;
+        let server = crate::mesh::edge::server_config(
+            &identity.trust,
+            &identity.me,
+            crate::mesh::edge::system_clock(),
+        )
+        .map(Arc::new)
+        .map_err(|error| {
+            Box::new(Response::Error {
+                code: "MESH".into(),
+                message: format!("the mesh TLS configuration failed: {error}"),
+            })
+        })?;
+        *cache = Some(crate::mesh::EdgeState {
+            identity: identity.clone(),
+            server: server.clone(),
+            expires_at,
+        });
+        Ok((identity, server))
+    }
+
+    /// Forget the cached session identity: the mesh state changed.
+    pub(crate) fn invalidate_mesh_edge(&self) {
+        *self
+            .mesh_edge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn load_mesh_identity(&self) -> Result<(crate::mesh::Identity, i64), Refusal> {
         let store = self.mesh_store()?;
         let not_in_mesh = || {
             Box::new(Response::Error {
@@ -413,18 +464,21 @@ impl Engine {
             .own_member(now())
             .map_err(mesh_error_box)?
             .ok_or_else(not_in_mesh)?;
-        Ok(crate::mesh::Identity {
-            trust: crate::mesh::verify::Trust {
-                root_der,
-                mesh_id: policy.mesh_id.clone(),
+        Ok((
+            crate::mesh::Identity {
+                trust: crate::mesh::verify::Trust {
+                    root_der,
+                    mesh_id: policy.mesh_id.clone(),
+                },
+                me: crate::mesh::edge::Credentials {
+                    cert_der,
+                    member_id: me.member_id,
+                    key: self.member_key()?,
+                },
+                policy_version: policy.version,
             },
-            me: crate::mesh::edge::Credentials {
-                cert_der,
-                member_id: me.member_id,
-                key: self.member_key()?,
-            },
-            policy_version: policy.version,
-        })
+            me.expires_at,
+        ))
     }
 
     /// Whether a peer whose certificate verified may hold a session (C22
@@ -466,6 +520,24 @@ impl Engine {
         })
     }
 
+    /// The synchronous half of a revocation: refuse `member_id` from now
+    /// on, then close its sessions (both ways) with `REVOKED`.
+    pub(crate) fn revoke_now(&self, member_id: &str) {
+        self.mark_revoked(member_id);
+        let closed = self.mesh_sessions.close_member(member_id, REVOKED);
+        if closed > 0 {
+            tracing::info!(member_id, closed, "closed a revoked member's mesh sessions");
+        }
+    }
+
+    /// Refuse `member_id` from now on (the first step of a revocation).
+    pub(crate) fn mark_revoked(&self, member_id: &str) {
+        self.revocations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(peer_key(member_id));
+    }
+
     /// Revoke `member_id` here as an applied policy would (tests).
     #[cfg(test)]
     pub(crate) async fn revoke_for_test(&self, member_id: &str) {
@@ -476,7 +548,7 @@ impl Engine {
     /// then, for a peer, the signed policy in force, read fresh for this
     /// request with this computer's member ID and the request's project
     /// (MESH-ISSUE.24). Unreadable mesh state refuses a peer (fail closed).
-    pub(crate) fn authorize_request(
+    pub(crate) async fn authorize_request(
         &self,
         principal: &Principal,
         request: &Request,
@@ -486,9 +558,13 @@ impl Engine {
             return Ok(());
         };
         let grants = self.peer_grants();
-        let project = self.project_of(request);
+        // The project matters only to a grant or deny that names projects.
+        let project = match &grants {
+            Some(grants) if grants.scoped_by_project() => self.project_of(request).await,
+            _ => ResolvedProject::None,
+        };
         principal
-            .authorize(request, grants.as_ref(), project.as_deref())
+            .authorize(request, grants.as_ref(), project.scope())
             .map_err(|denied| Box::new(denied.into_response()))
     }
 
@@ -514,14 +590,91 @@ impl Engine {
         })
     }
 
-    /// The project ID of the registered project `request` names, from the
-    /// identity cache (no I/O). A request with no project, or one this
-    /// computer has not read, has none: a project-scoped grant does not
-    /// cover it.
-    pub(crate) fn project_of(&self, request: &Request) -> Option<String> {
-        let mut request = request.clone();
-        let root = request.project_root_mut()?.clone();
-        self.cached_git_identity(&root)?.project_id
+    /// The project `request` is about (review #1): the registered project
+    /// its root names; for a request addressed to an agent, the agent's
+    /// project (its live session, else the inventory); for a file or git
+    /// request, the registered project containing its path (MACH-007's
+    /// confinement). One that names a project this computer cannot identify
+    /// is [`ResolvedProject::Unknown`].
+    pub(crate) async fn project_of(&self, request: &Request) -> ResolvedProject {
+        match request.project_root() {
+            Some(root) if !root.is_empty() => return self.project_at(root).await,
+            _ => {}
+        }
+        if let Some(agent) = addressed_agent(request) {
+            return match self.resolve_agent(agent, None).await {
+                Ok((Some(root), _)) => self.project_at(&root).await,
+                _ => ResolvedProject::Unknown,
+            };
+        }
+        if let Some(path) = addressed_path(request) {
+            let (path, projects, home) = (
+                path.to_string(),
+                self.registered_projects(),
+                self.home.clone(),
+            );
+            let root = tokio::task::spawn_blocking(move || {
+                super::fs_ops::containing_project(&path, &projects, home.as_deref())
+            })
+            .await
+            .ok()
+            .flatten();
+            return match root {
+                Some(root) => self.identified(&root).await,
+                None => ResolvedProject::Unknown,
+            };
+        }
+        match request {
+            // An empty root an agent ID did not stand for, or an inventory
+            // of every project: no one project, so not one a deny spares.
+            _ if request.project_root().is_some() => ResolvedProject::Unknown,
+            Request::Inventory {
+                project_root: Some(root),
+                ..
+            } => self.project_at(root).await,
+            Request::Inventory { .. } => ResolvedProject::Unknown,
+            _ => ResolvedProject::None,
+        }
+    }
+
+    /// The project at `root` as a request sent it (canonicalized first).
+    async fn project_at(&self, root: &str) -> ResolvedProject {
+        let path = std::path::PathBuf::from(root);
+        let canonical = tokio::task::spawn_blocking(move || {
+            pu_core::canon::CanonicalPath::canonical(path.as_path()).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|path| path.to_string_lossy().into_owned());
+        match canonical {
+            Some(root) => self.identified(&root).await,
+            None => ResolvedProject::Unknown,
+        }
+    }
+
+    /// The project ID of `root` when it is a registered project (the
+    /// identity cache holds registered roots only; one not read yet is read
+    /// now).
+    async fn identified(&self, root: &str) -> ResolvedProject {
+        let identity = match self.cached_git_identity(root) {
+            Some(identity) => identity,
+            None if self.registered_projects().iter().any(|r| r == root) => {
+                self.git_identity(root).await
+            }
+            None => return ResolvedProject::Unknown,
+        };
+        match identity.project_id {
+            Some(id) => ResolvedProject::Id(id),
+            None => ResolvedProject::Unknown,
+        }
+    }
+
+    /// The project ID the audit records for `request`: its root's, from
+    /// the identity cache (no I/O, no clone).
+    pub(crate) fn audited_project(&self, request: &Request) -> Option<String> {
+        self.cached_git_identity(request.project_root()?)?
+            .project_id
     }
 
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
@@ -539,10 +692,14 @@ impl Engine {
     }
 
     pub(super) async fn handle_mesh(&self, request: Request) -> Response {
-        match self.mesh_request(request).await {
+        let response = match self.mesh_request(request).await {
             Ok(response) => response,
             Err(refusal) => *refusal,
-        }
+        };
+        // A create, join, sign, grant, revoke, leave or apply may have
+        // changed what a session presents.
+        self.invalidate_mesh_edge();
+        response
     }
 
     async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
@@ -771,6 +928,7 @@ impl Engine {
         // policy may have dropped.
         let before = store.policy().ok().flatten();
         let applied = store.apply(envelope).map_err(mesh_error)?;
+        self.invalidate_mesh_edge();
         let after = store.policy().ok().flatten();
         let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
         let ids = revoked_members(&applied.newly_revoked, &rosters);
@@ -784,14 +942,7 @@ impl Engine {
     /// its accepted operations, and take its agents to controller `none`.
     async fn revoke_member(&self, member_id: &str) {
         let principal = peer_key(member_id);
-        self.revocations
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(principal.clone());
-        let closed = self.mesh_sessions.close_member(member_id, REVOKED);
-        if closed > 0 {
-            tracing::info!(member_id, closed, "closed a revoked member's mesh sessions");
-        }
+        self.revoke_now(member_id);
         let Some(state) = self.engine_state() else {
             return;
         };
@@ -888,3 +1039,69 @@ fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, R
 #[cfg(test)]
 #[path = "mesh_tests.rs"]
 mod tests;
+
+/// The agent a request is about, when no project root names its project:
+/// one with no root, or one whose empty root the agent ID stands for (as
+/// `prepare_request` resolves it).
+fn addressed_agent(request: &Request) -> Option<&str> {
+    use pu_core::protocol::{KillTarget, SuspendTarget};
+    match request {
+        Request::Read { agent_id, .. }
+        | Request::Status {
+            agent_id: Some(agent_id),
+            ..
+        }
+        | Request::Resume { agent_id, .. }
+        | Request::Rename { agent_id, .. }
+        | Request::AssignTrigger { agent_id, .. }
+        | Request::Kill {
+            target: KillTarget::Agent(agent_id),
+            ..
+        }
+        | Request::Suspend {
+            target: SuspendTarget::Agent(agent_id),
+            ..
+        } => Some(agent_id),
+        Request::ResolveAgent { agent_id, .. }
+        | Request::Logs { agent_id, .. }
+        | Request::Attach { agent_id, .. }
+        | Request::Input { agent_id, .. }
+        | Request::Resize { agent_id, .. }
+        | Request::ConversationGet { agent_id, .. }
+        | Request::ConversationPoll { agent_id, .. }
+        | Request::ConversationSubscribe { agent_id, .. }
+        | Request::ConversationSend { agent_id, .. }
+        | Request::ConversationSubmit { agent_id, .. }
+        | Request::ConversationSubmitSteered { agent_id, .. }
+        | Request::ConversationDelivery { agent_id, .. }
+        | Request::ConversationAttachmentRead { agent_id, .. }
+        | Request::ConversationSetModel { agent_id, .. }
+        | Request::ConversationSetMode { agent_id, .. }
+        | Request::ConversationSetEffort { agent_id, .. }
+        | Request::ConversationSetSetting { agent_id, .. }
+        | Request::ConversationAction { agent_id, .. }
+        | Request::ConversationReviewSources { agent_id, .. }
+        | Request::ConversationSteer { agent_id, .. }
+        | Request::ConversationSteerTracked { agent_id, .. }
+        | Request::ConversationUnqueue { agent_id, .. }
+        | Request::ConversationCompact { agent_id, .. }
+        | Request::ConversationRetry { agent_id, .. }
+        | Request::ConversationInterrupt { agent_id, .. }
+        | Request::ConversationRespond { agent_id, .. } => Some(agent_id),
+        _ => None,
+    }
+}
+
+/// The path a file or git request is about (confined by MACH-007).
+fn addressed_path(request: &Request) -> Option<&str> {
+    match request {
+        Request::FsList { path, .. }
+        | Request::FsStat { path, .. }
+        | Request::FsRead { path, .. }
+        | Request::FsWrite { path, .. }
+        | Request::FsDelete { path, .. } => Some(path),
+        Request::SubscribeFs { root, .. } => Some(root),
+        Request::GitExec { cwd, .. } => Some(cwd),
+        _ => None,
+    }
+}

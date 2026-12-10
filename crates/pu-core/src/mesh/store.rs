@@ -127,6 +127,28 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub struct MeshStore {
     dir: PathBuf,
+    /// What was last verified, keyed by a hash of the bytes it came from
+    /// (Rev 2.5 A4): a peer request re-reads the files but verifies a
+    /// signature only when they changed. Only successes are kept, so an
+    /// unreadable or unverifiable file still refuses (fail closed).
+    verified: std::sync::Arc<std::sync::Mutex<Verified>>,
+}
+
+#[derive(Debug, Default)]
+struct Verified {
+    policy: Option<([u8; 32], Policy)>,
+    member: Option<([u8; 32], MemberCert)>,
+}
+
+/// SHA-256 over `parts`, each length-prefixed.
+fn digest(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut hash = sha2::Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
 }
 
 fn io_error(error: io::Error) -> MeshError {
@@ -152,6 +174,7 @@ impl MeshStore {
     pub fn new(pu_dir: &Path) -> Self {
         Self {
             dir: mesh_dir(pu_dir),
+            verified: Default::default(),
         }
     }
 
@@ -264,13 +287,28 @@ impl MeshStore {
             .transpose()
     }
 
-    /// The applied policy, re-verified against the pin.
+    /// The applied policy, verified against the pin (again only when the
+    /// pin or the policy file changed).
     pub fn policy(&self) -> Result<Option<Policy>, MeshError> {
-        let (Some(root), Some(envelope)) = (self.pinned_root()?, self.envelope()?) else {
+        let (Some(root), Some(bytes)) = (self.pinned_root()?, self.read("policy.json")?) else {
             return Ok(None);
         };
+        let key = digest(&[&root, &bytes]);
+        if let Some((cached, policy)) = &self.cache().policy
+            && *cached == key
+        {
+            return Ok(Some(policy.clone()));
+        }
+        let envelope: Envelope =
+            serde_json::from_slice(&bytes).map_err(|e| MeshError::Policy(e.to_string()))?;
         let mesh_id = mesh_id_of_root(&root)?;
-        envelope.verify(&spki_of(&root)?, &mesh_id).map(Some)
+        let policy = envelope.verify(&spki_of(&root)?, &mesh_id)?;
+        self.cache().policy = Some((key, policy.clone()));
+        Ok(Some(policy))
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, Verified> {
+        self.verified.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn local(&self) -> Result<LocalRestrictions, MeshError> {
@@ -404,6 +442,8 @@ impl MeshStore {
     }
 
     fn write_envelope(&self, envelope: &Envelope) -> Result<(), MeshError> {
+        // Applied or revoked here: forget what was verified at once (A4).
+        self.cache().policy = None;
         self.write("policy.json", &envelope_bytes(envelope)?)
     }
 
@@ -732,7 +772,16 @@ impl MeshStore {
         let (Some(root), Some(cert)) = (self.pinned_root()?, self.member_cert()?) else {
             return Ok(None);
         };
-        verify_member(&root, &cert, &mesh_id_of_root(&root)?, now).map(Some)
+        let key = digest(&[&root, &cert]);
+        if let Some((cached, member)) = &self.cache().member
+            && *cached == key
+            && now < member.expires_at
+        {
+            return Ok(Some(member.clone()));
+        }
+        let member = verify_member(&root, &cert, &mesh_id_of_root(&root)?, now)?;
+        self.cache().member = Some((key, member.clone()));
+        Ok(Some(member))
     }
 }
 

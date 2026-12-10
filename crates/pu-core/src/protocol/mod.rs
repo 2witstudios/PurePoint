@@ -1522,67 +1522,249 @@ pub enum Response {
 impl Request {
     /// Mutable project scope for legacy project-scoped operations.
     pub fn project_root_mut(&mut self) -> Option<&mut String> {
-        match self {
-            Self::Read { project_root, .. }
-            | Self::ChannelRead { project_root, .. }
-            | Self::ChannelSend { project_root, .. }
-            | Self::ChannelEdit { project_root, .. }
-            | Self::ChannelReact { project_root, .. }
-            | Self::AddProject { project_root, .. }
-            | Self::Init { project_root, .. }
-            | Self::ReopenProject { project_root, .. }
-            | Self::PublishProject { project_root, .. }
-            | Self::Spawn { project_root, .. }
-            | Self::Status { project_root, .. }
-            | Self::Kill { project_root, .. }
-            | Self::Suspend { project_root, .. }
-            | Self::Resume { project_root, .. }
-            | Self::SubscribeWorkspace { project_root, .. }
-            | Self::SubscribeStatus { project_root, .. }
-            | Self::Workspace { project_root, .. }
-            | Self::AnswerWorkspace { project_root, .. }
-            | Self::Browser { project_root, .. }
-            | Self::BrowserAttach { project_root, .. }
-            | Self::Rename { project_root, .. }
-            | Self::AssignTrigger { project_root, .. }
-            | Self::CreateWorktree { project_root, .. }
-            | Self::NestedWorktree { project_root, .. }
-            | Self::DeleteWorktree { project_root, .. }
-            | Self::DeleteWorktreeLocal { project_root, .. }
-            | Self::ListTemplates { project_root, .. }
-            | Self::GetTemplate { project_root, .. }
-            | Self::SaveTemplate { project_root, .. }
-            | Self::DeleteTemplate { project_root, .. }
-            | Self::ListAgentDefs { project_root, .. }
-            | Self::GetAgentDef { project_root, .. }
-            | Self::SaveAgentDef { project_root, .. }
-            | Self::DeleteAgentDef { project_root, .. }
-            | Self::ListSwarmDefs { project_root, .. }
-            | Self::GetSwarmDef { project_root, .. }
-            | Self::SaveSwarmDef { project_root, .. }
-            | Self::DeleteSwarmDef { project_root, .. }
-            | Self::RunSwarm { project_root, .. }
-            | Self::ListSchedules { project_root, .. }
-            | Self::GetSchedule { project_root, .. }
-            | Self::SaveSchedule { project_root, .. }
-            | Self::DeleteSchedule { project_root, .. }
-            | Self::EnableSchedule { project_root, .. }
-            | Self::DisableSchedule { project_root, .. }
-            | Self::GetConfig { project_root, .. }
-            | Self::UpdateAgentConfig { project_root, .. }
-            | Self::ListTriggers { project_root, .. }
-            | Self::GetTrigger { project_root, .. }
-            | Self::SaveTrigger { project_root, .. }
-            | Self::DeleteTrigger { project_root, .. }
-            | Self::EvaluateGate { project_root, .. }
-            | Self::EvaluateHookGate { project_root, .. }
-            | Self::Diff { project_root, .. }
-            | Self::AgentHealth { project_root, .. }
-            | Self::Pulse { project_root, .. } => Some(project_root),
-            _ => None,
-        }
+        with_project_root!(self, project_root => project_root)
+    }
+
+    /// The project root a project-scoped operation names (as sent: not yet
+    /// canonicalized, and empty when an agent ID stands for it).
+    pub fn project_root(&self) -> Option<&str> {
+        with_project_root!(self, project_root => project_root.as_str())
     }
 }
+
+/// Matches every request that names a `project_root`, binding it to `$root`.
+macro_rules! with_project_root {
+    ($request:expr, $root:ident => $value:expr) => {
+        match $request {
+            Self::Read {
+                project_root: $root,
+                ..
+            }
+            | Self::ChannelRead {
+                project_root: $root,
+                ..
+            }
+            | Self::ChannelSend {
+                project_root: $root,
+                ..
+            }
+            | Self::ChannelEdit {
+                project_root: $root,
+                ..
+            }
+            | Self::ChannelReact {
+                project_root: $root,
+                ..
+            }
+            | Self::AddProject {
+                project_root: $root,
+                ..
+            }
+            | Self::Init {
+                project_root: $root,
+                ..
+            }
+            | Self::ReopenProject {
+                project_root: $root,
+                ..
+            }
+            | Self::PublishProject {
+                project_root: $root,
+                ..
+            }
+            | Self::Spawn {
+                project_root: $root,
+                ..
+            }
+            | Self::Status {
+                project_root: $root,
+                ..
+            }
+            | Self::Kill {
+                project_root: $root,
+                ..
+            }
+            | Self::Suspend {
+                project_root: $root,
+                ..
+            }
+            | Self::Resume {
+                project_root: $root,
+                ..
+            }
+            | Self::SubscribeWorkspace {
+                project_root: $root,
+                ..
+            }
+            | Self::SubscribeStatus {
+                project_root: $root,
+                ..
+            }
+            | Self::Workspace {
+                project_root: $root,
+                ..
+            }
+            | Self::AnswerWorkspace {
+                project_root: $root,
+                ..
+            }
+            | Self::Browser {
+                project_root: $root,
+                ..
+            }
+            | Self::BrowserAttach {
+                project_root: $root,
+                ..
+            }
+            | Self::Rename {
+                project_root: $root,
+                ..
+            }
+            | Self::AssignTrigger {
+                project_root: $root,
+                ..
+            }
+            | Self::CreateWorktree {
+                project_root: $root,
+                ..
+            }
+            | Self::NestedWorktree {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteWorktree {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteWorktreeLocal {
+                project_root: $root,
+                ..
+            }
+            | Self::ListTemplates {
+                project_root: $root,
+                ..
+            }
+            | Self::GetTemplate {
+                project_root: $root,
+                ..
+            }
+            | Self::SaveTemplate {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteTemplate {
+                project_root: $root,
+                ..
+            }
+            | Self::ListAgentDefs {
+                project_root: $root,
+                ..
+            }
+            | Self::GetAgentDef {
+                project_root: $root,
+                ..
+            }
+            | Self::SaveAgentDef {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteAgentDef {
+                project_root: $root,
+                ..
+            }
+            | Self::ListSwarmDefs {
+                project_root: $root,
+                ..
+            }
+            | Self::GetSwarmDef {
+                project_root: $root,
+                ..
+            }
+            | Self::SaveSwarmDef {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteSwarmDef {
+                project_root: $root,
+                ..
+            }
+            | Self::RunSwarm {
+                project_root: $root,
+                ..
+            }
+            | Self::ListSchedules {
+                project_root: $root,
+                ..
+            }
+            | Self::GetSchedule {
+                project_root: $root,
+                ..
+            }
+            | Self::SaveSchedule {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteSchedule {
+                project_root: $root,
+                ..
+            }
+            | Self::EnableSchedule {
+                project_root: $root,
+                ..
+            }
+            | Self::DisableSchedule {
+                project_root: $root,
+                ..
+            }
+            | Self::GetConfig {
+                project_root: $root,
+                ..
+            }
+            | Self::UpdateAgentConfig {
+                project_root: $root,
+                ..
+            }
+            | Self::ListTriggers {
+                project_root: $root,
+                ..
+            }
+            | Self::GetTrigger {
+                project_root: $root,
+                ..
+            }
+            | Self::SaveTrigger {
+                project_root: $root,
+                ..
+            }
+            | Self::DeleteTrigger {
+                project_root: $root,
+                ..
+            }
+            | Self::EvaluateGate {
+                project_root: $root,
+                ..
+            }
+            | Self::EvaluateHookGate {
+                project_root: $root,
+                ..
+            }
+            | Self::Diff {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentHealth {
+                project_root: $root,
+                ..
+            }
+            | Self::Pulse {
+                project_root: $root,
+                ..
+            } => Some($value),
+            _ => None,
+        }
+    };
+}
+use with_project_root;
 
 /// Replay strategy. Omission preserves retained raw replay for legacy clients.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

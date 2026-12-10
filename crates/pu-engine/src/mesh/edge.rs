@@ -86,7 +86,16 @@ impl SigningKey for MachineKey {
 
 impl Signer for MachineKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        self.0.sign(message).map_err(|error| {
+        // A Secure Enclave or TPM signature can take tens of milliseconds:
+        // on a multi-threaded runtime it runs off the worker (review #3).
+        let sign = || self.0.sign(message);
+        let signed = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(sign)
+            }
+            _ => sign(),
+        };
+        signed.map_err(|error| {
             tracing::warn!(%error, "the machine key could not sign a mesh handshake");
             Error::General(format!("machine key: {error}"))
         })
@@ -499,6 +508,7 @@ async fn rebind_loop(
         per_ip: RateLimit::new(config.limits.new_per_minute),
         per_member: RateLimit::new(config.limits.new_per_minute),
         refusal_lines: RateLimit::new(1),
+        handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
     });
     let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
     loop {
@@ -549,13 +559,17 @@ struct Accepting {
     per_member: RateLimit,
     /// Refusals before TLS are audited at most once per source a minute (A3).
     refusal_lines: RateLimit,
+    /// Connections between accept and admission, at most the global
+    /// session cap: unauthenticated handshakes are bounded too (review #3).
+    handshakes: Arc<tokio::sync::Semaphore>,
 }
 
 impl Accepting {
     fn refused_before_tls(&self, address: SocketAddr, why: &str) {
         if self.refusal_lines.allow(&address.ip().to_string()) {
             self.engine.mesh_audit(format!(
-                "session=- event=refuse peer=- address={address} alpn=- outcome={why}"
+                "session=- event=refuse peer=- address={address} alpn=- outcome={}",
+                super::ingress::field(why)
             ));
         }
     }
@@ -580,25 +594,28 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) 
             shared.refused_before_tls(address, "error:PEER_BUSY:rate");
             continue;
         }
-        tokio::spawn(accept_one(tcp, address, shared.clone()));
+        let Ok(handshake) = shared.handshakes.clone().try_acquire_owned() else {
+            shared.refused_before_tls(address, "error:PEER_BUSY:handshakes");
+            continue;
+        };
+        tokio::spawn(accept_one(tcp, address, shared.clone(), handshake));
     }
 }
 
 /// C22 steps 2–6 for one connection.
-async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc<Accepting>) {
+async fn accept_one(
+    tcp: tokio::net::TcpStream,
+    address: SocketAddr,
+    shared: Arc<Accepting>,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+) {
     let _ = tcp.set_nodelay(true);
     let engine = &shared.engine;
-    let Ok(identity) = engine.mesh_identity() else {
+    // Read once and kept until the mesh state changes (review #3).
+    let Ok((identity, config)) = engine.mesh_edge() else {
         return;
     };
-    let config = match server_config(&identity.trust, &identity.me, system_clock()) {
-        Ok(config) => config,
-        Err(error) => {
-            tracing::warn!(%error, "the mesh TLS configuration failed");
-            return;
-        }
-    };
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
     // Steps 2 and 3: the handshake, with the chain and binding checked by
     // the verifier, within the deadline.
     let tls = match tokio::time::timeout(shared.limits.handshake, acceptor.accept(tcp)).await {
@@ -624,13 +641,33 @@ async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc
         }
     };
     let member = cert.member_id.clone();
+    let alpn = tls.get_ref().1.alpn_protocol().map_or_else(
+        || "-".to_string(),
+        |alpn| String::from_utf8_lossy(alpn).into_owned(),
+    );
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
-            "session={session} event=open peer={member} address={address} alpn=pu-peer/1 outcome={}",
-            outcome.replace(char::is_whitespace, "_")
+            "session={} event=open peer={} address={} alpn={} outcome={}",
+            super::ingress::field(session),
+            super::ingress::field(&member),
+            super::ingress::field(&address.to_string()),
+            super::ingress::field(&alpn),
+            super::ingress::field(outcome)
         ));
     };
-    // Step 4: the policy in force.
+    // C21: nothing falls back to a default protocol, and `pu-peer/1` is
+    // between computers (a device waits for `pu-device/1`, MESH-PHONE).
+    if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
+        audit("-", "error:alpn");
+        return;
+    }
+    if cert.kind != pu_core::mesh::root::MemberKind::Computer {
+        audit("-", "error:not_a_computer");
+        return;
+    }
+    // Step 4: the policy in force. A revocation or leave landing after this
+    // check still wins at the registration (review #4).
+    let ticket = engine.mesh_sessions().ticket(&member);
     let roster = match engine.admit_peer(&cert) {
         Ok(roster) => roster,
         Err(refusal) => {
@@ -665,12 +702,15 @@ async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc
             &address.to_string(),
             super::unix_now(),
             caps,
+            ticket,
         )
     } else {
         Err(super::sessions::Full::Member {
             limit: shared.limits.member_sessions,
         })
     };
+    // Admitted or refused: the handshake slot is free again.
+    drop(handshake);
     match registered {
         Ok(guard) => {
             audit(&guard.id.to_string(), "ok");
@@ -692,6 +732,7 @@ async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc
             .await;
         }
         Err(super::sessions::Full::Global { .. }) => audit("-", "error:PEER_BUSY:sessions"),
+        Err(super::sessions::Full::Closed { code }) => audit("-", &format!("error:{code}")),
     }
 }
 

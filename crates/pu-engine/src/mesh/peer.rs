@@ -249,6 +249,7 @@ pub async fn serve_inbound<S>(
         let hello_done = hello_done.clone();
         let cert = peer.cert.clone();
         let sessions = engine.mesh_sessions().clone();
+        let refused = refusal.clone();
         move || {
             let result = if let Some((hello_tx, notice_rx)) = control.take() {
                 let (ours_end, theirs_end) = tokio::io::duplex(CONTROL_LINE_LIMIT as usize);
@@ -258,8 +259,18 @@ pub async fn serve_inbound<S>(
                     cert.clone(),
                     hello_tx,
                     notice_rx,
+                    // A session admitted only to be told why not never
+                    // opens for requests.
+                    refused.is_none().then(|| hello_done.clone()),
                 ));
                 Ok(theirs_end)
+            } else if let Some(code) = &refused {
+                // Over a cap (C25): every request channel is refused as
+                // busy, even one opened before the notice arrives.
+                Err(io::Error::other(OpenRefusal {
+                    reason: frame::REASON_TOO_MANY_CHANNELS,
+                    message: format!("{code}: this session is over its member's cap"),
+                }))
             } else if !hello_done.load(Ordering::Acquire) {
                 Err(io::Error::other(OpenRefusal {
                     reason: frame::REASON_OTHER,
@@ -345,6 +356,7 @@ pub async fn serve_inbound<S>(
             &peer.cert.member_id,
             guard.id,
             &peer.address,
+            std::str::from_utf8(super::ALPN_PEER).unwrap_or("-"),
             &ended,
         );
     }
@@ -372,6 +384,7 @@ async fn server_control(
     peer: MemberCert,
     agreed_tx: oneshot::Sender<Result<Agreed, PeerError>>,
     mut notices: mpsc::Receiver<String>,
+    open: Option<Arc<AtomicBool>>,
 ) {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
@@ -381,6 +394,13 @@ async fn server_control(
         Err(e) => Err(PeerError::new(PEER_VERSION, e.to_string())),
     };
     let agreed = theirs.and_then(|theirs| negotiate(&ours, &theirs, &peer));
+    // Open for requests before the peer can see our hello, so a request
+    // channel it opens right after never meets "hello comes first".
+    if agreed.is_ok()
+        && let Some(open) = &open
+    {
+        open.store(true, Ordering::Release);
+    }
     if write_json(&mut write, &ours).await.is_err() {
         let _ = agreed_tx.send(Err(PeerError::new(
             PEER_UNREACHABLE,
@@ -425,6 +445,8 @@ async fn server_control(
 pub struct Outbound {
     mux: MuxClient,
     pub member_id: String,
+    /// The server's verified certificate, checked again on route reuse.
+    pub peer: MemberCert,
     pub agreed: Agreed,
     /// The code the server closed the session with, once it did.
     closing: Arc<std::sync::Mutex<Option<String>>>,
@@ -505,7 +527,8 @@ impl Outbound {
         };
         Ok(Self {
             mux,
-            member_id: peer.member_id,
+            member_id: peer.member_id.clone(),
+            peer,
             agreed,
             closing,
             _task: task,

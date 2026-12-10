@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use pu_core::mesh::policy::{Grant, RosterEntry};
+use pu_core::mesh::policy::{Grant, ProjectScope, RosterEntry};
 use pu_core::mesh::root::MemberKind;
 
 use super::*;
@@ -193,7 +193,7 @@ fn peer() -> Principal {
 
 /// `peer()` asking for `request` under a policy granting it `ops`.
 fn ask(ops: &[&str], request: &Request) -> Result<(), Denied> {
-    peer().authorize(request, Some(&granted(ops)), None)
+    peer().authorize(request, Some(&granted(ops)), ProjectScope::None)
 }
 
 /// One sample of each operation that needs an explicit grant.
@@ -272,13 +272,15 @@ fn given_the_admin_samples_should_cover_every_admin_request_and_classify_as_admi
 fn given_a_local_principal_should_allow_every_request() {
     for sample in admin_samples() {
         assert!(
-            Principal::Local.authorize(&sample, None, None).is_ok(),
+            Principal::Local
+                .authorize(&sample, None, ProjectScope::None)
+                .is_ok(),
             "{sample:?}"
         );
     }
     assert!(
         Principal::Local
-            .authorize(&request(health()), None, None)
+            .authorize(&request(health()), None, ProjectScope::None)
             .is_ok()
     );
 }
@@ -326,7 +328,7 @@ fn given_a_peer_even_a_roster_admin_should_reach_no_admin_request() {
     grants.policy.members[1].admin = true;
     for sample in admin_samples() {
         assert_eq!(
-            peer().authorize(&sample, Some(&grants), None),
+            peer().authorize(&sample, Some(&grants), ProjectScope::None),
             Err(Denied::NotGranted),
             "{sample:?}"
         );
@@ -437,22 +439,26 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
     let grants = grants_with(vec![scoped]);
     assert!(
         peer()
-            .authorize(&health, Some(&grants), Some("p-one"))
+            .authorize(&health, Some(&grants), ProjectScope::Id("p-one"))
             .is_ok()
     );
     assert_eq!(
-        peer().authorize(&health, Some(&grants), Some("p-two")),
+        peer().authorize(&health, Some(&grants), ProjectScope::Id("p-two")),
         Err(Denied::NotGranted)
     );
     assert_eq!(
-        peer().authorize(&health, Some(&grants), None),
+        peer().authorize(&health, Some(&grants), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     // Expiry.
     let mut expired = grant(&["health"]);
     expired.expires_at = Some(1_000);
     assert_eq!(
-        peer().authorize(&health, Some(&grants_with(vec![expired])), None),
+        peer().authorize(
+            &health,
+            Some(&grants_with(vec![expired])),
+            ProjectScope::None
+        ),
         Err(Denied::NotGranted)
     );
     // A local deny narrows the policy.
@@ -463,7 +469,7 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         projects: None,
     });
     assert_eq!(
-        peer().authorize(&health, Some(&denied), None),
+        peer().authorize(&health, Some(&denied), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     // A certificate the roster doesn't hold (another serial), from another
@@ -472,19 +478,19 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
     stale.serial = "s-old".into();
     let as_peer = |cert: MemberCert| Principal::Peer(PeerContext { cert });
     assert_eq!(
-        as_peer(stale).authorize(&health, Some(&granted(&["health"])), None),
+        as_peer(stale).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     let mut foreign = cert(PEER);
     foreign.mesh_id = "x-other".into();
     assert_eq!(
-        as_peer(foreign).authorize(&health, Some(&granted(&["health"])), None),
+        as_peer(foreign).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     let mut old = cert(PEER);
     old.expires_at = 1_000;
     assert_eq!(
-        as_peer(old).authorize(&health, Some(&granted(&["health"])), None),
+        as_peer(old).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     // Revoked in the policy: REVOKED.
@@ -496,12 +502,12 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         reason: "lost".into(),
     });
     assert_eq!(
-        peer().authorize(&health, Some(&revoked), None),
+        peer().authorize(&health, Some(&revoked), ProjectScope::None),
         Err(Denied::Revoked)
     );
     // No readable policy: nothing.
     assert_eq!(
-        peer().authorize(&health, None, None),
+        peer().authorize(&health, None, ProjectScope::None),
         Err(Denied::PolicyUnavailable)
     );
     assert_not_granted(&Denied::PolicyUnavailable.into_response());
@@ -516,4 +522,37 @@ fn given_every_variant_should_name_its_operation_by_its_wire_tag() {
     for sample in samples {
         assert_eq!(operation_name(&sample), tag_of(&sample));
     }
+}
+
+/// Review #1: a deny naming projects refuses a request whose project this
+/// computer could not identify (fail closed).
+#[test]
+fn given_a_project_deny_and_an_unidentified_project_should_refuse() {
+    let health = request(health());
+    let mut denied = granted(&["health"]);
+    denied.local.deny.push(pu_core::mesh::policy::Deny {
+        from: Some(PEER.into()),
+        ops: None,
+        projects: Some(vec!["p-secret".into()]),
+    });
+    assert_eq!(
+        peer().authorize(&health, Some(&denied), ProjectScope::Unknown),
+        Err(Denied::NotGranted)
+    );
+    assert_eq!(
+        peer().authorize(&health, Some(&denied), ProjectScope::Id("p-secret")),
+        Err(Denied::NotGranted)
+    );
+    assert!(
+        peer()
+            .authorize(&health, Some(&denied), ProjectScope::Id("p-open"))
+            .is_ok()
+    );
+    assert!(
+        peer()
+            .authorize(&health, Some(&denied), ProjectScope::None)
+            .is_ok()
+    );
+    assert!(denied.scoped_by_project());
+    assert!(!granted(&["health"]).scoped_by_project());
 }

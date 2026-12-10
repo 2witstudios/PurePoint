@@ -123,22 +123,46 @@ fn given_the_initial_policy_should_allow_only_default_reads_between_computers() 
     let two = peer("m-two", MemberKind::Computer, "02");
     for op in DEFAULT_READS {
         assert_eq!(
-            authorize(&policy, &local, &two, "m-admin", op, None, 0),
+            authorize(&policy, &local, &two, "m-admin", op, ProjectScope::None, 0),
             Decision::Allowed
         );
     }
     assert_eq!(
-        authorize(&policy, &local, &two, "m-admin", "spawn", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &two,
+            "m-admin",
+            "spawn",
+            ProjectScope::None,
+            0
+        ),
         Decision::NotGranted
     );
     let phone = peer("d-phone", MemberKind::Device, "03");
     assert_eq!(
-        authorize(&policy, &local, &phone, "m-two", "status", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &phone,
+            "m-two",
+            "status",
+            ProjectScope::None,
+            0
+        ),
         Decision::NotGranted
     );
     let admin = peer("m-admin", MemberKind::Computer, "01");
     assert_eq!(
-        authorize(&policy, &local, &admin, "m-two", "spawn", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &admin,
+            "m-two",
+            "spawn",
+            ProjectScope::None,
+            0
+        ),
         Decision::Allowed
     );
 }
@@ -155,7 +179,10 @@ fn given_a_grant_should_honour_its_target_ops_projects_and_expiry() {
     });
     let local = LocalRestrictions::default();
     let phone = peer("d-phone", MemberKind::Device, "03");
-    let call = |to, op, project, now| authorize(&policy, &local, &phone, to, op, project, now);
+    let call = |to, op, project: Option<&str>, now| {
+        let project = project.map_or(ProjectScope::None, ProjectScope::Id);
+        authorize(&policy, &local, &phone, to, op, project, now)
+    };
     assert_eq!(call("m-two", "spawn", Some("p-one"), 10), Decision::Allowed);
     assert_eq!(
         call("m-two", "spawn", Some("p-two"), 10),
@@ -188,11 +215,27 @@ fn given_a_local_deny_should_narrow_even_an_admin_and_never_widen() {
     };
     let admin = peer("m-admin", MemberKind::Computer, "01");
     assert_eq!(
-        authorize(&policy, &local, &admin, "m-two", "spawn", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &admin,
+            "m-two",
+            "spawn",
+            ProjectScope::None,
+            0
+        ),
         Decision::NotGranted
     );
     assert_eq!(
-        authorize(&policy, &local, &admin, "m-two", "kill", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &admin,
+            "m-two",
+            "kill",
+            ProjectScope::None,
+            0
+        ),
         Decision::Allowed
     );
 }
@@ -209,23 +252,55 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
     let local = LocalRestrictions::default();
     let two = peer("m-two", MemberKind::Computer, "02");
     assert_eq!(
-        authorize(&policy, &local, &two, "m-admin", "status", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &two,
+            "m-admin",
+            "status",
+            ProjectScope::None,
+            0
+        ),
         Decision::Revoked
     );
     // A certificate this (possibly stale) roster does not know: reads only.
     let newcomer = peer("m-new", MemberKind::Computer, "09");
     assert_eq!(
-        authorize(&policy, &local, &newcomer, "m-admin", "status", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &newcomer,
+            "m-admin",
+            "status",
+            ProjectScope::None,
+            0
+        ),
         Decision::Allowed
     );
     assert_eq!(
-        authorize(&policy, &local, &newcomer, "m-admin", "spawn", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &newcomer,
+            "m-admin",
+            "spawn",
+            ProjectScope::None,
+            0
+        ),
         Decision::NotGranted
     );
     // A reissued certificate for a known ID is not the rostered one.
     let reissued = peer("m-admin", MemberKind::Computer, "99");
     assert_eq!(
-        authorize(&policy, &local, &reissued, "m-two", "spawn", None, 0),
+        authorize(
+            &policy,
+            &local,
+            &reissued,
+            "m-two",
+            "spawn",
+            ProjectScope::None,
+            0
+        ),
         Decision::NotGranted
     );
 }
@@ -254,4 +329,38 @@ fn given_a_float_or_an_unsafe_integer_in_the_policy_should_refuse_it_as_malforme
     let mut unsafe_version = policy.clone();
     unsafe_version.version = crate::mesh::jcs::MAX_SAFE_INTEGER + 1;
     assert!(unsafe_version.sign(&root).is_err(), "never signed");
+}
+
+/// Review #1: a deny naming projects matches a project this computer cannot
+/// identify (fail closed), never an operation about no project; a grant
+/// naming projects covers neither.
+#[test]
+fn given_an_unidentified_project_should_match_a_project_deny_and_no_project_grant() {
+    let mut policy = policy();
+    policy.grants.push(Grant {
+        from: ALL_DEVICES.into(),
+        to: "m-two".into(),
+        ops: vec!["spawn".into()],
+        projects: Some(vec!["p-one".into()]),
+        expires_at: None,
+    });
+    let local = LocalRestrictions {
+        deny: vec![Deny {
+            from: Some("m-admin".into()),
+            ops: Some(vec!["spawn".into()]),
+            projects: Some(vec!["p-secret".into()]),
+        }],
+    };
+    let admin = peer("m-admin", MemberKind::Computer, "01");
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    let as_admin = |project| authorize(&policy, &local, &admin, "m-two", "spawn", project, 0);
+    let as_phone = |project| authorize(&policy, &local, &phone, "m-two", "spawn", project, 0);
+
+    assert_eq!(as_admin(ProjectScope::Id("p-secret")), Decision::NotGranted);
+    assert_eq!(as_admin(ProjectScope::Unknown), Decision::NotGranted);
+    assert_eq!(as_admin(ProjectScope::Id("p-other")), Decision::Allowed);
+    assert_eq!(as_admin(ProjectScope::None), Decision::Allowed);
+    assert_eq!(as_phone(ProjectScope::Id("p-one")), Decision::Allowed);
+    assert_eq!(as_phone(ProjectScope::Unknown), Decision::NotGranted);
+    assert_eq!(as_phone(ProjectScope::None), Decision::NotGranted);
 }

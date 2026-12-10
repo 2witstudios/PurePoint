@@ -28,6 +28,15 @@ pub struct Identity {
     pub policy_version: u64,
 }
 
+/// What a session presents, cached by the engine: the identity, its TLS
+/// server configuration, and when the certificate expires.
+#[derive(Clone)]
+pub(crate) struct EdgeState {
+    pub identity: Identity,
+    pub server: std::sync::Arc<rustls::ServerConfig>,
+    pub expires_at: i64,
+}
+
 /// Whether the roster in force lists a peer with the certificate it
 /// presented (C22 step 4, A5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

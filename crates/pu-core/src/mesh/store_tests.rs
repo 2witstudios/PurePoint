@@ -143,7 +143,7 @@ fn given_a_revocation_should_report_it_once_and_deny_the_member() {
             &me,
             &admin_id,
             "status",
-            None,
+            crate::mesh::policy::ProjectScope::None,
             now()
         ),
         Decision::Revoked

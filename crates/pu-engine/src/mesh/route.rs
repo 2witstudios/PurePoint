@@ -27,7 +27,7 @@ use super::edge::{client_config, system_clock};
 use super::peer::{Hello, Outbound, PeerError};
 use super::sessions::{Caps, Direction};
 use crate::engine::Engine;
-use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_UNREACHABLE};
+use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
 
 /// How a dial is bounded (C22, C23).
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +98,20 @@ async fn attempt(
         super::unix_now(),
     )
     .map_err(|e| PeerError::new(PEER_IDENTITY, format!("{address}: {e}")))?;
+    // Nothing falls back to a default protocol (C21), and `pu-peer/1` is
+    // between computers only.
+    if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
+        return Err(PeerError::new(
+            PEER_VERSION,
+            format!("{address}: the server did not select pu-peer/1"),
+        ));
+    }
+    if cert.kind != pu_core::mesh::root::MemberKind::Computer {
+        return Err(PeerError::new(
+            PEER_IDENTITY,
+            format!("{address}: the server is not a computer"),
+        ));
+    }
     Ok(Reached { tls, cert, address })
 }
 
@@ -251,6 +265,16 @@ impl Routes {
             .clone();
         let _dialling = gate.lock().await;
         if let Some(route) = self.open_route(member_id) {
+            // A route is reused only while its member is still admitted
+            // (review #4): a revocation, or a leave, closes it here too.
+            if let Err(refused) = engine.admit_peer(&route.session.peer) {
+                route.session.close();
+                self.routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(member_id);
+                return Err(refusal(refused));
+            }
             return Ok(route);
         }
         let route = Arc::new(Route {
@@ -333,7 +357,9 @@ pub async fn dial(
     let identity = engine.mesh_identity().map_err(refusal)?;
     let reached = race(&identity, member_id, candidates, limits).await?;
     // The client runs the server checks too: a revoked server or
-    // certificate gets no session.
+    // certificate gets no session. A revocation or leave that lands after
+    // this check still wins: the registration refuses (review #4).
+    let ticket = engine.mesh_sessions().ticket(member_id);
     engine.admit_peer(&reached.cert).map_err(refusal)?;
     let guard = engine
         .mesh_sessions()
@@ -343,8 +369,14 @@ pub async fn dial(
             &reached.address.to_string(),
             super::unix_now(),
             Caps::default(),
+            ticket,
         )
-        .map_err(|_| PeerError::new(PEER_UNREACHABLE, "the session could not register"))?;
+        .map_err(|full| match full {
+            super::sessions::Full::Closed { code } => {
+                PeerError::new(&code, "the session was closed before it opened")
+            }
+            _ => PeerError::new(PEER_UNREACHABLE, "the session could not register"),
+        })?;
     Outbound::start(
         reached.tls,
         reached.cert,

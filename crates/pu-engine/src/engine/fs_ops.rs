@@ -208,6 +208,45 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
     }
 }
 
+/// The registered project `path` is in (MACH-007's confinement, review
+/// #1): the most specific project whose root, or one of whose trusted
+/// worktrees, contains the canonical path. `None` outside every project.
+pub(crate) fn containing_project(
+    path: &str,
+    projects: &[String],
+    home: Option<&Path>,
+) -> Option<String> {
+    let input = Path::new(path);
+    if !input.is_absolute() {
+        return None;
+    }
+    let resolved = resolve_existing_prefix(input).ok()?;
+    projects
+        .iter()
+        .filter_map(|project| {
+            let root = Path::new(project);
+            let canonical = root.canonical().ok()?;
+            if is_too_broad_project_root(&canonical, home) {
+                return None;
+            }
+            let mut bases = vec![canonical.clone()];
+            let homes = WorktreeLayout::for_project(root).canonical_homes();
+            if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
+                bases.extend(m.worktrees.values().filter_map(|wt| {
+                    trusted_worktree(Path::new(&wt.path), &homes, &canonical, home)
+                }));
+            }
+            let depth = bases
+                .iter()
+                .filter(|base| resolved.starts_with(base))
+                .map(|base| base.components().count())
+                .max()?;
+            Some((depth, project))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, project)| project.clone())
+}
+
 /// Whether `project_root` is too broad to register: `/`, `$HOME`, or an
 /// ancestor of `$HOME` (registering it would expose the whole home directory
 /// to fs requests).

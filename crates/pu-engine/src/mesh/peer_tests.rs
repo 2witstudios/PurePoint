@@ -13,9 +13,22 @@ use crate::test_helpers::MeshComputer;
 
 /// A terminal command that writes output as fast as it can.
 #[cfg(unix)]
-const FLOOD_COMMAND: &str = "/usr/bin/yes";
+fn flood_command() -> String {
+    "/usr/bin/yes".into()
+}
+
+/// As `conpty_tests` does: the script goes encoded, so no quoting reaches
+/// the command line.
 #[cfg(windows)]
-const FLOOD_COMMAND: &str = "pwsh -NoProfile -NoLogo -Command while($true){'y'*200}";
+fn flood_command() -> String {
+    use base64::Engine as _;
+    let script = "while ($true) { 'y' * 200 }";
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(
+        "pwsh -NoProfile -NoLogo -EncodedCommand {}",
+        base64::engine::general_purpose::STANDARD.encode(utf16)
+    )
+}
 
 async fn listen(computer: &MeshComputer) -> (Listener, SocketAddr) {
     let listener = Listener::start(
@@ -109,7 +122,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .unwrap()
         .display()
         .to_string();
-    let agent = spawn_terminal(&a, &root, FLOOD_COMMAND).await;
+    let agent = spawn_terminal(&a, &root, &flood_command()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let baseline = status_p99(&session, &root).await;
 

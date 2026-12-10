@@ -72,14 +72,18 @@ impl Ingress {
         let project = exchange
             .request
             .as_ref()
-            .and_then(|request| self.engine.project_of(request))
+            .and_then(|request| self.engine.audited_project(request))
             .unwrap_or_else(|| "-".into());
         let line = request_line(&RequestAudit {
             peer: self.principal_id(),
             session: self.session,
             op: &op,
             project: &project,
-            agent: exchange.agent_id.as_deref().unwrap_or("-"),
+            agent: exchange
+                .agent_id
+                .as_deref()
+                .filter(|id| valid_agent_id(id))
+                .unwrap_or("-"),
             policy: self.engine.mesh_policy_version(),
             outcome: &outcome(exchange.response.as_deref()),
             ms,
@@ -112,24 +116,59 @@ pub(crate) struct RequestAudit<'a> {
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
 /// policy=<version|-> outcome=<…> ms=<n>`, plus `roster=absent` for a peer
 /// the roster in force does not list (A5). The log adds the time.
+/// Every field is escaped ([`field`]), so nothing a peer sends can end a
+/// line or forge another field.
 pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     let mut line = format!(
         "peer={} session={} op={} project={} agent={} policy={} outcome={} ms={}",
-        audit.peer,
+        field(audit.peer),
         audit.session,
-        audit.op,
-        audit.project,
-        audit.agent,
+        field(audit.op),
+        field(audit.project),
+        field(audit.agent),
         audit
             .policy
             .map_or_else(|| "-".to_string(), |v| v.to_string()),
-        audit.outcome,
+        field(audit.outcome),
         audit.ms
     );
     if audit.roster == Roster::Absent {
         line.push_str(" roster=absent");
     }
     line
+}
+
+/// An agent ID as the audit records it: `ag-` and lowercase letters or
+/// digits; anything else is written as `-`.
+pub(crate) fn valid_agent_id(id: &str) -> bool {
+    id.strip_prefix("ag-").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.len() <= 64
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// One audit field: control characters, whitespace, `=` and `\` escaped as
+/// `\xNN` / `\u{…}`, empty as `-`, so a field is always one token.
+pub(crate) fn field(text: &str) -> String {
+    if text.is_empty() {
+        return "-".into();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || c.is_whitespace() || c == '=' || c == '\\' {
+            if (c as u32) < 0x80 {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            } else {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The audit outcome of a first response line: `ok`, `not_granted`,
@@ -154,11 +193,16 @@ pub(crate) fn audit_session(
     member_id: &str,
     session: u64,
     address: &str,
+    alpn: &str,
     outcome: &str,
 ) {
     engine.mesh_audit(format!(
-        "session={session} event={event} peer={member_id} address={address} alpn=pu-peer/1 outcome={}",
-        outcome.replace(char::is_whitespace, "_")
+        "session={session} event={} peer={} address={} alpn={} outcome={}",
+        field(event),
+        field(member_id),
+        field(address),
+        field(alpn),
+        field(outcome)
     ));
 }
 
@@ -186,6 +230,37 @@ mod tests {
             "error:FRAME_TOO_LARGE"
         );
         assert_eq!(outcome(None), "error:no_response");
+    }
+
+    #[test]
+    fn given_control_characters_and_separators_should_keep_each_field_one_token() {
+        let audit = RequestAudit {
+            peer: "m-b\nforged=1",
+            session: 7,
+            op: "status op=x",
+            project: "p\r\n",
+            agent: "",
+            policy: None,
+            outcome: "ok\\\u{2028}",
+            ms: 4,
+            roster: Roster::Present,
+        };
+        let line = request_line(&audit);
+        assert_eq!(
+            line,
+            "peer=m-b\\x0aforged\\x3d1 session=7 op=status\\x20op\\x3dx project=p\\x0d\\x0a agent=- policy=- outcome=ok\\x5c\\u{2028} ms=4"
+        );
+        assert_eq!(line.split(' ').count(), 8);
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn given_agent_ids_should_accept_only_ag_and_lowercase_alphanumerics() {
+        assert!(valid_agent_id("ag-uy1mztcx"));
+        for bad in ["", "ag-", "ag-X1", "ag-a b", "ag-a\n", "xx-abc", "ag-a=b"] {
+            assert!(!valid_agent_id(bad), "{bad:?}");
+        }
+        assert!(!valid_agent_id(&format!("ag-{}", "a".repeat(65))));
     }
 
     #[test]

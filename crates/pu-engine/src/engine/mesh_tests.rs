@@ -399,7 +399,7 @@ async fn given_peer_addresses_should_keep_them_by_roster_name_and_status_should_
     let _session = b
         .engine
         .mesh_sessions()
-        .register(
+        .register_now(
             &a.member_id,
             Direction::Outbound,
             "192.168.1.20:47950",
@@ -438,7 +438,7 @@ async fn given_leave_should_close_every_session_and_stop_listening() {
     let mut session = b
         .engine
         .mesh_sessions()
-        .register(&a.member_id, Direction::Outbound, "x", 1, Caps::default())
+        .register_now(&a.member_id, Direction::Outbound, "x", 1, Caps::default())
         .unwrap();
 
     let left = b

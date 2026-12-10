@@ -133,6 +133,10 @@ pub struct Engine {
     mesh_routes: crate::mesh::route::Routes,
     /// The mesh listener while this computer is in a mesh (C21).
     mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// This computer's session identity and TLS server configuration, read
+    /// once and kept until the mesh state changes or the certificate
+    /// expires (review #3).
+    mesh_edge: std::sync::Mutex<Option<crate::mesh::EdgeState>>,
     /// DNS-SD browsing (and advertising, through the listener) while this
     /// computer is in a mesh (C23).
     mesh_discovery: std::sync::Mutex<Option<Arc<crate::mesh::discovery::Discovery>>>,
@@ -357,6 +361,7 @@ impl Engine {
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_routes: Default::default(),
             mesh_listener: std::sync::Mutex::new(None),
+            mesh_edge: std::sync::Mutex::new(None),
             mesh_discovery: std::sync::Mutex::new(None),
             mesh_self: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
@@ -698,7 +703,7 @@ impl Engine {
     pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
         // REVOKED wins over not_granted (C20); a peer is then checked against
         // the signed policy in force (MESH-ISSUE.24).
-        if let Err(refusal) = self.authorize_request(principal, &request) {
+        if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
         if let Err(response) = self.prepare_request(&mut request).await {
@@ -723,7 +728,7 @@ impl Engine {
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
-        if let Err(refusal) = self.authorize_request(principal, &request) {
+        if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
         let (request, parent_worktree_id) = match request {

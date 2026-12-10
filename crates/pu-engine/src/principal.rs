@@ -15,7 +15,7 @@
 //! it is placed in one of them. The record of the split lives in
 //! `docs/architecture/ipc-api.md` (IPC-006).
 
-use pu_core::mesh::policy::{self, Decision, LocalRestrictions, Policy};
+use pu_core::mesh::policy::{self, Decision, LocalRestrictions, Policy, ProjectScope};
 use pu_core::mesh::root::MemberCert;
 use pu_core::protocol::{Request, Response};
 
@@ -68,6 +68,15 @@ pub struct Grants {
     pub local: LocalRestrictions,
     pub me: String,
     pub now: i64,
+}
+
+impl Grants {
+    /// Whether any grant or local deny names projects: only then does a
+    /// request's project need resolving.
+    pub fn scoped_by_project(&self) -> bool {
+        self.policy.grants.iter().any(|g| g.projects.is_some())
+            || self.local.deny.iter().any(|d| d.projects.is_some())
+    }
 }
 
 /// The two surfaces of the engine.
@@ -303,8 +312,8 @@ request_classes! {
 }
 
 impl Principal {
-    /// `Ok` when this principal may call `request` on `project` (its project
-    /// ID, when the request names a registered project). A peer is checked
+    /// `Ok` when this principal may call `request` on `project` (as this
+    /// computer resolved it: see [`ProjectScope`]). A peer is checked
     /// against `grants`, the signed policy in force; `None` (the policy could
     /// not be read) refuses it. A nested request (a nested worktree's
     /// creation) is checked as well as its wrapper.
@@ -312,7 +321,7 @@ impl Principal {
         &self,
         request: &Request,
         grants: Option<&Grants>,
-        project: Option<&str>,
+        project: ProjectScope<'_>,
     ) -> Result<(), Denied> {
         let Principal::Peer(peer) = self else {
             return Ok(());
@@ -345,6 +354,25 @@ impl Principal {
                 self.authorize(request, Some(grants), project)
             }
             _ => Ok(()),
+        }
+    }
+}
+
+/// A request's project as this computer resolved it (owned
+/// [`ProjectScope`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedProject {
+    None,
+    Unknown,
+    Id(String),
+}
+
+impl ResolvedProject {
+    pub fn scope(&self) -> ProjectScope<'_> {
+        match self {
+            Self::None => ProjectScope::None,
+            Self::Unknown => ProjectScope::Unknown,
+            Self::Id(id) => ProjectScope::Id(id),
         }
     }
 }
