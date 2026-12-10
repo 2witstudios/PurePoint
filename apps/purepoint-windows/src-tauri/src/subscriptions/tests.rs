@@ -453,6 +453,39 @@ async fn given_project_subscriptions_should_write_answers_on_the_workspace_conne
     server.abort();
 }
 
+/// The local stream never gives up on a refused subscribe (an error reply, an unparseable line or
+/// another reply): it retries until the daemon subscribes it, like the Mac's.
+#[tokio::test]
+async fn given_the_local_projects_stream_refused_should_retry_until_subscribed() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("d.sock");
+    let (server, _requests) = fake_daemon(
+        &socket,
+        vec![
+            hold(&[r#"{"type":"error","code":"INTERNAL","message":"not ready"}"#]),
+            hold(&["not json"]),
+            hold(&[STATUS_SUBSCRIBED]),
+            hold(&[
+                PROJECTS_SUBSCRIBED,
+                r#"{"type":"projects_changed","projects":["C:\\a"]}"#,
+            ]),
+        ],
+    );
+    let (emit, mut events) = collector();
+    let client = DaemonClient::local(&socket).unwrap();
+    let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+    for attempt in 1..=3 {
+        assert_eq!(retrying(&next_state(&mut events).await), Some(attempt));
+    }
+    assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+    match next(&mut events).await {
+        SubscriptionEvent::Projects { projects, .. } => assert_eq!(projects, vec![r"C:\a"]),
+        other => panic!("{other:?}"),
+    }
+    task.abort();
+    server.abort();
+}
+
 #[tokio::test]
 async fn given_projects_stream_should_resubscribe_after_a_restart() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -930,7 +963,10 @@ async fn given_a_reload_should_stop_every_subscription() {
     // The list stopped too, so following it starts again.
     assert!(!subscriptions.stop_projects());
     assert!(subscriptions.start_projects(&client, async {}));
+    // A machine's projects list stops too.
+    assert!(subscriptions.start_projects_on(&client, "m1"));
     assert_eq!(subscriptions.stop_all(), 0);
+    assert!(!subscriptions.stop_projects_on("m1"));
 }
 
 // MARK: - Machine gates (MACH-014)
@@ -962,6 +998,131 @@ mod gated {
         gate.set_open(true);
         assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
         assert_eq!(connects.load(Ordering::SeqCst), 1);
+        task.abort();
+        server.abort();
+    }
+
+    /// C16 on Windows: a machine's checkouts get their identity (upstream included) from its
+    /// daemon's push, under the machine's id, and not before the machine is up.
+    #[tokio::test]
+    async fn given_a_machine_projects_stream_should_wait_while_down_then_push_identities_under_its_id()
+     {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let (server, mut requests) = fake_daemon(
+            &socket,
+            vec![hold(&[
+                PROJECTS_SUBSCRIBED,
+                r#"{"type":"projects_changed","projects":["/srv/pp"],"identities":[{"project_root":"/srv/pp","project_id":"p-abcdefghijklmnop","current_branch":"main","upstream":{"upstream_ref":"origin/main","ahead":2,"behind":3}}]}"#,
+            ])],
+        );
+        let gate = MachineGate::new("m1");
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let subscriptions = Subscriptions::new(emit, fast_policies());
+        assert!(subscriptions.start_projects_on(&client, "M1"));
+        assert!(!subscriptions.start_projects_on(&client, "m1"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 0, "no attempt while down");
+        assert!(events.try_recv().is_err(), "no retries while down");
+
+        gate.set_open(true);
+        assert_eq!(
+            requests.recv().await.unwrap(),
+            r#"{"type":"subscribe_projects"}"#
+        );
+        let pushed = until(&mut events, |event| {
+            matches!(event, SubscriptionEvent::Remote(remote) if remote.name == PROJECTS_EVENT)
+        })
+        .await;
+        let SubscriptionEvent::Remote(remote) = pushed else {
+            unreachable!()
+        };
+        assert_eq!(remote.machine_id(), Some("m1"));
+        let payload = serde_json::to_value(&remote).unwrap();
+        assert_eq!(payload["projects"], serde_json::json!(["/srv/pp"]));
+        assert_eq!(
+            payload["identities"][0]["upstream"],
+            serde_json::json!({"upstream_ref": "origin/main", "ahead": 2, "behind": 3})
+        );
+
+        assert!(subscriptions.stop_projects_on("M1"));
+        assert!(!subscriptions.stop_projects_on("m1"));
+        server.abort();
+    }
+
+    /// An older daemon that does not know `subscribe_projects` answers with an error: the
+    /// machine's stream ends as failed after that one attempt (the front end's poll carries on).
+    #[tokio::test]
+    async fn given_an_older_daemon_refusing_subscribe_projects_should_end_without_retrying() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let refused = r#"{"type":"error","code":"PARSE_ERROR","message":"unknown variant `subscribe_projects`"}"#;
+        let (server, _requests) = fake_daemon(
+            &socket,
+            vec![hold(&[refused]), hold(&[PROJECTS_SUBSCRIBED])],
+        );
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+        match next_state(&mut events).await {
+            SubscriptionState::Failed { message } => {
+                assert!(message.contains("subscribe_projects"), "{message}")
+            }
+            other => panic!("expected failed, got {other:?}"),
+        }
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the loop ends")
+            .unwrap();
+        gate.confirm();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 1, "no retry");
+        assert!(events.try_recv().is_err());
+        server.abort();
+    }
+
+    /// A flapping link: each machine stream that subscribes and drops at once waits longer
+    /// before the next attempt, and never more often than the machine's probes allow.
+    #[tokio::test]
+    async fn given_a_flapping_machine_projects_stream_should_back_off_each_reconnect() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let (server, _requests) = fake_daemon(
+            &socket,
+            vec![
+                close(&[PROJECTS_SUBSCRIBED]),
+                close(&[PROJECTS_SUBSCRIBED]),
+                close(&[PROJECTS_SUBSCRIBED]),
+            ],
+        );
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+        let mut delays = Vec::new();
+        for attempt in 0..3 {
+            assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+            match next_state(&mut events).await {
+                SubscriptionState::Retrying { delay_ms, .. } => delays.push(delay_ms),
+                other => panic!("expected retrying, got {other:?}"),
+            }
+            // The next attempt waits for a probe to reach the machine.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(
+                connects.load(Ordering::SeqCst),
+                attempt + 1,
+                "waits for a probe"
+            );
+            if attempt < 2 {
+                gate.confirm();
+            }
+        }
+        assert_eq!(delays, vec![10, 20, 40]);
+        assert_eq!(connects.load(Ordering::SeqCst), 3);
         task.abort();
         server.abort();
     }

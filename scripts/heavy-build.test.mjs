@@ -59,3 +59,50 @@ test("given a stale marker and a lock held elsewhere, should still wait for the 
   assert.match(run.stderr, /heavy-build: waiting for/);
   assert.doesNotMatch(run.stdout ?? "", /should not run/);
 });
+
+test("given a marker whose pid now belongs to another process, should still wait for the lock", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heavy-build-"));
+  const holder = spawn("bash", [script, "sleep", "30"], {
+    env: env(dir),
+    stdio: "ignore",
+  });
+  t.after(() => {
+    holder.kill("SIGTERM");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  // A recycled pid: live, but not a heavy-build.sh (this test runner).
+  const run = spawnSync("bash", [script, "echo", "should not run"], {
+    env: env(dir, { PU_HEAVY_BUILD_HELD: String(process.pid) }),
+    encoding: "utf8",
+    timeout: 3_000,
+  });
+  assert.match(run.stderr, /heavy-build: waiting for/);
+  assert.doesNotMatch(run.stdout ?? "", /should not run/);
+});
+
+test("given a live heavy-build.sh marker but its lock not held, should take the lock and check the disk", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heavy-build-"));
+  // A heavy-build.sh using a different lock, so this run's lock is free.
+  const other = spawn("bash", [script, "sleep", "30"], {
+    env: env(dir, { PU_HEAVY_BUILD_LOCK: join(dir, "other.lock") }),
+    stdio: "ignore",
+  });
+  t.after(() => {
+    other.kill("SIGTERM");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  // An unreachable floor proves the disk check ran rather than being bypassed.
+  const run = spawnSync("bash", [script, "echo", "should not run"], {
+    env: env(dir, {
+      PU_HEAVY_BUILD_HELD: String(other.pid),
+      PU_HEAVY_BUILD_MIN_FREE_GIB: "999999999",
+    }),
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(run.status, 75, run.stderr);
+  assert.match(run.stderr, /heavy-build: refusing/);
+  assert.doesNotMatch(run.stdout ?? "", /should not run/);
+});

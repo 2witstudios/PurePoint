@@ -133,7 +133,7 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"suggested_clone_dir","path":"/home/u/code/repo"}"#.into(),
         r#"{"type":"clone_progress","request_id":"clone-1","phase":"receiving","percent":42}"#.into(),
         r#"{"type":"clone_progress","request_id":"clone-1","phase":"connecting","percent":null}"#.into(),
-        r#"{"type":"clone_project_result","request_id":"clone-1","project_root":"/home/u/code/repo","identity":{"project_id":"p-abcdefghijklmnop","remote_key":"github.com/owner/repo","remote_url":"https://github.com/owner/repo.git","default_branch":"main","current_branch":"main","head":"0123456789abcdef0123456789abcdef01234567"}}"#.into(),
+        r#"{"type":"clone_project_result","request_id":"clone-1","project_root":"/home/u/code/repo","identity":{"project_id":"p-abcdefghijklmnop","remote_key":"github.com/owner/repo","remote_url":"https://github.com/owner/repo.git","default_branch":"main","current_branch":"main","head":"0123456789abcdef0123456789abcdef01234567","upstream":{"upstream_ref":"origin/main","ahead":0,"behind":0}}}"#.into(),
         r#"{"type":"error","code":"CANCELLED","message":"clone cancelled"}"#.into(),
         r#"{"type":"worktree_fetch_failed","project_root":"/test","base":"main","reason":"could not reach github.com","local_tip":"0123456789abcdef0123456789abcdef01234567"}"#.into(),
         format!(

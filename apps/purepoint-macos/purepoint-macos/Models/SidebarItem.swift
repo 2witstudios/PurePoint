@@ -80,6 +80,9 @@ class SidebarNode {
     /// For a project row: the project rows shown beside it, in order, so Move Up and Move
     /// Down step past the projects the location filter shows rather than hidden ones.
     var shownGroupIds: [String] = []
+    /// For a main checkout row: its branch is also checked out at another location of its
+    /// project, so the row always shows its upstream state, "Up to date" included (C16).
+    var sharesBranch = false
 
     init(
         kind: Kind, rowKey: String, children: [SidebarNode] = [],
@@ -108,6 +111,7 @@ class SidebarNode {
         owner = newer.owner
         location = newer.location
         shownGroupIds = newer.shownGroupIds
+        sharesBranch = newer.sharesBranch
         for (child, newerChild) in zip(children, newer.children) {
             child.adopt(newerChild)
         }

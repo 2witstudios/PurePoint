@@ -29,6 +29,7 @@ import {
   projectGroupRowKey,
   sectionHeaderNode,
 } from './sidebarItem.ts';
+import { divergenceNote, divergenceSummary, sharedBranches } from './checkoutDivergence.ts';
 import {
   ALL_LOCATIONS,
   type CheckoutHealth,
@@ -237,6 +238,7 @@ export function projectGroupNode(
 ): SidebarNode {
   const mains: SidebarNode[] = [];
   const worktrees: SidebarNode[] = [];
+  const shared = sharedBranches(group.checkouts.map((checkout) => checkout.project.identity));
   for (const checkout of group.checkouts) {
     const rows = checkoutNodes(
       checkout.project,
@@ -244,7 +246,12 @@ export function projectGroupNode(
       checkout.location,
       now,
     );
-    mains.push(rows.main);
+    const branch = checkout.project.identity?.currentBranch ?? null;
+    mains.push(
+      branch !== null && shared.has(branch) && rows.main.kind === 'project'
+        ? { ...rows.main, sharesBranch: true }
+        : rows.main,
+    );
     worktrees.push(...rows.worktrees);
   }
   return {
@@ -788,6 +795,7 @@ function presentProjectGroup(
 function presentProject(
   project: ProjectSnapshot,
   location: CheckoutLocation | null,
+  sharesBranch = false,
 ): SidebarRowPresentation {
   const title = branchTitle(project.identity) ?? projectName(project);
   const unreadCount = project.channelUnread;
@@ -820,7 +828,7 @@ function presentProject(
             warning: 'Layout error',
             tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
           };
-  return rowPresentation(title, 'worktree', {
+  const row = rowPresentation(title, 'worktree', {
     unreadCount,
     accessibilityLabel: title + (details === null ? '' : ', ' + details) + unread,
     ...(location == null
@@ -828,6 +836,18 @@ function presentProject(
       : { badge: { symbol: 'desktopcomputer', text: locationBadge(location) } }),
     ...status,
   });
+  // Ahead/behind its upstream (C16): shown when either is non-zero, and always when the same
+  // branch is checked out at another location of the project.
+  const upstream = project.identity?.upstream;
+  const note = divergenceNote(upstream, sharesBranch);
+  if (upstream === undefined || note === null) return row;
+  const summary = divergenceSummary(upstream);
+  return {
+    ...row,
+    notes: [...row.notes, { text: note, tone: 'quiet' }],
+    tooltip: (row.tooltip === undefined ? '' : row.tooltip + '\n') + summary,
+    accessibilityLabel: title + (details === null ? '' : ', ' + details) + ', ' + summary + unread,
+  };
 }
 
 function presentMachine(machine: MachineSnapshot): SidebarRowPresentation {
@@ -863,7 +883,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         isExpanded,
       );
     case 'project':
-      return presentProject(node.project, node.location ?? null);
+      return presentProject(node.project, node.location ?? null, node.sharesBranch === true);
     case 'machine':
       return node.machine.isLocal === true
         ? rowPresentation(node.machine.name, 'machine', {

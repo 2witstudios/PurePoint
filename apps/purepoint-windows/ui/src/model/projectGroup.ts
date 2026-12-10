@@ -7,6 +7,7 @@
 // project-level state (order, the project row's expansion) moves to the project ID.
 
 import type { ProjectGitIdentity } from '../protocol';
+import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
 import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
@@ -36,13 +37,18 @@ export interface ProjectIdentity {
    * when reported, so an identity without it compares equal to one from an older daemon.
    */
   readonly repoName?: string;
+  /**
+   * The branch against its upstream (C16). Absent with no upstream or from an older daemon; only
+   * set when reported, so an identity without it compares equal to one from before C16.
+   */
+  readonly upstream?: UpstreamStatus;
 }
 
 /**
- * The identity fields as a report carries them: the generated `ProjectGitIdentity`, with C1 Rev
- * 2.1.2's `repo_name` until the daemon lane generates it.
+ * The identity fields as a report carries them: the generated `ProjectGitIdentity`, `repo_name`
+ * (C1 Rev 2.1.2) and `upstream` (C16, read leniently by `upstreamFromWire`) included.
  */
-export type ProjectIdentityReport = ProjectGitIdentity & { readonly repo_name?: string | null };
+export type ProjectIdentityReport = ProjectGitIdentity;
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -64,7 +70,12 @@ export function identityFromWire(entry: ProjectIdentityReport): ProjectIdentity 
   };
   if (!Object.values(identity).some((value) => value !== null)) return null;
   const repoName = text(entry.repo_name);
-  return repoName === null ? identity : { ...identity, repoName };
+  const upstream = upstreamFromWire(entry.upstream);
+  return {
+    ...identity,
+    ...(repoName === null ? {} : { repoName }),
+    ...(upstream === null ? {} : { upstream }),
+  };
 }
 
 /** Each reported root's identity, from an inventory report's project entries. */
@@ -89,6 +100,30 @@ export function repositoryName(identity: ProjectIdentity | null | undefined): st
   if (identity?.repoName !== undefined && identity.repoName !== '') return identity.repoName;
   const name = identity?.remoteKey?.split('/').at(-1) ?? '';
   return name === '' ? null : name;
+}
+
+/**
+ * The identity a checkout holds after `next` arrives (C1 Rev 2.1.2). A report that names no
+ * project ID (a timed-out or failed read, or an entry without identity fields) keeps the last
+ * identity that had one, so a checkout never drops out of its project for one bad read, and
+ * carries the report's `gitIdentityError` (null when it has none). It drops the kept `upstream`,
+ * whose ahead/behind may be stale, so no old counts show. Anything else replaces it.
+ * Shared with macOS and the phone through docs/reference/fixtures/project-grouping (MESH-ISSUE.17).
+ */
+export function mergedIdentity(
+  previous: ProjectIdentity | null,
+  next: ProjectIdentity | null,
+): ProjectIdentity | null {
+  if ((next?.projectId ?? null) !== null || previous === null || previous.projectId === null) {
+    return next;
+  }
+  // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
+  const kept: { -readonly [K in keyof ProjectIdentity]: ProjectIdentity[K] } = {
+    ...previous,
+    gitIdentityError: next?.gitIdentityError ?? null,
+  };
+  delete kept.upstream;
+  return kept;
 }
 
 /** What a checkout row is titled: its branch, or the short head when detached. */
@@ -374,9 +409,12 @@ export function groupProjects(
         return a.offset - b.offset;
       })
       .map(({ checkout }) => checkout);
-    const identity = sorted
+    // Titled by whichever checkout reports `repo_name` (C1 Rev 2.1.2), so an older daemon's
+    // checkout listed first does not lowercase the title.
+    const remotes = sorted
       .map((checkout) => checkout.project.identity)
-      .find((candidate) => candidate?.remoteKey != null);
+      .filter((candidate) => candidate?.remoteKey != null);
+    const identity = remotes.find((candidate) => (candidate?.repoName ?? '') !== '') ?? remotes[0];
     const first = sorted[0]?.project;
     return {
       id,

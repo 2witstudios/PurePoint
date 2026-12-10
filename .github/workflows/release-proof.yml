@@ -10,7 +10,9 @@ jobs:
   archive:
     name: Optimized universal Release archive
     runs-on: macos-26
-    timeout-minutes: 45
+    # A green main run took 38 min (36 in the archive step) and one timed out at 45 under
+    # runner contention; 60 leaves headroom while the caches below fill.
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -31,6 +33,12 @@ jobs:
           node-version: '26.13.0'
       - name: Isolate archive Rust output
         run: printf 'CARGO_TARGET_DIR=%s/release-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The archive's Rust build phase (pu-engine and pu-cli, release, both Apple targets) is
+      # about half the job. Build & Test's Debug, single-arch output cannot serve a Release
+      # universal archive, so this job keeps its own dependency cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-archive
       # Pinned release, checked against its SHA-256 instead of Homebrew's moving formula.
       - name: Install log formatter
         env:
@@ -82,6 +90,33 @@ jobs:
           PKGEOF
           done
 
+      # Cloning the pinned Swift packages took about 8 minutes of the archive step.
+      - name: Restore pinned macOS SwiftPM sources
+        id: macos-swiftpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/macos-source-packages/repositories
+            ${{ runner.temp }}/macos-source-packages/checkouts
+          key: ${{ runner.os }}-${{ runner.arch }}-macos-swiftpm-v1-${{ hashFiles('apps/purepoint-macos/purepoint-macos.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Resolve pinned macOS Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project apps/purepoint-macos/purepoint-macos.xcodeproj \
+            -scheme purepoint-macos \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/macos-source-packages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackageUpdates
+      # Saved on resolution, so a later archive failure still leaves the next run a warm cache.
+      - name: Save pinned macOS SwiftPM sources
+        if: steps.macos-swiftpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/macos-source-packages/repositories
+            ${{ runner.temp }}/macos-source-packages/checkouts
+          key: ${{ steps.macos-swiftpm.outputs.cache-primary-key }}
+
       - name: Archive optimized universal app without production credentials
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/release-diagnostics/archive" \
@@ -91,6 +126,8 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/release-derived" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/macos-source-packages" \
+            -skipPackageUpdates \
             -archivePath "$RUNNER_TEMP/PurePoint.xcarchive" \
             ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=''

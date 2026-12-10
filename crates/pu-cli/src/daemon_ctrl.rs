@@ -1436,7 +1436,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "MESH-ISSUE.20: wall-clock elapsed<100ms bound flakes ~1/4"]
     async fn given_refused_connection_should_decide_to_start_one_without_sleeping() {
         // given: a socket file with nothing listening on it (a dead daemon's)
         let tmp = tempfile::TempDir::new().unwrap();

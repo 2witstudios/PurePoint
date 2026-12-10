@@ -802,3 +802,62 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
     }
     handle.abort();
 }
+
+/// MESH-DIVERGE (C16): `pu status --json` shows the checkout's branch
+/// against its upstream, from local refs only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_branch_ahead_of_its_upstream_status_json_should_show_it() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let engine = pu_engine::engine::Engine::with_project_registry(registry).unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let handle = tokio::spawn(async move {
+        server.run().await.unwrap();
+    });
+    let commit = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+    ];
+    let seed = tmp.path().join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]).await;
+    git(
+        &seed,
+        &[&commit[..], &["-q", "--allow-empty", "-m", "init"]].concat(),
+    )
+    .await;
+    git(
+        tmp.path(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    )
+    .await;
+    let origin = tmp.path().join("origin.git");
+    git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]).await;
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "app"],
+    )
+    .await;
+    let root = tmp.path().join("app").canonical().unwrap();
+    let root_s = root.to_str().unwrap();
+    git(
+        &root,
+        &[&commit[..], &["-q", "--allow-empty", "-m", "local"]].concat(),
+    )
+    .await;
+    let result = json(&socket, &root, &["--project", root_s, "init", "--json"]).await;
+    assert_eq!(result["created"], true);
+
+    let status = json(&socket, &root, &["--project", root_s, "status", "--json"]).await;
+    assert_eq!(status["type"], "status_report");
+    assert_eq!(
+        status["upstream"],
+        serde_json::json!({"upstream_ref": "origin/main", "ahead": 1, "behind": 0}),
+        "{status}"
+    );
+    handle.abort();
+}

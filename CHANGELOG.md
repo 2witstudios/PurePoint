@@ -42,6 +42,7 @@ relaunch. If recovery already ran, you're done.
 ### Changed
 - On macOS, the project browser now stores its cookies with a key of its own instead of your login keychain, so sign-ins carry between the sign-in window and the pane. Sites you signed in to in the browser pane before this update need one more sign-in.
 
+- Each project's identity now says how its branch stands against its upstream: the upstream (`origin/main`), commits ahead and behind, and when the remote was last fetched. The daemon reads this from local refs and never fetches for it. `pu status --json` and `pu projects list --json` include it as `upstream`, and apps are told when it changes, a fetch that moved nothing included (at most once a second per project). A slow or broken upstream read leaves the upstream out without affecting the rest of the project's identity. Older apps ignore it.
 ### Fixed
 - A project whose remote is a plain `codecommit://Repo` (region from the AWS profile) now gets a project ID shared across computers, instead of a local-only one.
 - On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.

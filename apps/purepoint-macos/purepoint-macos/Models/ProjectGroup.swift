@@ -27,10 +27,13 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     var gitIdentityError: String?
     /// The repository's name in its original case, from the remote's path (C1 Rev 2.1.2).
     var repoName: String?
+    /// The branch against its upstream (C16); nil with no upstream or from an older daemon.
+    var upstream: UpstreamStatus?
 
     init(
         projectId: String? = nil, remoteKey: String? = nil, remoteURL: String? = nil, defaultBranch: String? = nil,
-        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil, repoName: String? = nil
+        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil, repoName: String? = nil,
+        upstream: UpstreamStatus? = nil
     ) {
         self.projectId = projectId
         self.remoteKey = remoteKey
@@ -40,10 +43,11 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.head = head
         self.gitIdentityError = gitIdentityError
         self.repoName = repoName
+        self.upstream = upstream
     }
 
     enum CodingKeys: String, CodingKey {
-        case head
+        case head, upstream
         case projectId = "project_id"
         case remoteKey = "remote_key"
         case remoteURL = "remote_url"
@@ -57,11 +61,16 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     /// one bad value never loses the report it came in (the project list, an inventory entry).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+        // An empty string reads as absent too, as on Windows and the phone bridge (MESH-ISSUE.17).
+        func field(_ key: CodingKeys) -> String? {
+            guard let value = (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil, !value.isEmpty else { return nil }
+            return value
+        }
         self.init(
             projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
             defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
-            gitIdentityError: field(.gitIdentityError), repoName: field(.repoName))
+            gitIdentityError: field(.gitIdentityError), repoName: field(.repoName),
+            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
     /// A repository the daemon identified that has no identifying remote yet: it can be
@@ -70,6 +79,23 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
 
     /// Whether the daemon reported anything at all — false from a daemon older than MESH-PROJ.1.
     var isReported: Bool { self != ProjectIdentity() }
+
+    /// The identity a checkout holds after `report` arrives (C1 Rev 2.1.2). A report that names
+    /// no project ID (a timed-out or failed read, or an entry without identity fields) keeps the
+    /// last identity that had one, so a checkout never drops out of its project for one bad
+    /// read, and carries the report's `gitIdentityError` (nil when it has none). It drops the kept
+    /// `upstream`, whose ahead/behind may be stale, so no old counts show. Anything else replaces it. Shared with Windows and the phone through
+    /// docs/reference/fixtures/project-grouping (MESH-ISSUE.17).
+    static func merged(_ report: ProjectIdentity?, keeping previous: ProjectIdentity?) -> ProjectIdentity? {
+        let next = report?.isReported == true ? report : nil
+        guard next?.projectId?.isEmpty ?? true, var kept = previous, kept.projectId?.isEmpty == false else {
+            return next
+        }
+        kept.gitIdentityError = next?.gitIdentityError
+        // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
+        kept.upstream = nil
+        return kept
+    }
 
     /// The repository's name, what a project row is titled: the daemon's `repo_name` in its
     /// original case (C1 Rev 2.1.2), else the (lowercased) remote key's last path component
@@ -311,7 +337,10 @@ enum ProjectGrouping {
                 }
                 return a.offset < b.offset
             }.map(\.element)
-            let identity = members.lazy.compactMap(\.project.identity).first { $0.remoteKey != nil }
+            // Titled by whichever checkout reports `repo_name` (C1 Rev 2.1.2), so an older
+            // daemon's checkout listed first does not lowercase the title.
+            let remotes = members.compactMap(\.project.identity).filter { $0.remoteKey != nil }
+            let identity = remotes.first { $0.repoName?.isEmpty == false } ?? remotes.first
             let name = identity?.repositoryName ?? members.first?.project.projectName ?? key
             return ProjectGroup(id: key, name: name, remoteKey: identity?.remoteKey, checkouts: members)
         }

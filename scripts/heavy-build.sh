@@ -19,16 +19,32 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
+LOCK="${PU_HEAVY_BUILD_LOCK:-$HOME/.pu/heavy-build.lock}"
+MIN_FREE_GIB="${PU_HEAVY_BUILD_MIN_FREE_GIB:-10}"
+
+# Whether the lock file is held right now: a try-lock on a fresh open of it fails.
+lock_is_held() {
+  [ -e "$LOCK" ] || return 1
+  python3 -c 'import fcntl, sys
+with open(sys.argv[1], "a") as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+sys.exit(1)' "$LOCK"
+}
+
 # Re-entrant: a command run under the lock (npm test, whose helper build calls this script
 # again) already holds it, so a nested call runs straight through: no second lock, which
 # would wait forever on its own holder, and no second disk check. The marker counts only
-# while the wrapper that set it is alive, so a stale exported value never bypasses the lock.
-if [ -n "${PU_HEAVY_BUILD_HELD:-}" ] && kill -0 "$PU_HEAVY_BUILD_HELD" 2>/dev/null; then
+# while it names a live heavy-build.sh and the lock is really held: a stale exported value,
+# or one whose pid the system has since given to another process, never bypasses the lock
+# or the disk floor.
+if [ -n "${PU_HEAVY_BUILD_HELD:-}" ] && kill -0 "$PU_HEAVY_BUILD_HELD" 2>/dev/null \
+  && case "$(ps -o command= -p "$PU_HEAVY_BUILD_HELD" 2>/dev/null)" in *heavy-build.sh*) true ;; *) false ;; esac \
+  && lock_is_held; then
   exec "$@"
 fi
-
-LOCK="${PU_HEAVY_BUILD_LOCK:-$HOME/.pu/heavy-build.lock}"
-MIN_FREE_GIB="${PU_HEAVY_BUILD_MIN_FREE_GIB:-10}"
 
 mkdir -p "$(dirname "$LOCK")"
 exec 9>>"$LOCK"

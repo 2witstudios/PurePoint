@@ -8,8 +8,8 @@
 //!   `subscription-state` `daemon_lost` and ends the loop (the Swift `onDaemonLost`).
 //! - [`workspace`]: `subscribe_workspace` per project root, raising `workspace-event`; the
 //!   app's answers are written on the same connection ([`Subscriptions::answer_workspace`]).
-//! - [`projects`]: `subscribe_projects` for the app, raising `projects-changed`; it never
-//!   gives up while running.
+//! - [`projects`]: `subscribe_projects` for the app and for each connected machine, raising
+//!   `projects-changed` (a machine's with its `machineId`); it never gives up while running.
 //!
 //! Every stream also raises `subscription-state` (`subscribed`, `retrying`, `daemon_lost`,
 //! `failed`). Stopping a stream aborts its task, which closes its connection.
@@ -24,7 +24,8 @@
 //!
 //! Tauri surface (front end: `ui/src/services/subscriptions.ts`): commands
 //! `subscriptions_start_project`, `subscriptions_stop_project`,
-//! `subscriptions_start_projects`, `subscriptions_stop_projects` and
+//! `subscriptions_start_projects`, `subscriptions_stop_projects`,
+//! `subscriptions_start_machine_projects`, `subscriptions_stop_machine_projects` and
 //! `subscriptions_answer_workspace`.
 
 pub mod projects;
@@ -367,6 +368,8 @@ impl Drop for ProjectSubscriptions {
 struct Running {
     projects: HashMap<String, ProjectSubscriptions>,
     list: Option<JoinHandle<()>>,
+    /// Each machine's projects list, by its lowercased id.
+    machine_lists: HashMap<String, JoinHandle<()>>,
 }
 
 /// The app's running subscriptions (Tauri state).
@@ -395,6 +398,18 @@ impl Subscriptions {
         )
     }
 
+    /// Emits `machine`'s events with its (lowercased) id.
+    fn machine_emit(&self, machine: &str) -> Emit {
+        let emit = self.emit.clone();
+        let machine_id = machine.to_ascii_lowercase();
+        Arc::new(move |event: SubscriptionEvent| {
+            emit(SubscriptionEvent::Remote(RemoteEvent::new(
+                &machine_id,
+                &event,
+            )));
+        })
+    }
+
     fn running(&self) -> std::sync::MutexGuard<'_, Running> {
         self.running.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -415,16 +430,7 @@ impl Subscriptions {
     ) {
         let emit = match machine_id {
             None => self.emit.clone(),
-            Some(machine) => {
-                let emit = self.emit.clone();
-                let machine_id = machine.to_ascii_lowercase();
-                Arc::new(move |event: SubscriptionEvent| {
-                    emit(SubscriptionEvent::Remote(RemoteEvent::new(
-                        &machine_id,
-                        &event,
-                    )));
-                }) as Emit
-            }
+            Some(machine) => self.machine_emit(machine),
         };
         let answers = workspace::AnswerWriter::default();
         let status = tokio::spawn(status::run(
@@ -495,6 +501,38 @@ impl Subscriptions {
         task.map(|task| task.abort()).is_some()
     }
 
+    /// Follow `machine_id`'s registered projects and their identities (C16 upstream included)
+    /// on its daemon, through the relay, unless already following them. Its `projects-changed`
+    /// events carry the machine's id. False if it was already running. Must be called inside a
+    /// Tokio runtime.
+    pub fn start_projects_on(&self, client: &DaemonClient, machine_id: &str) -> bool {
+        let key = machine_id.to_ascii_lowercase();
+        let mut running = self.running();
+        if running
+            .machine_lists
+            .get(&key)
+            .is_some_and(|task| !task.is_finished())
+        {
+            return false;
+        }
+        let task = tokio::spawn(projects::run(
+            client.clone(),
+            self.policies.projects,
+            self.machine_emit(machine_id),
+        ));
+        running.machine_lists.insert(key, task);
+        true
+    }
+
+    /// Stop following `machine_id`'s projects; false if it was not running.
+    pub fn stop_projects_on(&self, machine_id: &str) -> bool {
+        let task = self
+            .running()
+            .machine_lists
+            .remove(&machine_id.to_ascii_lowercase());
+        task.map(|task| task.abort()).is_some()
+    }
+
     /// Write the app's answer to workspace request `request_id` on `project_root`'s
     /// workspace connection (on `machine_id`'s daemon, or the local one); false when it has
     /// none or the write failed.
@@ -519,13 +557,21 @@ impl Subscriptions {
     /// Stops every project's subscriptions and the projects list (the page that started them
     /// reloaded or its renderer crashed). Returns how many project subscriptions stopped.
     pub fn stop_all(&self) -> usize {
-        let (projects, list) = {
+        let (projects, list, machine_lists) = {
             let mut running = self.running();
             let projects: Vec<_> = running.projects.drain().collect();
-            (projects, running.list.take())
+            let machine_lists: Vec<_> = running
+                .machine_lists
+                .drain()
+                .map(|(_, task)| task)
+                .collect();
+            (projects, running.list.take(), machine_lists)
         };
         if let Some(list) = list {
             list.abort();
+        }
+        for task in machine_lists {
+            task.abort();
         }
         projects.len()
     }
@@ -589,6 +635,27 @@ pub async fn subscriptions_start_projects(
 #[tauri::command]
 pub fn subscriptions_stop_projects(subscriptions: State<'_, Subscriptions>) -> bool {
     subscriptions.stop_projects()
+}
+
+/// Follow a machine's registered projects and identities on its daemon (through the relay);
+/// false if already following them.
+#[tauri::command]
+pub async fn subscriptions_start_machine_projects(
+    machines: State<'_, MachineClients>,
+    subscriptions: State<'_, Subscriptions>,
+    machine_id: String,
+) -> Result<bool, DaemonError> {
+    // Async so the stream is spawned on the Tokio runtime (sync commands run on the main thread).
+    Ok(subscriptions.start_projects_on(&machines.client(&machine_id), &machine_id))
+}
+
+/// Stop following a machine's registered projects.
+#[tauri::command]
+pub fn subscriptions_stop_machine_projects(
+    subscriptions: State<'_, Subscriptions>,
+    machine_id: String,
+) -> bool {
+    subscriptions.stop_projects_on(&machine_id)
 }
 
 /// Answer a workspace command on a project's workspace subscription; false when it has none.

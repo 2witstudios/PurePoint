@@ -1,6 +1,7 @@
 // AppState (WIN-6.0): project management, following the daemon's project list, active project
 // routing, pending selections, event dispatch, machines and the sidebar projections.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectsChanged } from '../services/subscriptions';
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 const invoke = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
@@ -575,7 +576,12 @@ describe('AppState backend events', () => {
 
 describe('AppState machines', () => {
   function fakeDirectory(machines: Machine[]) {
-    const states: { connected: number; disconnected: number; machine: Machine }[] = [];
+    const states: {
+      connected: number;
+      disconnected: number;
+      machine: Machine;
+      pushes: ProjectsChanged[];
+    }[] = [];
     const directory: MachineDirectory = {
       displayPath: '%USERPROFILE%\\.pu\\machines.json',
       load: () => Promise.resolve([...machines]),
@@ -583,7 +589,7 @@ describe('AppState machines', () => {
       remove: () => Promise.resolve(),
       isUserDisconnected: (id) => id === 'off',
       makeState: (machine) => {
-        const record = { connected: 0, disconnected: 0, machine };
+        const record = { connected: 0, disconnected: 0, machine, pushes: [] as ProjectsChanged[] };
         states.push(record);
         const state: MachineState = {
           get machine() {
@@ -619,6 +625,9 @@ describe('AppState machines', () => {
           showHiddenProjects: () => {},
           dismissError: () => {},
           openProject: () => Promise.resolve(),
+          handleProjectsChanged: (event) => {
+            record.pushes.push(event);
+          },
         };
         return state;
       },
@@ -645,6 +654,37 @@ describe('AppState machines', () => {
     expect(app.machines.map((m) => m.machine.name)).toEqual(['Renamed']);
     expect(states[1]?.disconnected).toBe(1);
     expect(app.machineSnapshots()[0]?.name).toBe('Renamed');
+  });
+
+  it("hands a computer's projects push to that computer, not to this PC (C16)", async () => {
+    const { directory, states } = fakeDirectory([{ id: 'M1', name: 'Box', sshHost: 'box' }]);
+    const app = new AppState({
+      machines: directory,
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    const push = { machineId: 'm1', projects: ['/srv/pp'], identities: [] };
+    app.handleProjectsChanged(push);
+    expect(states[0]?.pushes).toEqual([push]);
+    expect(app.projects).toEqual([]);
+  });
+
+  it('ignores a projects push from a computer that is gone', async () => {
+    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
+    const { directory, states } = fakeDirectory(machines);
+    const app = new AppState({
+      machines: directory,
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    machines.splice(0, 1);
+    await app.reloadMachines();
+    app.handleProjectsChanged({ machineId: 'm1', projects: ['/srv/pp'], identities: [] });
+    app.handleProjectsChanged({ machineId: 'never', projects: ['/srv/pp'], identities: [] });
+    expect(states[0]?.pushes).toEqual([]);
+    expect(app.projects).toEqual([]);
   });
 
   it('logs a registry that cannot be read', async () => {

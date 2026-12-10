@@ -717,3 +717,236 @@ final class PhoneWorktreeLocationTests: XCTestCase {
         XCTAssertNil(plain.fields["fetchBase"])
     }
 }
+
+// MARK: - MESH-DIVERGE: ahead/behind per checkout (C16)
+
+final class PhoneUpstreamBadgeTests: XCTestCase {
+    private func group(_ specs: [(id: String, branch: String?, upstream: String?)]) throws -> PhoneProjectGroup {
+        let machines = try specs.map { spec -> AgentMachine in
+            var fields = [#""projectId":"p-abcdefghijklmnop""#, #""remoteKey":"github.com/o/repo""#]
+            if let branch = spec.branch { fields.append(#""currentBranch":"\#(branch)""#) }
+            if let upstream = spec.upstream { fields.append(#""upstream":\#(upstream)"#) }
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.id.uppercased())","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":{\#(fields.joined(separator: ","))}}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+    private let upToDate = #"{"upstreamRef":"origin/main","ahead":0,"behind":0,"fetchedAtMs":1765300000000}"#
+    private let diverged = #"{"upstreamRef":"origin/main","ahead":2,"behind":5,"fetchedAtMs":1765300000000}"#
+
+    func testGivenADivergedCheckoutShouldShowAheadAndBehind() throws {
+        let g = try group([("a", "main", diverged)])
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "↑2 ↓5")
+        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/x", ahead: 3, behind: 0).note(showsUpToDate: false), "↑3 ↓0")
+    }
+
+    func testGivenALoneUpToDateCheckoutShouldShowNothing() throws {
+        let g = try group([("a", "main", upToDate), ("b", "pu/other", upToDate)])
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[1]))
+    }
+
+    func testGivenTheSameBranchAtTwoLocationsShouldAlwaysShowEachState() throws {
+        let g = try group([("a", "main", upToDate), ("b", "main", diverged)])
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "Up to date")
+        XCTAssertEqual(g.upstreamNote(for: g.checkouts[1])?.note, "↑2 ↓5")
+    }
+
+    func testGivenNoUpstreamOrAnOldDaemonShouldShowNothing() throws {
+        let g = try group([("a", "main", nil), ("b", "main", nil)])
+        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
+        XCTAssertEqual(g.sharedBranches, ["main"])
+        let detached = try group([("a", nil, upToDate), ("b", nil, upToDate)])
+        XCTAssertTrue(detached.sharedBranches.isEmpty)
+    }
+
+    func testGivenAMalformedUpstreamShouldDropOnlyItAndKeepTheIdentity() throws {
+        let g = try group([("a", "main", #"{"upstreamRef":"origin/main","ahead":"two"}"#)])
+        XCTAssertNil(g.checkouts[0].project.identity?.upstream)
+        XCTAssertEqual(g.checkouts[0].project.identity?.currentBranch, "main")
+        XCTAssertEqual(g.id, "p-abcdefghijklmnop")
+    }
+
+    func testGivenTheAccessibilityLabelShouldNameTheUpstreamAndHowFreshItIs() throws {
+        let status = PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 2, behind: 5, fetchedAtMs: 1_765_300_000_000)
+        XCTAssertEqual(status.summary(formatDate: { _ in "Dec 9" }), "2 ahead, 5 behind origin/main, as of Dec 9")
+        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 0, behind: 0).summary(),
+                       "Up to date with origin/main, not fetched yet")
+    }
+}
+
+// MARK: - MESH-ISSUE.17: the shared project grouping table
+
+/// docs/reference/fixtures/project-grouping, also loaded by the macOS/iPad tests
+/// (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts) and the
+/// bridge tests (project-grouping-fixture.test.js), so the three groupings cannot drift apart.
+/// Each report reaches the phone as the bridge relays it: non-empty fields, in camelCase (the
+/// bridge test holds the bridge to that).
+final class PhoneProjectGroupingFixtureTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // PurePointTests
+        .deletingLastPathComponent()  // purepoint-mobile
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
+
+    /// A wire report as the bridge relays it, or nil for an entry with no identity fields.
+    private func relayed(_ report: Any) throws -> String? {
+        guard let fields = report as? [String: Any] else { return nil }
+        var camel: [String: Any] = [:]
+        for (name, value) in fields {
+            if let text = value as? String, text.isEmpty { continue }
+            // The bridge relays C16 `upstream` in camelCase too, `fetchedAtMs` null when absent.
+            if name == "upstream", let upstream = value as? [String: Any] {
+                camel["upstream"] = [
+                    "upstreamRef": upstream["upstream_ref"] ?? NSNull(), "ahead": upstream["ahead"] ?? NSNull(),
+                    "behind": upstream["behind"] ?? NSNull(), "fetchedAtMs": upstream["fetched_at_ms"] ?? NSNull(),
+                ]
+                continue
+            }
+            let parts = name.split(separator: "_")
+            let key = parts.enumerated().map { $0.offset == 0 ? String($0.element) : $0.element.prefix(1).uppercased() + $0.element.dropFirst() }.joined()
+            camel[key] = value
+        }
+        guard !camel.isEmpty else { return nil }
+        return String(decoding: try JSONSerialization.data(withJSONObject: camel, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    private func machine(_ computer: [String: Any], projects: [String]) throws -> AgentMachine {
+        let id = try XCTUnwrap(computer["id"] as? String), name = try XCTUnwrap(computer["name"] as? String)
+        let version = (computer["protocol"] as? Int).map(String.init) ?? "null"
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":true,"protocolVersion":\#(version),"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[\#(projects.joined(separator: ","))],"worktrees":[],"metadataStatus":"complete"}"#
+        return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+    }
+
+    func testGivenTheSharedFixtureShouldGroupLikeEveryClient() throws {
+        // The fixture is read from the source tree, which a test run on a device cannot see.
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "the shared fixture is only readable from the source tree (simulator)")
+        let data = try Data(contentsOf: Self.fixtureURL)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cases = try XCTUnwrap(fixture["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for fixtureCase in cases {
+            let name = try XCTUnwrap(fixtureCase["name"] as? String)
+            let computers = try XCTUnwrap(fixtureCase["computers"] as? [[String: Any]])
+            let checkouts = try XCTUnwrap(fixtureCase["checkouts"] as? [[String: Any]])
+            // Each computer's project list, report by report, through keepingIdentities as the
+            // model applies each fresh list.
+            let machines = try computers.map { computer -> AgentMachine in
+                let id = try XCTUnwrap(computer["id"] as? String)
+                let mine = checkouts.filter { $0["computer"] as? String == id }
+                let steps = mine.map { ($0["reports"] as? [Any])?.count ?? 0 }.max() ?? 0
+                var current: AgentMachine?
+                for step in 0..<max(steps, 1) {
+                    let projects = try mine.map { checkout -> String in
+                        let root = try XCTUnwrap(checkout["root"] as? String)
+                        let reports = checkout["reports"] as? [Any] ?? []
+                        let report = try reports.isEmpty ? nil : relayed(reports[min(step, reports.count - 1)])
+                        let folder = (root as NSString).lastPathComponent
+                        let identity = report.map { #","identity":\#($0)"# } ?? ""
+                        return #"{"id":"\#(root)","name":"\#(folder)","available":true,"error":null\#(identity)}"#
+                    }
+                    var next = try machine(computer, projects: projects)
+                    next.registeredProjects = WorkspaceProject.keepingIdentities(
+                        next.registeredProjects ?? [], previous: current?.registeredProjects)
+                    current = next
+                }
+                return try XCTUnwrap(current)
+            }
+            let groups = PhoneProjectGrouping.groups(machines, connected: true)
+            let actual: [[String: Any]] = groups.map { group in
+                let legacy = group.checkouts.count == 1
+                    && group.id == WorkspaceLocation.key([group.checkouts[0].machine.id, group.checkouts[0].project.id])
+                return [
+                    "key": legacy ? NSNull() : group.id as Any,
+                    "title": group.name,
+                    "remoteKey": group.remoteKey ?? NSNull() as Any,
+                    "noRemote": group.isLocalOnly,
+                    "checkouts": group.checkouts.map { checkout -> [String: Any] in
+                        [
+                            "computer": checkout.machine.id,
+                            "root": checkout.project.id,
+                            "branchTitle": checkout.project.identity?.branchTitle ?? NSNull() as Any,
+                            "gitIdentityError": checkout.project.identity?.gitIdentityError ?? NSNull() as Any,
+                            "fetchesBase": PhoneWorktreeLocations.fetchesBase(checkout),
+                            "upstreamRef": checkout.project.identity?.upstream?.upstreamRef ?? NSNull() as Any,
+                        ]
+                    },
+                ]
+            }
+            let expected = try XCTUnwrap(fixtureCase["expect"] as? [[String: Any]])
+            XCTAssertEqual(NSArray(array: actual), NSArray(array: expected), name)
+        }
+    }
+}
+
+/// C16 (Rev 2.3.1): the shared fixture's `upstream` table, as the iPhone decodes and words it.
+/// Each wire value reaches the decoder in camelCase as is (not filtered by the bridge first), so
+/// the phone's own decoder must reject what the desktops reject.
+final class PhoneUpstreamFixtureTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // PurePointTests
+        .deletingLastPathComponent()  // purepoint-mobile
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
+
+    private func json(_ value: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]), as: UTF8.self)
+    }
+
+    /// The project: this checkout (computer "a", with the upstream) and one per other branch.
+    private func group(branch: String?, upstream: Any?, others: [String?]) throws -> PhoneProjectGroup {
+        let specs: [(id: String, branch: String?, upstream: Any?)] =
+            [("a", branch, upstream)] + others.enumerated().map { ("b\($0.offset)", $0.element, nil) }
+        let machines = try specs.map { spec -> AgentMachine in
+            var identity: [String: Any] = ["projectId": "p-abcdefghijklmnop", "remoteKey": "github.com/o/repo"]
+            if let branch = spec.branch { identity["currentBranch"] = branch }
+            if let wire = spec.upstream as? [String: Any] {
+                identity["upstream"] = Dictionary(uniqueKeysWithValues: wire.map { key, value in
+                    (["upstream_ref": "upstreamRef", "fetched_at_ms": "fetchedAtMs"][key] ?? key, value)
+                })
+            }
+            let machineJSON = #"{"id":"\#(spec.id)","name":"\#(spec.id)","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(try self.json(identity))}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(machineJSON.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+
+    func testGivenTheSharedUpstreamCasesShouldDecodeAndWordThemLikeEveryClient() throws {
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "the shared fixture is only readable from the source tree (simulator)")
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
+        let cases = try XCTUnwrap(fixture["upstream"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        let fixedDate: (Date) -> String = { String(Int64(($0.timeIntervalSince1970 * 1000).rounded())) }
+        for upstreamCase in cases {
+            let name = upstreamCase["name"] as? String ?? "?"
+            let branch = upstreamCase["branch"] as? String
+            let others = (upstreamCase["otherBranches"] as? [Any] ?? []).map { $0 as? String }
+            let g = try group(branch: branch, upstream: upstreamCase["wire"], others: others)
+            let checkout = try XCTUnwrap(g.checkouts.first { $0.machine.id == "a" }, name)
+            let status = checkout.project.identity?.upstream
+            let sharesBranch = branch.map { g.sharedBranches.contains($0) } ?? false
+            let decoded: Any = status.map { s -> [String: Any] in
+                ["upstreamRef": s.upstreamRef, "ahead": s.ahead, "behind": s.behind,
+                 "fetchedAtMs": s.fetchedAtMs.map { $0 as Any } ?? NSNull()]
+            } ?? NSNull()
+            let actual: [String: Any] = [
+                "decoded": decoded,
+                "sharesBranch": sharesBranch,
+                "note": g.upstreamNote(for: checkout)?.note ?? NSNull() as Any,
+                "summary": status.map { $0.summary(formatDate: fixedDate) } ?? NSNull() as Any,
+            ]
+            let expected: [String: Any] = [
+                "decoded": upstreamCase["decoded"] ?? NSNull(),
+                "sharesBranch": upstreamCase["sharesBranch"] ?? false,
+                "note": upstreamCase["note"] ?? NSNull(),
+                "summary": upstreamCase["summary"] ?? NSNull(),
+            ]
+            XCTAssertEqual(NSDictionary(dictionary: actual), NSDictionary(dictionary: expected), name)
+        }
+    }
+}
+
