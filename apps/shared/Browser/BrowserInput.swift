@@ -21,7 +21,11 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     /// window for the passkey prompt); absent from older daemons.
     var passkeyRefused: String? = nil
 
+    /// In the visible sign-in window on the project's machine (absent from older daemons).
+    var signIn: Bool? = nil
+
     var isHumanDriving: Bool { driver == "human" }
+    var isSigningIn: Bool { signIn == true }
 
     /// The banner explaining a refused passkey request, unless the person dismissed it for
     /// that site (Windows `passkeyNotice`).
@@ -37,6 +41,7 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
         case canGoBack = "can_go_back"
         case canGoForward = "can_go_forward"
         case width, height
+        case signIn = "sign_in"
         case passkeyRefused = "passkey_refused"
     }
 }

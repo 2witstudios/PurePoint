@@ -566,6 +566,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
 | `person.3.fill` | `users-round` | `Models/ScheduleEvent.swift` |
+| `person.badge.key` | `key` | `Views/Browser/BrowserPaneView.swift` |
 | `person.fill` | `user` | `Views/Browser/BrowserPaneView.swift` |
 | `photo` | `image` | `Views/Chat/PiPointGuardChatView.swift` |
 | `photo.on.rectangle` | `images` | `apps/shared/AgentChat/ChatImagePicker.swift` |

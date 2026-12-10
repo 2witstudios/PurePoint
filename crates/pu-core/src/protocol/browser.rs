@@ -39,6 +39,11 @@ pub struct BrowserTabInfo {
     /// The agent that opened the tab; `None` when the person did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opener: Option<String>,
+    /// The tab is in the visible sign-in window (`SignIn`): the person is signing in
+    /// there, and agents' page actions wait until they are done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub sign_in: bool,
     /// The site whose passkey request the browser refused on this page: headless,
     /// it has no window for the passkey prompt. Panes say so, and the person picks
     /// another way to sign in. Cleared when the tab leaves that site.
@@ -163,6 +168,17 @@ pub enum BrowserOp {
         /// The agent opening it (`PU_AGENT_ID`); `None` for the person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opener: Option<String>,
+    },
+    /// Restart the project's browser in a visible window on this machine, for signing in
+    /// to sites the headless browser cannot (Google, passkeys, password managers). Opens
+    /// `url` there. → `BrowserTab`. With `done`, closes that window and returns to the
+    /// headless browser → `Ok`. Agents' page actions wait while it is open.
+    SignIn {
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        done: bool,
     },
     /// → `BrowserTabs`. Never starts the browser.
     List,
@@ -296,7 +312,7 @@ fn default_scale() -> f64 {
 impl BrowserOp {
     pub fn tab_id(&self) -> Option<&str> {
         match self {
-            Self::Open { .. } | Self::List => None,
+            Self::Open { .. } | Self::List | Self::SignIn { .. } => None,
             Self::Close { tab_id }
             | Self::Navigate { tab_id, .. }
             | Self::History { tab_id, .. }
@@ -319,7 +335,7 @@ impl BrowserOp {
     /// Points an op that names no tab at `tab_id` (an attach stream's tab).
     pub fn default_tab(&mut self, id: &str) {
         let slot = match self {
-            Self::Open { .. } | Self::List => return,
+            Self::Open { .. } | Self::List | Self::SignIn { .. } => return,
             Self::Close { tab_id }
             | Self::Navigate { tab_id, .. }
             | Self::History { tab_id, .. }

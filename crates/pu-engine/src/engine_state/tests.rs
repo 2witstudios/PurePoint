@@ -529,8 +529,20 @@ async fn given_restart_should_reconcile_each_stage_per_c12() {
     sweeper.dirty.lock().unwrap().push(dirty.clone());
     let report = after.reconcile(sweeper.clone()).await.unwrap();
 
-    assert_eq!(report.failed, vec![clean.clone(), dirty.clone()]);
-    assert_eq!(report.interrupted, vec![starting.clone(), gone.clone()]);
+    // Runs created in the same millisecond come back in run-id order, and run
+    // ids are random, so compare these as sets rather than by creation order.
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        sorted(report.failed.clone()),
+        sorted(vec![clean.clone(), dirty.clone()])
+    );
+    assert_eq!(
+        sorted(report.interrupted.clone()),
+        sorted(vec![starting.clone(), gone.clone()])
+    );
     assert_eq!(report.unknown.len(), 1);
     assert_eq!(report.unknown[0].0, alive);
     assert_eq!(report.worktrees_removed, vec!["/wt/clean".to_string()]);

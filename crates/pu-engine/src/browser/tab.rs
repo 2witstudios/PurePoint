@@ -98,6 +98,7 @@ impl Tab {
             width: viewport.width,
             height: viewport.height,
             opener: None,
+            sign_in: false,
             passkey_refused: None,
         };
         Self {
@@ -121,6 +122,12 @@ impl Tab {
             viewport_confirmed: std::sync::atomic::AtomicBool::new(true),
             passkey_origin: Mutex::default(),
         }
+    }
+
+    /// Marks the tab as one of the visible sign-in window's.
+    pub fn mark_sign_in(&self) {
+        self.info
+            .send_if_modified(|info| !std::mem::replace(&mut info.sign_in, true));
     }
 
     pub fn info(&self) -> BrowserTabInfo {
