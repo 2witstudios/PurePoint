@@ -68,7 +68,7 @@ final class NavPerfUITests: XCTestCase {
             "PerfLongChat.json is missing from the UI test bundle")
         let steps = Self.longChatSteps.map { agent in
             "/workspace:ws-\(agent)|" + (agent == Self.longChat ? "nav.chat.content" : "nav.switch")
-        }
+        } + ["@scroll|scroll.done", "@scroll-streaming|scroll.streaming.done"]
         let run = try runScript(steps: steps, streamingAll: false, environment: ["PP_PERF_LONG_CHAT": snapshot.path])
         let context = "400-item chat, reference load \(run.load)"
         let chatSteps = Set(Self.longChatSteps.indices.filter { Self.longChatSteps[$0] == Self.longChat })
@@ -85,6 +85,40 @@ final class NavPerfUITests: XCTestCase {
         Self.reportStalls(
             run.stalls(inSteps: chatSteps.subtracting([0])), over: 33, budget: 0,
             context: "during \(chatSteps.count - 1) switches to the long chat (NAV-7)")
+        Self.reportScroll(run, "scroll", stalls: run.stalls(inSteps: [Self.longChatSteps.count]), context: context)
+        Self.reportScroll(
+            run, "scroll.streaming", stalls: run.stalls(inSteps: [Self.longChatSteps.count + 1]),
+            context: "while the last reply streams, " + context)
+    }
+
+    /// Six quick scroll gestures over the long chat's transcript, driven in the app one scroll
+    /// event per frame (`kind` is `scroll`, or `scroll.streaming` with the last reply growing):
+    /// frame intervals, hitches (a frame over 1.5 refresh intervals) and the hitch time ratio
+    /// (time past each frame's deadline per second of scrolling), then how often each chat view
+    /// body or scroll callback ran per frame, which names what re-evaluates while scrolling.
+    private static func reportScroll(_ run: ScriptRun, _ kind: String, stalls: [Double], context: String) {
+        let frames = run.values[kind + ".frame"] ?? []
+        XCTAssertFalse(frames.isEmpty, "No \(kind).frame samples")
+        let refresh = run.values[kind + ".refresh"]?.first ?? 1000.0 / 60
+        let sorted = frames.sorted()
+        let hitches = frames.filter { $0 > refresh * 1.5 }
+        let late = frames.reduce(0) { $0 + max(0, $1 - refresh) }
+        let seconds = frames.reduce(0, +) / 1000
+        let ratio = seconds > 0 ? late / seconds : 0
+        print(String(
+            format: "PERF chat.%@.frame n=%d p50=%.1fms p95=%.1fms max=%.1fms refresh=%.1fms hitches=%d (NAV-7, %@)",
+            kind, sorted.count, PerfUITests.percentile(sorted, 0.5), PerfUITests.percentile(sorted, 0.95), sorted.last ?? 0,
+            refresh, hitches.count, context))
+        print(String(
+            format: "PERF chat.%@.hitchRatio %.1fms/s budget <=5ms/s: %@ (NAV-7, %d frames)",
+            kind, ratio, verdict(ratio <= 5), frames.count))
+        reportStalls(stalls, over: 33, budget: 0, context: "during 6 \(kind) gestures over the long chat (NAV-7)")
+        let countPrefix = kind + ".count."
+        let counts = run.values.filter { $0.key.hasPrefix(countPrefix) }
+            .map { (String($0.key.dropFirst(countPrefix.count)), $0.value.last ?? 0) }
+            .sorted { $0.1 > $1.1 }
+            .map { String(format: "%@=%.0f (%.2f/frame)", $0.0, $0.1, $0.1 / Double(max(1, frames.count))) }
+        print("PERF chat.\(kind).evaluations " + (counts.isEmpty ? "none" : counts.joined(separator: " ")))
     }
 
     // MARK: - Script
