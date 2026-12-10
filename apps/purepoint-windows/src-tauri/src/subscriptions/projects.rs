@@ -1,20 +1,34 @@
 //! Port of `Services/DaemonProjectsSubscription.swift`: the daemon's registered projects
 //! (protocol 13). The daemon sends the full list of roots when the stream opens and again
-//! after every add, remove or reorder, so a project added or removed anywhere shows up
-//! without polling. Unlike the status stream it never gives up: a restarted daemon is
-//! simply subscribed to again.
+//! after every add, remove or reorder, and with each root's git identity (MESH-PROJ.1) after
+//! an identity change, upstream divergence (C16) included, at most once per root per second.
+//! So a project added or removed anywhere, or a checkout that moved ahead or behind, shows up
+//! without polling. Unlike the status stream it never gives up: a restarted daemon is simply
+//! subscribed to again.
+//!
+//! On a machine's daemon (the Mac's per-machine `DaemonProjectsSubscription`) the loop follows
+//! the machine's gate (MACH-014): it waits while the machine is down, and does not retry then.
 
 use pu_core::protocol::{Request, Response};
 
-use super::{Emit, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState};
+use super::{
+    Emit, Gated, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState,
+};
 use super::{emit_state, next_reply};
 use crate::daemon::client::{DaemonClient, DaemonError, parse, write_request};
 
 /// Runs until the task is aborted.
 pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
     let mut retries = Retries::new(policy);
+    let mut gated = Gated::new(&client);
+    let local = !gated.is_remote();
     loop {
-        let error = stream(&client, &emit).await;
+        gated.before_attempt().await;
+        let error = stream(&client, &emit, local).await;
+        if !gated.failure_counts() {
+            // The machine is down: wait for it.
+            continue;
+        }
         // `max_retries` is `None` for this stream, so `fail` never ends it.
         if !retries.fail() {
             return emit_state(
@@ -36,7 +50,7 @@ pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
     }
 }
 
-async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
+async fn stream(client: &DaemonClient, emit: &Emit, local: bool) -> DaemonError {
     let (mut reader, mut writer) = match client.connect().await {
         Ok(connection) => connection,
         Err(error) => return error,
@@ -68,8 +82,11 @@ async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
             identities,
         }) = parse(line)
         {
-            // Before the front end hears of them, so its first reads are allowed.
-            crate::files::roots::global().set_daemon_projects(&projects);
+            // Before the front end hears of them, so its first reads are allowed. A machine's
+            // roots are not this computer's files.
+            if local {
+                crate::files::roots::global().set_daemon_projects(&projects);
+            }
             emit(SubscriptionEvent::Projects {
                 projects,
                 identities,

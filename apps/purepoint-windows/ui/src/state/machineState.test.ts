@@ -159,6 +159,7 @@ function setup() {
   const storage = new MemoryStorage();
   const appState = owner();
   const subscriptions: string[] = [];
+  const projectsStream: string[] = [];
   const machine = new LiveMachineState({
     machine: MACHINE,
     owner: appState,
@@ -180,8 +181,18 @@ function setup() {
     },
     resumeDelayMs: () => 0,
     now: () => clock.now,
+    projectsStream: {
+      start: (id) => {
+        projectsStream.push('start:' + id);
+        return Promise.resolve(true);
+      },
+      stop: (id) => {
+        projectsStream.push('stop:' + id);
+        return Promise.resolve(true);
+      },
+    },
   });
-  return { machine, daemon, connection, storage, appState, subscriptions };
+  return { machine, daemon, connection, storage, appState, subscriptions, projectsStream };
 }
 
 const clock = { now: 1_000_000 };
@@ -197,6 +208,58 @@ async function settle() {
 }
 
 describe('LiveMachineState', () => {
+  it('given its daemon pushes an identity change, should show the new upstream divergence at once (C16)', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual(['start:m1']);
+    expect(t.machine.projects[0]?.identity?.upstream).toBeUndefined();
+
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp'],
+      identities: [
+        {
+          project_root: '/srv/pp',
+          project_id: 'p-abcdefghijklmnop',
+          current_branch: 'main',
+          upstream: { upstream_ref: 'origin/main', ahead: 2, behind: 3, fetched_at_ms: 1 },
+        },
+      ],
+    });
+    expect(t.machine.projects[0]?.identity?.upstream).toEqual({
+      upstreamRef: 'origin/main',
+      ahead: 2,
+      behind: 3,
+      fetchedAtMs: 1,
+    });
+
+    // Pushed back to even: the divergence clears without waiting for the poll.
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp'],
+      identities: [
+        { project_root: '/srv/pp', project_id: 'p-abcdefghijklmnop', current_branch: 'main' },
+      ],
+    });
+    expect(t.machine.projects[0]?.identity?.upstream).toBeUndefined();
+
+    // A root the push adds appears; once the daemon stops, the stream stops and pushes are ignored.
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp', '/srv/new'],
+      identities: [],
+    });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
+    t.connection.onState({ kind: 'offline', reason: 'gone' });
+    expect(t.projectsStream).toEqual(['start:m1', 'stop:m1']);
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
+  });
+
   it('given a running daemon, should list its projects and follow them on the machine', async () => {
     const t = setup();
     live.push(t.machine);

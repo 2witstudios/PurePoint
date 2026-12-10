@@ -10,9 +10,10 @@
 // projects are followed by the owner like local ones (`followProject`).
 //
 // Differences from Swift:
-// - The project list is polled (`inventory`, every 30 s while the daemon runs) and re-read after
-//   an open or a removal; the Mac also streams `subscribe_projects` through its forward. A project
-//   another device adds appears at the next poll.
+// - Like the Mac, the machine's `subscribe_projects` stream (through the backend's relay) brings
+//   roots and identities, C16 upstream included, as the daemon pushes them; the project list is
+//   also polled (`inventory`, every 30 s while the daemon runs) as the fallback, and re-read
+//   after an open or a removal.
 // - Disconnect has no forward to close: pending layout saves are flushed (bounded) and probing
 //   stops. Quit's synchronous flush is the backend's to do (each remote save is its own relay).
 // - The editor windows of worktree and checkout views (`OpenEditors`) are not ported yet, so
@@ -52,6 +53,11 @@ import {
   removeMachineFromRegistry,
   watchMachineRegistry,
 } from '../services/machines';
+import {
+  type ProjectsChanged,
+  startMachineProjectsSubscription,
+  stopMachineProjectsSubscription,
+} from '../services/subscriptions';
 import { DaemonWorkspaceService } from '../services/workspaceService';
 import type { AppStorage, MachineDirectory, MachineState } from './appState';
 import { openMachineProject, removeMachineProject } from './machineStateOpenProject';
@@ -140,7 +146,20 @@ export interface LiveMachineStateOptions {
   /** The wait before the first refresh once the daemon is up (default: uniform 0–1 s). */
   readonly resumeDelayMs?: () => number;
   readonly now?: () => number;
+  /** The machine's `subscribe_projects` stream (default: through the relay, in the backend). */
+  readonly projectsStream?: MachineProjectsStream;
 }
+
+/** Starts and stops a machine's `subscribe_projects` stream; its pushes reach `handleProjectsChanged`. */
+export interface MachineProjectsStream {
+  start(machineId: string): Promise<unknown>;
+  stop(machineId: string): Promise<unknown>;
+}
+
+const relayProjectsStream: MachineProjectsStream = {
+  start: startMachineProjectsSubscription,
+  stop: stopMachineProjectsSubscription,
+};
 
 /** How often the project list is re-read while the daemon is up (Swift `refreshInterval`). */
 export const PROJECT_REFRESH_INTERVAL_MS = 30_000;
@@ -216,6 +235,8 @@ export class LiveMachineState implements MachineState {
   private connectionGeneration = 0;
   private hiddenRoots: Set<string>;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly projectsStream: MachineProjectsStream;
+  private followsProjects = false;
   private refreshStart: ReturnType<typeof setTimeout> | null = null;
   private readonly resumeDelay: () => number;
   private readonly now: () => number;
@@ -239,6 +260,7 @@ export class LiveMachineState implements MachineState {
     this.refreshIntervalMs = options.refreshIntervalMs ?? PROJECT_REFRESH_INTERVAL_MS;
     this.resumeDelay = options.resumeDelayMs ?? (() => resumeDelayMs(Math.random));
     this.now = options.now ?? Date.now;
+    this.projectsStream = options.projectsStream ?? relayProjectsStream;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -519,6 +541,10 @@ export class LiveMachineState implements MachineState {
       void this.discoverHome().catch(() => undefined);
       void this.readDaemonProtocol();
       void this.refreshProjects();
+      // The push brings identity changes (C16 ahead/behind) within a second; the poll stays as
+      // the fallback for a daemon or relay that does not stream.
+      this.followsProjects = true;
+      void this.projectsStream.start(this.id).catch(() => undefined);
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
       }, this.refreshIntervalMs);
@@ -537,6 +563,30 @@ export class LiveMachineState implements MachineState {
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+    if (this.followsProjects) {
+      this.followsProjects = false;
+      void this.projectsStream.stop(this.id).catch(() => undefined);
+    }
+  }
+
+  /**
+   * A push from this machine's `subscribe_projects` stream (the Mac's per-machine
+   * `DaemonProjectsSubscription`): the full list of roots and, from a current daemon, each
+   * root's identity, C16 upstream included; an older daemon names roots only, so its
+   * identities are read from the inventory. Supersedes a poll still in flight.
+   */
+  handleProjectsChanged(event: ProjectsChanged): void {
+    if (!this.followsProjects || !isDaemonRunning(this.state)) return;
+    this.projectListRevision += 1;
+    this.actionError = null;
+    this.setProjects(event.projects);
+    const identities = event.identities ?? null;
+    if (identities === null) {
+      void this.refreshProjects();
+      return;
+    }
+    this.applyIdentities(identitiesByRoot(identities));
+    this.liveReportApplied();
   }
 
   /** Ask the running daemon its protocol (`health`); kept only while it is still running. */

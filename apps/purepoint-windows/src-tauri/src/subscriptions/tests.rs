@@ -930,7 +930,10 @@ async fn given_a_reload_should_stop_every_subscription() {
     // The list stopped too, so following it starts again.
     assert!(!subscriptions.stop_projects());
     assert!(subscriptions.start_projects(&client, async {}));
+    // A machine's projects list stops too.
+    assert!(subscriptions.start_projects_on(&client, "m1"));
     assert_eq!(subscriptions.stop_all(), 0);
+    assert!(!subscriptions.stop_projects_on("m1"));
 }
 
 // MARK: - Machine gates (MACH-014)
@@ -963,6 +966,55 @@ mod gated {
         assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
         assert_eq!(connects.load(Ordering::SeqCst), 1);
         task.abort();
+        server.abort();
+    }
+
+    /// C16 on Windows: a machine's checkouts get their identity (upstream included) from its
+    /// daemon's push, under the machine's id, and not before the machine is up.
+    #[tokio::test]
+    async fn given_a_machine_projects_stream_should_wait_while_down_then_push_identities_under_its_id()
+     {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let (server, mut requests) = fake_daemon(
+            &socket,
+            vec![hold(&[
+                PROJECTS_SUBSCRIBED,
+                r#"{"type":"projects_changed","projects":["/srv/pp"],"identities":[{"project_root":"/srv/pp","project_id":"p-abcdefghijklmnop","current_branch":"main","upstream":{"upstream_ref":"origin/main","ahead":2,"behind":3}}]}"#,
+            ])],
+        );
+        let gate = MachineGate::new("m1");
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let subscriptions = Subscriptions::new(emit, fast_policies());
+        assert!(subscriptions.start_projects_on(&client, "M1"));
+        assert!(!subscriptions.start_projects_on(&client, "m1"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 0, "no attempt while down");
+        assert!(events.try_recv().is_err(), "no retries while down");
+
+        gate.set_open(true);
+        assert_eq!(
+            requests.recv().await.unwrap(),
+            r#"{"type":"subscribe_projects"}"#
+        );
+        let pushed = until(&mut events, |event| {
+            matches!(event, SubscriptionEvent::Remote(remote) if remote.name == PROJECTS_EVENT)
+        })
+        .await;
+        let SubscriptionEvent::Remote(remote) = pushed else {
+            unreachable!()
+        };
+        assert_eq!(remote.machine_id(), Some("m1"));
+        let payload = serde_json::to_value(&remote).unwrap();
+        assert_eq!(payload["projects"], serde_json::json!(["/srv/pp"]));
+        assert_eq!(
+            payload["identities"][0]["upstream"],
+            serde_json::json!({"upstream_ref": "origin/main", "ahead": 2, "behind": 3})
+        );
+
+        assert!(subscriptions.stop_projects_on("M1"));
+        assert!(!subscriptions.stop_projects_on("m1"));
         server.abort();
     }
 
