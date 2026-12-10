@@ -237,6 +237,63 @@ mod tests {
         assert!(ids.iter().all(|id| id == &ids[0]));
     }
 
+    /// Holds `path` delete-pending, as a start that removed the empty file
+    /// leaves it while another start still has it open: classic (non-POSIX)
+    /// delete disposition keeps the name until the last handle closes, and
+    /// every open, link or delete of the name fails with access denied.
+    #[cfg(windows)]
+    fn hold_delete_pending(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FileDispositionInfo, SetFileInformationByHandle,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)
+            .unwrap();
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open for the call, and `info` is a valid
+        // FILE_DISPOSITION_INFO of the size passed.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        assert_ne!(marked, 0, "{}", io::Error::last_os_error());
+        file
+    }
+
+    /// MESH-ISSUE.21: concurrent first starts on Windows failed with "Access is
+    /// denied" when one start removed the empty file another still had open.
+    #[cfg(windows)]
+    #[test]
+    fn given_a_delete_pending_install_id_should_wait_for_it_to_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install_id_path(dir.path());
+        std::fs::write(&path, b"").unwrap();
+        let pending = hold_delete_pending(&path);
+        assert_eq!(
+            std::fs::File::open(&path).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "the path is delete-pending"
+        );
+        let id = std::thread::scope(|scope| {
+            let start = scope.spawn(|| load_or_create(&path));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(pending);
+            start.join().unwrap()
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), id);
+        assert_eq!(load_or_create(&path).unwrap(), id);
+    }
+
     fn denied() -> io::Error {
         io::Error::from(io::ErrorKind::PermissionDenied)
     }

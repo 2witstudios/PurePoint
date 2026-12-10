@@ -1404,13 +1404,43 @@ mod tests {
         );
     }
 
+    /// Leaves a socket file nothing can ever accept on: bound, never
+    /// listening, then closed. (MESH-ISSUE.20) A bound-then-dropped
+    /// `UnixListener` is not enough: a child another test forks in that
+    /// window holds the listening socket until it execs, so a connect can
+    /// succeed and then break with EPIPE, which is rightly read as a daemon
+    /// that did not answer and retried 200 ms later.
+    fn bind_without_listening(path: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: plain socket calls on a zeroed `sockaddr_un` whose path is
+        // bounds-checked; the descriptor is closed before returning.
+        unsafe {
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            assert!(bytes.len() < addr.sun_path.len(), "{}", path.display());
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+                *dst = *src as libc::c_char;
+            }
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            let bound = libc::bind(
+                fd,
+                (&raw const addr).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(bound, 0, "{error}");
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "MESH-ISSUE.20: wall-clock elapsed<100ms bound flakes ~1/4"]
     async fn given_refused_connection_should_decide_to_start_one_without_sleeping() {
         // given: a socket file with nothing listening on it (a dead daemon's)
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("stale.sock");
-        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        bind_without_listening(&sock);
         assert!(sock.exists());
 
         // when

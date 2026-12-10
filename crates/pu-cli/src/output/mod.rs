@@ -338,6 +338,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ShuttingDown => {
             system::print_shutting_down();
         }
+        // `pu mesh` prints its own replies; anything else gets the JSON.
+        Response::MeshResult { .. }
+        | Response::MeshJoinRequestResult { .. }
+        | Response::MeshSigned { .. }
+        | Response::MeshPolicyResult { .. } => {
+            println!("{}", serde_json::to_string_pretty(response)?);
+        }
         Response::RecoverRunResult { agent_id, runs } => {
             print!(
                 "{}",

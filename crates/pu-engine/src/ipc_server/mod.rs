@@ -316,8 +316,13 @@ impl IpcServer {
             }
         };
 
-        // Before anything else looks at the request: an admin request a principal may
-        // not call must neither shut the daemon down nor open a stream.
+        // Before anything else looks at the request: a revoked peer gets REVOKED for
+        // everything (C20), including the streamed requests below (clone, attach,
+        // subscriptions), and an admin request a principal may not call must neither
+        // shut the daemon down nor open a stream.
+        if let Err(revoked) = engine.refuse_revoked(principal) {
+            return write_response(writer, &revoked).await.is_ok();
+        }
         if let Err(denied) = principal.authorize(&request) {
             return write_response(writer, &denied.into_response())
                 .await
@@ -333,7 +338,7 @@ impl IpcServer {
         } = &request
         {
             return streams::handle_clone_stream(
-                reader, pending, writer, engine, request_id, remote_url, dest_dir,
+                reader, pending, writer, engine, principal, request_id, remote_url, dest_dir,
             )
             .await;
         }
@@ -425,7 +430,7 @@ impl IpcServer {
                     return false;
                 }
                 return streams::handle_attach_stream(
-                    reader, pending, writer, engine, &agent_id, replay, client_id,
+                    reader, pending, writer, engine, principal, &agent_id, replay, client_id,
                 )
                 .await;
             }
@@ -436,6 +441,7 @@ impl IpcServer {
                         pending,
                         writer,
                         engine,
+                        principal,
                         &project_root,
                         rx,
                     )
@@ -487,6 +493,7 @@ impl IpcServer {
                         pending,
                         writer,
                         engine,
+                        principal,
                         &project_root,
                         &tab.tab_id,
                     )

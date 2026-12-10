@@ -67,4 +67,6 @@ path = "src/main.rs"
 [dev-dependencies]
 h2 = "0.4"
 http = "1"
+# Member keys for the mesh tests (MESH-ROOT).
+ring = "0.17"
 tokio = { workspace = true, features = ["test-util"] }

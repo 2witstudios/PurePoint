@@ -18,6 +18,7 @@ mod launch_runs;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
+mod mesh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
@@ -118,6 +119,14 @@ pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Engine {
     /// Opened once at startup (MESH-ID); unset when there is none.
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// This computer's mesh state (MESH-ROOT); unset without a state home.
+    mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
+    /// Revoked mesh members' principal keys (C20).
+    revocations: mesh::Revocations,
+    /// Held across every mesh request that changes the mesh state, so two
+    /// never edit the policy at once (P1 gate A2; the store's file lock
+    /// covers the CLI).
+    mesh_edits: tokio::sync::Mutex<()>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -331,6 +340,9 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             machine_identity: std::sync::OnceLock::new(),
+            mesh: std::sync::OnceLock::new(),
+            revocations: Default::default(),
+            mesh_edits: tokio::sync::Mutex::new(()),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
@@ -668,6 +680,12 @@ impl Engine {
     /// Handles a request on behalf of `principal`, which must be allowed to call it
     /// (see [`crate::principal`]); otherwise the reply is `not_granted`.
     pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
+        // REVOKED wins over not_granted (C20): a revoked peer gets REVOKED for
+        // everything. Per-request authorization against the signed policy is
+        // MESH-ISSUE.24.
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return *revoked;
+        }
         if let Err(denied) = principal.authorize(&request) {
             return denied.into_response();
         }
@@ -693,6 +711,9 @@ impl Engine {
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return *revoked;
+        }
         if let Err(denied) = principal.authorize(&request) {
             return denied.into_response();
         }
@@ -854,10 +875,20 @@ impl Engine {
                 remote_url,
                 dest_dir,
             } => {
-                self.clone_project(&request_id, &remote_url, &dest_dir, None)
+                self.clone_project(principal, &request_id, &remote_url, &dest_dir, None)
                     .await
             }
-            Request::CancelClone { request_id } => self.cancel_clone(&request_id),
+            Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
+            request @ (Request::MeshCreate { .. }
+            | Request::MeshStatus
+            | Request::MeshSign { .. }
+            | Request::MeshJoin { .. }
+            | Request::MeshLeave { .. }
+            | Request::MeshPolicyApply { .. }
+            | Request::MeshGrant { .. }
+            | Request::MeshRevoke { .. }
+            | Request::MeshAdminImport { .. }
+            | Request::MeshRecover { .. }) => self.handle_mesh(request).await,
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

@@ -326,7 +326,13 @@ async fn given_a_remote_clone_project_should_clone_register_and_report_progress(
     let mut changed = engine.subscribe_projects();
 
     let response = engine
-        .clone_project("c1", &url, &dest.to_string_lossy(), Some(sink))
+        .clone_project(
+            &Principal::Local,
+            "c1",
+            &url,
+            &dest.to_string_lossy(),
+            Some(sink),
+        )
         .await;
 
     let Response::CloneProjectResult {
@@ -443,7 +449,13 @@ async fn given_cancel_clone_should_answer_ok_at_once_end_the_clone_cancelled_and
         let dest = dest.clone();
         async move {
             engine
-                .clone_project("c7", &url, &dest.to_string_lossy(), Some(sink))
+                .clone_project(
+                    &Principal::Local,
+                    "c7",
+                    &url,
+                    &dest.to_string_lossy(),
+                    Some(sink),
+                )
                 .await
         }
     });
@@ -511,7 +523,13 @@ async fn given_a_request_id_already_running_a_second_clone_is_refused() {
         let url = url.clone();
         async move {
             engine
-                .clone_project("same", &url, &dest.to_string_lossy(), Some(sink))
+                .clone_project(
+                    &Principal::Local,
+                    "same",
+                    &url,
+                    &dest.to_string_lossy(),
+                    Some(sink),
+                )
                 .await
         }
     });
@@ -523,11 +541,111 @@ async fn given_a_request_id_already_running_a_second_clone_is_refused() {
 
     assert_eq!(error_code(&second), "INVALID_ARGUMENT");
     assert!(!tmp.path().join("two").exists());
-    engine.cancel_clone_by_id("same");
+    engine.cancel_clone_by_id(&Principal::Local, "same");
     assert_eq!(
         error_code(&first.await.unwrap()),
         pu_core::protocol::CANCELLED
     );
+    server.abort();
+}
+
+fn peer(member: &str) -> Principal {
+    Principal::Peer(crate::principal::PeerContext {
+        machine_id: member.into(),
+        grants: ["cancel_clone".to_string(), "clone_project".to_string()].into(),
+    })
+}
+
+/// MESH-ISSUE.18 (C5 Rev 2.1.2): a clone in flight is cancelled only by the
+/// principal that started it or by this computer's owner. Another peer,
+/// even with the cancel_clone grant, gets `not_granted` and the clone keeps
+/// running, by request and by a hang-up alike. An unknown ID stays `Ok`.
+#[tokio::test]
+async fn given_a_clone_started_by_one_peer_should_be_cancelled_only_by_it_or_the_owner() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let engine = std::sync::Arc::new(Engine::new());
+    let (url, server) = silent_git_server().await;
+    let start = |id: &'static str, by: Principal| {
+        let (sink, updates) = tokio::sync::mpsc::unbounded_channel();
+        let engine = engine.clone();
+        let dest = tmp.path().join(id);
+        let url = url.clone();
+        let clone = tokio::spawn(async move {
+            engine
+                .clone_project(&by, id, &url, &dest.to_string_lossy(), Some(sink))
+                .await
+        });
+        (clone, updates)
+    };
+    let cancel = |by: Principal, id: &'static str| {
+        let engine = engine.clone();
+        async move {
+            engine
+                .handle_request_as(
+                    &by,
+                    Request::CancelClone {
+                        request_id: id.into(),
+                    },
+                )
+                .await
+        }
+    };
+
+    // A peer's clone: another peer is refused, by request and by hang-up.
+    let (mine, mut updates) = start("p-a", peer("m-a"));
+    assert!(updates.recv().await.is_some());
+    let foreign = cancel(peer("m-b"), "p-a").await;
+    assert!(
+        matches!(&foreign, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+        "{foreign:?}"
+    );
+    engine.cancel_clone_by_id(&peer("m-b"), "p-a");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !mine.is_finished(),
+        "a foreign cancel must not stop the clone"
+    );
+    // Its starter cancels it.
+    assert!(matches!(cancel(peer("m-a"), "p-a").await, Response::Ok));
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), mine)
+        .await
+        .expect("the starter's cancel ends the clone")
+        .unwrap();
+    assert_eq!(error_code(&ended), pu_core::protocol::CANCELLED);
+
+    // The owner (local) cancels a peer's clone; the starter's hang-up does too.
+    let (owned, mut updates) = start("p-b", peer("m-a"));
+    assert!(updates.recv().await.is_some());
+    assert!(matches!(
+        cancel(Principal::Local, "p-b").await,
+        Response::Ok
+    ));
+    let ended = owned.await.unwrap();
+    assert_eq!(error_code(&ended), pu_core::protocol::CANCELLED);
+    let (hung_up, mut updates) = start("p-c", peer("m-a"));
+    assert!(updates.recv().await.is_some());
+    engine.cancel_clone_by_id(&peer("m-a"), "p-c");
+    let ended = hung_up.await.unwrap();
+    assert_eq!(error_code(&ended), pu_core::protocol::CANCELLED);
+
+    // A local clone is not a peer's to cancel.
+    let (local, mut updates) = start("p-d", Principal::Local);
+    assert!(updates.recv().await.is_some());
+    let refused = cancel(peer("m-a"), "p-d").await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+        "{refused:?}"
+    );
+    engine.cancel_clone_by_id(&Principal::Local, "p-d");
+    assert_eq!(
+        error_code(&local.await.unwrap()),
+        pu_core::protocol::CANCELLED
+    );
+
+    // Unknown or finished: Ok for anyone (idempotent).
+    for id in ["p-a", "never-started"] {
+        assert!(matches!(cancel(peer("m-b"), id).await, Response::Ok));
+    }
     server.abort();
 }
 
@@ -1077,8 +1195,8 @@ async fn given_two_clones_into_one_new_parent_a_failed_one_should_leave_its_sibl
 
     let (good_dir, bad_dir) = (good.to_string_lossy(), bad.to_string_lossy());
     let (ok, failed) = tokio::join!(
-        engine.clone_project("ca", &url, &good_dir, None),
-        engine.clone_project("cb", &missing, &bad_dir, None),
+        engine.clone_project(&Principal::Local, "ca", &url, &good_dir, None),
+        engine.clone_project(&Principal::Local, "cb", &missing, &bad_dir, None),
     );
 
     let Response::CloneProjectResult { project_root, .. } = ok else {
@@ -1095,7 +1213,13 @@ async fn given_two_clones_into_one_new_parent_a_failed_one_should_leave_its_sibl
     // Alone, a failed clone removes every ancestor it created (all empty).
     let lone = tmp.path().join("lone").join("deep").join("r");
     let failed = engine
-        .clone_project("cc", &missing, &lone.to_string_lossy(), None)
+        .clone_project(
+            &Principal::Local,
+            "cc",
+            &missing,
+            &lone.to_string_lossy(),
+            None,
+        )
         .await;
     assert!(matches!(failed, Response::Error { .. }), "{failed:?}");
     assert!(!tmp.path().join("lone").exists());

@@ -11,6 +11,7 @@ this platform, or one the scan cannot resolve, fails the run instead of looking 
   python3 scripts/quarantined-rust-tests.py          # list them
   python3 scripts/quarantined-rust-tests.py --run    # run them
   … --run --report <file.json>      # one platform of the nightly: compiled-out tests are absent
+  … --run --under-load              # repeat them while the crate's full suite runs alongside
   … --check-reports <dir>           # fail any test no platform's report ran
 """
 
@@ -18,6 +19,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +85,53 @@ def resolve(names, listed):
     return sorted(set(paths)), absent, problems
 
 
+# --under-load: some flakes show only on a busy runner (MESH-ISSUE.7: ConPTY output is late
+# when the rest of the suite runs alongside), so a quiet pass proves nothing. The quarantined
+# tests repeat, at least MIN_ROUNDS times, until the crate's own suite has finished running
+# beside them; a test passes only if it passed every round.
+MIN_ROUNDS = 5
+MAX_ROUNDS = 50
+LOAD_TIMEOUT = 30 * 60
+
+
+def tally(outputs, paths):
+    """Per test path, how many of the rounds' outputs show it passing."""
+    return {path: sum(f"test {path} ... ok" in out for out in outputs) for path in paths}
+
+
+def run_rounds(crate, paths, under_load):
+    """Run the quarantined tests; return (outputs of each round, load summary or None)."""
+    command = ["cargo", "test", "-p", crate, "--", "--ignored", "--exact", *paths]
+    if not under_load:
+        print("+", " ".join(command), flush=True)
+        run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        sys.stdout.write(run.stdout)
+        sys.stderr.write(run.stderr)
+        return [run.stdout], None
+    # Build first, so the load and the rounds start at once and never wait on cargo's lock.
+    subprocess.run(["cargo", "test", "-p", crate, "--no-run"], cwd=ROOT, check=True)
+    load_command = ["cargo", "test", "-p", crate]
+    print("+ load:", " ".join(load_command), flush=True)
+    started = time.monotonic()
+    load = subprocess.Popen(
+        load_command, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    outputs = []
+    while len(outputs) < MAX_ROUNDS and (len(outputs) < MIN_ROUNDS or load.poll() is None):
+        print(f"+ round {len(outputs) + 1}:", " ".join(command), flush=True)
+        run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        outputs.append(run.stdout)
+        if run.returncode != 0:
+            sys.stdout.write(run.stdout)
+            sys.stderr.write(run.stderr)
+    try:
+        code = load.wait(timeout=max(1, LOAD_TIMEOUT - (time.monotonic() - started)))
+    except subprocess.TimeoutExpired:
+        load.kill()
+        code = "killed"
+    return outputs, f"load ({' '.join(load_command)}) exited {code} after {len(outputs)} rounds"
+
+
 def option(argv, flag):
     return argv[argv.index(flag) + 1] if flag in argv else None
 
@@ -122,16 +171,15 @@ def main(argv):
                 problems.append(f"{crate}: {name}: not compiled on this platform, so it did not run")
         if not paths:
             continue
-        command = ["cargo", "test", "-p", crate, "--", "--ignored", "--exact", *paths]
-        print("+", " ".join(command), flush=True)
-        run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-        sys.stdout.write(run.stdout)
-        sys.stderr.write(run.stderr)
-        for path in paths:
-            passed = f"test {path} ... ok" in run.stdout
+        outputs, load = run_rounds(crate, paths, "--under-load" in argv)
+        if load:
+            print(load)
+        for path, passes in tally(outputs, paths).items():
+            passed = passes == len(outputs)
             states[f"{crate}::{path.rsplit('::', 1)[-1]}"] = "ok" if passed else "failed"
+            print(f"{path}: passed {passes}/{len(outputs)}")
             if not passed:
-                problems.append(f"{crate}: {path} did not pass")
+                problems.append(f"{crate}: {path} passed {passes} of {len(outputs)} rounds")
     if report_path:
         Path(report_path).write_text(json.dumps(states, indent=2, sort_keys=True))
     for problem in problems:

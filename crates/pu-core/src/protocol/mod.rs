@@ -825,6 +825,59 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         mark_interrupted: bool,
     },
+    /// MESH-ROOT (C17–C20), local admin only. Additive: an older daemon
+    /// answers `PARSE_ERROR`. Make a mesh with this computer as its first
+    /// admin; the reply carries the paper recovery key, shown once.
+    MeshCreate {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// This computer's mesh membership and policy.
+    MeshStatus,
+    /// On an admin: check a join request and sign its certificate.
+    MeshSign {
+        request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// Without `bundle`, this computer's signed join request; with one, join
+    /// by pinning its root (the one local approval).
+    MeshJoin {
+        #[serde(default)]
+        bundle: Option<crate::mesh::join::JoinBundle>,
+    },
+    /// Forget this computer's certificate, pin and policy (the machine key
+    /// stays). A root holder must pass `forget_root`.
+    MeshLeave {
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        forget_root: bool,
+    },
+    /// Apply a signed policy (newer than the cached one); new revocations
+    /// take effect at once (C20).
+    MeshPolicyApply {
+        envelope: crate::mesh::policy::Envelope,
+    },
+    /// On an admin: add a grant, or mark a member an admin, and re-sign.
+    MeshGrant {
+        #[serde(default)]
+        grant: Option<crate::mesh::policy::Grant>,
+        #[serde(default)]
+        admin: Option<String>,
+    },
+    /// On an admin: revoke a member (by ID or name) and re-sign.
+    MeshRevoke {
+        member: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Take the mesh root (PKCS#8, base64), which must match the pin.
+    MeshAdminImport {
+        root_key_b64: String,
+    },
+    /// Take the mesh root from its paper recovery key; this computer becomes
+    /// an admin.
+    MeshRecover {
+        recovery_key: String,
+    },
     Diff {
         project_root: String,
         #[serde(default)]
@@ -1369,6 +1422,34 @@ pub enum Response {
     },
     Ok,
     ShuttingDown,
+    /// This computer's mesh, after a `Mesh*` request that changes or reads
+    /// it. `recovery_key` only from `MeshCreate`, once.
+    MeshResult {
+        mesh: Option<crate::mesh::store::MeshSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        recovery_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        policy: Option<crate::mesh::policy::Policy>,
+    },
+    /// This computer's join request, signed by its machine key.
+    MeshJoinRequestResult {
+        request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// What an admin signed for a joiner.
+    MeshSigned {
+        bundle: crate::mesh::join::JoinBundle,
+        member_id: String,
+        name: String,
+    },
+    /// The policy now in force here, and the members it newly revoked.
+    MeshPolicyResult {
+        envelope: crate::mesh::policy::Envelope,
+        version: u64,
+        #[serde(default)]
+        revoked: Vec<String>,
+    },
     /// What [`Request::RecoverRun`] did to each of the agent's `unknown` runs.
     RecoverRunResult {
         agent_id: String,

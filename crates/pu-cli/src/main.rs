@@ -551,6 +551,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// The mesh root, joining, grants and revocation (MESH-ROOT)
+    Mesh {
+        #[command(subcommand)]
+        action: commands::mesh::MeshAction,
+    },
     /// Manage machines reachable over SSH (use with --machine)
     Machine {
         #[command(subcommand)]
@@ -1548,6 +1553,7 @@ async fn async_main() {
             json,
         } => commands::diff::run(&socket, worktree, stat, json).await,
         Commands::Watch { interval } => commands::watch::run(&socket, interval).await,
+        Commands::Mesh { action } => commands::mesh::run(&socket, action).await,
         Commands::Machine { action } => commands::machine::run(action).await,
         Commands::Browser { tab, json, action } => {
             commands::browser::run(&socket, action, tab, json).await
@@ -1630,6 +1636,7 @@ fn local_only_command(command: &Commands) -> Option<&'static str> {
         Commands::Channel { .. } => Some("channel"),
         Commands::Gate { .. } => Some("gate"),
         Commands::Machine { .. } => Some("machine"),
+        Commands::Mesh { .. } => Some("mesh"),
         _ => None,
     }
 }
