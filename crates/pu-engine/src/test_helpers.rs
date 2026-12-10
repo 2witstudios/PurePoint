@@ -198,6 +198,38 @@ fn test_key() -> (ring::signature::EcdsaKeyPair, Vec<u8>) {
     (pair, spki)
 }
 
+/// A machine key held in memory: the file backend's algorithm without the
+/// file.
+#[derive(Debug)]
+pub(crate) struct TestKey {
+    pair: ring::signature::EcdsaKeyPair,
+    spki: Vec<u8>,
+}
+
+impl TestKey {
+    pub(crate) fn new() -> std::sync::Arc<Self> {
+        let (pair, spki) = test_key();
+        std::sync::Arc::new(Self { pair, spki })
+    }
+}
+
+impl pu_core::identity::MachineIdentity for TestKey {
+    fn backend(&self) -> pu_core::identity::Backend {
+        pu_core::identity::Backend::File
+    }
+
+    fn public_key_spki(&self) -> &[u8] {
+        &self.spki
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, pu_core::identity::IdentityError> {
+        self.pair
+            .sign(&ring::rand::SystemRandom::new(), message)
+            .map(|signature| signature.as_ref().to_vec())
+            .map_err(|_| pu_core::identity::IdentityError::Key("could not sign".into()))
+    }
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

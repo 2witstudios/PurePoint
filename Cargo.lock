@@ -1456,6 +1456,7 @@ dependencies = [
  "pu-core",
  "pu-transport",
  "rand",
+ "rcgen",
  "reqwest",
  "ring",
  "rusqlite",
@@ -1468,12 +1469,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "vt100",
  "which",
  "windows-sys 0.61.2",
  "x25519-dalek",
+ "x509-parser",
 ]
 
 [[package]]
