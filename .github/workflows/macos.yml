@@ -15,12 +15,20 @@ on:
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
+    inputs:
+      run_quarantined:
+        description: Also run the quarantined tests, as the nightly does
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The nightly and each manual run get a group of their own. Sharing main's group, the
+  # nightly was replaced while it waited by the next push's run, which skips the
+  # quarantined tests, so no night recorded them.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && github.run_id || 'ci' }}
   # Only superseded pull-request runs are cancelled; main, nightly and manual
   # runs each finish their full proof.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -363,9 +371,9 @@ jobs:
         # NavPerfUITests: the NAV budgets, three more scripted fixture runs).
         timeout-minutes: 20
         env:
-          # The nightly run includes quarantined tests (AOPS-3); XCTest sees the variable
+          # The nightly run (and a manual run that asks) includes quarantined tests (AOPS-3); XCTest sees the variable
           # without the TEST_RUNNER_ prefix.
-          TEST_RUNNER_PU_RUN_QUARANTINED: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          TEST_RUNNER_PU_RUN_QUARANTINED: ${{ (github.event_name == 'schedule' || inputs.run_quarantined) && '1' || '0' }}
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \

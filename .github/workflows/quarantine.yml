@@ -18,7 +18,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The nightly and each manual run get a group of their own: a run queued behind them on the
+  # same ref would otherwise replace them while they wait, and the night would go unrecorded.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && github.run_id || 'ci' }}
   # Only superseded pull-request runs are cancelled; a nightly or manual run finishes.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -78,10 +80,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: quarantine-${{ matrix.os }}
-      - name: Run the quarantined tests this platform compiles
+      # Under load: each crate's full suite runs alongside while the quarantined tests repeat,
+      # as in the CI run where they flaked. A pass on an idle runner would prove nothing.
+      - name: Run the quarantined tests this platform compiles, under load
         run: |
           PYTHON=$(command -v python3 || command -v python)
-          "$PYTHON" scripts/quarantined-rust-tests.py --run --report "$RUNNER_TEMP/quarantine-${{ matrix.os }}.json"
+          "$PYTHON" scripts/quarantined-rust-tests.py --run --under-load --report "$RUNNER_TEMP/quarantine-${{ matrix.os }}.json"
       - name: Retain the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
