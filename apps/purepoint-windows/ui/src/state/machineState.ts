@@ -11,9 +11,10 @@
 //
 // Differences from Swift:
 // - Like the Mac, the machine's `subscribe_projects` stream (through the backend's relay) brings
-//   roots and identities, C16 upstream included, as the daemon pushes them; the project list is
-//   also polled (`inventory`, every 30 s while the daemon runs) as the fallback, and re-read
-//   after an open or a removal.
+//   roots and identities, C16 upstream included, as the daemon pushes them, once its daemon
+//   reports protocol 13 or later; it closes on a disconnect or removal. The project list is also
+//   polled (`inventory`, every 30 s while the daemon runs) as the fallback, and re-read after an
+//   open or a removal.
 // - Disconnect has no forward to close: pending layout saves are flushed (bounded) and probing
 //   stops. Quit's synchronous flush is the backend's to do (each remote save is its own relay).
 // - The editor windows of worktree and checkout views (`OpenEditors`) are not ported yet, so
@@ -160,6 +161,9 @@ const relayProjectsStream: MachineProjectsStream = {
   start: startMachineProjectsSubscription,
   stop: stopMachineProjectsSubscription,
 };
+
+/** The first protocol whose daemon answers `subscribe_projects` (protocol 13). */
+export const PROJECTS_STREAM_PROTOCOL = 13;
 
 /** How often the project list is re-read while the daemon is up (Swift `refreshInterval`). */
 export const PROJECT_REFRESH_INTERVAL_MS = 30_000;
@@ -465,6 +469,7 @@ export class LiveMachineState implements MachineState {
     if (options.remember === true) setUserDisconnected(this.id, true, this.storage);
     this.isUserDisconnecting = true;
     this.stopRefreshing();
+    this.stopProjectsStream();
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
       this.isForgotten = true;
@@ -541,10 +546,6 @@ export class LiveMachineState implements MachineState {
       void this.discoverHome().catch(() => undefined);
       void this.readDaemonProtocol();
       void this.refreshProjects();
-      // The push brings identity changes (C16 ahead/behind) within a second; the poll stays as
-      // the fallback for a daemon or relay that does not stream.
-      this.followsProjects = true;
-      void this.projectsStream.start(this.id).catch(() => undefined);
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
       }, this.refreshIntervalMs);
@@ -563,10 +564,30 @@ export class LiveMachineState implements MachineState {
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
-    if (this.followsProjects) {
-      this.followsProjects = false;
-      void this.projectsStream.stop(this.id).catch(() => undefined);
+    // The projects stream stays open across a dropped link: the backend waits for the machine
+    // and backs off each reconnect, so a flapping link does not restart it with a fresh backoff.
+  }
+
+  /**
+   * Follows the daemon's `subscribe_projects` push (C16 ahead/behind within a second) once its
+   * protocol is known to support it; below that, or while unknown, the 30 s poll alone keeps
+   * the list and identities. Starting is idempotent in the backend.
+   */
+  private followProjectsStream(protocol: number | null): void {
+    if (protocol === null) return;
+    if (protocol < PROJECTS_STREAM_PROTOCOL) {
+      this.stopProjectsStream();
+      return;
     }
+    this.followsProjects = true;
+    void this.projectsStream.start(this.id).catch(() => undefined);
+  }
+
+  /** Closes the projects stream (the machine was disconnected or removed, or its daemon is older). */
+  private stopProjectsStream(): void {
+    if (!this.followsProjects) return;
+    this.followsProjects = false;
+    void this.projectsStream.stop(this.id).catch(() => undefined);
   }
 
   /**
@@ -594,7 +615,9 @@ export class LiveMachineState implements MachineState {
     const revision = this.daemonRunRevision;
     const health = await this.client.send({ type: 'health' }).catch(() => null);
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
-    this.set({ daemonProtocol: health?.type === 'health_report' ? health.protocol_version : null });
+    const protocol = health?.type === 'health_report' ? health.protocol_version : null;
+    this.set({ daemonProtocol: protocol });
+    this.followProjectsStream(protocol);
   }
 
   /** Discover the daemon's registered projects (`inventory`, kind projects, all roots). */
@@ -619,7 +642,10 @@ export class LiveMachineState implements MachineState {
         // Registry membership is independent of whether a manifest was readable.
         const health = await this.client.send({ type: 'health' }).catch(() => null);
         if (!current()) return;
-        if (health?.type === 'health_report' && health.protocol_version >= 13) {
+        if (
+          health?.type === 'health_report' &&
+          health.protocol_version >= PROJECTS_STREAM_PROTOCOL
+        ) {
           this.setProjects(health.projects);
         } else {
           // A failed membership check cannot remove any projects.

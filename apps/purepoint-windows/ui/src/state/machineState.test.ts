@@ -47,6 +47,7 @@ class FakeDaemon {
   oldDaemon = false;
   partialInventory: string[] | null = null;
   healthAvailable = true;
+  protocol = 18;
   heldInventory: ((reply: Response) => void) | null = null;
   holdNextInventory = false;
   /** While set, file requests (layout saves) wait until released. */
@@ -84,7 +85,7 @@ class FakeDaemon {
                 type: 'health_report',
                 pid: 1,
                 uptime_seconds: 1,
-                protocol_version: 18,
+                protocol_version: this.protocol,
                 projects: this.roots,
                 agent_count: 0,
               }
@@ -247,17 +248,92 @@ describe('LiveMachineState', () => {
     });
     expect(t.machine.projects[0]?.identity?.upstream).toBeUndefined();
 
-    // A root the push adds appears; once the daemon stops, the stream stops and pushes are ignored.
+    // A root the push adds appears.
     t.machine.handleProjectsChanged({
       machineId: 'm1',
       projects: ['/srv/pp', '/srv/new'],
       identities: [],
     });
     expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
-    t.connection.onState({ kind: 'offline', reason: 'gone' });
-    expect(t.projectsStream).toEqual(['start:m1', 'stop:m1']);
-    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+  });
+
+  it('given a push without identities (an older daemon), should read them from the inventory', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    const polls = () => t.daemon.requests.filter((r) => r.type === 'inventory').length;
+    const before = polls();
+    t.daemon.roots = ['/srv/pp', '/srv/new'];
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: ['/srv/pp', '/srv/new'] });
+    await settle();
+    expect(polls()).toBe(before + 1);
     expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
+  });
+
+  it('given a daemon below protocol 13, should not open the stream and stay on the poll', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.protocol = 12;
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual([]);
+    // The poll still lists the projects, and a stray push is ignored.
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given a daemon whose protocol is not known, should stay on the poll', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.healthAvailable = false;
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual([]);
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given a flapping link, should keep one stream open and close it only on disconnect', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    for (let flap = 0; flap < 3; flap++) {
+      t.connection.onState({ kind: 'offline', reason: 'ssh dropped' });
+      // While down, a late push is ignored.
+      t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+      expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+      t.connection.onState(RUNNING);
+      await settle();
+    }
+    // Never closed across the flaps; the backend's start is idempotent and backs off itself.
+    expect(t.projectsStream.filter((call) => call.startsWith('stop'))).toEqual([]);
+
+    t.machine.disconnect();
+    expect(t.projectsStream.at(-1)).toBe('stop:m1');
+    // After the disconnect, a push for this machine is ignored.
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given the machine is removed, should close its stream', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ forgetting: true });
+    expect(t.projectsStream).toEqual(['start:m1', 'stop:m1']);
   });
 
   it('given a running daemon, should list its projects and follow them on the machine', async () => {

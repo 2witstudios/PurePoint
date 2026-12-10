@@ -7,7 +7,12 @@
 //! subscribed to again.
 //!
 //! On a machine's daemon (the Mac's per-machine `DaemonProjectsSubscription`) the loop follows
-//! the machine's gate (MACH-014): it waits while the machine is down, and does not retry then.
+//! the machine's gate (MACH-014): it waits while the machine is down. Every dropped stream backs
+//! off before the next attempt, also when the machine went down with it, and the backoff only
+//! starts over once a stream stayed subscribed for [`STABLE_AFTER`]: a flapping SSH link (each
+//! drop followed at once by a reconnect) waits longer each time instead of spinning.
+
+use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
 
@@ -17,6 +22,9 @@ use super::{
 use super::{emit_state, next_reply};
 use crate::daemon::client::{DaemonClient, DaemonError, parse, write_request};
 
+/// How long a stream must stay subscribed before its next drop starts the backoff over.
+pub const STABLE_AFTER: Duration = Duration::from_secs(30);
+
 /// Runs until the task is aborted.
 pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
     let mut retries = Retries::new(policy);
@@ -24,33 +32,41 @@ pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
     let local = !gated.is_remote();
     loop {
         gated.before_attempt().await;
-        let error = stream(&client, &emit, local).await;
-        if !gated.failure_counts() {
-            // The machine is down: wait for it.
-            continue;
+        let mut subscribed_at = None;
+        let error = stream(&client, &emit, local, &mut subscribed_at).await;
+        if subscribed_at.is_some_and(|at: Instant| at.elapsed() >= STABLE_AFTER) {
+            retries = Retries::new(policy);
         }
-        // `max_retries` is `None` for this stream, so `fail` never ends it.
-        if !retries.fail() {
-            return emit_state(
+        if gated.failure_counts() {
+            // `max_retries` is `None` for this stream, so `fail` never ends it.
+            if !retries.fail() {
+                return emit_state(
+                    &emit,
+                    SubscriptionKind::Projects,
+                    None,
+                    SubscriptionState::Failed {
+                        message: error.to_string(),
+                    },
+                );
+            }
+            emit_state(
                 &emit,
                 SubscriptionKind::Projects,
                 None,
-                SubscriptionState::Failed {
-                    message: error.to_string(),
-                },
+                retries.retrying(&error),
             );
         }
-        emit_state(
-            &emit,
-            SubscriptionKind::Projects,
-            None,
-            retries.retrying(&error),
-        );
+        // Then wait for the machine as well (`before_attempt`) when it went down.
         retries.sleep().await;
     }
 }
 
-async fn stream(client: &DaemonClient, emit: &Emit, local: bool) -> DaemonError {
+async fn stream(
+    client: &DaemonClient,
+    emit: &Emit,
+    local: bool,
+    subscribed_at: &mut Option<Instant>,
+) -> DaemonError {
     let (mut reader, mut writer) = match client.connect().await {
         Ok(connection) => connection,
         Err(error) => return error,
@@ -65,6 +81,7 @@ async fn stream(client: &DaemonClient, emit: &Emit, local: bool) -> DaemonError 
             return DaemonError::Io("Unexpected response during projects subscribe".into());
         }
     }
+    *subscribed_at = Some(Instant::now());
     emit_state(
         emit,
         SubscriptionKind::Projects,

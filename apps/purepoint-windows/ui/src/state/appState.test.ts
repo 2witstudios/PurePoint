@@ -670,6 +670,23 @@ describe('AppState machines', () => {
     expect(app.projects).toEqual([]);
   });
 
+  it('ignores a projects push from a computer that is gone', async () => {
+    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
+    const { directory, states } = fakeDirectory(machines);
+    const app = new AppState({
+      machines: directory,
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    machines.splice(0, 1);
+    await app.reloadMachines();
+    app.handleProjectsChanged({ machineId: 'm1', projects: ['/srv/pp'], identities: [] });
+    app.handleProjectsChanged({ machineId: 'never', projects: ['/srv/pp'], identities: [] });
+    expect(states[0]?.pushes).toEqual([]);
+    expect(app.projects).toEqual([]);
+  });
+
   it('logs a registry that cannot be read', async () => {
     const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { directory } = fakeDirectory([]);

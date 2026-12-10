@@ -1018,6 +1018,49 @@ mod gated {
         server.abort();
     }
 
+    /// A flapping link: each machine stream that subscribes and drops at once waits longer
+    /// before the next attempt, and never more often than the machine's probes allow.
+    #[tokio::test]
+    async fn given_a_flapping_machine_projects_stream_should_back_off_each_reconnect() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let (server, _requests) = fake_daemon(
+            &socket,
+            vec![
+                close(&[PROJECTS_SUBSCRIBED]),
+                close(&[PROJECTS_SUBSCRIBED]),
+                close(&[PROJECTS_SUBSCRIBED]),
+            ],
+        );
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+        let mut delays = Vec::new();
+        for attempt in 0..3 {
+            assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+            match next_state(&mut events).await {
+                SubscriptionState::Retrying { delay_ms, .. } => delays.push(delay_ms),
+                other => panic!("expected retrying, got {other:?}"),
+            }
+            // The next attempt waits for a probe to reach the machine.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(
+                connects.load(Ordering::SeqCst),
+                attempt + 1,
+                "waits for a probe"
+            );
+            if attempt < 2 {
+                gate.confirm();
+            }
+        }
+        assert_eq!(delays, vec![10, 20, 40]);
+        assert_eq!(connects.load(Ordering::SeqCst), 3);
+        task.abort();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn given_a_failure_while_up_workspace_should_wait_for_the_next_probe() {
         let tmp = tempfile::TempDir::new().unwrap();
