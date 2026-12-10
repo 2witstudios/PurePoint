@@ -376,4 +376,33 @@ mod tests {
         assert_eq!(error.code, PEER_IDENTITY);
         assert_eq!(most_telling(Vec::new()).code, PEER_UNREACHABLE);
     }
+
+    /// C21 Rev 2.5.2: a server refusing our SNI answers `access_denied`
+    /// (rustls cannot send `unrecognized_name`): another member, so
+    /// `PEER_IDENTITY`. Other alerts and failures stay `PEER_UNREACHABLE`.
+    #[test]
+    fn given_an_access_denied_alert_should_classify_as_peer_identity() {
+        let address: SocketAddr = "127.0.0.1:47950".parse().unwrap();
+        let tls =
+            |error: rustls::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        let denied = classify(
+            address,
+            &tls(rustls::Error::AlertReceived(
+                rustls::AlertDescription::AccessDenied,
+            )),
+        );
+        let other = classify(
+            address,
+            &tls(rustls::Error::AlertReceived(
+                rustls::AlertDescription::HandshakeFailure,
+            )),
+        );
+        let refused = classify(
+            address,
+            &std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        );
+        assert_eq!(denied.code, PEER_IDENTITY);
+        assert_eq!(other.code, PEER_UNREACHABLE);
+        assert_eq!(refused.code, PEER_UNREACHABLE);
+    }
 }

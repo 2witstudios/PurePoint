@@ -242,12 +242,15 @@ async fn given_a_route_answered_by_another_member_should_refuse_it() {
     let c = client_config(&mesh.trust(), &client, &expected.member_id, system_clock()).unwrap();
 
     // The server only answers its own name, so the dialler's SNI for the
-    // expected member is refused before any certificate is sent.
+    // expected member is refused before any certificate is sent, with the
+    // access_denied alert rustls sends for it (C21 Rev 2.5.2; the dialler
+    // maps it to PEER_IDENTITY).
     let error = handshake(s, c, &server_name(&expected.member_id))
         .await
         .unwrap_err();
 
     assert!(error.contains("no server certificate"), "{error}");
+    assert!(error.contains("AccessDenied"), "{error}");
 }
 
 #[test]
