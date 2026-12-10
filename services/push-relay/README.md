@@ -52,7 +52,9 @@ missing its configuration `503`.
    | `TICKET_SECRET_PREVIOUS` | optional: the old secret while rotating |
    | `APNS_TOPICS` | optional: comma-separated bundle ids, defaults to the two apps |
 
-4. Deploy, and note the deployment URL: daemons send to it (`push.relay_url`).
+4. Deploy, and note the deployment URL. Apps name it in their Info.plist
+   (`PPPushRelayURL`, the https base with no `/v1`) and pass it to each daemon
+   when they register, so daemons need no relay setting.
 
 Changing `TICKET_SECRET` invalidates every ticket. To rotate, move the old value
 to `TICKET_SECRET_PREVIOUS`; apps re-register on their next launch, after which
@@ -61,6 +63,12 @@ the previous secret can be removed.
 There is no rate limiting or App Attest yet (plan decision PUSH-DEC-2): a
 ticket only reaches the device that asked for it, and Apple throttles per
 device.
+
+## Sending without the relay
+
+A daemon can push to Apple directly with your own `.p8` key and this relay's
+`TICKET_SECRET`, using the relay only for `/v1/register`. It is off by default;
+see [Send with your own APNs key](../../docs/guide/push-notifications.md#send-with-your-own-apns-key).
 
 ## Test
 

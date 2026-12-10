@@ -35,6 +35,7 @@
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
+| [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project; or a machine for settings that drop connections |
 
 ## init
@@ -481,6 +482,18 @@ pu --machine studio attach ag-xxx
 - `init`, `channel` and `gate` work on local files and cannot be used with `--machine`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
 - Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
+
+## push
+
+The iPhones and iPads this machine's daemon sends [push notifications](push-notifications.md) to. Apps register themselves; these commands list, test and remove them. Needs daemon protocol 22 or later.
+
+```sh
+pu push devices [--json]              # devices, the events each wants, previews, last result
+pu push test <device-id> [--json]     # one test push now, no retries: sent, gone, retry or failed
+pu push remove <device-id> [--json]   # stop pushing to a device
+```
+
+To send with your own APNs key instead of the relay, see [Send with your own APNs key](push-notifications.md#send-with-your-own-apns-key).
 
 ## doctor
 
