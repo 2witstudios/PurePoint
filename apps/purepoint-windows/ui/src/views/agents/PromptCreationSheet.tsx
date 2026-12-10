@@ -8,7 +8,15 @@ import {
 } from '../../model/agentsHubModels.ts';
 import type { AgentsHubState } from '../../state/agentsHubState.ts';
 import { useAppState } from '../shell/appContext.ts';
-import { Field, ProjectPicker, Segmented, Select, Sheet, TextInput } from './hubComponents.tsx';
+import {
+  Field,
+  ProjectPicker,
+  Segmented,
+  Select,
+  Sheet,
+  TextInput,
+  useSheetProjectRoot,
+} from './hubComponents.tsx';
 
 export function PromptCreationSheet({
   hub,
@@ -24,7 +32,7 @@ export function PromptCreationSheet({
   const [agentType, setAgentType] = useState('');
   const [body, setBody] = useState('');
   const [command, setCommand] = useState('');
-  const [projectRoot, setProjectRoot] = useState(() => app.activeLocalProjectRoot ?? '');
+  const [projectRoot, setProjectRoot] = useSheetProjectRoot(app);
 
   const trimmedName = name.trim();
   const create = () => {

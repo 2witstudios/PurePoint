@@ -15,6 +15,9 @@ pub(super) struct Observer {
     not_before_ms: i64,
     env: Vec<(String, String)>,
     initial_transcript: Box<Transcript>,
+    /// A resumed launch's history boundary still being looked up (MESH-ISSUE.22): settled
+    /// before the first transcript read, so a slow lookup never loses the observer.
+    pending_boundary: Option<tokio::task::JoinHandle<Option<super::NativeFileBoundary>>>,
 }
 
 /// The registry row must not be writable by another user. Unix: no group or
@@ -42,35 +45,60 @@ pub(super) async fn prepare_launch(
     env: &[(String, String)],
     resuming: bool,
 ) -> Option<Prepared> {
+    prepare_launch_within(
+        project,
+        cwd,
+        agent,
+        worktree,
+        session,
+        env,
+        resuming,
+        BOUNDARY_WAIT,
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// How long a resumed launch waits for its history boundary before spawning.
+const BOUNDARY_WAIT: Duration = Duration::from_millis(500);
+
+/// [`prepare_launch`], with the boundary wait and a lookup delay (tests only) explicit.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_launch_within(
+    project: &str,
+    cwd: &str,
+    agent: &str,
+    worktree: Option<String>,
+    session: &str,
+    env: &[(String, String)],
+    resuming: bool,
+    wait: Duration,
+    lookup_delay: Duration,
+) -> Option<Prepared> {
     let mut prepared = prepare(project, agent, worktree, session, env)?;
     if resuming {
         let (cwd, session, env) = (cwd.to_owned(), session.to_owned(), env.to_vec());
-        let boundary = tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::task::spawn_blocking(move || {
-                let binding = crate::read_source::resolve_exact(
-                    pu_core::read::Runtime::Claude,
-                    &session,
-                    &cwd,
-                    &env,
-                )
-                .ok()?;
-                super::native_file_boundary(&binding.path)
-            }),
-        )
-        .await
-        .ok()?
-        .ok()??;
+        let mut lookup = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(lookup_delay);
+            let binding = crate::read_source::resolve_exact(
+                pu_core::read::Runtime::Claude,
+                &session,
+                &cwd,
+                &env,
+            )
+            .ok()?;
+            super::native_file_boundary(&binding.path)
+        });
         let Some(NativeObserver::Claude(observer)) = prepared.observer.as_mut() else {
             return None;
         };
-        observer.initial_transcript = Box::new(Transcript {
-            materialized: true,
-            offset: boundary.offset,
-            observed_length: boundary.offset,
-            inode: Some(boundary.inode),
-            ..Transcript::default()
-        });
+        match tokio::time::timeout(wait, &mut lookup).await {
+            // A history with no provable boundary would be replayed into the new launch.
+            Ok(found) => observer.start_at(found.ok()??),
+            // Slow (a loaded host): keep the observer; it settles the boundary before its
+            // first read. The lookup started before the spawn, so it measures the old history.
+            Err(_) => observer.pending_boundary = Some(lookup),
+        }
     }
     Some(prepared)
 }
@@ -112,6 +140,7 @@ pub(super) fn prepare(
             not_before_ms: now_ms(),
             env: env.to_vec(),
             initial_transcript: Box::default(),
+            pending_boundary: None,
         })),
     })
 }
@@ -209,6 +238,33 @@ impl Observer {
         Some(row)
     }
 
+    /// Start reading the resumed transcript after its existing history.
+    fn start_at(&mut self, boundary: super::NativeFileBoundary) {
+        self.initial_transcript = Box::new(Transcript {
+            materialized: true,
+            offset: boundary.offset,
+            observed_length: boundary.offset,
+            inode: Some(boundary.inode),
+            ..Transcript::default()
+        });
+    }
+
+    /// Wait for a boundary lookup that outlasted the launch's wait. False when it found no
+    /// boundary: the history cannot be skipped safely, so the transcript is not observed
+    /// (as when the lookup fails in time).
+    async fn settle_boundary(&mut self) -> bool {
+        let Some(lookup) = self.pending_boundary.take() else {
+            return true;
+        };
+        match lookup.await {
+            Ok(Some(boundary)) => {
+                self.start_at(boundary);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn activate(
         mut self,
         state: Weak<LaunchState>,
@@ -219,6 +275,9 @@ impl Observer {
         channels: Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
     ) {
         tokio::spawn(async move {
+            if !self.settle_boundary().await {
+                return;
+            }
             let mut transcript = *std::mem::take(&mut self.initial_transcript);
             let mut pending_read: Option<tokio::task::JoinHandle<(Transcript, bool)>> = None;
             let mut started = None;
@@ -893,9 +952,20 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "MESH-ISSUE.22: prepare_launch's 500 ms resume-boundary timeout returns None on a slow Windows runner; passed on rerun"]
     async fn given_resumed_claude_history_should_not_replay_outcomes_or_exhaust_new_launch_history()
     {
+        resumed_history_should_not_replay(BOUNDARY_WAIT, Duration::ZERO).await;
+    }
+
+    /// MESH-ISSUE.22: a boundary lookup slower than the wait (a loaded Windows runner) must
+    /// keep the launch's observer, and still never replay the old history into it.
+    #[tokio::test]
+    async fn given_slow_resume_boundary_lookup_should_keep_observer_and_not_replay_history() {
+        resumed_history_should_not_replay(Duration::from_millis(10), Duration::from_millis(300))
+            .await;
+    }
+
+    async fn resumed_history_should_not_replay(wait: Duration, lookup_delay: Duration) {
         use std::io::Write;
         for (turns, errored) in [(1, false), (1, true), (600, false)] {
             let root = tempfile::tempdir().unwrap();
@@ -927,7 +997,7 @@ mod tests {
                     root.path().to_string_lossy().into_owned(),
                 ),
             ];
-            let prepared = prepare_launch(
+            let prepared = prepare_launch_within(
                 root.path().to_str().unwrap(),
                 "/owned",
                 "agent",
@@ -935,13 +1005,17 @@ mod tests {
                 "native",
                 &env,
                 true,
+                wait,
+                lookup_delay,
             )
             .await
-            .unwrap();
+            .expect("a resumed launch keeps its signal observer");
             let identity = prepared.state.identity.lock().unwrap().clone();
             let Some(NativeObserver::Claude(mut observer)) = prepared.observer else {
                 panic!("missing Claude observer");
             };
+            assert_eq!(observer.pending_boundary.is_some(), !lookup_delay.is_zero());
+            assert!(observer.settle_boundary().await, "the boundary was found");
             observer
                 .initial_transcript
                 .read(&path, &identity, "/owned")
@@ -1288,6 +1362,7 @@ mod tests {
         let observer = Observer {
             not_before_ms: 0,
             initial_transcript: Box::default(),
+            pending_boundary: None,
             env: vec![
                 ("HOME".into(), root.path().to_string_lossy().into_owned()),
                 (

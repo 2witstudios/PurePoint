@@ -200,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "MESH-ISSUE.21: concurrent starts on Windows hit Access is denied (os error 5); passed on rerun"]
     fn given_concurrent_starts_on_an_empty_file_should_agree() {
         let dir = tempfile::tempdir().unwrap();
         let path = install_id_path(dir.path());
