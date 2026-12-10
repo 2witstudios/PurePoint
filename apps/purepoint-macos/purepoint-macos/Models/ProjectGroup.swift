@@ -391,7 +391,7 @@ final class ProjectGroupOrderStore {
     /// project takes the next slot a shown project held, so the keys of projects not on screen
     /// now (a computer that is offline) keep their places. Shown projects `saved` never held
     /// go after it, in their new order.
-    nonisolated static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
+    static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
         var owner: [String: String] = [:]
         for group in groups {
             for key in [group.id] + group.legacyKeys { owner[key] = group.id }
