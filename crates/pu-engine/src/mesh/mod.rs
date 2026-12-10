@@ -10,6 +10,8 @@ pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
 pub mod peer;
+#[cfg(test)]
+mod peer_tests;
 pub mod route;
 #[cfg(test)]
 mod session_tests;

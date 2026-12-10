@@ -223,3 +223,146 @@ async fn given_the_member_session_cap_should_tell_the_next_session_peer_busy() {
     assert_eq!(error.code, PEER_BUSY, "{error}");
     assert_eq!(a.engine.mesh_sessions().inbound(), 2);
 }
+
+fn kill_grant(b: &MeshComputer, a: &MeshComputer, project: &str) -> pu_core::mesh::policy::Grant {
+    pu_core::mesh::policy::Grant {
+        from: b.member_id.clone(),
+        to: a.member_id.clone(),
+        ops: vec!["kill".into()],
+        projects: Some(vec![project.into()]),
+        expires_at: None,
+    }
+}
+
+/// C26: authorization reads the policy in force at each request, so a
+/// later policy narrowing the grant to another project refuses the next
+/// request on the same live session.
+#[tokio::test]
+async fn given_a_policy_narrowing_the_grant_to_another_project_should_refuse_on_the_same_session() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let project = pu_core::canon::CanonicalPath::canonical(dir.path()).unwrap();
+    a.engine
+        .set_project_id_for_test(&project.display().to_string(), "p-one");
+
+    a.store
+        .grant(kill_grant(&b, &a, "p-one"), super::unix_now())
+        .unwrap();
+    let allowed = call(&session, &kill(&project)).await;
+
+    let mut narrowed = a.store.policy().unwrap().unwrap().next(super::unix_now());
+    narrowed.grants = vec![kill_grant(&b, &a, "p-two")];
+    let envelope = narrowed.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    a.engine.apply_mesh_policy(&envelope).await.unwrap();
+    let refused = call(&session, &kill(&project)).await;
+
+    assert_ne!(code(&allowed), Some(NOT_GRANTED), "{allowed:?}");
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    assert!(!session.is_closed(), "the same session carried both");
+}
+
+/// C25: the global inbound cap, N allowed and N+1 closed before TLS.
+#[tokio::test]
+async fn given_the_global_session_cap_should_close_the_next_connection_before_tls() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let limits = Limits {
+        sessions: 2,
+        ..Limits::default()
+    };
+    let (_listener, address) = listen(&a, limits).await;
+
+    let _one = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let _two = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let three = dial(&b.engine, &a.member_id, &[address], DialLimits::default()).await;
+
+    assert_eq!(
+        three.err().map(|e| e.code),
+        Some(crate::engine_state::codes::PEER_UNREACHABLE.to_string())
+    );
+    assert_eq!(a.engine.mesh_sessions().inbound(), 2);
+}
+
+/// C25: the per-source rate, N new sessions a minute allowed and the next
+/// closed before TLS, even once the earlier ones have ended.
+#[tokio::test]
+async fn given_the_source_rate_should_close_the_next_connection_before_tls() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let limits = Limits {
+        new_per_minute: 2,
+        ..Limits::default()
+    };
+    let (_listener, address) = listen(&a, limits).await;
+
+    for _ in 0..2 {
+        let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+            .await
+            .unwrap();
+        session.close();
+    }
+    let third = dial(&b.engine, &a.member_id, &[address], DialLimits::default()).await;
+
+    assert_eq!(
+        third.err().map(|e| e.code),
+        Some(crate::engine_state::codes::PEER_UNREACHABLE.to_string())
+    );
+}
+
+/// C25: a burst of 1000 handshakes from one source is shed without
+/// queueing, and the daemon's local requests stay within C15's 50 ms p99.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_burst_of_1000_handshakes_should_keep_local_requests_within_c15() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let burst = tokio::spawn(async move {
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(100));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..1000 {
+            let permit = gate.clone().acquire_owned().await.unwrap();
+            tasks.spawn(async move {
+                let _permit = permit;
+                if let Ok(mut tcp) = tokio::net::TcpStream::connect(address).await {
+                    // Not a TLS hello: the handshake fails or the source is
+                    // already over its rate.
+                    let _ = tcp.write_all(b"\x16\x03\x01\x00\x05hello").await;
+                    let mut sink = Vec::new();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut sink),
+                    )
+                    .await;
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    });
+
+    let mut samples = Vec::new();
+    while !burst.is_finished() {
+        let started = std::time::Instant::now();
+        let response = a.engine.handle_request(Request::Health).await;
+        samples.push(started.elapsed());
+        assert!(
+            matches!(response, Response::HealthReport { .. }),
+            "{response:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    burst.await.unwrap();
+
+    samples.sort();
+    assert!(samples.len() >= 10, "{} samples", samples.len());
+    let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
+    assert!(p99 <= Duration::from_millis(50), "p99 {p99:?}");
+    assert_eq!(a.engine.mesh_sessions().inbound(), 0);
+}

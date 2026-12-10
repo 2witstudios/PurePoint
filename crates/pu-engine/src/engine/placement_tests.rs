@@ -294,19 +294,7 @@ fn source_repo(tmp: &Path) -> (PathBuf, String) {
     (bare, url)
 }
 
-/// A git daemon stand-in that accepts connections and never answers, so a
-/// clone from it waits until it is cancelled.
-async fn silent_git_server() -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = listener.accept().await {
-            held.push(stream);
-        }
-    });
-    (format!("git://127.0.0.1:{port}/repo.git"), handle)
-}
+use crate::test_helpers::silent_git_server;
 
 fn clone_request(id: &str, url: &str, dest: &Path) -> Request {
     Request::CloneProject {

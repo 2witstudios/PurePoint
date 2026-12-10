@@ -843,5 +843,23 @@ struct Armed {
 }
 
 #[cfg(test)]
+impl Engine {
+    /// Pin `root`'s project ID, as a registered project's read would.
+    pub(crate) fn set_project_id_for_test(&self, root: &str, project_id: &str) {
+        self.git_identities.entries.lock().unwrap().insert(
+            root.to_string(),
+            Cached {
+                identity: ProjectGitIdentity {
+                    project_id: Some(project_id.to_string()),
+                    ..ProjectGitIdentity::default()
+                },
+                read: 0,
+                _watcher: None,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
 #[path = "git_identity_tests.rs"]
 mod tests;
