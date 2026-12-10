@@ -13,9 +13,17 @@ use tokio::sync::{mpsc, watch};
 
 use super::Engine;
 use crate::git::{local_git, remote_git_command, remote_git_output};
+use crate::principal::Principal;
 
 /// Clones in flight by request ID, each with the sender that cancels it.
-pub(super) type Clones = Arc<Mutex<HashMap<String, watch::Sender<bool>>>>;
+pub(super) type Clones = Arc<Mutex<HashMap<String, CloneHandle>>>;
+
+/// A clone in flight: how to cancel it and who started it (C5 Rev 2.1.2).
+pub(super) struct CloneHandle {
+    cancel: watch::Sender<bool>,
+    /// The starting principal's key (`local` or `peer:<member>`).
+    starter: String,
+}
 
 /// Where a clone sends its `CloneProgress` replies as it runs.
 pub type CloneProgressSink = mpsc::UnboundedSender<Response>;
@@ -189,18 +197,30 @@ impl Engine {
         }
     }
 
-    /// `CancelClone`: always `Ok`, at once. A clone in flight ends with
-    /// `CANCELLED`; an unknown or finished one is left alone.
-    pub(super) fn cancel_clone(&self, request_id: &str) -> Response {
-        if let Some(cancel) = self.clones.lock().unwrap().get(request_id) {
-            let _ = cancel.send(true);
+    /// `CancelClone` on behalf of `principal`, at once (C5 Rev 2.1.2). An
+    /// unknown or finished clone: `Ok`, idempotent. One in flight is cancelled
+    /// (it ends with `CANCELLED`) when `principal` started it or is this
+    /// computer's owner (local); for anyone else the reply is `not_granted`
+    /// and the clone keeps running (MESH-ISSUE.18).
+    pub(super) fn cancel_clone(&self, principal: &Principal, request_id: &str) -> Response {
+        let clones = self.clones.lock().unwrap();
+        let Some(handle) = clones.get(request_id) else {
+            return Response::Ok;
+        };
+        if *principal != Principal::Local && handle.starter != principal.key() {
+            return Response::Error {
+                code: crate::principal::NOT_GRANTED.into(),
+                message: format!("clone {request_id} was started by another principal"),
+            };
         }
+        let _ = handle.cancel.send(true);
         Response::Ok
     }
 
-    /// Cancels the clone `request_id` if one is running (a client that hung up).
-    pub fn cancel_clone_by_id(&self, request_id: &str) {
-        let _ = self.cancel_clone(request_id);
+    /// Cancels the clone `request_id` for `principal` if one is running (a
+    /// client that hung up), by the same rule as [`Self::cancel_clone`].
+    pub fn cancel_clone_by_id(&self, principal: &Principal, request_id: &str) {
+        let _ = self.cancel_clone(principal, request_id);
     }
 
     /// `CloneProject`: clone `remote_url` into `dest_dir` with this
@@ -211,6 +231,7 @@ impl Engine {
     /// created it (an empty folder it was given is emptied again).
     pub async fn clone_project(
         &self,
+        principal: &Principal,
         request_id: &str,
         remote_url: &str,
         dest_dir: &str,
@@ -236,7 +257,13 @@ impl Engine {
                     format!("a clone with request ID {request_id} is already running"),
                 );
             }
-            clones.insert(request_id.to_owned(), cancel_tx);
+            clones.insert(
+                request_id.to_owned(),
+                CloneHandle {
+                    cancel: cancel_tx,
+                    starter: principal.key(),
+                },
+            );
         }
         let _registered = CloneEntry {
             clones: self.clones.clone(),

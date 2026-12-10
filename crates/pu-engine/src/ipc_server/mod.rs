@@ -333,7 +333,7 @@ impl IpcServer {
         } = &request
         {
             return streams::handle_clone_stream(
-                reader, pending, writer, engine, request_id, remote_url, dest_dir,
+                reader, pending, writer, engine, principal, request_id, remote_url, dest_dir,
             )
             .await;
         }

@@ -900,12 +900,13 @@ pub(super) async fn handle_clone_stream(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    principal: &crate::principal::Principal,
     request_id: &str,
     remote_url: &str,
     dest_dir: &str,
 ) -> bool {
     let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
-    let clone = engine.clone_project(request_id, remote_url, dest_dir, Some(progress));
+    let clone = engine.clone_project(principal, request_id, remote_url, dest_dir, Some(progress));
     tokio::pin!(clone);
     let mut connected = true;
     let mut cancelled = false;
@@ -936,7 +937,7 @@ pub(super) async fn handle_clone_stream(
         }
         if !connected && !cancelled {
             cancelled = true;
-            engine.cancel_clone_by_id(request_id);
+            engine.cancel_clone_by_id(principal, request_id);
         }
     };
     // Progress sent before the clone ended goes out first.

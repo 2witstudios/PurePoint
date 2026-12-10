@@ -867,10 +867,10 @@ impl Engine {
                 remote_url,
                 dest_dir,
             } => {
-                self.clone_project(&request_id, &remote_url, &dest_dir, None)
+                self.clone_project(principal, &request_id, &remote_url, &dest_dir, None)
                     .await
             }
-            Request::CancelClone { request_id } => self.cancel_clone(&request_id),
+            Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
             request @ (Request::MeshCreate { .. }
             | Request::MeshStatus
             | Request::MeshSign { .. }

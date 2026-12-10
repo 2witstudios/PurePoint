@@ -279,10 +279,9 @@ request_classes! {
         FsWrite,
         FsDelete,
         GitExec,
-        // Project placement (PF-2, C4/C5). MESH-ISSUE.18: even with its
-        // grant, cancel_clone must stop only clones the same principal (or
-        // the owner) started; the clone handle does not record its starter
-        // yet (C5 Rev 2.1.2, a P1 exit criterion).
+        // Project placement (PF-2, C4/C5). Even with its grant, cancel_clone
+        // stops only clones the same principal (or the owner) started: the
+        // clone handle records its starter (C5 Rev 2.1.2, MESH-ISSUE.18).
         PublishProject,
         CloneProject,
         CancelClone,
