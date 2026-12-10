@@ -411,6 +411,15 @@ nonisolated final class AgentChatTranscriptWindow {
     @ObservationIgnored private(set) var drawsOlderPages = false
     @ObservationIgnored private var firstRowId: String?
     @ObservationIgnored private var revealedPages = 0
+    /// While the reader is away from the latest, streamed changes are drawn in batches.
+    @ObservationIgnored private(set) var batchesChanges = false
+    /// The items drawn while batching, until the next batch.
+    @ObservationIgnored private var batch: [ConversationItem]?
+    /// The items changed (a draw was asked for) since the batch was taken.
+    @ObservationIgnored private var batchIsStale = false
+
+    /// How often a reader scrolled away from the latest sees streamed changes (PERF-NAV-7).
+    static let batchInterval: Duration = .seconds(1)
 
     init(pageSize: Int = AgentChatTranscriptWindow.defaultPageSize) {
         self.pageSize = max(1, pageSize)
@@ -441,6 +450,48 @@ nonisolated final class AgentChatTranscriptWindow {
         return rows[start...]
     }
 
+    /// The items to draw. Following the latest, `latest`; while batching, the items of the last
+    /// batch. Each streamed chunk otherwise lays out every selectable text the column draws
+    /// again, and scrolling through revealed history drops frames (PERF-NAV-7).
+    func items(_ latest: [ConversationItem]) -> [ConversationItem] {
+        _ = generation
+        guard batchesChanges else {
+            batch = nil
+            return latest
+        }
+        if let batch {
+            // Asked to draw again: the items changed since the batch was taken.
+            batchIsStale = true
+            return batch
+        }
+        batch = latest
+        batchIsStale = false
+        return latest
+    }
+
+    /// Starts or stops batching. Stopping, when the reader is back at the latest, draws the
+    /// newest items at once; true when that draws changes that were held.
+    @discardableResult
+    func batchChanges(_ batching: Bool) -> Bool {
+        guard batching != batchesChanges else { return false }
+        batchesChanges = batching
+        let held = batch != nil && batchIsStale
+        batch = nil
+        batchIsStale = false
+        guard !batching, held else { return false }
+        generation += 1
+        return true
+    }
+
+    /// Draws the changes held since the last batch, if any; `force` draws the newest items even
+    /// when no draw was asked for yet (history just prepended).
+    func applyBatch(force: Bool = false) {
+        guard batchesChanges, batch != nil, force || batchIsStale else { return }
+        batch = nil
+        batchIsStale = false
+        generation += 1
+    }
+
     /// The reader is back at the latest: draw only the newest page again, so pages revealed while
     /// reading back stop being laid out each time streamed output grows a reply (PERF-NAV-7).
     func returnToNewestPage() {
@@ -464,6 +515,9 @@ nonisolated final class AgentChatTranscriptWindow {
         hiddenRows = 0
         revealedPages = 0
         drawsOlderPages = false
+        batchesChanges = false
+        batch = nil
+        batchIsStale = false
         generation += 1
     }
 

@@ -60,6 +60,8 @@ struct AgentChatTranscriptItems: View {
     }
 
     private var rows: some View {
+        // Batched while the reader is away from the latest (PERF-NAV-7).
+        let items = window?.items(self.items) ?? self.items
         var context = self.context
         context.runningReviewId = AgentChatReviewResult.runningReviewId(items: items, turn: context.turn)
         live.context = context
@@ -336,6 +338,23 @@ struct AgentChatTranscript<Content: View>: View {
                 historyTask = nil
                 historyPaging = AgentChatHistoryPaging()
             }
+            .task(id: follow) {
+                // Away from the latest, streamed changes are drawn about once a second, and not
+                // mid-gesture: a batch landing under a reader flinging to the bottom would leave
+                // them short of it. Back at the latest, held changes are drawn at once, and
+                // followed.
+                guard let window else { return }
+                let following = follow.shouldFollowNewOutput
+                if window.batchChanges(!following), following {
+                    scroller.outputChanged()
+                    requestScroll(proxy)
+                }
+                guard !following, !follow.isUserScrolling else { return }
+                while !Task.isCancelled {
+                    window.applyBatch()
+                    try? await Task.sleep(for: AgentChatTranscriptWindow.batchInterval)
+                }
+            }
             .onChange(of: follow.isFollowing) { _, following in
                 // Back at the latest: older pages revealed while reading back stop being drawn.
                 if following { window?.returnToNewestPage() }
@@ -388,7 +407,9 @@ struct AgentChatTranscript<Content: View>: View {
             guard !Task.isCancelled else { return }
             if prepended {
                 if !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
-                // The page just loaded sits above the first drawn row: draw it.
+                // The page just loaded sits above the first drawn row: draw it, with any
+                // streamed changes held until now.
+                window?.applyBatch(force: true)
                 window?.revealOlder(force: true)
             }
             historyPaging.finish()
