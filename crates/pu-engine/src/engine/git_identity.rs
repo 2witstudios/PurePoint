@@ -209,11 +209,11 @@ fn read_identity(
 /// only: the daemon never fetches for it. The upstream is resolved from the
 /// parsed config and refs, with no git process. `rev-list` counts ahead and
 /// behind only when the `(HEAD, upstream)` commits changed since `root`'s
-/// last read, and only until `deadline`, its child killed past it. `None` on
-/// a detached HEAD, an unborn branch, a branch with no upstream, a gone
-/// upstream (its tracking ref pruned; `gone` is MESH-ISSUE.26), or a count
-/// that failed or ran out of time: an upstream problem never fails the
-/// identity read.
+/// last read, and only until `deadline`, its child killed past it. A
+/// configured upstream whose tracking ref was pruned is `gone`, with no
+/// counts (Rev 2.3.2). `None` on a detached HEAD, an unborn branch, a branch
+/// with no upstream, or a count that failed or ran out of time: an upstream
+/// problem never fails the identity read.
 fn read_upstream(
     root: &Path,
     dirs: &GitDirs,
@@ -224,13 +224,23 @@ fn read_upstream(
     let branch = identity.current_branch.as_deref()?;
     let head = identity.head.as_deref()?;
     let (tracking, upstream_ref) = upstream_of(config, branch)?;
-    let upstream = resolve_ref(dirs, &tracking, 0)?;
+    let Some(upstream) = resolve_ref(dirs, &tracking, 0) else {
+        // Configured, but its tracking ref was pruned (Rev 2.3.2).
+        return Some(UpstreamStatus {
+            upstream_ref,
+            ahead: 0,
+            behind: 0,
+            fetched_at_ms: fetched_at_ms(dirs),
+            gone: true,
+        });
+    };
     let (ahead, behind) = upstream_counts(root, head, &upstream, deadline)?;
     Some(UpstreamStatus {
         upstream_ref,
         ahead,
         behind,
         fetched_at_ms: fetched_at_ms(dirs),
+        gone: false,
     })
 }
 

@@ -174,6 +174,7 @@ fn given_an_upstream_status_should_round_trip_flat_and_omit_what_is_unknown() {
             ahead: 2,
             behind: 3,
             fetched_at_ms: Some(1_765_300_000_000),
+            gone: false,
         }),
         ..identity()
     };
@@ -200,6 +201,7 @@ fn given_an_upstream_status_should_round_trip_flat_and_omit_what_is_unknown() {
         ahead: 0,
         behind: 0,
         fetched_at_ms: None,
+        gone: false,
     };
     let json = serde_json::to_value(&never).unwrap();
     assert!(json.get("fetched_at_ms").is_none(), "{json}");
@@ -217,6 +219,39 @@ fn given_an_upstream_status_should_round_trip_flat_and_omit_what_is_unknown() {
     );
     let old: ProjectGitIdentity = serde_json::from_str(r#"{"project_id":"p-x"}"#).unwrap();
     assert_eq!(old.upstream, None);
+}
+
+#[test]
+fn given_a_gone_upstream_should_send_gone_and_read_its_absence_as_false() {
+    // C16 Rev 2.3.2 (MESH-ISSUE.26): serde-optional, so no protocol bump.
+    let gone = UpstreamStatus {
+        upstream_ref: "origin/topic".into(),
+        ahead: 0,
+        behind: 0,
+        fetched_at_ms: Some(5),
+        gone: true,
+    };
+    let json = serde_json::to_value(&gone).unwrap();
+    assert_eq!(json["gone"], serde_json::json!(true));
+    assert_eq!(
+        serde_json::from_value::<UpstreamStatus>(json).unwrap(),
+        gone
+    );
+
+    // Not gone: not on the wire; absent (an older daemon) reads as false.
+    let present = UpstreamStatus {
+        gone: false,
+        ..gone
+    };
+    assert!(
+        serde_json::to_value(&present)
+            .unwrap()
+            .get("gone")
+            .is_none()
+    );
+    let old: UpstreamStatus =
+        serde_json::from_str(r#"{"upstream_ref":"origin/main","ahead":1,"behind":0}"#).unwrap();
+    assert!(!old.gone);
 }
 
 #[test]

@@ -1110,6 +1110,7 @@ fn given_only_the_fetch_time_moving_should_count_as_a_change_to_push() {
             ahead,
             behind: 0,
             fetched_at_ms,
+            gone: false,
         }),
         ..ProjectGitIdentity::default()
     };
@@ -1195,26 +1196,33 @@ fn given_branch_config_the_upstream_should_resolve_as_git_does_without_a_process
 }
 
 #[tokio::test]
-async fn given_a_gone_upstream_should_report_none() {
-    // C16 Rev 2.3.1: the tracking ref was pruned; `gone` is MESH-ISSUE.26.
+async fn given_a_gone_upstream_should_report_it_gone_with_no_counts() {
+    // C16 Rev 2.3.2 (MESH-ISSUE.26): branch.main.merge is still set but the
+    // tracking ref was pruned (the remote branch deleted after a merge).
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
     let (app, _) = tracked_clone(tmp.path());
+    commit(&app, "local");
     let root = register(&engine, &app).await;
-    assert!(
-        engine
-            .cached_git_identity(&root)
-            .unwrap()
-            .upstream
-            .is_some()
-    );
+    let before = engine.cached_git_identity(&root).unwrap().upstream.unwrap();
+    assert_eq!((before.ahead, before.gone), (1, false));
 
     git(&app, &["update-ref", "-d", "refs/remotes/origin/main"]);
     git(&app, &["pack-refs", "--all"]);
-    let identity = refreshed_until(&engine, &root, |i| i.upstream.is_none()).await;
+    let identity = refreshed_until(&engine, &root, |i| {
+        i.upstream.as_ref().is_some_and(|u| u.gone)
+    })
+    .await;
+    let upstream = identity.upstream.clone().unwrap();
+    assert_eq!(upstream.upstream_ref, "origin/main");
+    assert_eq!((upstream.ahead, upstream.behind), (0, 0));
     assert!(identity.project_id.is_some());
-    assert_eq!(identity.current_branch.as_deref(), Some("main"));
     assert_eq!(identity.git_identity_error, None);
+
+    // No upstream configured at all stays None, not gone.
+    git(&app, &["branch", "--unset-upstream"]);
+    let identity = refreshed_until(&engine, &root, |i| i.upstream.is_none()).await;
+    assert_eq!(identity.upstream, None);
 }
 
 #[cfg(unix)]
