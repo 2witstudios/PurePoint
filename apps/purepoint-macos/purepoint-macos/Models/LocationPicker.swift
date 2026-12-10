@@ -46,17 +46,32 @@ nonisolated struct WorktreeFetchFailure: Decodable, Equatable, Sendable {
     }
 }
 
-/// One location New worktree can create at: a checkout of the project.
+/// One place New worktree can create at: a checkout of the project. Options are keyed by
+/// checkout, not by location, so two clones on one computer are both offered.
 struct WorktreeLocationOption: Identifiable, Equatable {
     /// `local`, or the computer's machine ID: the value `lastLocation.<project_id>` stores.
-    let id: String
+    let locationId: String
     let name: String
-    /// The checkout's `ProjectState.projectId` (its `ProjectKey` ID).
+    /// The checkout's `ProjectState.projectId` (its `ProjectKey` ID): what the picker selects.
     let checkoutId: String
     /// Why this location cannot be chosen now, or nil when it can.
     let unavailableReason: String?
+    /// The checkout's folder, shown when its computer holds another checkout of the project.
+    var root: String?
+    /// The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch
+    /// first: the worktree starts from its local base, and the picker says so.
+    var baseIsLocal = false
+
+    var id: String { checkoutId }
 
     var isEnabled: Bool { unavailableReason == nil }
+
+    /// The picker's row: the location, then "base is local" below protocol 24, then why it
+    /// cannot be chosen.
+    var label: String {
+        let place = name + (root.map { " (\($0))" } ?? "") + (baseIsLocal ? " (base is local)" : "")
+        return ([place] + [unavailableReason].compactMap { $0 }).joined(separator: " — ")
+    }
 }
 
 /// The per-client "last location chosen" in each project (C6): `lastLocation.<project_id>` =
@@ -96,34 +111,50 @@ enum WorktreeLocationPicker {
 
     /// One option per checkout, in the project's location order (Local first, then by
     /// computer name); a location that cannot be reached is shown, disabled, with its reason.
-    static func options(for group: ProjectGroup) -> [WorktreeLocationOption] {
-        group.checkouts.map { checkout in
+    /// `speaksProjectPlacement` says whether a location's daemon (nil: Local) is protocol 24 or
+    /// later; below that a checkout with a remote is labelled "base is local".
+    static func options(
+        for group: ProjectGroup, speaksProjectPlacement: (UUID?) -> Bool
+    ) -> [WorktreeLocationOption] {
+        let perLocation = Dictionary(grouping: group.checkouts, by: { locationId($0.location) }).mapValues(\.count)
+        return group.checkouts.map { checkout in
             let reason = checkout.location.unreachableReason
                 ?? (checkout.project.isProvisional ? "\(checkout.location.name) is still loading" : nil)
+            let location = locationId(checkout.location)
             return WorktreeLocationOption(
-                id: locationId(checkout.location), name: checkout.location.name,
-                checkoutId: checkout.project.projectId, unavailableReason: reason)
+                locationId: location, name: checkout.location.name,
+                checkoutId: checkout.project.projectId, unavailableReason: reason,
+                root: (perLocation[location] ?? 0) > 1 ? checkout.project.projectRoot : nil,
+                baseIsLocal: checkout.project.identity?.remoteKey != nil
+                    && !speaksProjectPlacement(checkout.location.machineId))
         }
     }
 
     /// The picker appears only when the project has checkouts at more than one location.
     static func showsPicker(for group: ProjectGroup) -> Bool { group.checkouts.count > 1 }
 
-    /// The stored location while it still has a reachable checkout, else the pinned checkout
-    /// of the project-row selection, else the first reachable one.
+    /// The stored location while it still has a reachable checkout (the pinned checkout when it
+    /// is there, else that location's first), else the pinned checkout of the project-row
+    /// selection, else the first reachable one.
     static func defaultOption(
         _ options: [WorktreeLocationOption], stored: String?, pinnedCheckout: String?
     ) -> WorktreeLocationOption? {
-        if let stored, let option = options.first(where: { $0.id == stored && $0.isEnabled }) { return option }
-        if let pinnedCheckout, let option = options.first(where: { $0.checkoutId == pinnedCheckout && $0.isEnabled }) {
-            return option
+        let enabled = options.filter(\.isEnabled)
+        let pinned = pinnedCheckout.flatMap { id in enabled.first { $0.checkoutId == id } }
+        if let stored {
+            let there = enabled.filter { $0.locationId == stored }
+            if let option = there.first(where: { $0 == pinned }) ?? there.first { return option }
         }
-        return options.first(where: \.isEnabled)
+        return pinned ?? enabled.first
     }
 
-    /// Fetch the base first only for a project with an identifying remote (C6); a project
-    /// without one creates its worktrees from the local base as before.
-    static func fetchesBase(_ identity: ProjectIdentity?) -> Bool { identity?.remoteKey != nil }
+    /// Fetch the base first only for a project with an identifying remote (C6), on a daemon that
+    /// speaks protocol 24 (C7): an older one ignores `fetch_base` and creates from its local base,
+    /// so nothing is sent and the picker says the base is local. Otherwise the worktree is created
+    /// from the local base as before.
+    static func fetchesBase(_ identity: ProjectIdentity?, speaksProjectPlacement: Bool) -> Bool {
+        identity?.remoteKey != nil && speaksProjectPlacement
+    }
 }
 
 /// What New worktree creates once a location is chosen.

@@ -120,12 +120,17 @@ try {
     stdio: ["ignore", "ignore", "inherit"],
   });
   exited = once(daemon, "close");
-  for (let attempt = 0; ; attempt++) {
+  // A cold debug daemon on a CI runner can take a few seconds to bind its socket.
+  const attempts = 400;
+  for (let attempt = 1; ; attempt++) {
     try {
       await rpc({ type: "health" });
       break;
     } catch (error) {
-      if (attempt === 99 || daemon.exitCode !== null) throw error;
+      if (attempt === attempts || daemon.exitCode !== null) {
+        const why = daemon.exitCode !== null ? `daemon exited with code ${daemon.exitCode}` : `no answer after ${attempts} attempts (~${attempts * 25 / 1000}s)`;
+        throw new Error(`pu-engine did not answer health on ${socket}: ${why}; last error: ${error.message}`, { cause: error });
+      }
       await delay(25);
     }
   }

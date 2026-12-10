@@ -58,6 +58,10 @@ import UserNotifications
     private var pendingOpen: AgentPendingOpen?
     // Legacy bridge agents may lack a registered project association.
     private var resumeScope: AgentScope?
+    /// An agent a tapped push asked for, opened once its computer's inventory shows it (PUSH-4.2).
+    private var pushScope: AgentScope?
+    /// Bumped whenever a tapped push opens its agent, so the screen shows it.
+    @Published private(set) var pushOpenRevision = 0
     private var workspaceSelection: WorkspaceAgentDestination?
     private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
@@ -499,7 +503,7 @@ import UserNotifications
         // Resolve its position again in case a reorder finished during the scoped read.
         var current = machines[index]
         guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
-        var reviewed = scoped.project
+        var reviewed = WorkspaceProject.keepingIdentities([scoped.project], previous: current.registeredProjects)[0]
         // The scoped reply carries no saved layout; keep the fleet's until the next refresh.
         if reviewed.workspaces == nil { reviewed.workspaces = current.registeredProjects?[currentProjectIndex].workspaces }
         current.registeredProjects?[currentProjectIndex] = reviewed
@@ -595,7 +599,12 @@ import UserNotifications
                 }
                 return result
             }.map { machine in
-                let machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
+                var machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
+                // A failed identity read keeps the checkout's last-known identity (C1 Rev 2.1.2).
+                if let projects = machine.registeredProjects {
+                    machine.registeredProjects = WorkspaceProject.keepingIdentities(
+                        projects, previous: prior.first(where: { $0.id == machine.id })?.registeredProjects)
+                }
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
@@ -699,7 +708,24 @@ import UserNotifications
         }
     }
 
+    /// A tapped push: open its agent now, or once the computer's inventory lists it.
+    func openFromPush(host: String, machine: String, agent: String) {
+        pushScope = AgentScope(host: host, machine: machine, agent: agent)
+        openPushScopeIfListed()
+    }
+
+    private func openPushScopeIfListed() {
+        guard let scope = pushScope, scope.host == host, connected, permission != .off,
+            let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
+            let agent = machine.agents.first(where: { $0.id == scope.agent })
+        else { return }
+        pushScope = nil
+        open(machine: machine, agent: agent, context: generation)
+        if selected == scope { pushOpenRevision += 1 }
+    }
+
     private func resumeAfterReconnect(in inventory: AgentInventory) {
+        if pushScope != nil { openPushScopeIfListed(); if pushScope == nil { return } }
         guard selected == nil else { return }
         if let destination = workspaceSelection {
             guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,

@@ -63,11 +63,8 @@ impl Engine {
             );
         }
         let url = remote_url.trim();
-        if !valid_remote_url(url) {
-            return Self::inventory_error(
-                protocol::INVALID_REMOTE,
-                format!("{} is not a git remote URL", redact_credentials(url, url)),
-            );
+        if let Some(refusal) = remote_url_refusal(url) {
+            return refusal;
         }
         let root = Path::new(project_root);
         let redact = |text: &str| redact_credentials(text.trim(), url);
@@ -220,11 +217,8 @@ impl Engine {
         progress: Option<CloneProgressSink>,
     ) -> Response {
         let url = remote_url.trim();
-        if !valid_remote_url(url) {
-            return Self::inventory_error(
-                protocol::INVALID_REMOTE,
-                format!("{} is not a git remote URL", redact_credentials(url, url)),
-            );
+        if let Some(refusal) = remote_url_refusal(url) {
+            return refusal;
         }
         let dest = PathBuf::from(dest_dir);
         if !dest.is_absolute() {
@@ -354,11 +348,48 @@ impl Engine {
         };
         let tracking = format!("refs/remotes/{remote}/{branch}");
         let refspec = format!("+refs/heads/{branch}:{tracking}");
-        match remote_git_output(&["fetch", "--no-tags", "--", &remote, &refspec], root).await {
+        let args = ["fetch", "--no-tags", "--", &remote, &refspec];
+        // Our own fetches of this repository take turns (gate review #2).
+        let _fetching = self.lock_repository_fetch(root).await;
+        let mut output = remote_git_output(&args, root).await;
+        // A fetch outside PurePoint (an agent's own) can hold the ref lock
+        // for a moment: once, wait and try again.
+        if matches!(&output, Ok(o) if !o.status.success()
+            && String::from_utf8_lossy(&o.stderr).contains("cannot lock ref"))
+        {
+            tokio::time::sleep(FETCH_LOCK_RETRY).await;
+            output = remote_git_output(&args, root).await;
+        }
+        match output {
             Ok(output) if output.status.success() => Ok(tracking),
             Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).into_owned())),
             Err(error) => Err(failed(error.to_string())),
         }
+    }
+
+    /// Serializes PurePoint's base fetches of the repository at `root`,
+    /// keyed by its git common dir so linked checkouts of one repository
+    /// share the lock (their remote-tracking refs are shared).
+    async fn lock_repository_fetch(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let key = local_git(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            root,
+        )
+        .await
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+        let lock = {
+            let mut locks = self.worktree_fetch.lock().unwrap();
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let slot = locks.entry(key).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                *slot = std::sync::Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
     }
 
     /// The identifying remote's name (D-H17), as git reads the config:
@@ -402,11 +433,37 @@ impl Drop for CloneEntry {
     }
 }
 
-/// What a clone may undo: the topmost folder it created, or the contents of
-/// an empty folder it was given.
+/// Why publish or clone must not hand `url` to git, if it must not: git
+/// cannot parse it, or it carries a password or token (D-H29), which would
+/// reach `.git/config` and the process table. This computer's own
+/// credential helper signs in instead.
+fn remote_url_refusal(url: &str) -> Option<Response> {
+    if !valid_remote_url(url) {
+        return Some(Engine::inventory_error(
+            protocol::INVALID_REMOTE,
+            format!("{} is not a git remote URL", redact_credentials(url, url)),
+        ));
+    }
+    pu_core::git_identity::carries_credentials(url).then(|| {
+        Engine::inventory_error(
+            protocol::INVALID_REMOTE,
+            "remove the credentials from the URL; this computer's git credential helper is used"
+                .into(),
+        )
+    })
+}
+
+/// What a clone may undo: `dest` and the missing ancestors it created
+/// (`created`, `dest`'s parent first), or the contents of an empty folder it
+/// was given (`created` empty and `given_empty`).
 struct Placement {
     dest: PathBuf,
-    created: Option<PathBuf>,
+    /// Whether `dest` itself was made by this clone.
+    made_dest: bool,
+    /// Ancestors of `dest` that were missing, nearest first. Another
+    /// operation may be using them by the time the clone fails: they are
+    /// only ever removed while empty.
+    created_ancestors: Vec<PathBuf>,
 }
 
 impl Placement {
@@ -425,7 +482,8 @@ impl Placement {
                     }
                     return Ok(Self {
                         dest,
-                        created: None,
+                        made_dest: false,
+                        created_ancestors: Vec::new(),
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -437,29 +495,39 @@ impl Placement {
                 }
                 Err(error) => return Err(io_error(&error)),
             }
-            let mut top = dest.clone();
-            while let Some(parent) = top.parent() {
-                if parent.exists() {
-                    break;
-                }
-                top = parent.to_path_buf();
-            }
+            let created_ancestors = dest
+                .ancestors()
+                .skip(1)
+                .take_while(|ancestor| !ancestor.exists())
+                .map(Path::to_path_buf)
+                .collect();
             std::fs::create_dir_all(&dest).map_err(|error| io_error(&error))?;
             Ok(Self {
                 dest,
-                created: Some(top),
+                made_dest: true,
+                created_ancestors,
             })
         })
         .await
         .unwrap_or_else(|error| Err(Engine::inventory_error("INTERNAL_ERROR", error.to_string())))
     }
 
+    /// Removes what the clone made: `dest` (it was missing or empty, so all
+    /// in it is the clone's), then each created ancestor, bottom-up, while it
+    /// is empty. Never a recursive removal above `dest`: a concurrent clone
+    /// or the person may have put something beside it meanwhile.
     async fn undo(self) {
-        let _ = tokio::task::spawn_blocking(move || match &self.created {
-            Some(top) => {
-                let _ = std::fs::remove_dir_all(top);
+        let _ = tokio::task::spawn_blocking(move || match self.made_dest {
+            true => {
+                let _ = std::fs::remove_dir_all(&self.dest);
+                for ancestor in &self.created_ancestors {
+                    // Fails, and stops, at the first one that is not empty.
+                    if std::fs::remove_dir(ancestor).is_err() {
+                        break;
+                    }
+                }
             }
-            None => {
+            false => {
                 if let Ok(entries) = std::fs::read_dir(&self.dest) {
                     for entry in entries.flatten() {
                         let path = entry.path();
@@ -485,6 +553,16 @@ fn io_error(error: &std::io::Error) -> Response {
     Engine::inventory_error(code, error.to_string())
 }
 
+/// How long a base fetch waits before its one retry when another git
+/// process held a ref lock.
+const FETCH_LOCK_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The longest a running clone goes without a `CloneProgress` frame. git
+/// can stay quiet for minutes (a server counting a large repository, 1% of
+/// a big pack on a slow link), and a client that times the stream out would
+/// cancel a healthy clone.
+const CLONE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(30);
+
 enum CloneOutcome {
     Done,
     Cancelled,
@@ -509,26 +587,11 @@ async fn run_clone(
         Ok(child) => child,
         Err(error) => return CloneOutcome::Failed("IO_ERROR", error.to_string()),
     };
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
     let mut parser = ProgressParser::default();
-    let mut buffer = [0u8; 4096];
-    loop {
-        tokio::select! {
-            changed = cancel.changed() => {
-                if changed.is_err() || *cancel.borrow() {
-                    let _ = child.kill().await;
-                    return CloneOutcome::Cancelled;
-                }
-            }
-            read = stderr.read(&mut buffer) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    for (phase, percent) in parser.feed(&buffer[..n]) {
-                        send(phase, percent);
-                    }
-                }
-            },
-        }
+    if let Pumped::Cancelled = pump_progress(stderr, &mut parser, &mut cancel, send).await {
+        kill_clone(&mut child).await;
+        return CloneOutcome::Cancelled;
     }
     let status = tokio::select! {
         status = child.wait() => status,
@@ -536,7 +599,7 @@ async fn run_clone(
             // The guard `wait_for` returns is not Send: drop it here.
             let _ = cancel.wait_for(|cancelled| *cancelled).await.is_ok();
         } => {
-            let _ = child.kill().await;
+            kill_clone(&mut child).await;
             return CloneOutcome::Cancelled;
         }
     };
@@ -548,6 +611,66 @@ async fn run_clone(
         }
         Err(error) => CloneOutcome::Failed("IO_ERROR", error.to_string()),
     }
+}
+
+/// How [`pump_progress`] ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Pumped {
+    /// git closed its stderr (it is exiting).
+    Closed,
+    Cancelled,
+}
+
+/// Feeds git's `--progress` stderr to `parser`, sending each change, and
+/// re-sends the latest progress (Connecting before any) whenever
+/// [`CLONE_KEEPALIVE`] passes without one, until the stream closes or
+/// `cancel` is set. Generic over the stream so the keep-alive is tested
+/// without a git process: on Windows a child's pipe is read on a blocking
+/// thread, which stops paused test time from advancing.
+async fn pump_progress(
+    mut stderr: impl tokio::io::AsyncRead + Unpin,
+    parser: &mut ProgressParser,
+    cancel: &mut watch::Receiver<bool>,
+    send: &impl Fn(ClonePhase, Option<u8>),
+) -> Pumped {
+    let mut buffer = [0u8; 4096];
+    let mut quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+    loop {
+        tokio::select! {
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
+                    return Pumped::Cancelled;
+                }
+            }
+            read = stderr.read(&mut buffer) => match read {
+                Ok(0) | Err(_) => return Pumped::Closed,
+                Ok(n) => {
+                    for (phase, percent) in parser.feed(&buffer[..n]) {
+                        send(phase, percent);
+                        quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+                    }
+                }
+            },
+            () = tokio::time::sleep_until(quiet_until) => {
+                let (phase, percent) = parser.last.unwrap_or((ClonePhase::Connecting, None));
+                send(phase, percent);
+                quiet_until = tokio::time::Instant::now() + CLONE_KEEPALIVE;
+            }
+        }
+    }
+}
+
+/// Ends a cancelled clone. On Windows git may run behind a launcher
+/// (Git for Windows' `cmd\git.exe`) and start helpers of its own, so the
+/// whole process tree is stopped; killing only the child would leave
+/// `git.exe` writing into a folder being removed.
+async fn kill_clone(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ =
+            tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
+    }
+    let _ = child.kill().await;
 }
 
 /// Reads `git clone --progress` stderr: lines end in `\r` (a progress

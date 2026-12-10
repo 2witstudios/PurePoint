@@ -712,7 +712,8 @@ export const responseOutputs: Response[] = [
     identity: {
       project_id: 'p-abcdefghijklmnop',
       remote_key: 'github.com/owner/repo',
-      remote_url: 'https://github.com/owner/repo.git',
+      remote_url: 'https://github.com/owner/Repo.git',
+      repo_name: 'Repo',
       default_branch: 'main',
       current_branch: 'main',
       head: '0123456789abcdef0123456789abcdef01234567',
@@ -1183,6 +1184,7 @@ export const responseOutputs: Response[] = [
       width: 1280,
       height: 800,
       opener: 'ag-1',
+      passkey_refused: 'example.com',
     },
     reused: true,
   },

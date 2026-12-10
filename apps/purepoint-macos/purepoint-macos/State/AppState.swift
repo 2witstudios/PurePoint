@@ -672,8 +672,11 @@ final class AppState {
     // MARK: - Projects by project ID (RF-6)
 
     /// Every checkout this app shows, where it lives: local projects, then each computer's.
+    /// The Local ones carry this computer's daemon health, so a stopped daemon shows them
+    /// unreachable ("Daemon stopped") here as in the sidebar.
     var projectCheckouts: [ProjectCheckout] {
-        let local = CheckoutLocation.local(name: localMachineName)
+        var local = CheckoutLocation.local(name: localMachineName)
+        local.health = localDaemonHealth
         return projects.map { ProjectCheckout(project: $0, location: local) }
             + machines.flatMap { machine in
                 let location = CheckoutLocation.machine(machine)
@@ -789,6 +792,15 @@ final class AppState {
         computers += machines.filter { DaemonProtocol.speaksProjectPlacement($0.daemonProtocol) }
             .map(CheckoutLocation.machine)
         return computers.filter(\.isReachable)
+    }
+
+    /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
+    /// daemon speaks protocol 24 (C6, C7).
+    func fetchesBase(at checkout: ProjectState) -> Bool {
+        let location = projectGroup(containing: checkout)?.checkouts.first { $0.project === checkout }?.location
+        let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId
+        return WorktreeLocationPicker.fetchesBase(
+            checkout.identity, speaksProjectPlacement: speaksProjectPlacement(machineId))
     }
 
     /// Whether the daemon that clones onto `machineId` (nil: Local) speaks project placement:
@@ -950,7 +962,7 @@ final class AppState {
         guard let group = projectGroup(containing: checkout), WorktreeLocationPicker.showsPicker(for: group) else {
             return false
         }
-        let options = WorktreeLocationPicker.options(for: group)
+        let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: speaksProjectPlacement)
         let choice = WorktreeLocationPicker.defaultOption(
             options, stored: lastLocations.location(projectId: group.id), pinnedCheckout: checkout.projectId)
         newWorktree = NewWorktreeModel(
@@ -966,7 +978,7 @@ final class AppState {
         let location = group?.checkouts.first { $0.project === checkout }?.location
             ?? CheckoutLocation.local(name: localMachineName)
         let option = WorktreeLocationOption(
-            id: WorktreeLocationPicker.locationId(location), name: location.name,
+            locationId: WorktreeLocationPicker.locationId(location), name: location.name,
             checkoutId: checkout.projectId, unavailableReason: nil)
         let model = NewWorktreeModel(
             projectId: group?.id ?? checkout.projectId, projectName: group?.name ?? checkout.projectName,
@@ -984,10 +996,10 @@ final class AppState {
         create: ((ProjectState, NewWorktreeKind, WorktreeFetch) -> Void)? = nil
     ) {
         guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
-        lastLocations.save(option.id, projectId: model.projectId)
+        lastLocations.save(option.locationId, projectId: model.projectId)
         model.beginCreate()
         let fetch = WorktreeFetch(
-            fetchBase: !allowLocalBase && WorktreeLocationPicker.fetchesBase(checkout.identity),
+            fetchBase: !allowLocalBase && fetchesBase(at: checkout),
             allowLocalBase: allowLocalBase
         ) { [weak self, weak model] result in
             guard let self, let model else { return }

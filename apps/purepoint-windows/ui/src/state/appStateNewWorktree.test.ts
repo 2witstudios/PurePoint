@@ -11,6 +11,7 @@ const { ProjectState } = await import('./projectState');
 const { createLastLocationStore } = await import('./lastLocationStore');
 const { selection } = await import('../model/sidebarItem');
 const { spawnMode } = await import('../model/conversation');
+const { PROJECT_PLACEMENT_PROTOCOL } = await import('../model/openAtComputer');
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
 type MachineState = import('./appState').MachineState;
@@ -35,8 +36,11 @@ function daemon(answers: unknown[] = []) {
   return { sent, client: { send } };
 }
 
-/** studio, holding a checkout of notes at /srv/notes. */
-function studio(answers: unknown[] = []) {
+/** studio, holding a checkout of notes at /srv/notes, its daemon at `daemonProtocol`. */
+function studio(
+  answers: unknown[] = [],
+  daemonProtocol: number | null = PROJECT_PLACEMENT_PROTOCOL,
+) {
   const remote = daemon(answers);
   const project = new ProjectState({
     projectRoot: '/srv/notes',
@@ -54,6 +58,7 @@ function studio(answers: unknown[] = []) {
   });
   const state: MachineState = {
     machine: { id: 's1', name: 'studio', sshHost: 'studio' },
+    daemonProtocol,
     projects: [project],
     snapshot: () => ({
       id: 's1',
@@ -88,6 +93,7 @@ function setup(
     remote?: boolean;
     withStudio?: boolean;
     studioAnswers?: unknown[];
+    studioProtocol?: number | null;
   } = {},
 ) {
   const local = daemon(options.localAnswers);
@@ -120,7 +126,13 @@ function setup(
       },
     ],
   });
-  const remote = studio(options.studioAnswers);
+  app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL);
+  const remote = studio(
+    options.studioAnswers,
+    options.studioProtocol === undefined ? PROJECT_PLACEMENT_PROTOCOL : options.studioProtocol,
+  );
+  // As MachineState does for the projects it opens.
+  remote.project.owner = app;
   if (options.withStudio !== false) app.store.setState({ machines: [remote.state] });
   const project = app.projectState(ROOT);
   if (project === null) throw new Error('missing checkout');
@@ -147,9 +159,9 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     project.handlePaletteResult(NEW_WORKTREE, null);
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.key)).toEqual(['local', 's1']);
+    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
     expect(target.options[1]?.label).toBe('studio');
-    expect(target.initialKey).toBe('local');
+    expect(target.initialKey).toBe(ROOT);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
   });
 
@@ -164,7 +176,7 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     );
     map.set(`lastLocation.${PROJECT_ID}`, 'local');
     project.handlePaletteResult(NEW_WORKTREE, null);
-    expect(lastDialog(dialogs).initialKey).toBe('local');
+    expect(lastDialog(dialogs).initialKey).toBe(ROOT);
   });
 
   it("should create at the chosen location with fetch_base, through that computer's daemon, and remember it", async () => {
@@ -179,7 +191,26 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
       { type: 'create_worktree', project_root: '/srv/notes', name: 'feature', fetch_base: true },
     ]);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
-    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.key);
+    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.locationKey);
+  });
+
+  it('should create from the local base, with no C6 flags, on a daemon below protocol 24, and label it', async () => {
+    for (const studioProtocol of [PROJECT_PLACEMENT_PROTOCOL - 1, null]) {
+      const { project, dialogs, remote } = setup({ studioAnswers: [CREATED], studioProtocol });
+      project.handlePaletteResult(NEW_WORKTREE, null);
+      const target = lastDialog(dialogs);
+      expect(target.options.map((option) => [option.label, option.baseIsLocal])).toEqual([
+        ['This computer', false],
+        ['studio', true],
+      ]);
+      const studioOption = target.options.find((option) => option.label === 'studio');
+      if (studioOption === undefined) throw new Error('no studio option');
+      await target.submit(studioOption, false);
+      // A v23 daemon would parse fetch_base and ignore it: none is sent.
+      expect(remote.sent).toEqual([
+        { type: 'create_worktree', project_root: '/srv/notes', name: 'feature' },
+      ]);
+    }
   });
 
   it('should create nothing when the fetch fails, and send allow_local_base alone when Use local is chosen', async () => {
@@ -240,7 +271,7 @@ describe('New worktree in a project with one checkout', () => {
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(false);
     expect(target.initialFailure?.failure.local_tip).toBeNull();
-    expect(target.initialFailure?.key).toBe('local');
+    expect(target.initialFailure?.key).toBe(ROOT);
   });
 
   it('should not fetch for a project with no remote', async () => {
@@ -305,8 +336,8 @@ describe('A spawn into a new worktree', () => {
     expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
     const target = lastDialog(dialogs);
     expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.key)).toEqual(['local', 's1']);
-    expect(target.initialKey).toBe('local');
+    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
+    expect(target.initialKey).toBe(ROOT);
     const studioOption = target.options.find((option) => option.label === 'studio');
     if (studioOption === undefined) throw new Error('no studio option');
     expect(await target.submit(studioOption, false)).toEqual({
@@ -328,6 +359,6 @@ describe('A spawn into a new worktree', () => {
       },
     ]);
     expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
-    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.key);
+    expect(map.get(`lastLocation.${PROJECT_ID}`)).toBe(studioOption.locationKey);
   });
 });

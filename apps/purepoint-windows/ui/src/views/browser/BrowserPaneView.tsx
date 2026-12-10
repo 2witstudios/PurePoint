@@ -31,13 +31,18 @@ import {
   isHumanDriving,
   keyInput,
   mouseInput,
+  passkeyNotice,
   viewportOf,
   wheelInput,
   type Size,
 } from '../../model/browser.ts';
 import type { BrowserInputEvent } from '../../protocol';
 import type { OpenBrowserStream } from '../../services/browser.ts';
-import { BrowserSession, type BrowserFrame } from '../../state/browserSession.ts';
+import {
+  BrowserSession,
+  type BrowserFrame,
+  type BrowserSessionOptions,
+} from '../../state/browserSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import './browser.css';
 
@@ -54,6 +59,8 @@ export interface BrowserPaneViewProps {
   onTabChange: (tabId: string, url: string | null) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenBrowserStream;
+  /** Tests answer the sign-in window's requests; the app sends them to the daemon. */
+  request?: BrowserSessionOptions['request'];
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
 }
 
@@ -70,6 +77,7 @@ export function BrowserPaneView({
   onFocus,
   onTabChange,
   open,
+  request,
   clipboard,
 }: BrowserPaneViewProps) {
   const clip = clipboard ?? systemClipboard();
@@ -81,6 +89,7 @@ export function BrowserPaneView({
         tabId,
         url,
         ...(open === undefined ? {} : { open }),
+        ...(request === undefined ? {} : { request }),
         copy: (text) => {
           void clip?.writeText(text).catch(() => undefined);
         },
@@ -101,6 +110,9 @@ export function BrowserPaneView({
   const frameSize = useStore(session.store, (s) => s.frameSize);
   const stream = useStore(session.store, (s) => s.stream);
   const notice = useStore(session.store, (s) => s.notice);
+  /** The site whose passkey banner the person closed; it returns for another site. */
+  const [dismissedPasskeySite, setDismissedPasskeySite] = useState<string | null>(null);
+  const passkey = passkeyNotice(tab, dismissedPasskeySite);
 
   useEffect(() => {
     session.start();
@@ -150,6 +162,9 @@ export function BrowserPaneView({
   }, [clip, session]);
 
   const human = isHumanDriving(tab);
+  const signingIn = tab?.sign_in === true;
+  // The window opens on the project's machine: offered for this computer's projects only.
+  const canSignIn = machineId === null && !signingIn;
   return (
     <div className="browser-pane" data-testid="browser-pane">
       <form
@@ -217,6 +232,20 @@ export function BrowserPaneView({
             setDraft(null);
           }}
         />
+        {canSignIn && (
+          <button
+            type="button"
+            className="browser-toolbar-button"
+            aria-label="Sign In in a Window"
+            title="Sign in to this site in a browser window, with Google, a passkey or a password manager"
+            disabled={phase.kind !== 'live'}
+            onClick={() => {
+              session.signIn();
+            }}
+          >
+            <Icon name="key" size={14} />
+          </button>
+        )}
         {human ? (
           <button
             type="button"
@@ -293,6 +322,40 @@ export function BrowserPaneView({
               session.reopen();
             }}
           />
+        )}
+        {signingIn && (
+          <div className="browser-sign-in" role="status" data-testid="browser-sign-in">
+            <Icon name="key" size={14} />
+            <span className="browser-sign-in-text">
+              Signing in, in a browser window. Close the window or click Done when you're finished.
+              Agents wait until then.
+            </span>
+            <button
+              type="button"
+              className="browser-message-button"
+              onClick={() => {
+                session.finishSignIn();
+              }}
+            >
+              Done
+            </button>
+          </div>
+        )}
+        {passkey !== null && (
+          <div className="browser-passkey" role="alert" data-testid="browser-passkey">
+            <Icon name="key" size={14} className="browser-passkey-icon" />
+            <span className="browser-passkey-text">{passkey}</span>
+            <button
+              type="button"
+              className="browser-passkey-dismiss"
+              aria-label="Dismiss"
+              onClick={() => {
+                setDismissedPasskeySite(tab?.passkey_refused ?? null);
+              }}
+            >
+              <Icon name="xmark" size={12} />
+            </button>
+          </div>
         )}
         {notice !== null && (
           <div className="browser-notice" role="status">

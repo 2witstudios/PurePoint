@@ -108,8 +108,11 @@ Key behaviors:
 | `pu machine list` | `--json` | List machines registered in `~/.pu/machines.json` |
 | `pu machine add <name> <ssh_host>` | `--json` | Register a machine (`~/.ssh/config` alias or `user@host[:port]`) |
 | `pu machine remove <name>` | `--json` | Forget a machine; its daemon and agents keep running |
-| `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`. Never starts a daemon |
+| `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`, with each running daemon's `machine_id`. Never starts a daemon |
 | `pu machine start <name>` | — | Start a machine's daemon by running `pu health` there over ssh |
+| `pu push devices` | `--json` | List the devices this machine pushes to, with kinds, previews and last result (REQ-PUSH-017) |
+| `pu push test <device>` | `--json` | Send one test push now, without retries, and print the outcome |
+| `pu push remove <device>` | `--json` | Stop pushing to a device |
 | `pu doctor --machine <name>` | `--json` | Check a machine for settings that drop connections and print a fix for each; changes nothing (MACH-019, see below) |
 | `pu phone install` / `uninstall` | `--now`, `--port` | Linux only: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003). Uninstall keeps device trust |
 | `pu phone start` / `stop` / `restart` / `status` | `--force` (stop, restart), `--json` (status) | Service lifecycle. `stop`/`restart` ask the bridge to stop only while idle; `restart` moves to this `pu`'s payload and prunes older ones |

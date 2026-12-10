@@ -216,6 +216,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             protocol_version,
             projects,
             agent_count,
+            ..
         } => {
             system::print_health_report(
                 *pid,
@@ -224,6 +225,11 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 projects,
                 *agent_count,
             );
+            if let Some(line) = crate::machine_identity::IdentityView::from_health(response, None)
+                .and_then(|view| view.describe())
+            {
+                println!("Machine:   {line}");
+            }
         }
         Response::MachineHome { cwd, available, .. } => {
             if *available {
@@ -331,6 +337,12 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
         Response::ShuttingDown => {
             system::print_shutting_down();
+        }
+        Response::RecoverRunResult { agent_id, runs } => {
+            print!(
+                "{}",
+                crate::commands::recover::format_result(agent_id, runs)
+            );
         }
         Response::Error { code, message } => {
             system::print_error(code, message);

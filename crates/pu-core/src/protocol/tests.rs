@@ -60,7 +60,8 @@ fn identity() -> ProjectGitIdentity {
     ProjectGitIdentity {
         project_id: Some("p-abcdefghijklmnop".into()),
         remote_key: Some("github.com/o/r".into()),
-        remote_url: Some("https://github.com/o/r.git".into()),
+        remote_url: Some("https://github.com/O/Repo.git".into()),
+        repo_name: Some("Repo".into()),
         default_branch: Some("main".into()),
         current_branch: None,
         head: Some("0123456789abcdef0123456789abcdef01234567".into()),
@@ -100,13 +101,13 @@ fn given_project_list_with_identities_should_round_trip_flat_fields() {
     let entry = &json["identities"][0];
     assert_eq!(
         entry.as_object().unwrap().len(),
-        6,
+        7,
         "only set fields: {entry}"
     );
     assert_eq!(entry["project_root"], "/a");
     assert_eq!(entry["project_id"], "p-abcdefghijklmnop");
     assert_eq!(entry["remote_key"], "github.com/o/r");
-    assert_eq!(entry["remote_url"], "https://github.com/o/r.git");
+    assert_eq!(entry["remote_url"], "https://github.com/O/Repo.git");
     assert_eq!(entry["default_branch"], "main");
     assert_eq!(entry["head"], "0123456789abcdef0123456789abcdef01234567");
     assert!(
@@ -231,6 +232,8 @@ fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
     let json = serde_json::to_value(&entry).unwrap();
     assert_eq!(json["project_id"], "p-abcdefghijklmnop");
     assert_eq!(json["remote_key"], "github.com/o/r");
+    // C1 Rev 2.1.2: the name keeps its case; the key does not.
+    assert_eq!(json["repo_name"], "Repo");
     assert!(json.get("current_branch").is_none());
     assert!(json.get("identity").is_none(), "flattened");
     let back: ProjectInventoryEntry = serde_json::from_value(json).unwrap();
@@ -652,6 +655,8 @@ fn given_health_report_should_round_trip() {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/test".into()],
         agent_count: 5,
+        machine_id: None,
+        machine_identity_error: None,
     };
     let json = serde_json::to_string(&resp).unwrap();
     let parsed: Response = serde_json::from_str(&json).unwrap();
@@ -3327,4 +3332,43 @@ fn given_fetch_flags_should_default_off_and_stay_off_the_wire_when_off() {
             ..
         }
     ));
+}
+
+#[test]
+fn given_health_report_machine_identity_should_be_additive_on_the_wire() {
+    // An older daemon's reply, without the C9 fields, still parses.
+    let old = r#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":23,"projects":[],"agent_count":0}"#;
+    match serde_json::from_str::<Response>(old).unwrap() {
+        Response::HealthReport {
+            machine_id,
+            machine_identity_error,
+            ..
+        } => assert_eq!((machine_id, machine_identity_error), (None, None)),
+        other => panic!("expected HealthReport, got {other:?}"),
+    }
+    // Absent fields are skipped, so older clients see the same reply.
+    let none = Response::HealthReport {
+        pid: 1,
+        uptime_seconds: 2,
+        protocol_version: PROTOCOL_VERSION,
+        projects: vec![],
+        agent_count: 0,
+        machine_id: None,
+        machine_identity_error: None,
+    };
+    let json = serde_json::to_value(&none).unwrap();
+    assert!(json.get("machine_id").is_none() && json.get("machine_identity_error").is_none());
+    let some = Response::HealthReport {
+        pid: 1,
+        uptime_seconds: 2,
+        protocol_version: PROTOCOL_VERSION,
+        projects: vec![],
+        agent_count: 0,
+        machine_id: Some("m-cvmlefwxx7jt253v".into()),
+        machine_identity_error: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&some).unwrap()["machine_id"],
+        "m-cvmlefwxx7jt253v"
+    );
 }

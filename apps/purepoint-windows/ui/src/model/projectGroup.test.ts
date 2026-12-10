@@ -15,6 +15,7 @@ import {
   stepTarget,
   identitiesByRoot,
   identityFromWire,
+  repositoryName,
   machineLocation,
   appliedMigration,
   mergedOrder,
@@ -123,6 +124,31 @@ describe('ProjectIdentity', () => {
     expect(map.get('/a')?.projectId).toBe('p-a');
     expect(map.has('/b')).toBe(true);
     expect(map.get('/b')).toBeNull();
+  });
+
+  it('given a repo_name, should title the project in its original case', () => {
+    // C1 Rev 2.1.2: `repo_name` keeps the remote path's case; `remote_key` is lowercased.
+    const [entry] = (
+      JSON.parse(
+        '{"type":"projects_changed","projects":["/src/pp"],"identities":[{"project_root":"/src/pp","project_id":"p-purepointabcdefgh","remote_key":"github.com/2witstudios/purepoint","repo_name":"PurePoint","current_branch":"main"}]}',
+      ) as { identities: { project_root: string }[] }
+    ).identities;
+    const decoded = identitiesByRoot(entry === undefined ? [] : [entry]).get('/src/pp') ?? null;
+    expect(decoded?.repoName).toBe('PurePoint');
+    expect(repositoryName(decoded)).toBe('PurePoint');
+    const [group] = buildSidebarTree([local('/src/pp', decoded)], [], {});
+    if (group === undefined) throw new Error('missing project');
+    expect(sidebarRowPresentation(group, true).title).toBe('PurePoint');
+    // An older daemon sends no repo_name: the remote key's tail, as before.
+    expect(repositoryName(identity('p-purepoint'))).toBe('purepoint');
+    expect(repositoryName({ ...identity('p-r'), repoName: '' })).toBe('r');
+    // A computer's snapshot keeps it, so a seeded row is titled the same.
+    const stored = MachineCheckoutSnapshotStore.inMemory();
+    stored.save('m', machineCheckoutSnapshot([snapshotCheckout('/srv/pp', decoded, [])]));
+    const seeded = stored.snapshot('m')?.checkouts[0];
+    expect(seeded === undefined ? null : repositoryName(snapshotIdentity(seeded))).toBe(
+      'PurePoint',
+    );
   });
 
   it('given a detached HEAD, should title the checkout by its short SHA', () => {

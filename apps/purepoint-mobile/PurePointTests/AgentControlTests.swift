@@ -592,6 +592,46 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertTrue(groups[1].isLocalOnly)
     }
 
+    func testGivenARepoNameShouldTitleTheProjectInItsOriginalCaseElseTheRemoteKeyTail() throws {
+        let named = try machine("a", name: "A", projects: [project("/a", name: "a", identity: #"{"projectId":"p-aaaaaaaaaaaaaaaa","remoteKey":"github.com/2witstudios/purepoint","repoName":"PurePoint"}"#)])
+        let unnamed = try machine("b", name: "B", projects: [project("/b", name: "b", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/2witstudios/purepoint"))])
+        let groups = PhoneProjectGrouping.groups([named, unnamed], connected: true)
+        XCTAssertEqual(groups.map(\.name), ["PurePoint", "purepoint"])
+        // One checkout reporting it names the whole project.
+        let mixed = try machine("0", name: "0-first", projects: [project("/c", name: "c", identity: identity("p-aaaaaaaaaaaaaaaa", key: "github.com/2witstudios/purepoint"))])
+        XCTAssertEqual(PhoneProjectGrouping.groups([named, mixed], connected: true).first?.name, "PurePoint")
+    }
+
+    func testGivenAGoodReadThenATimedOutReadShouldKeepTheCheckoutInItsProject() throws {
+        let key = "github.com/2witstudios/purepoint"
+        let good = identity("p-abcdefghijklmnop", key: key, branch: "main")
+        let timedOut = #"{"gitIdentityError":"git identity read timed out"}"#
+        let other = try machine("b", name: "B", projects: [project("/b", name: "pp", identity: good)])
+        let first = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: good)])
+        let second = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: timedOut)])
+        let before = PhoneProjectGrouping.groups([first, other], connected: true)
+
+        var merged = second
+        merged.registeredProjects = WorkspaceProject.keepingIdentities(
+            second.registeredProjects ?? [], previous: first.registeredProjects)
+        let after = PhoneProjectGrouping.groups([merged, other], connected: true)
+        XCTAssertEqual(after.map(\.id), before.map(\.id))
+        XCTAssertEqual(after.map(\.name), before.map(\.name))
+        XCTAssertEqual(after[0].checkouts.map(\.id), before[0].checkouts.map(\.id))
+        let kept = try XCTUnwrap(merged.registeredProjects?.first?.identity)
+        XCTAssertEqual(kept.projectId, "p-abcdefghijklmnop")
+        XCTAssertEqual(kept.currentBranch, "main")
+        XCTAssertEqual(kept.gitIdentityError, "git identity read timed out")
+
+        // With nothing known before (or a removed checkout coming back), the failed read stands.
+        let fresh = WorkspaceProject.keepingIdentities(second.registeredProjects ?? [], previous: [])
+        XCTAssertNil(fresh.first?.identity?.projectId)
+        // A good read replaces what was kept; a local-only ID is a real answer, not a failure.
+        let local = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: #"{"projectId":"l-llllllllllllllll","gitIdentityError":"no remote"}"#)])
+        let replaced = WorkspaceProject.keepingIdentities(local.registeredProjects ?? [], previous: merged.registeredProjects)
+        XCTAssertEqual(replaced.first?.identity?.projectId, "l-llllllllllllllll")
+    }
+
     func testGivenAMalformedIdentityFieldShouldReadItAsAbsentAndKeepTheProject() throws {
         let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"projectId":7,"remoteKey":"h/o/p","currentBranch":"main"}"#)])
         let identity = try XCTUnwrap(m.registeredProjects?.first?.identity)

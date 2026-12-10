@@ -6,7 +6,7 @@
 // checkout-level UI state (layouts, workspaces, drafts, selection) is saved under. Only
 // project-level state (order, the project row's expansion) moves to the project ID.
 
-import type { UpstreamStatus as UpstreamStatusWire } from '../protocol';
+import type { ProjectGitIdentity } from '../protocol';
 import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
 import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
@@ -33,31 +33,32 @@ export interface ProjectIdentity {
   /** Why the identity could not be read; the checkout stays available. */
   readonly gitIdentityError: string | null;
   /**
+   * The repository's name in its original case, from the remote's path (C1 Rev 2.1.2). Only set
+   * when reported, so an identity without it compares equal to one from an older daemon.
+   */
+  readonly repoName?: string;
+  /**
    * The branch against its upstream (C16). Absent with no upstream or from an older daemon; only
    * set when reported, so an identity without it compares equal to one from before C16.
    */
   readonly upstream?: UpstreamStatus;
 }
 
-/** The identity fields as they arrive on a `ProjectInventoryEntry` (all optional-nullable). */
-export interface ProjectIdentityWire {
-  readonly project_id?: string | null;
-  readonly remote_key?: string | null;
-  readonly remote_url?: string | null;
-  readonly default_branch?: string | null;
-  readonly current_branch?: string | null;
-  readonly head?: string | null;
-  readonly git_identity_error?: string | null;
-  /** C16: the generated `UpstreamStatus`, read leniently by `upstreamFromWire`. */
-  readonly upstream?: UpstreamStatusWire | null;
-}
+/**
+ * The identity fields as a report carries them: the generated `ProjectGitIdentity`, `repo_name`
+ * (C1 Rev 2.1.2) and `upstream` (C16, read leniently by `upstreamFromWire`) included.
+ */
+export type ProjectIdentityReport = ProjectGitIdentity;
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** The identity an inventory entry reports, or null when its daemon reports none (older). */
-export function identityFromWire(entry: ProjectIdentityWire): ProjectIdentity | null {
+/**
+ * The identity a report carries (an inventory entry, the registry push, a publish or clone
+ * result), or null when its daemon reports none (older). Every field is optional-nullable.
+ */
+export function identityFromWire(entry: ProjectIdentityReport): ProjectIdentity | null {
   const identity: ProjectIdentity = {
     projectId: text(entry.project_id),
     remoteKey: text(entry.remote_key),
@@ -68,13 +69,18 @@ export function identityFromWire(entry: ProjectIdentityWire): ProjectIdentity | 
     gitIdentityError: text(entry.git_identity_error),
   };
   if (!Object.values(identity).some((value) => value !== null)) return null;
+  const repoName = text(entry.repo_name);
   const upstream = upstreamFromWire(entry.upstream);
-  return upstream === null ? identity : { ...identity, upstream };
+  return {
+    ...identity,
+    ...(repoName === null ? {} : { repoName }),
+    ...(upstream === null ? {} : { upstream }),
+  };
 }
 
 /** Each reported root's identity, from an inventory report's project entries. */
 export function identitiesByRoot(
-  entries: readonly (ProjectIdentityWire & { readonly project_root: string })[],
+  entries: readonly (ProjectIdentityReport & { readonly project_root: string })[],
 ): Map<string, ProjectIdentity | null> {
   const identities = new Map<string, ProjectIdentity | null>();
   for (const entry of entries) {
@@ -85,8 +91,13 @@ export function identitiesByRoot(
   return identities;
 }
 
-/** The repository's name: the remote key's last path component (D-H15). */
+/**
+ * The repository's name, what a project row is titled: the daemon's `repo_name` in its original
+ * case (C1 Rev 2.1.2), else the (lowercased) remote key's last path component (D-H15), as an older
+ * daemon reports it.
+ */
 export function repositoryName(identity: ProjectIdentity | null | undefined): string | null {
+  if (identity?.repoName !== undefined && identity.repoName !== '') return identity.repoName;
   const name = identity?.remoteKey?.split('/').at(-1) ?? '';
   return name === '' ? null : name;
 }

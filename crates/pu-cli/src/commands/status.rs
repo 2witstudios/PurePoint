@@ -9,6 +9,7 @@ use std::path::Path;
 pub async fn run(socket: &Path, agent: Option<String>, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
+    let whole_project = agent.is_none();
     let project_root = if agent.is_some() {
         crate::commands::agent_project_root()
     } else {
@@ -23,15 +24,38 @@ pub async fn run(socket: &Path, agent: Option<String>, json: bool) -> Result<(),
     )
     .await?;
     let resp = output::check_response(resp, json)?;
-    if json && matches!(resp, Response::StatusReport { .. }) {
-        let identity = project_identity(socket, &project_root).await;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&status_json(&resp, identity.as_ref())?)?
-        );
+    if !whole_project {
+        output::print_response(&resp, json)?;
+        return Ok(());
+    }
+    // The machine this project is on (C9). The local enrolment record adds its
+    // key store, but never to a remote daemon's ID.
+    let pu_dir = if crate::machine_target::is_remote() {
+        None
+    } else {
+        socket.parent()
+    };
+    let identity = crate::machine_identity::query(socket, pu_dir)
+        .await
+        .unwrap_or_default();
+    if json {
+        // The project's git identity (C1) and the machine's identity (C9),
+        // beside `worktrees` and `agents`.
+        let project = match resp {
+            Response::StatusReport { .. } => project_identity(socket, &project_root).await,
+            _ => None,
+        };
+        let mut value = status_json(&resp, project.as_ref())?;
+        if let Some(object) = value.as_object_mut() {
+            identity.add_json_fields(object);
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     output::print_response(&resp, json)?;
+    if let Some(line) = identity.describe() {
+        println!("Machine {line}");
+    }
     Ok(())
 }
 

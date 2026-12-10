@@ -146,6 +146,40 @@ final class BrowserSession {
 
     // MARK: - Actions
 
+    /// Opens this page in a visible browser window on the project's machine, where the
+    /// person can sign in with Google, a passkey or a password manager. The pane follows the
+    /// window's tab, and returns to the headless browser when the window closes.
+    func signIn() {
+        sendRequest(.signIn(url: tab?.url ?? lastURL, done: false), adoptTab: true)
+    }
+
+    /// Closes the sign-in window; the pane reopens the page headless.
+    func finishSignIn() {
+        sendRequest(.signIn(url: nil, done: true), adoptTab: false)
+    }
+
+    private func sendRequest(_ op: BrowserOp, adoptTab: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let reply = try await client.send(.browser(projectRoot: projectRoot, op: op))
+                switch reply {
+                case .browserTab(let info) where adoptTab:
+                    // The old tab closed with the headless browser: follow the window's tab.
+                    stop()
+                    tabId = info.tabId
+                    start()
+                case .error(_, let message):
+                    show(notice: message)
+                default:
+                    break
+                }
+            } catch {
+                show(notice: error.localizedDescription)
+            }
+        }
+    }
+
     func navigate(to address: String) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty else { return }
@@ -341,8 +375,15 @@ final class BrowserSession {
             case .browserTabState(let info):
                 adopt(info)
             case .browserTabClosed:
-                phase = .closed
                 frame = nil
+                if tab?.isSigningIn == true {
+                    // The sign-in window closed: show the page again in the headless browser,
+                    // which now has what the person signed in to.
+                    phase = .connecting
+                    Task { [weak self] in self?.reopen() }
+                } else {
+                    phase = .closed
+                }
                 return
             case .browserTab(let info):
                 adopt(info)

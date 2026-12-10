@@ -23,7 +23,21 @@ pub fn generate() -> String {
 /// file is never seen half-written. An empty file (left by an older
 /// version's crash between create and write) is replaced by one process,
 /// whose ID the others then read.
+///
+/// On Windows a file being deleted while another start still has it open is
+/// "delete pending": until the last handle closes, opening, linking or
+/// removing that path fails with access denied. That window is brief, so
+/// those errors are retried for up to [`STALE_LOCK`] before being returned.
 pub fn load_or_create(path: &Path) -> io::Result<String> {
+    retry_transient(
+        || load_or_create_once(path),
+        is_transient,
+        STALE_LOCK,
+        RETRY_STEP,
+    )
+}
+
+fn load_or_create_once(path: &Path) -> io::Result<String> {
     if let Some(id) = read(path)? {
         return Ok(id);
     }
@@ -92,6 +106,36 @@ fn repair(path: &Path) -> io::Result<String> {
 /// How long a repair may hold its lock before another start takes over.
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The pause between attempts while a transient error clears.
+const RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Whether `error` is the brief Windows delete-pending state on the install
+/// ID path, which clears once the other starts close their handles. Never
+/// on other platforms, where access denied is a real permissions problem.
+fn is_transient(error: &io::Error) -> bool {
+    cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Runs `op` until it succeeds, fails with an error `transient` rejects, or
+/// `budget` has passed, sleeping `step` between attempts. The last error is
+/// returned when the budget runs out.
+fn retry_transient<T>(
+    mut op: impl FnMut() -> io::Result<T>,
+    transient: impl Fn(&io::Error) -> bool,
+    budget: std::time::Duration,
+    step: std::time::Duration,
+) -> io::Result<T> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match op() {
+            Err(e) if transient(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(step);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Writes a new ID beside `path` and links it to `path` (never replacing).
 fn publish(path: &Path) -> io::Result<String> {
     let id = generate();
@@ -106,6 +150,9 @@ fn publish(path: &Path) -> io::Result<String> {
     match linked {
         Ok(()) => Ok(id),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // A delete-pending path (Windows) is retried by the caller: writing in
+        // place once it clears would let others read it half-written.
+        Err(e) if is_transient(&e) => Err(e),
         // No hard links here (FAT, some network mounts): create in place.
         Err(_) => write(path).map(|()| id),
     }
@@ -188,6 +235,69 @@ mod tests {
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         assert!(ids.iter().all(|id| id == &ids[0]));
+    }
+
+    fn denied() -> io::Error {
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    }
+
+    const STEP: std::time::Duration = std::time::Duration::from_millis(1);
+
+    #[test]
+    fn given_a_transient_error_that_clears_should_retry_until_it_succeeds() {
+        let mut attempts = 0;
+        let result = retry_transient(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(denied())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |e| e.kind() == io::ErrorKind::PermissionDenied,
+            std::time::Duration::from_secs(2),
+            STEP,
+        );
+        assert_eq!(result.unwrap(), 3);
+    }
+
+    #[test]
+    fn given_a_transient_error_that_persists_should_return_it_after_the_budget() {
+        let mut attempts = 0;
+        let result: io::Result<()> = retry_transient(
+            || {
+                attempts += 1;
+                Err(denied())
+            },
+            |e| e.kind() == io::ErrorKind::PermissionDenied,
+            std::time::Duration::from_millis(20),
+            STEP,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(attempts > 1);
+    }
+
+    #[test]
+    fn given_an_error_that_is_not_transient_should_return_it_at_once() {
+        let mut attempts = 0;
+        let result: io::Result<()> = retry_transient(
+            || {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::InvalidData))
+            },
+            |e| e.kind() == io::ErrorKind::PermissionDenied,
+            std::time::Duration::from_secs(2),
+            STEP,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn given_access_denied_off_windows_should_not_be_transient() {
+        assert_eq!(is_transient(&denied()), cfg!(windows));
+        assert!(!is_transient(&io::Error::from(io::ErrorKind::NotFound)));
     }
 
     #[test]

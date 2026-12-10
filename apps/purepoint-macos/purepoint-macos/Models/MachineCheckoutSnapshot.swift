@@ -3,7 +3,7 @@ import Foundation
 /// What a computer last reported, kept so its checkouts are shown (greyed, "Not connected yet")
 /// from launch until it answers, rather than missing (MESH-TREE.1: offline is never hidden).
 /// Only the tree's shape is kept: each checkout's root, the identity fields the rows need
-/// (project ID, remote key, branch, head; never the remote URL) and its worktrees. Agents and
+/// (project ID, remote key, repository name, branch, head; never the remote URL) and its worktrees. Agents and
 /// terminals are not: they appear when the computer reconnects (D-H23). It is bounded:
 /// `maxCheckouts` per computer and `maxWorktrees` per checkout.
 nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
@@ -25,6 +25,8 @@ nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
         let remoteKey: String?
         let currentBranch: String?
         let head: String?
+        /// The project's title in its original case (C1 Rev 2.1.2); absent in older snapshots.
+        let repoName: String?
         let worktrees: [Worktree]
 
         enum CodingKeys: String, CodingKey {
@@ -32,6 +34,7 @@ nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
             case projectId = "project_id"
             case remoteKey = "remote_key"
             case currentBranch = "current_branch"
+            case repoName = "repo_name"
         }
 
         init(root: String, identity: ProjectIdentity?, worktrees: [Worktree]) {
@@ -40,12 +43,14 @@ nonisolated struct MachineCheckoutSnapshot: Codable, Equatable, Sendable {
             remoteKey = identity?.remoteKey
             currentBranch = identity?.currentBranch
             head = identity?.head
+            repoName = identity?.repoName
             self.worktrees = worktrees
         }
 
         /// What the seeded row groups and titles by; nil when the daemon reported none.
         var identity: ProjectIdentity? {
-            let identity = ProjectIdentity(projectId: projectId, remoteKey: remoteKey, currentBranch: currentBranch, head: head)
+            let identity = ProjectIdentity(
+                projectId: projectId, remoteKey: remoteKey, currentBranch: currentBranch, head: head, repoName: repoName)
             return identity.isReported ? identity : nil
         }
     }

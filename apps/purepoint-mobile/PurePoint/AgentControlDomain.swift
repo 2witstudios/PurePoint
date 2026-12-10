@@ -368,6 +368,20 @@ struct AgentShortcut: Identifiable {
     var id: String { scope.storageKey }
 }
 
+extension WorkspaceProject {
+    /// `projects` with each failed identity read replaced by the identity `previous` held for
+    /// the same root on the same machine (C1 Rev 2.1.2).
+    static func keepingIdentities(_ projects: [Self], previous: [Self]?) -> [Self] {
+        let known = Dictionary((previous ?? []).map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
+        return projects.map { project in
+            guard let before = known[project.id] else { return project }
+            var kept = project
+            kept.identity = PhoneProjectIdentity.merged(project.identity, previous: before)
+            return kept
+        }
+    }
+}
+
 struct WorkspaceProject: Codable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -865,6 +879,25 @@ enum PhoneBrowserDriver {
     static let updateNeeded = "Update PurePoint on that computer to view its browser from iPhone."
 }
 
+/// Pasting into a page the phone drives: there is no edit menu on the canvas, so passwords
+/// and codes copied from another app arrive through the driving bar's Paste button.
+enum PhoneBrowserPaste {
+    /// The bridge's limit on one text input (UTF-8 bytes).
+    static let maxBytes = 64 * 1024
+
+    /// What to type for pasted text: the first string, without the line break a copied
+    /// password or code often ends with (it could submit a form), or nil when there is
+    /// nothing to type or it is over the bridge's limit.
+    static func text(from strings: [String]) -> String? {
+        guard var text = strings.first else { return nil }
+        while let last = text.last, last.isNewline { text.removeLast() }
+        guard !text.isEmpty, text.utf8.count <= maxBytes else { return nil }
+        return text
+    }
+
+    static let tooLong = "That's too much text to paste into the page."
+}
+
 /// One `browser.*` event from the bridge, for the browser stream it names.
 struct PhoneBrowserEvent: Sendable {
     enum Kind: Sendable {
@@ -917,6 +950,8 @@ struct PhoneBrowserEvent: Sendable {
 struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     var projectId: String?
     var remoteKey: String?
+    /// The repository name in its original case (C1 Rev 2.1.2). Older daemons send none.
+    var repoName: String?
     var remoteUrl: String?
     var defaultBranch: String?
     /// Nil when HEAD is detached.
@@ -929,29 +964,44 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     /// or unborn HEAD, and from a daemon or bridge that predates it.
     var upstream: PhoneUpstreamStatus?
 
-    init(projectId: String? = nil, remoteKey: String? = nil, remoteUrl: String? = nil, defaultBranch: String? = nil,
-         currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
+    init(projectId: String? = nil, remoteKey: String? = nil, repoName: String? = nil, remoteUrl: String? = nil,
+         defaultBranch: String? = nil, currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
          upstream: PhoneUpstreamStatus? = nil) {
-        self.projectId = projectId; self.remoteKey = remoteKey; self.remoteUrl = remoteUrl
+        self.projectId = projectId; self.remoteKey = remoteKey; self.repoName = repoName; self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch; self.currentBranch = currentBranch; self.head = head
         self.gitIdentityError = gitIdentityError; self.upstream = upstream
     }
 
     enum CodingKeys: String, CodingKey {
-        case projectId, remoteKey, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError, upstream
+        case projectId, remoteKey, repoName, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError, upstream
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
-        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), remoteUrl: field(.remoteUrl),
+        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), repoName: field(.repoName), remoteUrl: field(.remoteUrl),
                   defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
                   gitIdentityError: field(.gitIdentityError),
                   upstream: (try? c.decodeIfPresent(PhoneUpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
-    /// The repository's name: the remote key's last path component (D-H15).
+    /// A read that failed (a timeout or a panic) reports the reason with no project ID (C1 Rev
+    /// 2.1.2); the client then keeps the last identity it knew for that checkout.
+    var isFailedRead: Bool { (projectId ?? "").isEmpty && !(gitIdentityError ?? "").isEmpty }
+
+    /// `next` for one checkout, or the identity known before it when `next` is a failed read:
+    /// the checkout stays in its project, carrying the new reason. Only removing the checkout
+    /// forgets it (the previous project list no longer holds it).
+    static func merged(_ next: Self?, previous: Self?) -> Self? {
+        guard let next, next.isFailedRead, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
+        kept.gitIdentityError = next.gitIdentityError
+        return kept
+    }
+
+    /// The project's title: the repository name in its original case (C1 Rev 2.1.2), else the
+    /// remote key's last path component, which some hosts lowercase (D-H15).
     var repositoryName: String? {
+        if let repoName, !repoName.isEmpty { return repoName }
         guard let remoteKey, let name = remoteKey.split(separator: "/").last, !name.isEmpty else { return nil }
         return String(name)
     }
@@ -1110,7 +1160,10 @@ enum PhoneProjectGrouping {
                 }
                 return a.offset < b.offset
             }.map(\.element)
-            let identity = members.lazy.compactMap(\.project.identity).first { $0.remoteKey != nil }
+            // Any checkout reporting the original-case name titles the project (C1 Rev 2.1.2).
+            let identities = members.compactMap(\.project.identity)
+            let identity = identities.first { $0.remoteKey != nil && $0.repoName?.isEmpty == false }
+                ?? identities.first { $0.remoteKey != nil }
             return PhoneProjectGroup(id: key, name: identity?.repositoryName ?? members.first?.project.name ?? key,
                                 remoteKey: identity?.remoteKey, checkouts: members)
         }

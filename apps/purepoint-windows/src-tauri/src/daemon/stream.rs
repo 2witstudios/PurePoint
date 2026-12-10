@@ -3,12 +3,12 @@
 //!
 //! `daemon_request` and `machine_request` return only the first reply, so these commands hold
 //! the connection open and pass every reply line to the page over a Tauri channel until the
-//! terminal one. The request travels as the page wrote it: only `clone_project` is accepted,
-//! and it is checked here, because `pu_core::Request` does not carry C5 until the daemon lane
-//! lands protocol 24. Once it does, the request can be parsed as a `Request` like the others.
+//! terminal one. The request is parsed as a `pu_core` `Request`, like every other command's, and
+//! only a request that streams (`clone_project`) is accepted.
 
 use std::time::Duration;
 
+use pu_core::protocol::Request;
 use serde_json::Value;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -22,29 +22,24 @@ use super::machine::MachineClients;
 /// progress as it goes, so a stream this quiet has stalled.
 pub const FRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The request types that answer with a stream of frames.
-const STREAMED_REQUESTS: &[&str] = &["clone_project"];
+/// The page's request as a `Request`, refusing one the protocol does not know.
+pub(crate) fn parse_request(json: Value) -> Result<Request, DaemonError> {
+    serde_json::from_value(json).map_err(|e| DaemonError::InvalidRequest(e.to_string()))
+}
 
 /// The request's `request_id`, when it is a request that streams; otherwise why not.
-pub(crate) fn stream_request_id(request: &Value) -> Result<String, DaemonError> {
-    let object = request
-        .as_object()
-        .ok_or_else(|| DaemonError::InvalidRequest("a request is a JSON object".into()))?;
-    let kind = object
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !STREAMED_REQUESTS.contains(&kind) {
-        return Err(DaemonError::InvalidRequest(format!(
-            "`{kind}` does not stream; send it with daemon_request"
-        )));
+pub(crate) fn stream_request_id(request: &Request) -> Result<&str, DaemonError> {
+    match request {
+        Request::CloneProject { request_id, .. } if !request_id.is_empty() => {
+            Ok(request_id.as_str())
+        }
+        Request::CloneProject { .. } => Err(DaemonError::InvalidRequest(
+            "`clone_project` needs a request_id".into(),
+        )),
+        _ => Err(DaemonError::InvalidRequest(
+            "this request does not stream; send it with daemon_request".into(),
+        )),
     }
-    object
-        .get("request_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| DaemonError::InvalidRequest(format!("`{kind}` needs a request_id")))
 }
 
 /// Whether `frame` ends the stream for `request_id`: anything but that request's progress.
@@ -58,11 +53,11 @@ pub(crate) fn is_terminal(frame: &Value, request_id: &str) -> bool {
 /// one. Stops early, without an error, when `emit` returns false (nothing reads the channel).
 pub(crate) async fn stream_frames(
     client: &DaemonClient,
-    request: &Value,
+    request: &Request,
     idle_timeout: Duration,
     mut emit: impl FnMut(Value) -> bool,
 ) -> Result<(), DaemonError> {
-    let request_id = stream_request_id(request)?;
+    let request_id = stream_request_id(request)?.to_owned();
     let mut line =
         serde_json::to_vec(request).map_err(|e| DaemonError::InvalidRequest(e.to_string()))?;
     line.push(b'\n');
@@ -102,9 +97,10 @@ pub async fn daemon_stream_request(
     json: Value,
     on_frame: Channel<Value>,
 ) -> Result<(), DaemonError> {
-    stream_request_id(&json)?;
+    let request = parse_request(json)?;
+    stream_request_id(&request)?;
     let lifecycle = state.ready_lifecycle().await?;
-    stream_frames(lifecycle.client(), &json, FRAME_IDLE_TIMEOUT, |frame| {
+    stream_frames(lifecycle.client(), &request, FRAME_IDLE_TIMEOUT, |frame| {
         on_frame.send(frame).is_ok()
     })
     .await
@@ -118,9 +114,10 @@ pub async fn machine_stream_request(
     json: Value,
     on_frame: Channel<Value>,
 ) -> Result<(), DaemonError> {
-    stream_request_id(&json)?;
+    let request = parse_request(json)?;
+    stream_request_id(&request)?;
     let client = clients.client(&machine_id);
-    stream_frames(&client, &json, FRAME_IDLE_TIMEOUT, |frame| {
+    stream_frames(&client, &request, FRAME_IDLE_TIMEOUT, |frame| {
         on_frame.send(frame).is_ok()
     })
     .await
@@ -132,13 +129,14 @@ mod tests {
     use crate::daemon::client::tests::{Reply, fake_daemon};
     use serde_json::json;
 
-    fn clone_request() -> Value {
-        json!({
+    fn clone_request() -> Request {
+        parse_request(json!({
             "type": "clone_project",
             "request_id": "r-1",
             "remote_url": "git@github.com:me/notes.git",
             "dest_dir": "/Users/me/code/notes",
-        })
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -148,16 +146,33 @@ mod tests {
 
     #[test]
     fn given_a_request_that_does_not_stream_should_refuse_it() {
-        let health = json!({ "type": "health" });
+        let health = parse_request(json!({ "type": "health" })).unwrap();
         assert!(matches!(
             stream_request_id(&health),
             Err(DaemonError::InvalidRequest(_))
         ));
-        let no_id = json!({ "type": "clone_project", "remote_url": "x", "dest_dir": "y" });
+        let empty_id = parse_request(json!({
+            "type": "clone_project", "request_id": "", "remote_url": "x", "dest_dir": "y"
+        }))
+        .unwrap();
         assert!(matches!(
-            stream_request_id(&no_id),
+            stream_request_id(&empty_id),
             Err(DaemonError::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn given_a_request_the_protocol_does_not_know_should_refuse_it_before_sending() {
+        // Strict like daemon_request: a missing field or an unknown type never reaches a daemon.
+        for json in [
+            json!({ "type": "clone_project", "remote_url": "x", "dest_dir": "y" }),
+            json!({ "type": "clone_everything" }),
+        ] {
+            assert!(matches!(
+                parse_request(json),
+                Err(DaemonError::InvalidRequest(_))
+            ));
+        }
     }
 
     #[test]

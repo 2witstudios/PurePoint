@@ -26,6 +26,8 @@ export interface SnapshotCheckout {
   readonly remote_key: string | null;
   readonly current_branch: string | null;
   readonly head: string | null;
+  /** The project's title in its original case (C1 Rev 2.1.2); absent in older snapshots. */
+  readonly repo_name?: string | null;
   readonly worktrees: readonly SnapshotWorktree[];
 }
 
@@ -56,6 +58,7 @@ export function snapshotCheckout(
     remote_key: identity?.remoteKey ?? null,
     current_branch: identity?.currentBranch ?? null,
     head: identity?.head ?? null,
+    ...(identity?.repoName === undefined ? {} : { repo_name: identity.repoName }),
     worktrees,
   };
 }
@@ -168,7 +171,13 @@ function readCheckout(value: unknown): SnapshotCheckout | null {
   if (!isRecord(value) || typeof value.root !== 'string' || !Array.isArray(value.worktrees)) {
     return null;
   }
-  const fields = [value.project_id, value.remote_key, value.current_branch, value.head];
+  const fields = [
+    value.project_id,
+    value.remote_key,
+    value.current_branch,
+    value.head,
+    value.repo_name,
+  ];
   if (!fields.every(optionalText)) return null;
   const worktrees: SnapshotWorktree[] = [];
   for (const entry of value.worktrees) {
@@ -182,6 +191,7 @@ function readCheckout(value: unknown): SnapshotCheckout | null {
     remote_key: (value.remote_key as string | null | undefined) ?? null,
     current_branch: (value.current_branch as string | null | undefined) ?? null,
     head: (value.head as string | null | undefined) ?? null,
+    ...(typeof value.repo_name === 'string' ? { repo_name: value.repo_name } : {}),
     worktrees,
   };
 }
