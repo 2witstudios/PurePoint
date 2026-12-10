@@ -42,6 +42,7 @@ jobs:
           node-version: "26.13.0"
       - run: node scripts/check-parity-matrix.mjs --no-todo
       - run: node --test scripts/check-parity-matrix.test.mjs
+      - run: node --test scripts/heavy-build.test.mjs
 
   # The cheap Linux gate: every macOS-runner job needs it, so an early red
   # never starts a macOS runner.
