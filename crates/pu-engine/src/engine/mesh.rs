@@ -58,8 +58,14 @@ fn mesh_error(error: MeshError) -> Response {
     }
 }
 
-/// This computer's name for the roster.
+/// This computer's name for the roster: `PU_COMPUTER_NAME` when set (two
+/// computers with the same host name), else the host name.
 fn computer_name() -> String {
+    if let Ok(name) = std::env::var("PU_COMPUTER_NAME")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_string();
+    }
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
