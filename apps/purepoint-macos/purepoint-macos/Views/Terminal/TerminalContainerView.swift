@@ -106,17 +106,14 @@ struct TerminalContainerView: NSViewRepresentable {
         Self.makeTerminalFirstResponder(termView, in: nsView)
     }
 
-    /// Takes the keyboard on the next turn, once SwiftUI has finished this update. Coming from
-    /// a chat pane, that turn can still find the pane outside the window or the chat's composer
-    /// on its way out; a few more turns let it land instead of leaving the keyboard on the
-    /// sidebar (PERF-NAV-7 saw 2 of 10 switches from a chat to a terminal miss it).
-    static let focusAttempts = 4
-
-    private static func makeTerminalFirstResponder(_ paneView: TerminalPaneNSView, in container: NSView, attempt: Int = 1) {
+    /// Takes the keyboard on the next turn, once SwiftUI has finished this update. A container
+    /// that replaces a chat pane can still be outside the window then, or not yet hold the pane:
+    /// the pane keeps the request and takes the keyboard when it shows (PERF-NAV-7).
+    private static func makeTerminalFirstResponder(_ paneView: TerminalPaneNSView, in container: NSView) {
         DispatchQueue.main.async {
-            guard paneView.superview === container, !paneView.isHidden else { return }
-            if paneView.focusTerminal() || attempt >= Self.focusAttempts { return }
-            Self.makeTerminalFirstResponder(paneView, in: container, attempt: attempt + 1)
+            // Moved on to another container in the window: that one asks for itself.
+            if paneView.superview !== container, paneView.window != nil { return }
+            paneView.requestFocus()
         }
     }
 }
