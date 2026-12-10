@@ -46,6 +46,12 @@ pub fn peer_key(member_id: &str) -> String {
 /// A6). [`ALL_PLAIN_OPERATIONS`] covers every operation except those that need
 /// an explicit grant ([`EXPLICIT_GRANT_OPERATIONS`]), which are covered only by
 /// their own name.
+///
+/// MESH-ISSUE.24 (before MESH-INGRESS constructs any `Principal::Peer`): carry
+/// the verified `MemberCert` here instead, and authorize each request with
+/// `pu_core::mesh::policy::authorize` against the signed policy (project
+/// scope, expiry, local deny, roster serial; fail closed when unreadable),
+/// deleting or mapping the `*` wildcard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub machine_id: String,

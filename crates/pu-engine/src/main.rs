@@ -177,6 +177,8 @@ async fn daemon_main() {
             }
         }
     }
+    // Revocations in force finish their side effects before any request.
+    engine.replay_mesh_revocations().await;
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

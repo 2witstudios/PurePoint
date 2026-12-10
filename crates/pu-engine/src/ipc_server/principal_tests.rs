@@ -12,7 +12,14 @@ fn peer() -> Principal {
 }
 
 async fn dispatch_as(principal: Principal, request: &Request) -> (bool, Response, bool) {
-    let engine = Arc::new(Engine::new());
+    dispatch_on(Arc::new(Engine::new()), principal, request).await
+}
+
+async fn dispatch_on(
+    engine: Arc<Engine>,
+    principal: Principal,
+    request: &Request,
+) -> (bool, Response, bool) {
     let shutdown = Arc::new(Notify::new());
     let (server, client) = pair().await;
     let (read, mut write) = server.into_split();
@@ -69,4 +76,54 @@ async fn given_a_peer_operation_should_be_dispatched() {
     );
     assert!(keep_open);
     assert!(!shut_down);
+}
+
+/// C20: a revoked peer gets REVOKED for everything, before its grants are
+/// looked at and before a streamed request (a clone) starts.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_revoked_peer_should_answer_revoked_and_clone_nothing() {
+    let engine = Arc::new(Engine::new());
+    engine.revoke_for_test("m-peer").await;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dest = tmp.path().join("clone");
+    let granted = Principal::Peer(PeerContext {
+        machine_id: "m-peer".into(),
+        grants: [
+            crate::principal::ALL_PLAIN_OPERATIONS.to_string(),
+            "clone_project".to_string(),
+        ]
+        .into(),
+    });
+    let clone = Request::CloneProject {
+        request_id: "r1".into(),
+        remote_url: "https://example.invalid/repo.git".into(),
+        dest_dir: dest.to_string_lossy().into_owned(),
+    };
+    let (_, response, _) = dispatch_on(engine.clone(), granted, &clone).await;
+    assert!(
+        matches!(&response, Response::Error { code, .. } if code == crate::engine_state::codes::REVOKED),
+        "{response:?}"
+    );
+    assert!(!dest.exists(), "a revoked peer's clone wrote {dest:?}");
+
+    // REVOKED wins over not_granted: an operation outside its grants, and an
+    // admin request, answer REVOKED too.
+    let ungranted = Principal::Peer(PeerContext {
+        machine_id: "m-peer".into(),
+        grants: Default::default(),
+    });
+    for request in [Request::Health, Request::Shutdown] {
+        let (_, response, shut_down) =
+            dispatch_on(engine.clone(), ungranted.clone(), &request).await;
+        assert!(
+            matches!(&response, Response::Error { code, .. } if code == crate::engine_state::codes::REVOKED),
+            "{request:?}: {response:?}"
+        );
+        assert!(!shut_down);
+    }
+    let direct = engine.handle_request_as(&ungranted, Request::Health).await;
+    assert!(
+        matches!(&direct, Response::Error { code, .. } if code == crate::engine_state::codes::REVOKED),
+        "{direct:?}"
+    );
 }

@@ -6,14 +6,18 @@
 //! the member's sessions (a hook for MESH-EDGE), takes control of every agent
 //! it controls to controller `none` (a C13 takeover: the epoch advances),
 //! fails its accepted, unstarted operations with `REVOKED`, and refuses every
-//! later request from it with `REVOKED`. Its agents keep running.
+//! later request from it with `REVOKED`. Its agents keep running. A
+//! revocation that names only a certificate serial is matched to the member
+//! holding that serial in the roster. At startup the same steps run again for
+//! every revocation in force, so a daemon that stopped between writing a
+//! policy and fencing its members finishes the job.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use base64::Engine as _;
-use pu_core::mesh::policy::Envelope;
+use pu_core::mesh::policy::{Envelope, Policy, Revoked};
 use pu_core::mesh::root::MeshError;
 use pu_core::mesh::store::MeshStore;
 use pu_core::protocol::{Request, Response};
@@ -69,26 +73,36 @@ fn computer_name() -> String {
 
 impl Engine {
     /// Where this daemon keeps its mesh state; loads the revocations already
-    /// in force. Called once, at startup.
+    /// in force. Called once, at startup; [`Self::replay_mesh_revocations`]
+    /// finishes their side effects once the engine state is open.
     pub fn init_mesh(&self, pu_dir: &Path) {
         let store = MeshStore::new(pu_dir);
         match store.policy() {
-            Ok(Some(policy)) => {
-                let mut revoked = self
-                    .revocations
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                revoked.extend(
-                    policy
-                        .revoked
-                        .iter()
-                        .filter_map(|r| r.id.as_deref().map(peer_key)),
-                );
-            }
+            Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the mesh policy does not verify"),
         }
         let _ = self.mesh.set(store);
+    }
+
+    /// Run the idempotent parts of every revocation in force again (fence
+    /// accepted operations, take the member's agents): a daemon that
+    /// stopped after writing a revoking policy and before fencing finishes
+    /// here, before it admits a request.
+    pub async fn replay_mesh_revocations(&self) {
+        let Some(Ok(Some(policy))) = self.mesh.get().map(MeshStore::policy) else {
+            return;
+        };
+        for id in revoked_members(&policy.revoked, &[&policy]) {
+            self.revoke_member(&id).await;
+        }
+    }
+
+    fn refuse_members(&self, members: &[String]) {
+        self.revocations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(members.iter().map(|id| peer_key(id)));
     }
 
     fn mesh_store(&self) -> Result<&MeshStore, Refusal> {
@@ -111,6 +125,27 @@ impl Engine {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Whether `principal` is revoked, checked again on every frame a
+    /// stream reads after it opened: a stream holds no reference to the
+    /// engine's request path, so this is its fence.
+    pub(crate) fn revocation_fence(
+        &self,
+        principal: &Principal,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let revocations = self.revocations.clone();
+        let key = matches!(principal, Principal::Peer(_)).then(|| principal.key());
+        move || {
+            key.as_deref()
+                .is_some_and(|key| is_revoked(&revocations, key))
+        }
+    }
+
+    /// Revoke `member_id` here as an applied policy would (tests).
+    #[cfg(test)]
+    pub(crate) async fn revoke_for_test(&self, member_id: &str) {
+        self.revoke_member(member_id).await;
     }
 
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
@@ -136,6 +171,12 @@ impl Engine {
 
     async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
         let store = self.mesh_store()?.clone();
+        // Every mesh request but a status or a join request changes the
+        // state: one at a time (A2).
+        let _edit = match request {
+            Request::MeshStatus | Request::MeshJoin { bundle: None } => None,
+            _ => Some(self.mesh_edits.lock().await),
+        };
         let now = now();
         let summary = |store: &MeshStore, key: &dyn pu_core::identity::MachineIdentity| {
             store.summary(key.public_key_spki()).map_err(mesh_error)
@@ -197,7 +238,9 @@ impl Engine {
                 let mesh = store
                     .join(&bundle, key.public_key_spki(), now)
                     .map_err(mesh_error)?;
-                self.init_revocations(&store);
+                if let Ok(Some(policy)) = store.policy() {
+                    self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
+                }
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: None,
@@ -216,7 +259,7 @@ impl Engine {
                     policy: None,
                 }
             }
-            Request::MeshPolicyApply { envelope } => self.apply_mesh_policy(&envelope).await?,
+            Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
             Request::MeshGrant { grant, admin } => {
                 let mut envelope = None;
                 if let Some(grant) = grant {
@@ -276,29 +319,23 @@ impl Engine {
         })
     }
 
-    fn init_revocations(&self, store: &MeshStore) {
-        if let Ok(Some(policy)) = store.policy() {
-            self.revocations
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend(
-                    policy
-                        .revoked
-                        .iter()
-                        .filter_map(|r| r.id.as_deref().map(peer_key)),
-                );
-        }
+    /// Apply a signed policy from an admin (newer than the cached one, and
+    /// keeping its revocations); every new revocation takes effect before
+    /// this returns.
+    pub async fn apply_mesh_policy(&self, envelope: &Envelope) -> Result<Response, Refusal> {
+        let _edit = self.mesh_edits.lock().await;
+        self.apply_policy_locked(envelope).await
     }
 
-    /// Apply a signed policy from an admin (newer than the cached one);
-    /// every new revocation takes effect before this returns.
-    pub async fn apply_mesh_policy(&self, envelope: &Envelope) -> Result<Response, Refusal> {
-        let applied = self.mesh_store()?.apply(envelope).map_err(mesh_error)?;
-        let ids: Vec<String> = applied
-            .newly_revoked
-            .iter()
-            .filter_map(|revoked| revoked.id.clone())
-            .collect();
+    async fn apply_policy_locked(&self, envelope: &Envelope) -> Result<Response, Refusal> {
+        let store = self.mesh_store()?;
+        // The roster before: a serial-only revocation names a member the new
+        // policy may have dropped.
+        let before = store.policy().ok().flatten();
+        let applied = store.apply(envelope).map_err(mesh_error)?;
+        let after = store.policy().ok().flatten();
+        let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
+        let ids = revoked_members(&applied.newly_revoked, &rosters);
         for id in &ids {
             self.revoke_member(id).await;
         }
@@ -344,11 +381,21 @@ impl Engine {
                 Vec::new()
             });
         for agent_id in agents {
-            if let Err(error) = self.take_control(&agent_id, "none", None).await {
+            let taken = match self.take_control(&agent_id, "none", None).await {
+                // No live session (a replay at startup, or an agent that
+                // ended): the durable controller still moves to none.
+                Err(super::control::ControlError::NotFound(_)) => state
+                    .take_control(&agent_id, "none", None)
+                    .await
+                    .map(drop)
+                    .map_err(|error| format!("{error}")),
+                other => other.map(drop).map_err(|error| format!("{error:?}")),
+            };
+            if let Err(error) = taken {
                 tracing::warn!(
                     member_id,
                     agent_id,
-                    ?error,
+                    error,
                     "could not take a revoked member's agent"
                 );
             }
@@ -361,6 +408,33 @@ impl Engine {
 /// MESH-EDGE; this is where it closes them.
 fn close_member_sessions(member_id: &str) {
     tracing::debug!(member_id, "no mesh sessions to close");
+}
+
+/// The member IDs `revoked` names: its ID, or else the member holding its
+/// certificate serial in one of `rosters` (P1 gate N2). A serial no roster
+/// knows names no member here; matching a peer's own certificate serial per
+/// request comes with MESH-ISSUE.24.
+fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for entry in revoked {
+        let id = entry.id.clone().or_else(|| {
+            let serial = entry.cert_serial.as_deref()?;
+            rosters
+                .iter()
+                .flat_map(|policy| &policy.members)
+                .find(|member| member.cert_serial == serial)
+                .map(|member| member.id.clone())
+        });
+        match id {
+            Some(id) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
+            None => tracing::warn!(
+                serial = entry.cert_serial.as_deref().unwrap_or_default(),
+                "a revocation names a certificate no roster here holds"
+            ),
+        }
+    }
+    ids
 }
 
 fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Refusal> {

@@ -14,11 +14,13 @@ use super::{
 /// handler, returns whether the connection may go back to request mode, and
 /// reads through the connection's `partial` line buffer so a line that is
 /// still arriving when the stream ends is finished in request mode.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_attach_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    principal: &crate::principal::Principal,
     agent_id: &str,
     replay: Option<pu_core::protocol::Replay>,
     client_id: Option<String>,
@@ -47,6 +49,7 @@ pub(super) async fn handle_attach_stream(
         partial,
         writer,
         engine,
+        &engine.revocation_fence(principal),
         agent_id,
         snapshot,
         identified,
@@ -67,6 +70,7 @@ async fn run_attachment(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    revoked: &(dyn Fn() -> bool + Send + Sync),
     agent_id: &str,
     snapshot: bool,
     identified: bool,
@@ -135,6 +139,10 @@ async fn run_attachment(
                     // Unreadable input leaves no trustworthy line boundary.
                     Err(_) => return false,
                 };
+                if revoked() {
+                    let _ = write_response(writer, &revoked_frame()).await;
+                    return false;
+                }
                 match parse_stream_request(&line) {
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
@@ -190,10 +198,12 @@ pub(super) async fn handle_workspace_stream(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    principal: &crate::principal::Principal,
     project_root: &str,
     mut rx: tokio::sync::mpsc::Receiver<crate::engine::WorkspaceRequest>,
 ) -> bool {
     let pr = project_root.to_string();
+    let revoked = engine.revocation_fence(principal);
 
     tracing::debug!(project_root, "workspace stream started");
 
@@ -228,6 +238,11 @@ pub(super) async fn handle_workspace_stream(
                         break;
                     }
                 };
+                if revoked() {
+                    let _ = write_response(writer, &revoked_frame()).await;
+                    keep = false;
+                    break;
+                }
                 match parse_stream_request(&line) {
                     Some(Request::AnswerWorkspace { request_id, answer, .. }) => {
                         engine.answer_workspace(&request_id, answer);
@@ -659,6 +674,15 @@ fn stream_refusal(code: &str, message: impl Into<String>) -> Response {
     }
 }
 
+/// What a stream answers a frame from a peer revoked after it opened, before
+/// it closes.
+fn revoked_frame() -> Response {
+    Response::Error {
+        code: crate::engine_state::codes::REVOKED.into(),
+        message: "this member's mesh certificate is revoked".into(),
+    }
+}
+
 /// Browser pane stream: frames and tab state out, viewer ops in. Ops on the
 /// stream act as the person at the pane (`Caller::Viewer`) and default to the
 /// attached tab. Input, resize and frame acks are answered only on error;
@@ -669,10 +693,12 @@ pub(super) async fn handle_browser_stream(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    principal: &crate::principal::Principal,
     project_root: &str,
     tab_id: &str,
 ) -> bool {
     let browsers = engine.browsers().clone();
+    let revoked = engine.revocation_fence(principal);
     let (cdp, tab) = match browsers.attach(project_root, Some(tab_id)).await {
         Ok(attached) => attached,
         Err(_) => {
@@ -684,7 +710,16 @@ pub(super) async fn handle_browser_stream(
     };
     tab.add_viewer(&cdp);
     tracing::debug!(project_root, tab_id, "browser stream started");
-    let result = browser_stream_loop(reader, partial, writer, &browsers, project_root, &tab).await;
+    let result = browser_stream_loop(
+        reader,
+        partial,
+        writer,
+        &browsers,
+        &revoked,
+        project_root,
+        &tab,
+    )
+    .await;
     tab.remove_viewer(&cdp);
     tracing::debug!(project_root, tab_id, "browser stream ended");
     result
@@ -695,6 +730,7 @@ async fn browser_stream_loop(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     browsers: &std::sync::Arc<crate::browser::BrowserManager>,
+    revoked: &(dyn Fn() -> bool + Send + Sync),
     project_root: &str,
     tab: &crate::browser::tab::Tab,
 ) -> bool {
@@ -820,6 +856,10 @@ async fn browser_stream_loop(
                     }
                     Err(_) => return false,
                 };
+                if revoked() {
+                    let _ = write_bounded(writer, &revoked_frame()).await;
+                    return false;
+                }
                 let Some(Request::Browser { mut op, .. }) = parse_stream_request(&line) else {
                     break;
                 };
