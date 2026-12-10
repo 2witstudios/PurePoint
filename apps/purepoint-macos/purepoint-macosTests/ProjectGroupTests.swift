@@ -423,7 +423,8 @@ struct ProjectGroupTests {
         app.machines = [alpha, zeta]
 
         let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
-        let selection = try #require(SidebarTree.selection(for: try #require(nodes.first)))
+        let first = try #require(nodes.first)
+        let selection = try #require(SidebarTree.selection(for: first))
         #expect(selection == .projectGroup(repo.projectId!, checkout: alphaCheckout.projectId))
         app.updateActiveProject(for: selection)
         #expect(app.activeProjectRoot == alphaCheckout.projectId)
