@@ -23,6 +23,7 @@ pub mod prompt;
 pub mod pulse;
 pub mod push;
 pub mod read;
+pub mod recover;
 pub mod schedule;
 pub mod send;
 pub mod spawn;

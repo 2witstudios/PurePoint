@@ -64,6 +64,14 @@ jobs:
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --all-targets
+      # C14: the run-lifetime proofs again inside a cgroup delegated to the
+      # runner user, so the `cgroup` mechanism is exercised, not skipped.
+      - name: Run-lifetime proofs in a delegated cgroup
+        run: |
+          sudo mkdir /sys/fs/cgroup/pu-ci
+          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/pu-ci
+          echo $$ | sudo tee /sys/fs/cgroup/pu-ci/cgroup.procs > /dev/null
+          cargo test -p pu-engine --test engine_state -- --nocapture
 
   windows:
     name: Windows
@@ -142,7 +150,15 @@ jobs:
         with:
           toolchain: "1.91"
           targets: x86_64-unknown-linux-musl
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: |
+          # Some runner images come up with an empty apt mirror list, so apt only sees
+          # packages.microsoft.com ("Unable to locate package musl-tools"). Try the image's
+          # sources first; if musl-tools is still missing, add the Ubuntu archive directly.
+          install_musl() { sudo apt-get update && sudo apt-get install -y musl-tools; }
+          install_musl && exit 0
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/pu-ubuntu-fallback.sources >/dev/null
+          install_musl
       - name: Isolate Rust output
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

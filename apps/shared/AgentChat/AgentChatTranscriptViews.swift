@@ -39,6 +39,9 @@ nonisolated struct AgentChatTranscriptContext {
 /// Every item of the conversation as the transcript draws it.
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
+    /// Draw only the newest rows of a long conversation (PERF-NAV-7); nil draws every row. Pass
+    /// the same window to `AgentChatTranscript` so older rows page in near the top.
+    var window: AgentChatTranscriptWindow? = nil
     let context: AgentChatTranscriptContext
     /// Not observed: refilling it during `body` does not invalidate the view.
     @State private var cache = AgentChatTranscriptCache()
@@ -59,8 +62,10 @@ struct AgentChatTranscriptItems: View {
         live.context = context
         let live = self.live
         let undo = $undo
+        let rows = cache.rows(for: items, projectRoot: context.projectRoot)
+        let drawn = window?.visible(rows) ?? rows[...]
         return Group {
-            ForEach(cache.rows(for: items, projectRoot: context.projectRoot)) { row in
+            ForEach(drawn) { row in
                 AgentChatTranscriptRowView(
                     row: row, delivery: delivery(for: row.entry), context: context,
                     menus: Self.menus(for: row.entry, items: items, context: context),
@@ -272,6 +277,9 @@ struct AgentChatTranscript<Content: View>: View {
     var followKey: Int
     var historyCursor: String? = nil
     var loadOlder: ((String) async -> Bool)? = nil
+    /// The window `AgentChatTranscriptItems` draws: near the top its hidden rows are drawn
+    /// first, before `loadOlder` asks for older history.
+    var window: AgentChatTranscriptWindow? = nil
     @ViewBuilder var content: () -> Content
     @State private var follow = AgentChatFollowState()
     @State private var scroller = AgentChatScrollRequester()
@@ -354,17 +362,33 @@ struct AgentChatTranscript<Content: View>: View {
     }
 
     private func loadHistory(atTop: Bool) {
-        guard visible, let loadOlder,
-            let cursor = historyPaging.request(atTop: atTop, cursor: historyCursor)
+        let revealing = window?.hasHiddenRows == true
+        guard visible, revealing || loadOlder != nil,
+            let cursor = historyPaging.request(atTop: atTop, cursor: revealing ? Self.windowCursor : historyCursor)
         else { return }
+        if revealing {
+            // Rows already loaded: draw the next page now, keeping the reader's place.
+            if !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+            window?.revealOlder()
+            historyPaging.finish()
+            return
+        }
+        guard let loadOlder else { return historyPaging.finish() }
         historyTask = Task {
             let prepended = await loadOlder(cursor)
             guard !Task.isCancelled else { return }
-            if prepended && !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+            if prepended {
+                if !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+                // The page just loaded sits above the first drawn row: draw it.
+                window?.revealOlder(force: true)
+            }
             historyPaging.finish()
             historyTask = nil
         }
     }
+
+    /// The paging request for rows already loaded but not drawn.
+    private static var windowCursor: String { "agent-chat-window" }
 
     private func requestScroll(_ proxy: ScrollViewProxy) {
         guard visible, follow.shouldFollowNewOutput else { return }

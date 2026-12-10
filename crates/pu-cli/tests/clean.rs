@@ -26,6 +26,8 @@ async fn local_clean(local_reply: Value) -> std::process::Output {
                     uptime_seconds: 0,
                     projects: vec![],
                     agent_count: 0,
+                    machine_id: None,
+                    machine_identity_error: None,
                 })
                 .unwrap(),
                 "delete_worktree" => json!({

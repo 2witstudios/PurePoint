@@ -22,6 +22,8 @@ sha2 = "0.11"
 shell-words = "1"
 dunce = "1"
 tracing = "0.1"
+# The machine identity's file key and signature checks (already built for rustls).
+ring = "0.17"
 # TypeScript bindings for the Windows app (WIN-5.2); off by default.
 # `no-serde-warnings`: the serde attributes ts-rs cannot read (`other`, `deserialize_with`)
 # are covered by `#[ts(...)]` overrides; without it every build prints a pseudo-warning.
@@ -34,12 +36,19 @@ ts = ["dep:ts-rs", "byo-agent-kit/ts"]
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The machine identity's Secure Enclave key.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+security-framework-sys = "2.17"
+core-foundation = "0.10"
+
 [target.'cfg(windows)'.dependencies]
 junction = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",
 ] }

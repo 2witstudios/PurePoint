@@ -127,6 +127,127 @@ final class AgentChatHistoryTests: XCTestCase {
         XCTAssertFalse(current.prependHistory(old, before: "boundary"))
         XCTAssertEqual(current.items.map(\.id), ["boundary", "new"])
     }
+
+    func testLeavingTrimsHistoryLoadedPastTheWindowBackToOmitted() throws {
+        var current = try makeSnapshot(["a", "b", "c", "d", "e"], omitted: 1, revision: 12)
+        XCTAssertTrue(current.trimHistory(keepingNewest: 3))
+        XCTAssertEqual(current.items.map(\.id), ["c", "d", "e"])
+        XCTAssertEqual(current.omittedItems, 3)
+        XCTAssertEqual(current.historyCursor, "c")
+        XCTAssertEqual(current.itemPosition(id: "e"), 2)
+        XCTAssertFalse(current.trimHistory(keepingNewest: 3))
+        XCTAssertEqual(current.items.map(\.id), ["c", "d", "e"])
+    }
+
+    func testTheTrimmedHistoryPagesBackIn() throws {
+        var current = try makeSnapshot(["a", "b", "c", "d"], omitted: 0, revision: 12)
+        current.trimHistory(keepingNewest: 2)
+        let page = try makeSnapshot(["a", "b", "c"], omitted: 0, revision: 12)
+        XCTAssertTrue(current.prependHistory(page, before: "c"))
+        XCTAssertEqual(current.items.map(\.id), ["a", "b", "c", "d"])
+        XCTAssertEqual(current.omittedItems, 0)
+    }
+}
+
+/// PERF-NAV-7: a long chat draws only its newest rows and pages older ones in near the top.
+final class AgentChatTranscriptWindowTests: XCTestCase {
+    private func rows(_ count: Int, from start: Int = 0) -> [AgentChatTranscriptRow] {
+        AgentChatTranscriptCache().rows(for: (start..<start + count).flatMap { index in
+            [item("u\(index)", .userMessage(text: "ask \(index)"), turn: "t\(index)"),
+             text("a\(index)", "answer \(index)", turn: "t\(index)")]
+        })
+    }
+
+    func testAShortTranscriptDrawsEveryRow() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(3)
+        XCTAssertEqual(Array(window.visible(all)), all)
+        XCTAssertFalse(window.hasHiddenRows)
+        XCTAssertFalse(window.revealOlder())
+    }
+
+    func testALongTranscriptDrawsItsNewestPage() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        XCTAssertEqual(all.count, 40)
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(10)))
+        XCTAssertEqual(window.hiddenRows, 30)
+    }
+
+    func testRowsStreamedInAtTheBottomKeepTheFirstDrawnRow() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        let first = window.visible(all).first?.id
+        let grown = rows(22)
+        XCTAssertEqual(window.visible(grown).first?.id, first)
+        XCTAssertEqual(window.visible(grown).count, 14)
+    }
+
+    func testRevealingDrawsTheNextOlderPageOnce() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        _ = window.visible(all)
+        let generation = window.generation
+        XCTAssertTrue(window.revealOlder())
+        XCTAssertGreaterThan(window.generation, generation)
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(20)))
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(20)))
+        XCTAssertEqual(window.hiddenRows, 20)
+    }
+
+    func testRevealingStopsAtTheOldestLoadedRow() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(7)
+        _ = window.visible(all)
+        XCTAssertTrue(window.revealOlder())
+        XCTAssertEqual(Array(window.visible(all)), all)
+        XCTAssertFalse(window.revealOlder())
+    }
+
+    func testAPrependedPageIsDrawnWhenForced() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let loaded = rows(5, from: 20)
+        XCTAssertEqual(Array(window.visible(loaded)), loaded)
+        XCTAssertFalse(window.revealOlder())
+        let withHistory = rows(25)
+        XCTAssertTrue(window.revealOlder(force: true))
+        XCTAssertEqual(Array(window.visible(withHistory)), Array(withHistory.suffix(20)))
+    }
+
+    func testResetReturnsToTheNewestPage() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        _ = window.visible(all)
+        window.revealOlder()
+        _ = window.visible(all)
+        window.reset()
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(10)))
+    }
+
+    func testAPageCountsTheBlocksAnAgentRowDraws() {
+        // One turn: the question, then three replies around a folded command.
+        let turn = [
+            item("u", .userMessage(text: "ask"), turn: "t"), text("a1", "one", turn: "t"),
+            item("c1", .command(command: "ls", output: "", exitCode: 0), turn: "t"),
+            text("a2", "two", turn: "t"), text("a3", "three", turn: "t"),
+        ]
+        let older = AgentChatTranscriptCache().rows(for: (0..<3).flatMap { index in
+            [item("u\(index)", .userMessage(text: "ask \(index)"), turn: "t\(index)"),
+             text("a\(index)", "answer \(index)", turn: "t\(index)")]
+        } + turn)
+        guard let last = older.last else { return XCTFail("no rows") }
+        XCTAssertGreaterThan(last.drawnCount, 1)
+        let window = AgentChatTranscriptWindow(pageSize: last.drawnCount + 1)
+        // The last agent row and the question before it fill the page.
+        XCTAssertEqual(window.visible(older).map(\.id), older.suffix(2).map(\.id))
+    }
+
+    func testAReplacedTranscriptFallsBackToItsNewestPage() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        _ = window.visible(rows(20))
+        let other = rows(20, from: 100)
+        XCTAssertEqual(Array(window.visible(other)), Array(other.suffix(10)))
+    }
 }
 
 final class AgentChatAttachmentPreviewTests: XCTestCase {

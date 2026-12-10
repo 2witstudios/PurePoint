@@ -160,7 +160,7 @@ jobs:
       # The build phase packages the Point Guard npm runtime; use the same
       # Node and npm as CI.
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
@@ -464,7 +464,15 @@ jobs:
           TARGET: ${{ matrix.target }}
 
       - name: Install musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: |
+          # Some runner images come up with an empty apt mirror list, so apt only sees
+          # packages.microsoft.com ("Unable to locate package musl-tools"). Try the image's
+          # sources first; if musl-tools is still missing, add the Ubuntu archive directly.
+          install_musl() { sudo apt-get update && sudo apt-get install -y musl-tools; }
+          install_musl && exit 0
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/pu-ubuntu-fallback.sources >/dev/null
+          install_musl
 
       # pu records the release version, which `pu phone` requires the phone
       # access payload to match exactly.
@@ -536,7 +544,7 @@ jobs:
       # npm only stages the lockfile's packages (scripts off); the payload
       # ships its own pinned Node, never this one.
       - name: Install Node for npm
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
@@ -618,7 +626,7 @@ jobs:
         uses: dtolnay/rust-toolchain@dc08e2af391d489dff6d14cf743e574f7d1229c5 # 1.94.0
 
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
@@ -759,7 +767,7 @@ jobs:
         run: rustup target add "$TARGET"
 
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
@@ -845,7 +853,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           package-manager-cache: false
