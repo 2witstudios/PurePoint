@@ -231,3 +231,41 @@ extension ChatMarkdownTests {
         XCTAssertEqual(ChatMarkdown.segments([]), [])
     }
 }
+
+/// PERF-NAV-7 follow-up: a reply drawn again reuses its parse.
+final class ChatMarkdownDocumentCacheTests: XCTestCase {
+    func testGivenAStoredDocumentShouldReturnItForTheSameSourceAndRoster() {
+        let cache = ChatMarkdownDocumentCache()
+        let document = ChatMarkdown.document("**bold** and `code`")
+        XCTAssertNil(cache.document(for: "**bold** and `code`"))
+        cache.store(document, for: "**bold** and `code`")
+        XCTAssertEqual(cache.document(for: "**bold** and `code`")?.blocks, document.blocks)
+        XCTAssertNil(cache.document(for: "**bold** and `code`", agentNames: ["ag-abcdefgh": "Builder"]))
+    }
+
+    func testGivenTheCostLimitShouldDropTheLeastRecentlyUsedFirst() {
+        let cache = ChatMarkdownDocumentCache(costLimit: 11)
+        for source in ["aaaa", "bbbb"] { cache.store(ChatMarkdown.document(source), for: source) }
+        XCTAssertNotNil(cache.document(for: "aaaa"))
+        cache.store(ChatMarkdown.document("cccc"), for: "cccc")
+        XCTAssertNotNil(cache.document(for: "aaaa"))
+        XCTAssertNil(cache.document(for: "bbbb"))
+        XCTAssertNotNil(cache.document(for: "cccc"))
+        XCTAssertLessThanOrEqual(cache.heldCost, 11)
+    }
+
+    func testGivenADocumentLargerThanTheLimitShouldStillKeepTheNewest() {
+        let cache = ChatMarkdownDocumentCache(costLimit: 4)
+        cache.store(ChatMarkdown.document("ab"), for: "ab")
+        cache.store(ChatMarkdown.document("long reply"), for: "long reply")
+        XCTAssertNotNil(cache.document(for: "long reply"))
+        XCTAssertNil(cache.document(for: "ab"))
+    }
+
+    func testGivenAPreparedReplyShouldDrawFromTheSharedCacheNextTime() async {
+        let source = "## \(UUID().uuidString)\n\n- one\n- two"
+        XCTAssertNil(ChatMarkdownDocumentCache.shared.document(for: source))
+        let prepared = await ChatMarkdownPreparation.shared.prepare(source)
+        XCTAssertEqual(ChatMarkdownDocumentCache.shared.document(for: source)?.blocks, prepared.blocks)
+    }
+}

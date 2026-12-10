@@ -46,6 +46,25 @@ Remote phone transport requires pinned WSS. The plist enables `NSAllowsArbitrary
 
 Agents never run local app build phases. Full app/XCTest and temporary ad-hoc artifact proof run through nonpublishing CI; owner Xcode/device acceptance and protected production signing remain separate. Consult the PR exact-head check results for actual proof, rather than inferring acceptance from standalone checks.
 
+## Push notifications
+
+With push on (the default), a computer's agents can reach this iPhone while PurePoint is closed or the phone is locked. A question or permission request pushes by default; finished turns and errors are opt-in. Choose them under **Devices › Notifications**. The phone registers through its paired computer's bridge (`push.register`), which registers it with each of that computer's machines whose daemon speaks protocol 22 or later, as device `phone-<paired device id>`. Revoking the phone on the computer unregisters it. Previews are encrypted on the machine for this phone; the Notification Service Extension decrypts them. See the [push notifications guide](../../docs/guide/push-notifications.md) and [spec](../../docs/product/push-notifications.md).
+
+Push is available only in builds that name a relay. Owner setup in Xcode:
+
+1. **`PurePoint` target:** add **Push Notifications** and **Keychain Sharing** with the group `dev.purepoint.ios.push`.
+2. **`PurePoint/Info.plist`:**
+   - `PPPushRelayURL`: the relay's https base, with no `/v1`.
+   - `PPPushKeychainGroup`: the group with your team prefix, e.g. `M96WTV3CKX.dev.purepoint.ios.push`.
+   - `PPPushEnvironment` (optional): `sandbox` or `production`. It defaults to sandbox for Debug builds and production for Release, and must match `aps-environment`.
+3. **Notification Service Extension target** (bundle id `dev.purepoint.ios.PushService`, iOS 17.0, embedded in `PurePoint`):
+   - Add `apps/shared/Notifications/NotificationService.swift`, `PushPayload.swift` and `PushKeys.swift`.
+   - Add `PUREPOINT_PUSH_EXTENSION` to *Active Compilation Conditions*.
+   - Add the same Keychain Sharing group, and set `PPPushKeychainGroup` in the extension's Info.plist.
+4. **Relay:** `APNS_TOPICS` must include `dev.purepoint.ios` ([`services/push-relay`](../../services/push-relay/README.md)).
+
+Check from the computer with `pu push devices` and `pu push test phone-…`.
+
 ## Mobile conversation controls
 
 To name your computers, tap **Devices** at the bottom of the home screen (or the Point Guard chat header), then tap the pencil beside a computer under **Computers**. Enter a name and tap **Save**. Names are saved on this iPhone, shown in the picker and chat header, and retained when you pair the same computer again; a name you choose is never replaced by the host's label. The address beneath each name distinguishes computers with matching names.

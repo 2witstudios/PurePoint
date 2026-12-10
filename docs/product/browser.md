@@ -52,6 +52,7 @@ Alternatives considered:
 ! [BROWSER-013] A project's browser that no op has used and no pane has watched for 30 minutes is stopped. Its panes reopen their last page when shown again, and agents open a new tab (`BROWSER_NO_TAB` tells them to).
 ! [BROWSER-012] The browser runs on macOS, Linux and Windows daemons. The create dialog and empty pane offer Browser for local and remote projects. A pane whose daemon answers `BROWSER_UNSUPPORTED` shows that the project’s daemon needs an update and restart.
 ! [BROWSER-014] A pane's attach stream acts only on the tab it attached to: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM` (a pane opens tabs with a plain `browser` request). At most 8 of a stream's replying ops (navigate, snapshot, click, …) may be running or waiting to be written; past that they are refused with `BROWSER_BUSY`. Acks, input and resizes are never refused, and only a stream's newest resize is applied.
+! [BROWSER-015] Passkey (WebAuthn) requests are refused at once with `NotAllowedError`, the error a site gets when a person cancels, so it offers another way to sign in. A headless browser has no window for Chromium's passkey dialog or the system's (iCloud Keychain, Windows Hello, security keys), so a request would otherwise hang until the site's timeout. A script installed in every page (`Page.addScriptToEvaluateOnNewDocument`) refuses `navigator.credentials.create/get` with `publicKey`, answers `false` to the platform-authenticator checks, and leaves conditional (autofill) requests pending. It reports each refusal through a `Runtime.addBinding` binding: the tab's `passkey_refused` names the site, every pane shows a dismissable banner, and the tab's console records a warning for agents. Cross-origin iframes run in their own targets and do not get the script yet.
 
 ## Requirements
 
@@ -70,7 +71,11 @@ Alternatives considered:
 - REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome` or its Windows `chrome.exe` equivalent), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
 - REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
 - REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- REQ-BROWSER-035: Given a sign-in made just before the browser stops (its last tab closed, the idle stop, or the daemon stopping), should keep it: the browser is asked to close (`Browser.close`), which writes cookies and storage to the profile, and is killed only if it has not exited within 5 s. Chromium writes cookies to disk only about every 30 s, so a kill loses recent sign-ins.
+- REQ-BROWSER-036: Given a session cookie (no expiry), should keep it when the daemon stops and restarts the project's browser (idle stop, last tab closed, daemon restart). As it closes the browser, the daemon saves the session cookies (`Storage.getCookies`) to `.pu-session-cookies.json` in the profile, readable only by the user (0600 on Unix, the profile's private DACL on Windows). The next browser on that profile sets them (`Storage.setCookies`) before any tab opens and deletes the file. `--restore-last-session` is not used, because it would also reopen old tabs. A browser that is killed rather than closed keeps none.
 - REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
+- REQ-BROWSER-042: Given a page that asks for a passkey (`navigator.credentials.create` or `get` with `publicKey`), should reject it at once with `NotAllowedError`, set the tab's `passkey_refused` to the site, and log a console warning. A later page of the same origin keeps the notice; navigating to another origin clears it.
+- REQ-BROWSER-043: Given a tab with `passkey_refused`, every pane (Mac, iPad, Windows and iPhone) should show a banner naming the site and suggesting another way to sign in, until the person dismisses it. It returns for a different site.
 - REQ-BROWSER-027: Given `pu browser open URL` or `show URL` from an agent that already has a page open at that URL, should reload and return that page (`reused: true`) instead of opening another. Opens without an agent (`opener` unset) always open a new page.
 
 ### Panes
@@ -128,6 +133,7 @@ Managed agents' [workspace context](configuration.md#inspecting-managed-workspac
 - **Keyboard shortcuts.** Cmd/Ctrl+C and +V are handled by the pane (clipboard on the viewing device); other chords are sent to the page with their modifiers, so editing shortcuts follow the browser's platform (Ctrl on a Linux machine). AltGr (Ctrl+Alt on Windows layouts) types its character.
 - **IME composition is not supported yet.** No pane is a text-input client (macOS has no `NSTextInputClient`, the iPad canvas is `UIKeyInput` without `UITextInput`, the Windows canvas is a non-editable element), so CJK and other composed input does not reach the page. Paste works as a workaround.
 - **No audio or video capture**, file pickers and downloads are not surfaced in v1.
+- **Passkeys** can't be used yet; see [BROWSER-015]. A person signs in another way, such as a password, a code or the phone prompt.
 
 ## Future Work
 
