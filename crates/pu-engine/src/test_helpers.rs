@@ -318,6 +318,88 @@ impl TestMesh {
     }
 }
 
+/// A computer in a test mesh: its own home, machine key and engine.
+pub(crate) struct MeshComputer {
+    _dir: TempDir,
+    pub home: std::path::PathBuf,
+    pub store: pu_core::mesh::store::MeshStore,
+    pub engine: std::sync::Arc<Engine>,
+    pub member_id: String,
+}
+
+impl MeshComputer {
+    fn new(join: impl FnOnce(&pu_core::mesh::store::MeshStore, &TestKey) -> String) -> Self {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let store = pu_core::mesh::store::MeshStore::new(&home);
+        let key = TestKey::new();
+        let member_id = join(&store, &key);
+        let engine = std::sync::Arc::new(Engine::new());
+        engine.set_machine_identity_for_test(key.clone());
+        engine.init_mesh(&home);
+        Self {
+            _dir: dir,
+            home,
+            store,
+            engine,
+            member_id,
+        }
+    }
+
+    /// A new mesh with this computer as its admin.
+    pub(crate) fn create() -> Self {
+        Self::new(|store, key| {
+            use pu_core::identity::MachineIdentity as _;
+            store
+                .create(key.public_key_spki(), "a", None, unix_now())
+                .unwrap()
+                .0
+                .member_id
+        })
+    }
+
+    /// A computer that joins `admin`'s mesh as `name`.
+    pub(crate) fn join(admin: &MeshComputer, name: &str) -> Self {
+        Self::new(|store, key| {
+            use pu_core::identity::MachineIdentity as _;
+            use pu_core::mesh::join::MeshJoinRequest;
+            use pu_core::mesh::root::MemberKind;
+            let request = MeshJoinRequest::new(
+                MemberKind::Computer,
+                name,
+                key.public_key_spki(),
+                unix_now(),
+            )
+            .unwrap()
+            .sign(|bytes| key.sign(bytes))
+            .unwrap();
+            let (bundle, _) = admin.store.sign_join(&request, unix_now()).unwrap();
+            store
+                .join(&bundle, key.public_key_spki(), unix_now())
+                .unwrap()
+                .member_id
+        })
+    }
+
+    /// Grant `peer` `ops` on this computer, and give `peer` the new policy.
+    pub(crate) fn grant(&self, peer: &MeshComputer, ops: &[&str]) {
+        let envelope = self
+            .store
+            .grant(
+                pu_core::mesh::policy::Grant {
+                    from: peer.member_id.clone(),
+                    to: self.member_id.clone(),
+                    ops: ops.iter().map(|op| op.to_string()).collect(),
+                    projects: None,
+                    expires_at: None,
+                },
+                unix_now(),
+            )
+            .unwrap();
+        peer.store.apply(&envelope).unwrap();
+    }
+}
+
 /// A peer principal with a certificate that is never checked against a
 /// policy: enough where the request is refused before its grants are read
 /// (a revoked member, an admin request).

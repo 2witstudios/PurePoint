@@ -5,7 +5,34 @@
 //! - [`edge`]: the TLS profile and the listener (C21).
 
 pub mod edge;
+pub mod ingress;
+#[cfg(test)]
+mod ingress_tests;
+pub mod peer;
+pub mod route;
+#[cfg(test)]
+mod session_tests;
+pub mod sessions;
 pub mod verify;
+
+/// What this computer presents and trusts in a session, read from the
+/// mesh state when a session starts.
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub trust: verify::Trust,
+    pub me: edge::Credentials,
+    /// The policy version in force, for the hello (C22).
+    pub policy_version: u64,
+}
+
+/// Whether the roster in force lists a peer with the certificate it
+/// presented (C22 step 4, A5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Roster {
+    Present,
+    /// Admitted with default reads only; the audit marks it.
+    Absent,
+}
 
 /// The ALPN value of the computer-to-computer protocol (C21).
 pub const ALPN_PEER: &[u8] = b"pu-peer/1";
@@ -14,4 +41,11 @@ pub const ALPN_PEER: &[u8] = b"pu-peer/1";
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).
 pub fn server_name(member_id: &str) -> String {
     format!("{member_id}.mesh.pu")
+}
+
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
 }

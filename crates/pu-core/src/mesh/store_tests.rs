@@ -330,3 +330,42 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
             .is_err()
     );
 }
+
+#[test]
+fn given_a_full_audit_log_should_rotate_keeping_three_private_files() {
+    let home = tempfile::TempDir::new().unwrap();
+    let store = MeshStore::new(home.path());
+    let dir = mesh_dir(home.path());
+    store.audit(1, "first");
+    let big = vec![b'x'; AUDIT_ROTATE_BYTES as usize];
+    for round in 0..5 {
+        std::fs::write(dir.join("audit.log"), &big).unwrap();
+        store.audit(2 + round, &format!("after rotation {round}"));
+    }
+
+    let current = std::fs::read_to_string(dir.join("audit.log")).unwrap();
+    assert_eq!(current, "6 after rotation 4\n");
+    for n in 1..=AUDIT_KEEP {
+        let rotated = dir.join(format!("audit.log.{n}"));
+        assert!(rotated.exists(), "{}", rotated.display());
+    }
+    assert!(!dir.join(format!("audit.log.{}", AUDIT_KEEP + 1)).exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join("audit.log"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn given_an_unwritable_audit_log_should_drop_the_line_without_failing() {
+    let home = tempfile::TempDir::new().unwrap();
+    let store = MeshStore::new(home.path());
+    // A directory where the log should be: every write fails.
+    std::fs::create_dir_all(mesh_dir(home.path()).join("audit.log")).unwrap();
+    store.audit(1, "dropped");
+}

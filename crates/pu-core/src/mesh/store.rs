@@ -29,6 +29,11 @@ use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
 };
 
+/// `audit.log` rotates once it reaches this size (10 MiB, A3).
+pub const AUDIT_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+/// How many rotated audit files are kept (`audit.log.1` to `.3`, A3).
+pub const AUDIT_KEEP: usize = 3;
+
 pub fn mesh_dir(pu_dir: &Path) -> PathBuf {
     pu_dir.join("mesh")
 }
@@ -142,19 +147,37 @@ impl MeshStore {
     }
 
     /// One audit line (never a key, an invitation or a recovery key).
+    ///
+    /// `audit.log` is 0600 and rotates at [`AUDIT_ROTATE_BYTES`], keeping
+    /// [`AUDIT_KEEP`] older files (`audit.log.1` newest). A failed write is
+    /// logged and dropped: the audit never fails or blocks a request (C26
+    /// Rev 2.5 A3).
     pub fn audit(&self, now: i64, line: &str) {
-        use std::io::Write;
-        if create_private_dir(&self.dir).is_err() {
-            return;
+        if let Err(error) = self.append_audit(now, line) {
+            tracing::warn!(%error, "could not write the mesh audit log");
         }
+    }
+
+    fn append_audit(&self, now: i64, line: &str) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        // One writer at a time in this process, so a rotation never races
+        // an append.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        create_private_dir(&self.dir)?;
         let path = self.path("audit.log");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path);
-        if let Ok(mut file) = file {
-            let _ = writeln!(file, "{now} {line}");
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= AUDIT_ROTATE_BYTES) {
+            for n in (1..AUDIT_KEEP).rev() {
+                let from = self.path(&format!("audit.log.{n}"));
+                if from.exists() {
+                    std::fs::rename(&from, self.path(&format!("audit.log.{}", n + 1)))?;
+                }
+            }
+            std::fs::rename(&path, self.path("audit.log.1"))?;
         }
+        let mut file = open_private_file(&path)?;
+        file.seek(SeekFrom::End(0))?;
+        writeln!(file, "{now} {line}")
     }
 
     /// The pinned root certificate (DER), if this computer is in a mesh.

@@ -378,6 +378,29 @@ async fn given_no_daemon_open_should_fail_with_no_daemon_and_keep_session() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn given_a_connect_refusal_should_fail_the_open_with_its_reason_and_keep_session() {
+    // given: a relay whose connect refuses every channel as over a limit
+    let connect = || async {
+        Err::<DuplexStream, _>(io::Error::other(OpenRefusal {
+            reason: frame::REASON_TOO_MANY_CHANNELS,
+            message: "32 requests in flight".into(),
+        }))
+    };
+    let (client, _serve) = session(connect, ServerConfig::default(), ClientConfig::default()).await;
+
+    // when
+    let opened = client.open().await;
+
+    // then
+    assert!(
+        matches!(opened, Err(OpenError::TooManyChannels(ref m)) if m == "32 requests in flight"),
+        "{:?}",
+        opened.err()
+    );
+    assert!(!client.is_closed());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn given_daemon_closes_should_give_reader_eof_and_leave_others_unaffected() {
     // given
     let dir = tempfile::tempdir().unwrap();

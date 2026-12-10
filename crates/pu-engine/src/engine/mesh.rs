@@ -18,12 +18,13 @@ use std::sync::{Arc, RwLock};
 
 use base64::Engine as _;
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
-use pu_core::mesh::root::MeshError;
+use pu_core::mesh::root::{MemberCert, MeshError};
 use pu_core::mesh::store::MeshStore;
 use pu_core::protocol::{Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
+use crate::mesh::Roster;
 use crate::principal::{Grants, Principal, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
@@ -44,6 +45,10 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default()
+}
+
+fn mesh_error_box(error: MeshError) -> Refusal {
+    Box::new(mesh_error(error))
 }
 
 fn mesh_error(error: MeshError) -> Response {
@@ -142,6 +147,116 @@ impl Engine {
         }
     }
 
+    /// One line in the mesh audit log, off the request path (A3).
+    pub(crate) fn mesh_audit(&self, line: String) {
+        let Some(store) = self.mesh.get().cloned() else {
+            return;
+        };
+        let now = now();
+        tokio::task::spawn_blocking(move || store.audit(now, &line));
+    }
+
+    /// The version of the policy in force, as the audit names it (`-` when
+    /// it cannot be read; the request itself was checked against the
+    /// verified policy).
+    pub(crate) fn mesh_policy_version(&self) -> Option<u64> {
+        let envelope = self.mesh.get()?.envelope().ok()??;
+        envelope.policy.get("version")?.as_u64()
+    }
+
+    /// The outbound mesh sessions (C22).
+    pub(crate) fn mesh_routes(&self) -> &crate::mesh::route::Routes {
+        &self.mesh_routes
+    }
+
+    /// Use `key` as this computer's machine key (tests).
+    #[cfg(test)]
+    pub(crate) fn set_machine_identity_for_test(
+        &self,
+        key: Arc<dyn pu_core::identity::MachineIdentity>,
+    ) {
+        let _ = self.machine_identity.set(Ok(key));
+    }
+
+    /// The live mesh sessions (C22).
+    pub(crate) fn mesh_sessions(&self) -> &Arc<crate::mesh::sessions::Sessions> {
+        &self.mesh_sessions
+    }
+
+    /// What this computer presents and trusts in a mesh session, read now
+    /// from the mesh state: `NOT_IN_MESH` without a membership.
+    pub(crate) fn mesh_identity(&self) -> Result<crate::mesh::Identity, Refusal> {
+        let store = self.mesh_store()?;
+        let not_in_mesh = || {
+            Box::new(Response::Error {
+                code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                message: "this computer is not in a mesh".into(),
+            })
+        };
+        let (Some(root_der), Some(cert_der), Some(policy)) = (
+            store.pinned_root().map_err(mesh_error_box)?,
+            store.member_cert().map_err(mesh_error_box)?,
+            store.policy().map_err(mesh_error_box)?,
+        ) else {
+            return Err(not_in_mesh());
+        };
+        let me = store
+            .own_member(now())
+            .map_err(mesh_error_box)?
+            .ok_or_else(not_in_mesh)?;
+        Ok(crate::mesh::Identity {
+            trust: crate::mesh::verify::Trust {
+                root_der,
+                mesh_id: policy.mesh_id.clone(),
+            },
+            me: crate::mesh::edge::Credentials {
+                cert_der,
+                member_id: me.member_id,
+                key: self.member_key()?,
+            },
+            policy_version: policy.version,
+        })
+    }
+
+    /// Whether a peer whose certificate verified may hold a session (C22
+    /// step 4): never a revoked member or certificate; a member the roster
+    /// lists with this certificate is [`Roster::Present`], any other
+    /// (a stale roster here) is admitted with default reads only and
+    /// marked [`Roster::Absent`] (A5). Unreadable mesh state refuses.
+    pub(crate) fn admit_peer(&self, cert: &MemberCert) -> Result<Roster, Refusal> {
+        let principal = Principal::Peer(crate::principal::PeerContext { cert: cert.clone() });
+        self.refuse_revoked(&principal)?;
+        let policy = self
+            .mesh_store()?
+            .policy()
+            .map_err(mesh_error_box)?
+            .ok_or_else(|| {
+                Box::new(Response::Error {
+                    code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                    message: "this computer is not in a mesh".into(),
+                })
+            })?;
+        if policy
+            .revoked
+            .iter()
+            .any(|entry| entry.cert_serial.as_deref() == Some(cert.serial.as_str()))
+        {
+            return Err(Box::new(Response::Error {
+                code: REVOKED.into(),
+                message: "this mesh certificate is revoked".into(),
+            }));
+        }
+        let listed = policy
+            .members
+            .iter()
+            .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial);
+        Ok(if listed {
+            Roster::Present
+        } else {
+            Roster::Absent
+        })
+    }
+
     /// Revoke `member_id` here as an applied policy would (tests).
     #[cfg(test)]
     pub(crate) async fn revoke_for_test(&self, member_id: &str) {
@@ -194,7 +309,7 @@ impl Engine {
     /// identity cache (no I/O). A request with no project, or one this
     /// computer has not read, has none: a project-scoped grant does not
     /// cover it.
-    fn project_of(&self, request: &Request) -> Option<String> {
+    pub(crate) fn project_of(&self, request: &Request) -> Option<String> {
         let mut request = request.clone();
         let root = request.project_root_mut()?.clone();
         self.cached_git_identity(&root)?.project_id
@@ -434,7 +549,10 @@ impl Engine {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(principal.clone());
-        close_member_sessions(member_id);
+        let closed = self.mesh_sessions.close_member(member_id, REVOKED);
+        if closed > 0 {
+            tracing::info!(member_id, closed, "closed a revoked member's mesh sessions");
+        }
         let Some(state) = self.engine_state() else {
             return;
         };
@@ -486,12 +604,6 @@ impl Engine {
         }
         tracing::info!(member_id, "mesh member revoked");
     }
-}
-
-/// Close a revoked member's sessions. No mesh sessions exist before
-/// MESH-EDGE; this is where it closes them.
-fn close_member_sessions(member_id: &str) {
-    tracing::debug!(member_id, "no mesh sessions to close");
 }
 
 /// The member IDs `revoked` names: its ID, or else the member holding its

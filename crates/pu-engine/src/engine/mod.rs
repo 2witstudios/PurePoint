@@ -127,6 +127,10 @@ pub struct Engine {
     /// never edit the policy at once (P1 gate A2; the store's file lock
     /// covers the CLI).
     mesh_edits: tokio::sync::Mutex<()>,
+    /// Live mesh sessions, both directions (C22).
+    mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
+    /// Outbound mesh sessions, one per member (C22).
+    mesh_routes: crate::mesh::route::Routes,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -343,6 +347,8 @@ impl Engine {
             mesh: std::sync::OnceLock::new(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
+            mesh_sessions: crate::mesh::sessions::Sessions::new(),
+            mesh_routes: Default::default(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),

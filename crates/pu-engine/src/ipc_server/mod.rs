@@ -23,9 +23,10 @@ use crate::engine::Engine;
 use crate::principal::Principal;
 use pu_core::protocol::{Request, Response};
 
-type IpcReader = BufReader<pu_transport::ReadHalf>;
-type IpcWriter = pu_transport::WriteHalf;
+type IpcReader = BufReader<conn::ConnReader>;
+type IpcWriter = conn::ConnWriter;
 
+pub(crate) mod conn;
 mod signals;
 mod streams;
 
@@ -118,6 +119,21 @@ async fn reject_frame_too_large(writer: &mut IpcWriter) {
         message: format!("request exceeds {MAX_MESSAGE_SIZE} bytes without a newline"),
     };
     let _ = write_response(writer, &resp).await;
+}
+
+/// What one peer request channel carried, for the audit (C26): the request,
+/// if it parsed, and the start of the first response line.
+#[derive(Debug, Default)]
+pub(crate) struct PeerExchange {
+    pub request: Option<Request>,
+    /// The request's `agent_id` field, if it has one.
+    pub agent_id: Option<String>,
+    pub response: Option<Vec<u8>>,
+}
+
+#[derive(serde::Deserialize)]
+struct AgentField {
+    agent_id: Option<String>,
 }
 
 /// Only processes running as the daemon's own user may use the endpoint. The
@@ -235,8 +251,8 @@ impl IpcServer {
         first_line_timeout: std::time::Duration,
     ) {
         let (reader, writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
-        let mut writer = writer;
+        let mut reader = BufReader::new(conn::ConnReader::Local(reader));
+        let mut writer = conn::ConnWriter::Local(writer);
         let mut pending = Vec::new();
 
         // A connection that never sends a request would hold a permit forever.
@@ -267,6 +283,58 @@ impl IpcServer {
                 return;
             }
             frame = read_frame(&mut reader, &mut pending).await;
+        }
+    }
+
+    /// Serve one mesh peer request channel (C24): one request line, its
+    /// response and any stream, all through the same dispatch as a local
+    /// connection but on behalf of `principal` (C26). Closing the channel
+    /// cancels the request as a local hang-up does. Returns what the audit
+    /// records.
+    pub(crate) async fn serve_peer_channel(
+        stream: tokio::io::DuplexStream,
+        engine: Arc<Engine>,
+        principal: Principal,
+    ) -> PeerExchange {
+        let (read, write) = tokio::io::split(stream);
+        let mut reader = BufReader::new(conn::ConnReader::peer(read));
+        let mut writer = conn::ConnWriter::peer(write);
+        let mut pending = Vec::new();
+        // A peer can never shut the daemon down (an admin request), so
+        // nothing listens here.
+        let shutdown = Notify::new();
+        let first = tokio::time::timeout(FIRST_LINE_TIMEOUT, read_frame(&mut reader, &mut pending));
+        let line = match first.await {
+            Ok(Ok(Frame::Line(line))) => line,
+            Ok(Ok(Frame::TooLarge)) => {
+                reject_frame_too_large(&mut writer).await;
+                let _ = writer.shutdown().await;
+                return PeerExchange {
+                    response: writer.first_line().map(<[u8]>::to_vec),
+                    ..PeerExchange::default()
+                };
+            }
+            _ => return PeerExchange::default(),
+        };
+        let request = serde_json::from_str::<Request>(line.trim()).ok();
+        let agent_id = serde_json::from_str::<AgentField>(line.trim())
+            .ok()
+            .and_then(|field| field.agent_id);
+        Self::dispatch_request_as(
+            &line,
+            &mut reader,
+            &mut pending,
+            &mut writer,
+            &engine,
+            &shutdown,
+            &principal,
+        )
+        .await;
+        let _ = writer.shutdown().await;
+        PeerExchange {
+            request,
+            agent_id,
+            response: writer.first_line().map(<[u8]>::to_vec),
         }
     }
 

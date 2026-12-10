@@ -53,6 +53,18 @@ pub mod codes {
     pub const GUARDIAN_DOWN: &str = "GUARDIAN_DOWN";
     /// The caller's mesh certificate is revoked (C20).
     pub const REVOKED: &str = "REVOKED";
+    /// No common peer protocol version (C25).
+    pub const PEER_VERSION: &str = "PEER_VERSION";
+    /// A mesh limit was hit; retry after a backoff (C25).
+    pub const PEER_BUSY: &str = "PEER_BUSY";
+    /// No candidate address completed a handshake (C25).
+    pub const PEER_UNREACHABLE: &str = "PEER_UNREACHABLE";
+    /// The peer is not the member expected (C25).
+    pub const PEER_IDENTITY: &str = "PEER_IDENTITY";
+    /// A mesh certificate expired (C25).
+    pub const CERT_EXPIRED: &str = "CERT_EXPIRED";
+    /// This computer is not in a mesh: no listener, no route (C25).
+    pub const NOT_IN_MESH: &str = "NOT_IN_MESH";
 }
 
 /// Limits from C15 that the state layer enforces, read from daemon config

@@ -2,6 +2,7 @@
 
 use super::tests::pair;
 use super::*;
+use crate::ipc_server::conn::IntoConn as _;
 use crate::principal::NOT_GRANTED;
 
 fn peer() -> Principal {
@@ -19,8 +20,8 @@ async fn dispatch_on(
 ) -> (bool, Response, bool) {
     let shutdown = Arc::new(Notify::new());
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
-    let (client_read, _client_write) = client.into_split();
+    let (read, mut write) = server.into_conn();
+    let (client_read, _client_write) = client.into_conn();
     let line = serde_json::to_string(request).unwrap();
     let keep_open = IpcServer::dispatch_request_as(
         &line,

@@ -12,8 +12,13 @@
 //! - The machine key signs through [`MachineKey`]: it never leaves its
 //!   backend (Secure Enclave, TPM or file).
 
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pu_core::mesh::address::{HostClass, bindable, ip_class};
 
 use pu_core::identity::MachineIdentity;
 use rustls::client::{ResolvesClientCert, Resumption};
@@ -207,6 +212,431 @@ pub fn client_config(
         config.key_log = log;
     }
     Ok(config)
+}
+
+// ---- The listener (C21, C22 accept order, C25 limits) ----
+
+/// The mesh port when nothing is configured (C21 Rev 2.5 ruling 1).
+pub const DEFAULT_PORT: u16 = 47950;
+
+/// The ingress limits (C25 Rev 2.5; starting values MESH-ACCEPT confirms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// From accept to the TLS `Finished` (5 s).
+    pub handshake: Duration,
+    /// For the peer hello after TLS (5 s).
+    pub hello: Duration,
+    /// Inbound sessions in all (64).
+    pub sessions: usize,
+    /// Inbound sessions per member (4).
+    pub member_sessions: usize,
+    /// Requests in flight per member across its sessions (32).
+    pub member_in_flight: usize,
+    /// New sessions per minute per source address, then per member (20).
+    pub new_per_minute: usize,
+    /// An inbound session with nothing received for this long ends (60 s).
+    pub idle: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(5),
+            hello: Duration::from_secs(5),
+            sessions: 64,
+            member_sessions: 4,
+            member_in_flight: 32,
+            new_per_minute: 20,
+            idle: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Limits {
+    /// `settings` over the defaults; an unset or zero value keeps the default.
+    pub fn from_settings(settings: &pu_core::config::MeshLimits) -> Self {
+        let defaults = Self::default();
+        let count = |value: Option<u32>, default: usize| {
+            value.filter(|&n| n > 0).map_or(default, |n| n as usize)
+        };
+        Self {
+            sessions: count(settings.sessions, defaults.sessions),
+            member_sessions: count(settings.member_sessions, defaults.member_sessions),
+            member_in_flight: count(settings.member_in_flight, defaults.member_in_flight),
+            new_per_minute: count(settings.new_sessions_per_minute, defaults.new_per_minute),
+            ..defaults
+        }
+    }
+}
+
+/// How the listener runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenConfig {
+    /// `meshPort`, [`DEFAULT_PORT`] unless set; 0 is an ephemeral port.
+    pub port: u16,
+    /// `PU_MESH_HOSTS`: exactly these addresses. Unset: every private IPv4
+    /// and tailnet address of this computer's interfaces.
+    pub hosts: Option<Vec<IpAddr>>,
+    pub limits: Limits,
+    /// How often interfaces are read again and rebound (10 s).
+    pub rescan: Duration,
+}
+
+impl ListenConfig {
+    /// From the daemon config and the environment. `Ok(None)` when
+    /// `PU_MESH_LISTEN=off`; an error names a `PU_MESH_HOSTS` entry the
+    /// address rule refuses (A1).
+    pub fn configured() -> Result<Option<Self>, String> {
+        if std::env::var("PU_MESH_LISTEN").is_ok_and(|v| v.trim() == "off") {
+            return Ok(None);
+        }
+        let settings = pu_core::config::load_global_agent_settings().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the mesh settings; using the defaults");
+            Default::default()
+        });
+        let hosts = match std::env::var("PU_MESH_HOSTS") {
+            Ok(text) if !text.trim().is_empty() => Some(parse_hosts(&text)?),
+            _ => None,
+        };
+        Ok(Some(Self {
+            port: settings.mesh_port.unwrap_or(DEFAULT_PORT),
+            hosts,
+            limits: Limits::from_settings(&settings.mesh_limits),
+            rescan: Duration::from_secs(10),
+        }))
+    }
+}
+
+/// `PU_MESH_HOSTS` (comma-separated IP addresses). It narrows the
+/// listener to these addresses and never widens the LANP address rule: a
+/// public, link-local, wildcard or named host is refused (A1).
+pub fn parse_hosts(text: &str) -> Result<Vec<IpAddr>, String> {
+    let mut hosts = Vec::new();
+    for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let ip: IpAddr = entry.parse().map_err(|_| {
+            format!("PU_MESH_HOSTS: {entry:?} is not an IP address (the mesh listener binds addresses, never names)")
+        })?;
+        if !bindable(ip) {
+            return Err(format!(
+                "PU_MESH_HOSTS: {ip} is outside the LANP address rule (loopback, RFC 1918, fc00::/7 or the tailnet); public, link-local and wildcard addresses are refused"
+            ));
+        }
+        if !hosts.contains(&ip) {
+            hosts.push(ip);
+        }
+    }
+    Ok(hosts)
+}
+
+/// This computer's addresses the listener binds by default: private IPv4
+/// and the tailnet, as the bridge does (C21 P2).
+pub fn interface_addresses() -> Vec<IpAddr> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut addresses: Vec<IpAddr> = interfaces
+        .into_iter()
+        .map(|interface| interface.ip())
+        .filter(|&ip| default_bindable(ip))
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+fn default_bindable(ip: IpAddr) -> bool {
+    match ip_class(ip) {
+        Some(HostClass::Tailnet) => true,
+        Some(HostClass::Private) => ip.is_ipv4(),
+        _ => false,
+    }
+}
+
+/// At most `per_minute` events per key in any sliding minute.
+pub(crate) struct RateLimit {
+    per_minute: usize,
+    seen: std::sync::Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl RateLimit {
+    pub(crate) fn new(per_minute: usize) -> Self {
+        Self {
+            per_minute,
+            seen: Default::default(),
+        }
+    }
+
+    pub(crate) fn allow(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        // Forget keys whose minute has passed, so a scan can't grow this.
+        if seen.len() > 4096 {
+            seen.retain(|_, times| times.back().is_some_and(|t| now - *t < MINUTE));
+        }
+        let times = seen.entry(key.to_string()).or_default();
+        while times.front().is_some_and(|t| now - *t >= MINUTE) {
+            times.pop_front();
+        }
+        if times.len() >= self.per_minute {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The running listener: one accept loop per bound address, rebound as
+/// interfaces change. Dropping it stops listening.
+pub struct Listener {
+    listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Listener {
+    /// Start listening for `engine`'s mesh. The caller checks membership.
+    pub fn start(engine: Arc<crate::engine::Engine>, config: ListenConfig) -> Self {
+        let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let task = tokio::spawn(rebind_loop(engine, config, listening.clone()));
+        Self { listening, task }
+    }
+
+    /// The addresses being listened on now.
+    pub fn listening(&self) -> Vec<SocketAddr> {
+        self.listening
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Wait until at least one address is bound (tests).
+    pub async fn bound(&self) -> Vec<SocketAddr> {
+        loop {
+            let listening = self.listening();
+            if !listening.is_empty() {
+                return listening;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Aborts its accept loop when dropped.
+struct Bound {
+    address: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn rebind_loop(
+    engine: Arc<crate::engine::Engine>,
+    config: ListenConfig,
+    listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+) {
+    let shared = Arc::new(Accepting {
+        engine,
+        limits: config.limits,
+        per_ip: RateLimit::new(config.limits.new_per_minute),
+        per_member: RateLimit::new(config.limits.new_per_minute),
+        refusal_lines: RateLimit::new(1),
+    });
+    let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
+    loop {
+        let wanted = config.hosts.clone().unwrap_or_else(interface_addresses);
+        bound.retain(|ip, _| wanted.contains(ip));
+        for ip in wanted {
+            if bound.contains_key(&ip) {
+                continue;
+            }
+            match tokio::net::TcpListener::bind((ip, config.port)).await {
+                Ok(listener) => {
+                    let address = listener
+                        .local_addr()
+                        .unwrap_or(SocketAddr::new(ip, config.port));
+                    tracing::info!(%address, "mesh listener bound");
+                    let task = tokio::spawn(accept_loop(listener, shared.clone()));
+                    bound.insert(ip, Bound { address, task });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => tracing::error!(
+                    %ip,
+                    port = config.port,
+                    "the mesh port is in use; set meshPort in the daemon config to another port"
+                ),
+                Err(error) => {
+                    tracing::warn!(%ip, %error, "could not bind the mesh listener; retrying")
+                }
+            }
+        }
+        let mut addresses: Vec<SocketAddr> = bound.values().map(|b| b.address).collect();
+        addresses.sort();
+        *listening.lock().unwrap_or_else(|e| e.into_inner()) = addresses;
+        tokio::time::sleep(config.rescan).await;
+    }
+}
+
+struct Accepting {
+    engine: Arc<crate::engine::Engine>,
+    limits: Limits,
+    per_ip: RateLimit,
+    per_member: RateLimit,
+    /// Refusals before TLS are audited at most once per source a minute (A3).
+    refusal_lines: RateLimit,
+}
+
+impl Accepting {
+    fn refused_before_tls(&self, address: SocketAddr, why: &str) {
+        if self.refusal_lines.allow(&address.ip().to_string()) {
+            self.engine.mesh_audit(format!(
+                "session=- event=refuse peer=- address={address} alpn=- outcome={why}"
+            ));
+        }
+    }
+}
+
+async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) {
+    loop {
+        let (tcp, address) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::warn!(%error, "mesh accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        // C22 step 1, and the source rate (C25): closed with nothing sent.
+        if shared.engine.mesh_sessions().inbound() >= shared.limits.sessions {
+            shared.refused_before_tls(address, "error:PEER_BUSY:sessions");
+            continue;
+        }
+        if !shared.per_ip.allow(&address.ip().to_string()) {
+            shared.refused_before_tls(address, "error:PEER_BUSY:rate");
+            continue;
+        }
+        tokio::spawn(accept_one(tcp, address, shared.clone()));
+    }
+}
+
+/// C22 steps 2–6 for one connection.
+async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc<Accepting>) {
+    let _ = tcp.set_nodelay(true);
+    let engine = &shared.engine;
+    let Ok(identity) = engine.mesh_identity() else {
+        return;
+    };
+    let config = match server_config(&identity.trust, &identity.me, system_clock()) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "the mesh TLS configuration failed");
+            return;
+        }
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    // Steps 2 and 3: the handshake, with the chain and binding checked by
+    // the verifier, within the deadline.
+    let tls = match tokio::time::timeout(shared.limits.handshake, acceptor.accept(tcp)).await {
+        Ok(Ok(tls)) => tls,
+        Ok(Err(error)) => {
+            shared.refused_before_tls(address, &format!("error:handshake:{error}"));
+            return;
+        }
+        Err(_) => {
+            shared.refused_before_tls(address, "error:handshake_deadline");
+            return;
+        }
+    };
+    let cert = match super::verify::peer_member(
+        &identity.trust,
+        tls.get_ref().1.peer_certificates(),
+        super::unix_now(),
+    ) {
+        Ok(cert) => cert,
+        Err(error) => {
+            shared.refused_before_tls(address, &format!("error:certificate:{error}"));
+            return;
+        }
+    };
+    let member = cert.member_id.clone();
+    let audit = |session: &str, outcome: &str| {
+        engine.mesh_audit(format!(
+            "session={session} event=open peer={member} address={address} alpn=pu-peer/1 outcome={}",
+            outcome.replace(char::is_whitespace, "_")
+        ));
+    };
+    // Step 4: the policy in force.
+    let roster = match engine.admit_peer(&cert) {
+        Ok(roster) => roster,
+        Err(refusal) => {
+            let code = match *refusal {
+                pu_core::protocol::Response::Error { code, .. } => code,
+                _ => "refused".into(),
+            };
+            audit("-", &format!("error:{code}"));
+            return;
+        }
+    };
+    let ours = super::peer::Hello::ours(&identity);
+    let peer = super::peer::InboundPeer {
+        cert,
+        roster,
+        address: address.to_string(),
+    };
+    let inbound = super::peer::InboundLimits {
+        hello: shared.limits.hello,
+        in_flight: shared.limits.member_in_flight,
+        idle: shared.limits.idle,
+    };
+    // Step 5: the per-member caps; over them, the peer is told PEER_BUSY.
+    let caps = super::sessions::Caps {
+        global: Some(shared.limits.sessions),
+        per_member: Some(shared.limits.member_sessions),
+    };
+    let registered = if shared.per_member.allow(&member) {
+        engine.mesh_sessions().register(
+            &member,
+            super::sessions::Direction::Inbound,
+            &address.to_string(),
+            super::unix_now(),
+            caps,
+        )
+    } else {
+        Err(super::sessions::Full::Member {
+            limit: shared.limits.member_sessions,
+        })
+    };
+    match registered {
+        Ok(guard) => {
+            audit(&guard.id.to_string(), "ok");
+            // Step 6, the hello, runs inside the session.
+            super::peer::serve_inbound(engine.clone(), tls, peer, ours, Some(guard), inbound, None)
+                .await;
+        }
+        Err(super::sessions::Full::Member { .. }) => {
+            audit("-", "error:PEER_BUSY");
+            super::peer::serve_inbound(
+                engine.clone(),
+                tls,
+                peer,
+                ours,
+                None,
+                inbound,
+                Some(crate::engine_state::codes::PEER_BUSY.to_string()),
+            )
+            .await;
+        }
+        Err(super::sessions::Full::Global { .. }) => audit("-", "error:PEER_BUSY:sessions"),
+    }
 }
 
 #[cfg(test)]
