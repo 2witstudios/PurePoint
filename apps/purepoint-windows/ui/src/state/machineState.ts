@@ -10,9 +10,11 @@
 // projects are followed by the owner like local ones (`followProject`).
 //
 // Differences from Swift:
-// - The project list is polled (`inventory`, every 30 s while the daemon runs) and re-read after
-//   an open or a removal; the Mac also streams `subscribe_projects` through its forward. A project
-//   another device adds appears at the next poll.
+// - Like the Mac, the machine's `subscribe_projects` stream (through the backend's relay) brings
+//   roots and identities, C16 upstream included, as the daemon pushes them, once its daemon
+//   reports protocol 13 or later; it closes on a disconnect or removal. The project list is also
+//   polled (`inventory`, every 30 s while the daemon runs) as the fallback, and re-read after an
+//   open or a removal.
 // - Disconnect has no forward to close: pending layout saves are flushed (bounded) and probing
 //   stops. Quit's synchronous flush is the backend's to do (each remote save is its own relay).
 // - The editor windows of worktree and checkout views (`OpenEditors`) are not ported yet, so
@@ -52,6 +54,11 @@ import {
   removeMachineFromRegistry,
   watchMachineRegistry,
 } from '../services/machines';
+import {
+  type ProjectsChanged,
+  startMachineProjectsSubscription,
+  stopMachineProjectsSubscription,
+} from '../services/subscriptions';
 import { DaemonWorkspaceService } from '../services/workspaceService';
 import type { AppStorage, MachineDirectory, MachineState } from './appState';
 import { openMachineProject, removeMachineProject } from './machineStateOpenProject';
@@ -140,7 +147,23 @@ export interface LiveMachineStateOptions {
   /** The wait before the first refresh once the daemon is up (default: uniform 0–1 s). */
   readonly resumeDelayMs?: () => number;
   readonly now?: () => number;
+  /** The machine's `subscribe_projects` stream (default: through the relay, in the backend). */
+  readonly projectsStream?: MachineProjectsStream;
 }
+
+/** Starts and stops a machine's `subscribe_projects` stream; its pushes reach `handleProjectsChanged`. */
+export interface MachineProjectsStream {
+  start(machineId: string): Promise<unknown>;
+  stop(machineId: string): Promise<unknown>;
+}
+
+const relayProjectsStream: MachineProjectsStream = {
+  start: startMachineProjectsSubscription,
+  stop: stopMachineProjectsSubscription,
+};
+
+/** The first protocol whose daemon answers `subscribe_projects` (protocol 13). */
+export const PROJECTS_STREAM_PROTOCOL = 13;
 
 /** How often the project list is re-read while the daemon is up (Swift `refreshInterval`). */
 export const PROJECT_REFRESH_INTERVAL_MS = 30_000;
@@ -216,6 +239,8 @@ export class LiveMachineState implements MachineState {
   private connectionGeneration = 0;
   private hiddenRoots: Set<string>;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly projectsStream: MachineProjectsStream;
+  private followsProjects = false;
   private refreshStart: ReturnType<typeof setTimeout> | null = null;
   private readonly resumeDelay: () => number;
   private readonly now: () => number;
@@ -239,6 +264,7 @@ export class LiveMachineState implements MachineState {
     this.refreshIntervalMs = options.refreshIntervalMs ?? PROJECT_REFRESH_INTERVAL_MS;
     this.resumeDelay = options.resumeDelayMs ?? (() => resumeDelayMs(Math.random));
     this.now = options.now ?? Date.now;
+    this.projectsStream = options.projectsStream ?? relayProjectsStream;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -443,6 +469,7 @@ export class LiveMachineState implements MachineState {
     if (options.remember === true) setUserDisconnected(this.id, true, this.storage);
     this.isUserDisconnecting = true;
     this.stopRefreshing();
+    this.stopProjectsStream();
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
       this.isForgotten = true;
@@ -537,6 +564,50 @@ export class LiveMachineState implements MachineState {
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+    // The projects stream stays open across a dropped link: the backend waits for the machine
+    // and backs off each reconnect, so a flapping link does not restart it with a fresh backoff.
+  }
+
+  /**
+   * Follows the daemon's `subscribe_projects` push (C16 ahead/behind within a second) once its
+   * protocol is known to support it; below that, or while unknown, the 30 s poll alone keeps
+   * the list and identities. Starting is idempotent in the backend.
+   */
+  private followProjectsStream(protocol: number | null): void {
+    if (protocol === null) return;
+    if (protocol < PROJECTS_STREAM_PROTOCOL) {
+      this.stopProjectsStream();
+      return;
+    }
+    this.followsProjects = true;
+    void this.projectsStream.start(this.id).catch(() => undefined);
+  }
+
+  /** Closes the projects stream (the machine was disconnected or removed, or its daemon is older). */
+  private stopProjectsStream(): void {
+    if (!this.followsProjects) return;
+    this.followsProjects = false;
+    void this.projectsStream.stop(this.id).catch(() => undefined);
+  }
+
+  /**
+   * A push from this machine's `subscribe_projects` stream (the Mac's per-machine
+   * `DaemonProjectsSubscription`): the full list of roots and, from a current daemon, each
+   * root's identity, C16 upstream included; an older daemon names roots only, so its
+   * identities are read from the inventory. Supersedes a poll still in flight.
+   */
+  handleProjectsChanged(event: ProjectsChanged): void {
+    if (!this.followsProjects || !isDaemonRunning(this.state)) return;
+    this.projectListRevision += 1;
+    this.actionError = null;
+    this.setProjects(event.projects);
+    const identities = event.identities ?? null;
+    if (identities === null) {
+      void this.refreshProjects();
+      return;
+    }
+    this.applyIdentities(identitiesByRoot(identities));
+    this.liveReportApplied();
   }
 
   /** Ask the running daemon its protocol (`health`); kept only while it is still running. */
@@ -544,7 +615,9 @@ export class LiveMachineState implements MachineState {
     const revision = this.daemonRunRevision;
     const health = await this.client.send({ type: 'health' }).catch(() => null);
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
-    this.set({ daemonProtocol: health?.type === 'health_report' ? health.protocol_version : null });
+    const protocol = health?.type === 'health_report' ? health.protocol_version : null;
+    this.set({ daemonProtocol: protocol });
+    this.followProjectsStream(protocol);
   }
 
   /** Discover the daemon's registered projects (`inventory`, kind projects, all roots). */
@@ -569,7 +642,10 @@ export class LiveMachineState implements MachineState {
         // Registry membership is independent of whether a manifest was readable.
         const health = await this.client.send({ type: 'health' }).catch(() => null);
         if (!current()) return;
-        if (health?.type === 'health_report' && health.protocol_version >= 13) {
+        if (
+          health?.type === 'health_report' &&
+          health.protocol_version >= PROJECTS_STREAM_PROTOCOL
+        ) {
           this.setProjects(health.projects);
         } else {
           // A failed membership check cannot remove any projects.

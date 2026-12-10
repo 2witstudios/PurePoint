@@ -91,7 +91,11 @@ export type WorktreeFetchFailed = Extract<Response, { type: 'worktree_fetch_fail
  * `projects-changed`: the local daemon's registered project roots, in registry order, with each
  * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none).
  */
-export type ProjectsChanged = Omit<ProjectsChangedResponse, 'type'>;
+/**
+ * `projects-changed`: the daemon's registered roots and, from a current daemon, each root's git
+ * identity (C16 upstream included). A machine's stream carries its `machineId`.
+ */
+export type ProjectsChanged = EventSource & Omit<ProjectsChangedResponse, 'type'>;
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 
@@ -137,6 +141,20 @@ export function startProjectsSubscription(): Promise<boolean> {
 /** Stops following the registered projects. */
 export function stopProjectsSubscription(): Promise<boolean> {
   return invoke<boolean>('subscriptions_stop_projects');
+}
+
+/**
+ * Follows a machine's registered projects and their identities on its daemon (through the relay),
+ * so its checkouts' identities, upstream divergence (C16) included, arrive with the daemon's push
+ * rather than the next poll. False if already following.
+ */
+export function startMachineProjectsSubscription(machineId: string): Promise<boolean> {
+  return invoke<boolean>('subscriptions_start_machine_projects', { machineId });
+}
+
+/** Stops following a machine's registered projects. */
+export function stopMachineProjectsSubscription(machineId: string): Promise<boolean> {
+  return invoke<boolean>('subscriptions_stop_machine_projects', { machineId });
 }
 
 /**

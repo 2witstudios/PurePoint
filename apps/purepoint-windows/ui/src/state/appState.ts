@@ -160,6 +160,8 @@ export interface MachineState {
   applyIdentities?(identities: ReadonlyMap<string, ProjectIdentity | null>): void;
   /** Read the daemon's projects again (a clone just registered one, MESH-PROJ.4). */
   refreshProjects?(): Promise<void>;
+  /** A push from the machine's own `subscribe_projects` stream (roots and identities). */
+  handleProjectsChanged?(event: ProjectsChanged): void;
   /**
    * The protocol the machine's daemon reported in its last `health_report` while running; null
    * or absent while unknown. Open at… is offered only from protocol 24 (C5 Rev 2.1, C7).
@@ -861,6 +863,14 @@ export class AppState implements ProjectStateOwner {
   }
 
   handleProjectsChanged(event: ProjectsChanged): void {
+    const machineId = event.machineId ?? null;
+    if (machineId !== null) {
+      // A computer's own stream (C16 identities, live): its checkouts, not this PC's.
+      this.machines
+        .find((candidate) => candidate.machine.id.toLowerCase() === machineId.toLowerCase())
+        ?.handleProjectsChanged?.(event);
+      return;
+    }
     this.applyLocalProjects(event.projects);
     // A current daemon sends each root's git identity with the push (and pushes again when only
     // an identity changed); an older one names roots only, so read them from the inventory.

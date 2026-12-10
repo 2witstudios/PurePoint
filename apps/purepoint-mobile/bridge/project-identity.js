@@ -33,16 +33,40 @@ const fields = [
  * The identity fields of one inventory or `projects_changed` entry, or undefined when the
  * daemon reported none the bridge accepts.
  * @param {Record<string, unknown> | null | undefined} entry
- * @returns {Record<string, string> | undefined}
+ * @returns {Record<string, any> | undefined}
  */
 export function projectIdentity(entry) {
   if (entry == null || typeof entry !== "object") return undefined;
-  /** @type {Record<string, string>} */
+  /** @type {Record<string, any>} */
   const identity = {};
   for (const [wire, name, valid] of fields) {
     if (valid(entry[wire])) identity[name] = /** @type {string} */ (entry[wire]);
   }
+  const upstream = upstreamStatus(entry.upstream);
+  if (upstream) identity.upstream = upstream;
   return Object.keys(identity).length > 0 ? identity : undefined;
+}
+
+const count = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff;
+
+/**
+ * C16 `UpstreamStatus`, relayed whole or not at all: a partial ahead/behind would mislead.
+ * Absent with no upstream, a detached or unborn HEAD, or a daemon that predates C16.
+ * @param {any} value
+ * @returns {any}
+ */
+export function upstreamStatus(value) {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!text(value.upstream_ref) || Buffer.byteLength(value.upstream_ref) > 512) return undefined;
+  if (!count(value.ahead) || !count(value.behind)) return undefined;
+  const fetched = value.fetched_at_ms;
+  return {
+    upstreamRef: value.upstream_ref,
+    ahead: value.ahead,
+    behind: value.behind,
+    // How fresh the remote view is (FETCH_HEAD's mtime); null when never fetched or unreadable.
+    fetchedAtMs: Number.isSafeInteger(fetched) && fetched >= 0 ? fetched : null,
+  };
 }
 
 /**

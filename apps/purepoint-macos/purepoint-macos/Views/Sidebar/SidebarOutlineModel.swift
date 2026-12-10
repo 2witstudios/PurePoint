@@ -255,10 +255,12 @@ enum SidebarTree {
     ) -> SidebarNode {
         var mains: [SidebarNode] = []
         var worktrees: [SidebarNode] = []
+        let shared = CheckoutDivergence.sharedBranches(group.checkouts.map(\.project.identity))
         for checkout in group.checkouts {
             let rows = SidebarNode.checkoutNodes(
                 checkout.project, workspaces: workspacesByProject[checkout.project.projectId] ?? [],
                 location: checkout.location, now: now)
+            rows.main.sharesBranch = checkout.project.identity?.currentBranch.map(shared.contains) ?? false
             mains.append(rows.main)
             worktrees += rows.worktrees
         }
@@ -739,6 +741,16 @@ extension SidebarNode {
                 row.warning = "Layout error"
                 row.tooltip = error + " Retrying; choose Retry Layout to try now."
                 row.accessibilityLabel += ", " + error
+            }
+            // Ahead/behind its upstream (C16): shown when either is non-zero, and always when the
+            // same branch is checked out at another location of the project.
+            if let upstream = project.identity?.upstream,
+                let note = CheckoutDivergence.note(upstream, showsUpToDate: sharesBranch)
+            {
+                let summary = CheckoutDivergence.summary(upstream)
+                row.notes.append(.init(text: note, tone: .quiet))
+                row.tooltip = (row.tooltip.map { $0 + "\n" } ?? "") + summary
+                row.accessibilityLabel += ", " + summary
             }
             if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
         case .worktree(let worktree):

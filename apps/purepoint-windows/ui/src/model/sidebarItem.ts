@@ -315,7 +315,15 @@ export type SidebarNode =
   /** A project: every checkout of one repository, wherever it is (RF-6). */
   | (NodeBase & { readonly kind: 'projectGroup'; readonly group: ProjectGroup })
   /** A main checkout, titled by its current branch with its location badge (D-H19). */
-  | (NodeBase & { readonly kind: 'project'; readonly project: ProjectSnapshot })
+  | (NodeBase & {
+      readonly kind: 'project';
+      readonly project: ProjectSnapshot;
+      /**
+       * Its branch is also checked out at another location of its project, so the row always
+       * shows its upstream state, "Up to date" included (C16).
+       */
+      readonly sharesBranch?: boolean;
+    })
   | (NodeBase & {
       readonly kind: 'worktree';
       readonly worktree: WorktreeModel;

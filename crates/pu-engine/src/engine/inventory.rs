@@ -363,7 +363,8 @@ impl Engine {
                 if before
                     .is_some_and(|before| !super::git_identity::same_except_head(&before, &after))
                 {
-                    let _ = self.projects_changed.send(());
+                    // Through the same limiter as the watch (C16 Rev 2.3.1).
+                    self.push_identity_change(&canonical);
                 }
             }
         }

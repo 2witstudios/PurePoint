@@ -734,6 +734,7 @@ export const responseOutputs: Response[] = [
       default_branch: 'main',
       current_branch: 'main',
       head: '0123456789abcdef0123456789abcdef01234567',
+      upstream: { upstream_ref: 'origin/main', ahead: 0, behind: 0 },
     },
   },
   { type: 'error', code: 'CANCELLED', message: 'clone cancelled' },
