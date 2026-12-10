@@ -244,6 +244,7 @@ export const SF_SYMBOLS = {
   'xmark.rectangle': ['square-x', SquareX],
   'hand.raised': ['hand', Hand],
   paperclip: ['paperclip', Paperclip],
+  'person.badge.key': ['key', Key],
   'person.fill': ['user', User],
 } as const satisfies Record<string, readonly [string, LucideIcon]>;
 
