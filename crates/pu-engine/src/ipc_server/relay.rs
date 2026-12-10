@@ -4,6 +4,17 @@
 //! line and stream byte the member answers with comes back on this
 //! connection, and bytes the local client sends after the call (an attach
 //! stream's input) go on to the member.
+//!
+//! C24 Rev 2.5.1:
+//! - Only an operation (`RequestClass::Operation`) is relayed. Anything
+//!   else, a nested `MeshPeerCall` included (no multi-hop), is refused here
+//!   with `not_granted` before any dial.
+//! - The member alone authorizes the request (C26): it goes out exactly as
+//!   given, and this side adds nothing.
+//! - A local hang-up closes the channel, which ends the request there as a
+//!   local hang-up would.
+//! - The relay's error codes are the router's (`mesh_route`, the outbound
+//!   router P3's `machine:` addressing reuses) and the member's, unchanged.
 
 use std::sync::Arc;
 
@@ -22,6 +33,9 @@ pub(super) async fn handle_peer_call(
     member: &str,
     request: &Request,
 ) -> bool {
+    if let Some(refusal) = refuse_locally(request) {
+        return write_response(writer, &refusal).await.is_ok();
+    }
     let route = match engine.mesh_route(member).await {
         Ok(route) => route,
         Err(error) => return write_response(writer, &error.into_response()).await.is_ok(),
@@ -57,4 +71,21 @@ pub(super) async fn handle_peer_call(
         () = upload => {}
     }
     false
+}
+
+/// Why `request` is not relayed at all: it is not an operation, or it is a
+/// call onward to another member.
+fn refuse_locally(request: &Request) -> Option<pu_core::protocol::Response> {
+    use crate::principal::{NOT_GRANTED, RequestClass, classify};
+    let message = if matches!(request, Request::MeshPeerCall { .. }) {
+        "a call is relayed one hop only: a nested MeshPeerCall is refused"
+    } else if classify(request) != RequestClass::Operation {
+        "only operations are relayed to a member"
+    } else {
+        return None;
+    };
+    Some(pu_core::protocol::Response::Error {
+        code: NOT_GRANTED.into(),
+        message: message.into(),
+    })
 }
