@@ -48,7 +48,8 @@ test(
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const gitBin = path.join(dir, "Tools", "Git", "bin");
     mkdirSync(gitBin, { recursive: true });
-    // Pi only checks that bash.exe exists; any executable stands in for it.
+    // Pi only checks that bash.exe exists; any executable stands in for it. Git's folder
+    // comes before System32, where Windows runners may also have WSL's bash.exe.
     const system32 = path.join(process.env.SystemRoot, "System32");
     copyFileSync(
       path.join(system32, "whoami.exe"),
@@ -56,7 +57,7 @@ test(
     );
     const env = {
       SystemRoot: process.env.SystemRoot,
-      Path: `${system32};${gitBin}`,
+      Path: `${gitBin};${system32}`,
     };
     const [key, value] = piChildPath(
       env,
