@@ -31,6 +31,8 @@ relaunch. If recovery already ran, you're done.
 ## [Unreleased]
 
 ### Added
+- Push notifications on iPhone and iPad. When an agent asks a question or needs permission, your device gets a notification even while PurePoint is closed or the device is locked; tap it to open the agent. Finished turns and errors can be turned on too. Previews (the agent, project and question) are encrypted on the machine for your device alone, so the PurePoint relay and Apple see only that an agent needs you. Choose events on iPad in Settings › General › Push notifications, and on iPhone under Devices › Notifications. Machines need daemon protocol 22. On the machine, `pu push devices`, `pu push test` and `pu push remove` manage the devices it pushes to. See the [guide](docs/guide/push-notifications.md).
+- A machine can send push notifications straight to Apple with your own APNs key instead of through the relay. It is off by default; turn it on with `~/.pu/push/sender.yaml` ([guide](docs/guide/push-notifications.md#send-with-your-own-apns-key)).
 - On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
 
 ## [0.15.0] — 2026-12-07
