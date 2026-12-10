@@ -1427,12 +1427,19 @@ pub fn normalize_url(url: &str) -> String {
 
 /// Waits for the tab's main frame to finish loading, given a subscription
 /// taken before the navigation started.
+/// Waits until the navigation that `loader` started has loaded. Load events
+/// count only after the main frame has navigated to that loader: the page the
+/// tab showed before (a new tab's `about:blank`) can still be finishing, and
+/// its late load event must not pass for the new page's. `None` (no loader
+/// known) takes the first load event, as for a reload or history step.
 async fn wait_for_load(
     events: &mut tokio::sync::broadcast::Receiver<Arc<CdpEvent>>,
     tab: &Tab,
+    loader: Option<&str>,
     timeout: Duration,
 ) {
     let deadline = tokio::time::Instant::now() + timeout;
+    let mut navigated = loader.is_none();
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Err(_) => return, // a slow page is still usable; report what it shows now
@@ -1440,6 +1447,19 @@ async fn wait_for_load(
             Ok(Err(_)) => return,
             Ok(Ok(event)) => {
                 if event.session_id.as_deref() != Some(tab.session_id.as_str()) {
+                    continue;
+                }
+                if event.method == "Page.frameNavigated" {
+                    let frame = &event.params["frame"];
+                    // The main frame has no parent; its id is the target's.
+                    if frame.get("parentId").is_none()
+                        && frame.get("loaderId").and_then(Value::as_str) == loader
+                    {
+                        navigated = true;
+                    }
+                    continue;
+                }
+                if !navigated {
                     continue;
                 }
                 let main = event.params.get("frameId").and_then(Value::as_str)
@@ -1492,8 +1512,8 @@ async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
         ));
     }
     // A same-document navigation (a #fragment) has no loader and no load event.
-    if result.get("loaderId").is_some() {
-        wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    if let Some(loader) = result.get("loaderId").and_then(Value::as_str) {
+        wait_for_load(&mut events, tab, Some(loader), LOAD_TIMEOUT).await;
     }
     tab.set_page_for(revision, Some(&url), None);
     refresh_history(cdp, tab).await;
@@ -1553,7 +1573,7 @@ async fn history(cdp: &Cdp, tab: &Tab, direction: BrowserHistory) -> Result<()> 
             .await?;
         }
     }
-    wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    wait_for_load(&mut events, tab, None, LOAD_TIMEOUT).await;
     refresh_history(cdp, tab).await;
     Ok(())
 }
@@ -1979,6 +1999,85 @@ fn dispatch_input(cdp: &Cdp, tab: &Tab, event: BrowserInputEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cdp_event(method: &str, params: Value) -> Arc<CdpEvent> {
+        Arc::new(CdpEvent {
+            method: method.into(),
+            params,
+            session_id: Some("S1".into()),
+        })
+    }
+
+    #[tokio::test]
+    async fn given_the_previous_page_loading_late_should_wait_for_the_new_pages_load() {
+        let tab = Tab::new(
+            "T1".into(),
+            "S1".into(),
+            Viewport {
+                width: 800,
+                height: 600,
+                scale: 1.0,
+            },
+        );
+        let (events, mut receiver) = tokio::sync::broadcast::channel(16);
+        // A new tab's about:blank finishes loading after the navigation began.
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 1.0 }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.frameStoppedLoading",
+                json!({ "frameId": "T1" }),
+            ))
+            .unwrap();
+        let waiting = tokio::spawn(async move {
+            wait_for_load(&mut receiver, &tab, Some("L2"), Duration::from_secs(5)).await;
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "returned on the previous page's load"
+        );
+
+        // An iframe navigating does not count as the page navigating.
+        events
+            .send(cdp_event(
+                "Page.frameNavigated",
+                json!({ "frame": { "id": "F2", "parentId": "T1", "loaderId": "L2" } }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 1.5 }),
+            ))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "returned before the main frame navigated"
+        );
+
+        events
+            .send(cdp_event(
+                "Page.frameNavigated",
+                json!({ "frame": { "id": "T1", "loaderId": "L2", "url": "data:," } }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 2.0 }),
+            ))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("the new page's load ends the wait")
+            .unwrap();
+    }
 
     #[test]
     fn given_bare_addresses_should_pick_a_scheme() {
