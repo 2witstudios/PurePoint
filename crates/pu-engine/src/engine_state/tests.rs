@@ -780,6 +780,48 @@ async fn given_takeover_should_durably_advance_epoch_and_revision() {
     assert_eq!((chat.control_epoch, chat.run_id), (1, None));
 }
 
+/// C20 / P1 gate C5: a revocation fails only deliveries that have not
+/// started writing. One already writing is left to settle with what it
+/// typed, and one the fence reached first cannot start.
+#[tokio::test]
+async fn given_a_revocation_should_fence_only_deliveries_that_have_not_started() {
+    let home = tempfile::tempdir().unwrap();
+    let state = open(home.path());
+    let peer = "peer:m-peer";
+    let writing = state.begin_delivery(peer, "ag-1", "one").await.unwrap();
+    let waiting = state.begin_delivery(peer, "ag-1", "two").await.unwrap();
+    assert!(state.start_delivery(peer, &writing).await.unwrap());
+
+    let fenced = state
+        .fail_accepted_operations(
+            peer,
+            json!({ "outcome": "not_delivered", "code": "REVOKED" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fenced, vec![waiting.clone()]);
+    let op = state.operation(peer, &writing).await.unwrap().unwrap();
+    assert_eq!(
+        op.state,
+        OpState::Accepted,
+        "a delivery writing is not marked unwritten"
+    );
+    // The fenced one can no longer start.
+    assert!(!state.start_delivery(peer, &waiting).await.unwrap());
+    // The writing one settles with what it typed.
+    state
+        .finish_delivery(
+            peer,
+            &writing,
+            OpState::Failed,
+            json!({ "outcome": "partial", "written_bytes": 2, "reason": "REVOKED" }),
+        )
+        .await
+        .unwrap();
+    let op = state.operation(peer, &writing).await.unwrap().unwrap();
+    assert_eq!(op.result.unwrap()["outcome"], "partial");
+}
+
 /// P0 gate A7 (C15 Rev 2.2.7): the capacity limits come from the daemon's
 /// `daemonLimits` setting; an unset or zero value keeps the default.
 #[test]

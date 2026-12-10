@@ -651,7 +651,9 @@ impl Deliverer {
             },
             None => None,
         };
-        let delivered = self.deliver_unrecorded(principal, agent_id, text).await;
+        let delivered = self
+            .deliver_unrecorded(principal, receipt.as_deref(), agent_id, text)
+            .await;
         if let (Some(state), Some(op_id)) = (&self.state, receipt) {
             let (outcome, result) = delivery_outcome(&delivered);
             if let Err(error) = state
@@ -667,6 +669,7 @@ impl Deliverer {
     async fn deliver_unrecorded(
         &self,
         principal: &str,
+        receipt: Option<&str>,
         agent_id: &str,
         text: &str,
     ) -> Result<bool, DeliveryError> {
@@ -681,6 +684,19 @@ impl Deliverer {
         // it (C20).
         if super::mesh::is_revoked(&self.revocations, principal) {
             return Err(DeliveryError::Revoked);
+        }
+        // From here it is writing: a revocation no longer fails it unwritten
+        // (that would misreport text already typed); its next chunk is
+        // refused instead, and it ends partial with what was typed.
+        if let (Some(state), Some(op_id)) = (&self.state, receipt) {
+            match state.start_delivery(principal, op_id).await {
+                Ok(true) => {}
+                Ok(false) => return Err(DeliveryError::Revoked),
+                Err(error) if principal == "local" => {
+                    tracing::warn!(agent_id, %error, "could not mark the delivery started");
+                }
+                Err(error) => return Err(DeliveryError::NotRecorded(error.to_string())),
+            }
         }
 
         let (pty, output, screen_aware) = {
@@ -710,6 +726,16 @@ impl Deliverer {
                 },
             ),
             None => pty,
+        };
+        let pty = if principal == "local" {
+            pty
+        } else {
+            let revocations = self.revocations.clone();
+            let key = principal.to_string();
+            crate::pty_manager::RevocablePty::wrap(
+                pty,
+                std::sync::Arc::new(move || super::mesh::is_revoked(&revocations, &key)),
+            )
         };
         let pty_host = crate::pty_manager::NativePtyHost::new();
         if screen_aware {

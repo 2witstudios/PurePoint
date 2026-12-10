@@ -61,7 +61,7 @@ pub trait PtyHandle: Send + Sync {
 pub type Pty = Arc<dyn PtyHandle>;
 
 mod command_boundary;
-pub use command_boundary::{ChunkFence, FencedPty, PartialWrite, StaleChunk};
+pub use command_boundary::{ChunkFence, FencedPty, PartialWrite, RevocablePty, StaleChunk};
 
 /// Unix PTY master.
 #[cfg(unix)]

@@ -629,8 +629,10 @@ impl EngineState {
         .await
     }
 
-    /// Fence a principal's accepted operations that have not settled: each
-    /// is failed with `result` (C20 revocation). Returns their IDs.
+    /// Fence a principal's accepted operations that have not started: each
+    /// is failed with `result` (C20 revocation). Returns their IDs. One that
+    /// started writing ([`Self::start_delivery`]) is left to finish or to be
+    /// stopped at its next chunk, and records what it actually typed.
     pub async fn fail_accepted_operations(
         &self,
         principal: &str,
@@ -643,7 +645,8 @@ impl EngineState {
             let ids = {
                 let mut statement = tx.prepare(
                     "SELECT op_id FROM operations
-                     WHERE principal = ?1 AND state = 'accepted' ORDER BY op_id",
+                     WHERE principal = ?1 AND state = 'accepted' AND result IS NULL
+                     ORDER BY op_id",
                 )?;
                 statement
                     .query_map([&principal], |row| row.get(0))?
@@ -651,11 +654,27 @@ impl EngineState {
             };
             tx.execute(
                 "UPDATE operations SET state = 'failed', result = ?2
-                 WHERE principal = ?1 AND state = 'accepted'",
+                 WHERE principal = ?1 AND state = 'accepted' AND result IS NULL",
                 params![principal, result],
             )?;
             tx.commit()?;
             Ok(ids)
+        })
+        .await
+    }
+
+    /// Mark an accepted delivery as writing, unless a revocation fenced it
+    /// first: false when it is no longer accepted and unstarted. Either the
+    /// fence or the start wins, never both.
+    pub async fn start_delivery(&self, principal: &str, op_id: &str) -> Result<bool, StateError> {
+        let (principal, op_id) = (principal.to_string(), op_id.to_string());
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE operations SET result = '{\"outcome\":\"writing\"}'
+                 WHERE principal = ?1 AND op_id = ?2 AND state = 'accepted' AND result IS NULL",
+                params![principal, op_id],
+            )?;
+            Ok(changed == 1)
         })
         .await
     }
