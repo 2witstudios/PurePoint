@@ -445,7 +445,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     }
 
     /// A click on a workspace starts `nav.switch`, ended when its focused terminal becomes first
-    /// responder, and `nav.files.content`, ended when a new root's files first load. Any click
+    /// responder, `nav.chat.content`, ended when a focused chat draws its transcript, and
+    /// `nav.files.content`, ended when a new root's files first load. Any click
     /// ends the launch: time to a launch milestone after it measures the user, not the launch.
     private func beginNavigationIntervals(to node: SidebarNode) {
         AppPerf.abandonLaunchMilestones([.launchSidebar, .launchFirstTerminal])
@@ -453,6 +454,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         if let agentId = workspace.focusedAgentId {
             AppPerf.beginPending(.navSwitch, key: agentId)
             AppPerf.beginPending(.navTerminalContent, key: agentId)
+            AppPerf.beginPending(.navChatContent, key: agentId)
         }
         if let root = filesRoot?(workspace.id) {
             AppPerf.beginPending(.navFilesContent, key: root)
