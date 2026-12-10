@@ -878,16 +878,31 @@ impl MachineState {
     }
 }
 
-/// Probe a machine's daemon without ever starting it.
-pub async fn probe(machine: &Machine) -> MachineState {
+/// Probes `machine`'s daemon (never starting it), and reads its identity (C9)
+/// when it is running.
+pub async fn probe_identity(
+    machine: &Machine,
+) -> (MachineState, Option<crate::machine_identity::IdentityView>) {
     let endpoint = match connect(machine).await {
         Ok(endpoint) => endpoint,
         Err(e) => {
-            return MachineState::Unreachable {
-                detail: e.to_string(),
-            };
+            return (
+                MachineState::Unreachable {
+                    detail: e.to_string(),
+                },
+                None,
+            );
         }
     };
+    let state = probe_endpoint(&endpoint).await;
+    let identity = match state {
+        MachineState::Running => crate::machine_identity::query(endpoint.socket(), None).await,
+        _ => None,
+    };
+    (state, identity)
+}
+
+async fn probe_endpoint(endpoint: &Endpoint) -> MachineState {
     match daemon_ctrl::probe_daemon_health_with_retries(endpoint.socket()).await {
         HealthProbe::Healthy => MachineState::Running,
         HealthProbe::Busy { .. } => MachineState::Busy,

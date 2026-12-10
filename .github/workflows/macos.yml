@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.0"
       - run: node scripts/check-parity-matrix.mjs --no-todo
@@ -78,6 +78,7 @@ jobs:
       universal: ${{ steps.paths.outputs.universal }}
       linux_phone: ${{ steps.paths.outputs.linux_phone }}
       runtime_targets: ${{ steps.paths.outputs.runtime_targets }}
+      crates: ${{ steps.paths.outputs.crates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +107,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           cache: npm
@@ -145,7 +146,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
           cache: npm
@@ -293,6 +294,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # C14: the gating run-lifetime proofs on macOS (the guardian's tree-sweep
+      # with kqueue fork following, and the OpenCode sidecar). The fast
+      # double-fork escape-rate test stays ignored (MESH-ISSUE.12).
+      - name: Run-lifetime proofs
+        if: needs.changes.outputs.crates == 'true'
+        timeout-minutes: 15
+        run: cargo test --locked -p pu-engine --test engine_state -- --nocapture
+
       # Pinned release, checked against its SHA-256 instead of Homebrew's moving formula.
       - name: Install xcbeautify
         env:
@@ -313,7 +322,7 @@ jobs:
       - name: Prepare local packages for Xcode
         run: bash .github/scripts/prepare-tree-sitter-packages.sh
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
       - name: Prepare actual shared bridge dependencies and isolated helper
@@ -351,8 +360,12 @@ jobs:
 
       - name: Execute compiled tests
         # Includes the perf UI tests (PerfUITests: launch, switches, worktree clicks;
-        # NavPerfUITests: the NAV budgets, two more scripted fixture runs).
-        timeout-minutes: 15
+        # NavPerfUITests: the NAV budgets, three more scripted fixture runs).
+        timeout-minutes: 20
+        env:
+          # The nightly run includes quarantined tests (AOPS-3); XCTest sees the variable
+          # without the TEST_RUNNER_ prefix.
+          TEST_RUNNER_PU_RUN_QUARANTINED: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: |
           python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/macos-diagnostics/test" \
             xcodebuild test-without-building \
@@ -469,7 +482,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -521,7 +534,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -587,7 +600,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master

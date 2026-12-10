@@ -38,6 +38,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 - A project whose remote is a plain `codecommit://Repo` (region from the AWS profile) now gets a project ID shared across computers, instead of a local-only one.
+- On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
 
 ## [0.15.0] — 2026-12-07
 

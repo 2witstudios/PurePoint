@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Observation
 
 // The agent chat transcript's pure rules (CHAT-3.2, CHAT-3.3): how the conversation's items
 // become what the transcript draws (user bubbles, agent sections, activity groups, cards), the
@@ -384,6 +385,88 @@ nonisolated struct AgentChatHistoryPaging {
     }
 }
 
+/// The newest rows the transcript draws (PERF-NAV-7). The column is an eager `VStack` (a lazy
+/// one never settles its layout of selectable text), so every drawn row is built and laid out
+/// when the chat opens: a long chat draws only its newest page and older rows page in as the
+/// reader nears the top, the rows already loaded first, then the daemon's older history.
+///
+/// A page is measured in what the column draws, not in rows: one agent row holds a whole turn
+/// (its replies and folded activity), so 400 items of a real session are 112 rows but 203
+/// bubbles and blocks. Rows are drawn whole, newest first, until a page's worth is reached.
+///
+/// The first drawn row is remembered by id, so rows streamed in at the bottom do not push it out
+/// and the reader's place holds. It is filled while `body` runs and is not observed; only a
+/// reveal or a reset changes `generation`, which a drawing transcript reads to draw again.
+@Observable
+nonisolated final class AgentChatTranscriptWindow {
+    /// Bubbles and blocks per page: several screens of a long chat.
+    static let defaultPageSize = 80
+
+    let pageSize: Int
+    /// Bumped by `revealOlder` and `reset`.
+    private(set) var generation = 0
+    /// Rows older than the first drawn one, as of the last draw.
+    @ObservationIgnored private(set) var hiddenRows = 0
+    @ObservationIgnored private var firstRowId: String?
+    @ObservationIgnored private var revealedPages = 0
+
+    init(pageSize: Int = AgentChatTranscriptWindow.defaultPageSize) {
+        self.pageSize = max(1, pageSize)
+    }
+
+    var hasHiddenRows: Bool { hiddenRows > 0 }
+
+    /// The rows to draw: from the remembered first row (the newest page when there is none, or
+    /// it is gone), plus any pages revealed since the last draw.
+    func visible(_ rows: [AgentChatTranscriptRow]) -> ArraySlice<AgentChatTranscriptRow> {
+        _ = generation
+        guard !rows.isEmpty else {
+            firstRowId = nil
+            hiddenRows = 0
+            revealedPages = 0
+            return rows[...]
+        }
+        var start = firstRowId.flatMap { id in rows.firstIndex { $0.id == id } }
+            ?? Self.start(of: pageSize, endingAt: rows.count, in: rows)
+        if revealedPages > 0 {
+            start = Self.start(of: pageSize * revealedPages, endingAt: start, in: rows)
+            revealedPages = 0
+        }
+        firstRowId = rows[start].id
+        hiddenRows = start
+        return rows[start...]
+    }
+
+    /// Draws one more page of older rows. Without `force`, only when loaded rows are hidden;
+    /// `force` is for a page of history just prepended, whose rows the last draw did not see.
+    @discardableResult
+    func revealOlder(force: Bool = false) -> Bool {
+        guard force || hiddenRows > 0 else { return false }
+        revealedPages += 1
+        generation += 1
+        return true
+    }
+
+    /// Back to the newest page on the next draw.
+    func reset() {
+        firstRowId = nil
+        hiddenRows = 0
+        revealedPages = 0
+        generation += 1
+    }
+
+    /// The first row of the whole rows before `end` that draw at least `size`.
+    private static func start(of size: Int, endingAt end: Int, in rows: [AgentChatTranscriptRow]) -> Int {
+        var start = end
+        var drawn = 0
+        while start > 0, drawn < size {
+            start -= 1
+            drawn += rows[start].drawnCount
+        }
+        return start
+    }
+}
+
 /// The reader's choices are keyed by item, so a live item keeps its detail choice when grouped.
 nonisolated struct AgentChatToolDisclosure {
     private var opened: [String: Bool] = [:]
@@ -690,6 +773,14 @@ nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
     let revision: Int
 
     var id: String { entry.id }
+
+    /// The bubbles and blocks this row draws, for `AgentChatTranscriptWindow`'s pages.
+    var drawnCount: Int {
+        switch entry {
+        case .user, .compaction: return 1
+        case .agent(_, let blocks): return max(1, blocks.count)
+        }
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.revision == rhs.revision && lhs.id == rhs.id

@@ -265,15 +265,18 @@ class TerminalPaneNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    func focusTerminal() {
-        guard !InlineRenameFocus.isActive, let tv = terminal?.terminalView else { return }
-        guard let window, window.makeFirstResponder(tv) else { return }
+    /// Whether the terminal now holds the keyboard.
+    @discardableResult
+    func focusTerminal() -> Bool {
+        guard !InlineRenameFocus.isActive, let tv = terminal?.terminalView else { return false }
+        guard let window, window.makeFirstResponder(tv) else { return false }
         // A sidebar click on this agent's workspace lands once this frame is drawn.
         AppPerf.endAfterCommit(AppPerf.claim(.navSwitch, key: agent.id))
         // A terminal already holding output (opened before, or prewarmed) lands with the focus.
         if hasOutput { AppPerf.endAfterCommit(AppPerf.claim(.navTerminalContent, key: agent.id)) }
         let session = terminal?.attachSession
         Task { await session?.claimSize() }
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -12,10 +12,41 @@ use pu_engine::daemon_lifecycle;
 use pu_engine::engine::Engine;
 use pu_engine::ipc_server::IpcServer;
 
+fn main() {
+    // `pu-engine responsible-exec -- program args...`: start a chat host or
+    // sidecar responsible for itself (C14 Rev 2.2.6). Before any runtime
+    // starts: it only replaces itself with the program.
+    #[cfg(target_os = "macos")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("responsible-exec") {
+            let error = pu_engine::guardian::responsibility::responsible_exec(&args[2..]);
+            eprintln!("pu-engine responsible-exec: {error}");
+            std::process::exit(127);
+        }
+    }
+    daemon_main();
+}
+
 #[tokio::main]
-async fn main() {
+async fn daemon_main() {
     // Parse args
     let args: Vec<String> = std::env::args().collect();
+    // `pu-engine guardian ...`: the run guardian (C14), started by the daemon.
+    #[cfg(unix)]
+    if args.get(1).map(String::as_str) == Some("guardian") {
+        let Some(guardian) = pu_engine::guardian::Args::parse(&args[1..]) else {
+            eprintln!("usage: pu-engine guardian --daemon-pid N --database PATH --incarnation ID");
+            std::process::exit(2);
+        };
+        // Its stderr is the daemon's log: sweep refusals are logged there.
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init();
+        pu_engine::guardian::run(&guardian);
+        std::process::exit(0);
+    }
     let managed = args.contains(&"--managed".to_string());
     let socket_path = args
         .windows(2)
@@ -110,6 +141,40 @@ async fn main() {
             eprintln!("failed to initialize daemon state: {e}");
             std::process::exit(1);
         });
+    // The default daemon owns this install's machine identity and enrols one if
+    // it has none; a daemon on its own socket (tests, development) only uses an
+    // existing one, unless PU_MACHINE_KEY asks for it.
+    if let Some(state_dir) = socket.parent() {
+        let enrol = global_dir.as_deref() == Some(state_dir)
+            || std::env::var_os(pu_core::identity::BACKEND_ENV).is_some();
+        match pu_core::identity::BackendChoice::from_env() {
+            Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
+            Err(error) => engine.machine_identity_failed(&error),
+        }
+    }
+    // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
+    // trampoline chats and sidecars start through when they do.
+    pu_engine::run_responsibility::set(pu_engine::run_responsibility::configured());
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        pu_engine::guardian::responsibility::set_trampoline(exe);
+    }
+    // Durable runs and operations (MESH-STATE). Runs an earlier daemon left
+    // behind are settled before this one admits any request (C12).
+    // Each socket has its own state (P0 gate C2), so a daemon on another
+    // socket never settles this one's runs.
+    {
+        let state_dir = pu_engine::engine_state::state_dir_for_socket(&socket);
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        match engine.init_engine_state_guarded(&state_dir, exe).await {
+            Ok(report) if report.is_empty() => {}
+            Ok(report) => tracing::info!(?report, "reconciled runs left by an earlier daemon"),
+            Err(e) => {
+                eprintln!("failed to open engine state: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {
@@ -119,10 +184,15 @@ async fn main() {
     };
 
     // OpenCode actions ACP cannot reach go through `opencode serve`.
-    server.engine().register_action_route(
-        "opencode",
-        std::sync::Arc::new(pu_engine::opencode_route::OpencodeRoute::default()),
-    );
+    // Its sidecars are daemon-owned processes: the guardian kills them with
+    // the daemon (C14 Rev 2.2.5).
+    let opencode = pu_engine::opencode_route::OpencodeRoute::default();
+    if let Some(state) = server.engine().engine_state() {
+        opencode.sidecars().record_in(state.clone());
+    }
+    server
+        .engine()
+        .register_action_route("opencode", std::sync::Arc::new(opencode));
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();

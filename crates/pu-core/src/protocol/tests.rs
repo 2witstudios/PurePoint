@@ -599,6 +599,8 @@ fn given_health_report_should_round_trip() {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/test".into()],
         agent_count: 5,
+        machine_id: None,
+        machine_identity_error: None,
     };
     let json = serde_json::to_string(&resp).unwrap();
     let parsed: Response = serde_json::from_str(&json).unwrap();
@@ -3274,4 +3276,43 @@ fn given_fetch_flags_should_default_off_and_stay_off_the_wire_when_off() {
             ..
         }
     ));
+}
+
+#[test]
+fn given_health_report_machine_identity_should_be_additive_on_the_wire() {
+    // An older daemon's reply, without the C9 fields, still parses.
+    let old = r#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":23,"projects":[],"agent_count":0}"#;
+    match serde_json::from_str::<Response>(old).unwrap() {
+        Response::HealthReport {
+            machine_id,
+            machine_identity_error,
+            ..
+        } => assert_eq!((machine_id, machine_identity_error), (None, None)),
+        other => panic!("expected HealthReport, got {other:?}"),
+    }
+    // Absent fields are skipped, so older clients see the same reply.
+    let none = Response::HealthReport {
+        pid: 1,
+        uptime_seconds: 2,
+        protocol_version: PROTOCOL_VERSION,
+        projects: vec![],
+        agent_count: 0,
+        machine_id: None,
+        machine_identity_error: None,
+    };
+    let json = serde_json::to_value(&none).unwrap();
+    assert!(json.get("machine_id").is_none() && json.get("machine_identity_error").is_none());
+    let some = Response::HealthReport {
+        pid: 1,
+        uptime_seconds: 2,
+        protocol_version: PROTOCOL_VERSION,
+        projects: vec![],
+        agent_count: 0,
+        machine_id: Some("m-cvmlefwxx7jt253v".into()),
+        machine_identity_error: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&some).unwrap()["machine_id"],
+        "m-cvmlefwxx7jt253v"
+    );
 }
