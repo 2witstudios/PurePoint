@@ -1018,6 +1018,39 @@ mod gated {
         server.abort();
     }
 
+    /// An older daemon that does not know `subscribe_projects` answers with an error: the
+    /// machine's stream ends as failed after that one attempt (the front end's poll carries on).
+    #[tokio::test]
+    async fn given_an_older_daemon_refusing_subscribe_projects_should_end_without_retrying() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let refused = r#"{"type":"error","code":"PARSE_ERROR","message":"unknown variant `subscribe_projects`"}"#;
+        let (server, _requests) = fake_daemon(
+            &socket,
+            vec![hold(&[refused]), hold(&[PROJECTS_SUBSCRIBED])],
+        );
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+        match next_state(&mut events).await {
+            SubscriptionState::Failed { message } => {
+                assert!(message.contains("subscribe_projects"), "{message}")
+            }
+            other => panic!("expected failed, got {other:?}"),
+        }
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the loop ends")
+            .unwrap();
+        gate.confirm();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 1, "no retry");
+        assert!(events.try_recv().is_err());
+        server.abort();
+    }
+
     /// A flapping link: each machine stream that subscribes and drops at once waits longer
     /// before the next attempt, and never more often than the machine's probes allow.
     #[tokio::test]

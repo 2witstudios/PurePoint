@@ -11,13 +11,18 @@
 //! off before the next attempt, also when the machine went down with it, and the backoff only
 //! starts over once a stream stayed subscribed for [`STABLE_AFTER`]: a flapping SSH link (each
 //! drop followed at once by a reconnect) waits longer each time instead of spinning.
+//!
+//! A daemon that refuses the subscribe (an `error` reply other than `BUSY`, as an older daemon
+//! that does not know `subscribe_projects` gives, or any other reply) ends the loop as `failed`
+//! without retrying; the front end's inventory poll carries on.
 
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
 
 use super::{
-    Emit, Gated, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState,
+    Emit, Failure, Gated, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind,
+    SubscriptionState,
 };
 use super::{emit_state, next_reply};
 use crate::daemon::client::{DaemonClient, DaemonError, parse, write_request};
@@ -33,7 +38,17 @@ pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
     loop {
         gated.before_attempt().await;
         let mut subscribed_at = None;
-        let error = stream(&client, &emit, local, &mut subscribed_at).await;
+        let error = match stream(&client, &emit, local, &mut subscribed_at).await {
+            Failure::Fatal(message) => {
+                return emit_state(
+                    &emit,
+                    SubscriptionKind::Projects,
+                    None,
+                    SubscriptionState::Failed { message },
+                );
+            }
+            Failure::Retry(error) => error,
+        };
         if subscribed_at.is_some_and(|at: Instant| at.elapsed() >= STABLE_AFTER) {
             retries = Retries::new(policy);
         }
@@ -66,20 +81,27 @@ async fn stream(
     emit: &Emit,
     local: bool,
     subscribed_at: &mut Option<Instant>,
-) -> DaemonError {
+) -> Failure {
     let (mut reader, mut writer) = match client.connect().await {
         Ok(connection) => connection,
-        Err(error) => return error,
+        Err(error) => return Failure::Retry(error),
     };
     if let Err(error) = write_request(&mut writer, &Request::SubscribeProjects).await {
-        return error;
+        return Failure::Retry(error);
     }
     match next_reply(&mut reader).await {
         Ok(Ok(Response::ProjectsSubscribed)) => {}
-        Ok(Err(error)) | Err(error) => return error,
-        Ok(Ok(_)) => {
-            return DaemonError::Io("Unexpected response during projects subscribe".into());
+        // At its connection limit the daemon is alive: retry, don't give up.
+        Ok(Err(error @ DaemonError::Busy(_))) => return Failure::Retry(error),
+        // Refused (e.g. an older daemon without `subscribe_projects`): stop; the poll carries on.
+        Ok(Ok(Response::Error { message, .. })) => {
+            return Failure::Fatal(format!("Projects subscribe failed: {message}"));
         }
+        Ok(Err(error)) => {
+            return Failure::Fatal(format!("Projects subscribe failed: {error}"));
+        }
+        Ok(Ok(_)) => return Failure::Fatal("Unexpected response during projects subscribe".into()),
+        Err(error) => return Failure::Retry(error),
     }
     *subscribed_at = Some(Instant::now());
     emit_state(
@@ -91,8 +113,12 @@ async fn stream(
     loop {
         let line = match reader.next_line().await {
             Ok(Some(line)) => line,
-            Ok(None) => return DaemonError::Eof,
-            Err(e) => return DaemonError::Io(format!("Reading from the daemon failed: {e}")),
+            Ok(None) => return Failure::Retry(DaemonError::Eof),
+            Err(e) => {
+                return Failure::Retry(DaemonError::Io(format!(
+                    "Reading from the daemon failed: {e}"
+                )));
+            }
         };
         if let Ok(Response::ProjectsChanged {
             projects,
