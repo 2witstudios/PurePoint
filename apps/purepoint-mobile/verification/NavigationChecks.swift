@@ -91,6 +91,12 @@ import Foundation
         precondition(PhoneBrowserDriver.label(driver: "agent", mine: false) == "Agent is driving")
         precondition(PhoneBrowserDriver.label(driver: "human", mine: true) == "You are driving")
         precondition(PhoneBrowserDriver.label(driver: "human", mine: false) == "A person is driving")
+        precondition(PhoneBrowserPaste.text(from: ["hunter2\n"]) == "hunter2", "Drop a copied password's trailing line break")
+        precondition(PhoneBrowserPaste.text(from: ["123 456\r\n", "other"]) == "123 456", "Paste the first string")
+        precondition(PhoneBrowserPaste.text(from: ["a\nb"]) == "a\nb", "Keep inner line breaks")
+        precondition(PhoneBrowserPaste.text(from: []) == nil && PhoneBrowserPaste.text(from: ["\n"]) == nil, "Nothing to paste")
+        precondition(PhoneBrowserPaste.text(from: [String(repeating: "x", count: PhoneBrowserPaste.maxBytes)]) != nil)
+        precondition(PhoneBrowserPaste.text(from: [String(repeating: "é", count: PhoneBrowserPaste.maxBytes / 2 + 1)]) == nil, "Over the bridge's byte limit")
         let frameEnvelope = try JSONDecoder().decode(WireEnvelope.self, from: Data(#"{"type":"browser.frame","streamId":"s","seq":3,"data":"AA==","width":390,"height":700}"#.utf8))
         if case let .frame(seq, data, width, height)? = PhoneBrowserEvent(frameEnvelope)?.kind {
             precondition(seq == 3 && data == "AA==" && width == 390 && height == 700)

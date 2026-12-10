@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+- On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
+
 ### Fixed
 - Signing in with a passkey in the browser pane no longer freezes. The pane's browser runs without a window, so Chrome's passkey prompt had nowhere to appear and the request waited until the site gave up. Passkey requests are now refused at once, as if cancelled, so the site offers another way to sign in. The browser pane on Mac, iPad, Windows and iPhone shows a banner naming the site. Agents see the refusal in `pu browser console`.
 
