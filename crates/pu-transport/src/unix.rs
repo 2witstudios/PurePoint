@@ -85,10 +85,60 @@ impl WriteHalf {
     }
 }
 
+/// How long `connect` keeps retrying a full listen backlog before giving up, as long as
+/// Windows waits for a busy pipe.
+const BACKLOG_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
+const MAX_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Connects to the daemon. A daemon that is alive can still refuse: its listen backlog is
+/// capped by the OS (`kern.ipc.somaxconn`, 128 on macOS; the listener already asks for the
+/// most the OS allows), and a burst of more local connects than that, such as a swarm
+/// opening mux channels (MESH-ISSUE.27), finds it full. macOS refuses those with
+/// ECONNREFUSED and Linux with EAGAIN. While the pid file names a live process, both are
+/// retried with backoff for up to [`BACKLOG_WAIT`]. With no pid file, or one naming a dead
+/// process, a refusal means no daemon and is returned at once, so a dead daemon's socket
+/// still starts a new one without delay.
 pub async fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
-    UnixStream::connect(endpoint.socket_path())
-        .await
-        .map(Stream)
+    let deadline = tokio::time::Instant::now() + BACKLOG_WAIT;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        match UnixStream::connect(endpoint.socket_path()).await {
+            Ok(stream) => return Ok(Stream(stream)),
+            Err(e)
+                if backlog_full(&e)
+                    && tokio::time::Instant::now() < deadline
+                    && daemon_alive(endpoint) =>
+            {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(MAX_PAUSE);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// How a live listener with a full backlog refuses a connect: ECONNREFUSED on macOS,
+/// EAGAIN on Linux.
+fn backlog_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
+    )
+}
+
+/// Whether the endpoint's pid file names a process that is running.
+fn daemon_alive(endpoint: &Endpoint) -> bool {
+    let Some(pid) = std::fs::read_to_string(endpoint.pid_path())
+        .ok()
+        .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 pub struct Listener(UnixListener);
