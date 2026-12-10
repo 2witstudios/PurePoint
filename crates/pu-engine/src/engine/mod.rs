@@ -22,6 +22,7 @@ mod mesh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
+mod projects_push;
 mod pty_operations;
 mod push;
 pub(crate) mod workspace_context;
@@ -181,7 +182,8 @@ pub struct Engine {
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
     /// Signalled whenever a project is added, removed or reordered in the
     /// registry, or a registered project's git identity changes.
-    projects_changed: tokio::sync::broadcast::Sender<()>,
+    /// The project list push, coalesced per daemon (MESH-ISSUE.25).
+    projects_changed: projects_push::ProjectsPush,
     /// Registered projects' git identities, refreshed by watching `.git`.
     git_identities: Arc<git_identity::GitIdentities>,
     /// Clones in flight, by request ID; signalled to cancel one.
@@ -375,7 +377,7 @@ impl Engine {
             status_feeds: Arc::default(),
             project_registry: Arc::default(),
             project_activity: Arc::default(),
-            projects_changed: tokio::sync::broadcast::channel(16).0,
+            projects_changed: projects_push::ProjectsPush::new(),
             git_identities: Arc::default(),
             clones: Default::default(),
             install_id: std::sync::OnceLock::new(),

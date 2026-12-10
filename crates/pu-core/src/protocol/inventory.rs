@@ -93,7 +93,8 @@ pub struct ProjectGitIdentity {
 
 /// How a checkout's branch stands against its upstream, from local refs
 /// only: the daemon never fetches for it, so `fetched_at_ms` says how fresh
-/// the remote view is (C16).
+/// the remote view is (C16). A configured upstream whose tracking ref is
+/// gone is reported with `gone` (Rev 2.3.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct UpstreamStatus {
@@ -108,6 +109,14 @@ pub struct UpstreamStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable, type = "number | null"))]
     pub fetched_at_ms: Option<u64>,
+    /// The branch names an upstream (`branch.<name>.merge` is set) whose
+    /// tracking ref is missing: the remote branch was deleted and pruned,
+    /// typically after a merge. `ahead` and `behind` are then 0 (C16 Rev
+    /// 2.3.2, MESH-ISSUE.26). Absent means false, so there is no protocol
+    /// bump and older daemons never report it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub gone: bool,
 }
 
 /// One registered root with its git identity, as the project registry push

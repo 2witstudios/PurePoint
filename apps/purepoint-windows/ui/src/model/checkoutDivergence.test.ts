@@ -52,8 +52,13 @@ function identity(
   };
 }
 
-function upstream(ahead: number, behind: number, fetchedAtMs: number | null = FETCHED_AT) {
-  return { upstreamRef: 'origin/main', ahead, behind, fetchedAtMs };
+function upstream(
+  ahead: number,
+  behind: number,
+  fetchedAtMs: number | null = FETCHED_AT,
+  gone = false,
+): UpstreamStatus {
+  return { upstreamRef: 'origin/main', ahead, behind, fetchedAtMs, gone };
 }
 
 function local(root: string, id: ProjectIdentity): ProjectSnapshot {
@@ -101,6 +106,14 @@ describe('C16 checkout row', () => {
     expect(row?.notes).toContainEqual({ text: '↑2 ↓3', tone: 'quiet' });
     expect(row?.tooltip).toBe('/a\n2 ahead, 3 behind origin/main, as of ' + asOf);
     expect(row?.accessibilityLabel).toContain(', 2 ahead, 3 behind origin/main, as of ' + asOf);
+  });
+
+  it('given a gone upstream, should say so quietly and name the ref in the tooltip', () => {
+    const [row] = checkoutRows(local('/a', identity(upstream(0, 0, FETCHED_AT, true))));
+    const asOf = formatFetchedAt(FETCHED_AT);
+    expect(row?.notes).toContainEqual({ text: 'upstream gone', tone: 'quiet' });
+    expect(row?.tooltip).toBe('/a\nUpstream origin/main is gone, as of ' + asOf);
+    expect(row?.accessibilityLabel).toContain(', Upstream origin/main is gone, as of ' + asOf);
   });
 
   it('given only one count non-zero, should still show both arrows', () => {

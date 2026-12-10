@@ -236,6 +236,7 @@ describe('LiveMachineState', () => {
       ahead: 2,
       behind: 3,
       fetchedAtMs: 1,
+      gone: false,
     });
 
     // Pushed back to even: the divergence clears without waiting for the poll.

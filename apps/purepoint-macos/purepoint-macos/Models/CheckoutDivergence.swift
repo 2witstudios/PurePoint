@@ -14,21 +14,27 @@ nonisolated struct UpstreamStatus: Equatable, Sendable, Codable {
     /// When the remote view was last fetched (`FETCH_HEAD`'s mtime), in milliseconds since 1970;
     /// nil when the repository has never fetched.
     var fetchedAtMs: UInt64?
+    /// The configured upstream no longer exists (its remote-tracking ref is gone, e.g. the branch
+    /// was deleted and pruned): the counts are 0 and mean nothing (MESH-ISSUE.26). False when the
+    /// wire omits it.
+    var gone: Bool
 
-    init(upstreamRef: String, ahead: UInt32, behind: UInt32, fetchedAtMs: UInt64? = nil) {
+    init(upstreamRef: String, ahead: UInt32, behind: UInt32, fetchedAtMs: UInt64? = nil, gone: Bool = false) {
         self.upstreamRef = upstreamRef
         self.ahead = ahead
         self.behind = behind
         self.fetchedAtMs = fetchedAtMs
+        self.gone = gone
     }
 
     enum CodingKeys: String, CodingKey {
-        case ahead, behind
+        case ahead, behind, gone
         case upstreamRef = "upstream_ref"
         case fetchedAtMs = "fetched_at_ms"
     }
 
-    /// An empty ref or a missing count reads as no upstream; a bad `fetched_at_ms` as never fetched.
+    /// An empty ref or a missing count reads as no upstream; a bad `fetched_at_ms` as never
+    /// fetched; anything but `true` in `gone` as not gone.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let ref = try c.decode(String.self, forKey: .upstreamRef)
@@ -38,7 +44,8 @@ nonisolated struct UpstreamStatus: Equatable, Sendable, Codable {
         self.init(
             upstreamRef: ref, ahead: try c.decode(UInt32.self, forKey: .ahead),
             behind: try c.decode(UInt32.self, forKey: .behind),
-            fetchedAtMs: (try? c.decodeIfPresent(UInt64.self, forKey: .fetchedAtMs)) ?? nil)
+            fetchedAtMs: (try? c.decodeIfPresent(UInt64.self, forKey: .fetchedAtMs)) ?? nil,
+            gone: ((try? c.decodeIfPresent(Bool.self, forKey: .gone)) ?? nil) ?? false)
     }
 
     var isUpToDate: Bool { ahead == 0 && behind == 0 }
@@ -48,19 +55,23 @@ nonisolated struct UpstreamStatus: Equatable, Sendable, Codable {
 
 /// What a checkout row shows of its upstream (C16).
 nonisolated enum CheckoutDivergence {
-    /// The row's note: `↑n ↓m` when either count is non-zero. A checkout whose branch is also
+    /// The row's note: "upstream gone" when the upstream no longer exists; else `↑n ↓m` when
+    /// either count is non-zero. A checkout whose branch is also
     /// checked out at another location of its project (`showsUpToDate`) always shows its state,
     /// "Up to date" included. Nil when there is nothing to show.
     static func note(_ upstream: UpstreamStatus?, showsUpToDate: Bool) -> String? {
         guard let upstream else { return nil }
+        if upstream.gone { return "upstream gone" }
         if !upstream.isUpToDate { return "↑\(upstream.ahead) ↓\(upstream.behind)" }
         return showsUpToDate ? "Up to date" : nil
     }
 
-    /// The tooltip line and accessibility phrase: the counts against the upstream ref, and how
-    /// fresh the remote view is ("as of" the last fetch).
+    /// The tooltip line and accessibility phrase: the counts against the upstream ref (or that the
+    /// ref is gone), and how fresh the remote view is ("as of" the last fetch).
     static func summary(_ upstream: UpstreamStatus, formatDate: (Date) -> String = Self.formatDate) -> String {
-        let state = upstream.isUpToDate
+        let state = upstream.gone
+            ? "Upstream \(upstream.upstreamRef) is gone"
+            : upstream.isUpToDate
             ? "Up to date with \(upstream.upstreamRef)"
             : "\(upstream.ahead) ahead, \(upstream.behind) behind \(upstream.upstreamRef)"
         let freshness = upstream.fetchedAt.map { "as of " + formatDate($0) } ?? "not fetched yet"

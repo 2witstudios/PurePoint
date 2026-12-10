@@ -72,13 +72,22 @@ test("given C16 upstream status, it passes through whole in camelCase", () => {
     ...reported,
     upstream: { upstream_ref: "origin/pu/hub", ahead: 2, behind: 5, fetched_at_ms: 1765300000000 },
   });
-  assert.deepEqual(identity.upstream, { upstreamRef: "origin/pu/hub", ahead: 2, behind: 5, fetchedAtMs: 1765300000000 });
+  assert.deepEqual(identity.upstream, {
+    upstreamRef: "origin/pu/hub", ahead: 2, behind: 5, fetchedAtMs: 1765300000000, gone: false,
+  });
 });
 
 test("given an upstream that was never fetched, it passes through with fetchedAtMs null", () => {
   assert.deepEqual(upstreamStatus({ upstream_ref: "origin/main", ahead: 0, behind: 0 }), {
-    upstreamRef: "origin/main", ahead: 0, behind: 0, fetchedAtMs: null,
+    upstreamRef: "origin/main", ahead: 0, behind: 0, fetchedAtMs: null, gone: false,
   });
+});
+
+test("given a gone upstream (MESH-ISSUE.26), it passes gone through; only true counts", () => {
+  const wire = { upstream_ref: "origin/feature", ahead: 0, behind: 0, fetched_at_ms: 1765300000000 };
+  assert.equal(upstreamStatus({ ...wire, gone: true }).gone, true);
+  assert.equal(upstreamStatus({ ...wire, gone: "yes" }).gone, false);
+  assert.equal(upstreamStatus({ ...wire, gone: null }).gone, false);
 });
 
 test("given no upstream or a daemon before C16, nothing is relayed", () => {

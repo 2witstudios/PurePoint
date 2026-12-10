@@ -931,7 +931,7 @@ final class PhoneUpstreamFixtureTests: XCTestCase {
             let sharesBranch = branch.map { g.sharedBranches.contains($0) } ?? false
             let decoded: Any = status.map { s -> [String: Any] in
                 ["upstreamRef": s.upstreamRef, "ahead": s.ahead, "behind": s.behind,
-                 "fetchedAtMs": s.fetchedAtMs.map { $0 as Any } ?? NSNull()]
+                 "fetchedAtMs": s.fetchedAtMs.map { $0 as Any } ?? NSNull(), "gone": s.gone]
             } ?? NSNull()
             let actual: [String: Any] = [
                 "decoded": decoded,

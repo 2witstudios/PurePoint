@@ -49,14 +49,16 @@ jobs:
           PU_PERF_RESULTS: ${{ runner.temp }}/perf/perf-results.json
         run: cargo test -p pu-engine --test perf -- --ignored --nocapture
       # MESH-STATE's load test (C13): 30 agents saturating output; p99 of a
-      # write to the PTY and takeover time. Reported, never gating.
+      # write to the PTY and takeover time. Its commit-heavy variant
+      # (MESH-ISSUE.25): worktrees of one repo committing, and how many
+      # projects_changed pushes that costs. One at a time; reported, never gating.
       - name: Run the control load test
         if: always()
         env:
           PU_LOAD_RESULTS: ${{ runner.temp }}/perf/load-results.txt
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
-          cargo test -p pu-engine --lib load_tests -- --ignored --nocapture
+          cargo test -p pu-engine --lib load_tests -- --ignored --nocapture --test-threads=1
       - name: Write the results table to the summary
         if: always()
         run: |
@@ -69,7 +71,7 @@ jobs:
             if [ -f "$table" ]; then cat "$table"; else echo "The suite produced no results."; fi
             load="$RUNNER_TEMP/perf/load-results.txt"
             echo
-            echo "## Control load (30 agents saturating output)"
+            echo "## Control load (30 agents saturating output; worktrees of one repo committing)"
             echo
             if [ -f "$load" ]; then sed 's/^/    /' "$load"; else echo "The load test produced no results."; fi
           } >> "$GITHUB_STEP_SUMMARY"
