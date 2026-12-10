@@ -142,6 +142,25 @@
   animation: browser-spin 0.8s linear infinite;
 }
 
+.browser-sign-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--pane-separator);
+  background: var(--pp-app-background, #ffffff);
+  color: var(--pp-app-text);
+  font-size: 12px;
+}
+
+.browser-sign-in-text {
+  flex: 1;
+}
+
 .browser-notice {
   position: absolute;
   top: 8px;

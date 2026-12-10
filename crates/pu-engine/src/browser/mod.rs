@@ -121,6 +121,8 @@ pub struct Instance {
     closing: std::sync::atomic::AtomicBool,
     /// The browser's profile directory, where its session cookies are kept between runs.
     profile: PathBuf,
+    /// A visible sign-in window (`launch::Mode::SignIn`) rather than the headless browser.
+    sign_in: bool,
 }
 
 impl Drop for Instance {
@@ -336,6 +338,11 @@ impl Instance {
             "Accessibility.enable",
         ] {
             self.cdp.call(session, domain, json!({})).await?;
+        }
+        if self.sign_in {
+            // The window sets the page's size; the pane only watches it.
+            tab.mark_sign_in();
+            return Ok(());
         }
         refuse_passkeys(&self.cdp, session).await;
         apply_viewport(&self.cdp, tab, tab.viewport()).await
@@ -769,7 +776,7 @@ impl BrowserManager {
                 "the project's previous browser has not exited yet; try again shortly",
             ));
         }
-        let instance = self.launch(root).await?;
+        let instance = self.launch(root, launch::Mode::Headless).await?;
         // Shutdown began while this browser started: it never becomes reachable.
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             // Not confirmed gone: kept, so shutdown (waiting on this startup lock)
@@ -832,6 +839,64 @@ impl BrowserManager {
         }
     }
 
+    /// Replaces the project's headless browser with a visible window on the same
+    /// profile (closed gracefully first, so nothing signed in is lost). A sign-in
+    /// window already open is kept. When the person closes the window, it is closed
+    /// in turn, and the next op starts the headless browser on what they signed in to.
+    async fn begin_sign_in(&self, root: &str) -> Result<()> {
+        let startup = self
+            .startups
+            .lock()
+            .await
+            .entry(root.to_string())
+            .or_default()
+            .clone();
+        let _starting = startup.lock().await;
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Self::closing_error());
+        }
+        if self
+            .instances
+            .lock()
+            .await
+            .get(root)
+            .is_some_and(|i| i.sign_in && i.is_usable())
+        {
+            return Ok(());
+        }
+        let executable = self.executable.clone().or_else(Self::executable);
+        if executable
+            .as_deref()
+            .is_some_and(|e| !launch::can_sign_in(e))
+            || !launch::has_display()
+        {
+            return Err(BrowserError::new(
+                "BROWSER_NO_WINDOW",
+                "this machine's browser cannot open a window (no display, or only chrome-headless-shell); sign in on a machine with Chrome and a screen",
+            ));
+        }
+        let current = self.instances.lock().await.remove(root);
+        if let Some(current) = current
+            && !current.stop_and_wait(self.exit_wait).await
+        {
+            self.instances
+                .lock()
+                .await
+                .insert(root.to_string(), current);
+            return Err(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the project's browser has not exited yet; try again shortly",
+            ));
+        }
+        let instance = self.launch(root, launch::Mode::SignIn).await?;
+        self.instances
+            .lock()
+            .await
+            .insert(root.to_string(), instance.clone());
+        tokio::spawn(watch_sign_in(Arc::downgrade(&instance)));
+        Ok(())
+    }
+
     fn executable() -> Option<PathBuf> {
         let path = std::env::var_os("PATH");
         let configured = std::env::var_os(launch::BROWSER_ENV);
@@ -842,7 +907,7 @@ impl BrowserManager {
         self.base_dir.is_some() && (self.executable.is_some() || Self::executable().is_some())
     }
 
-    async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
+    async fn launch(&self, root: &str, mode: launch::Mode) -> Result<Arc<Instance>> {
         let executable = self
             .executable
             .clone()
@@ -889,7 +954,7 @@ impl BrowserManager {
                 format!("{}: {e}", profile.display()),
             )
         })?;
-        let args = launch::args(&profile, platform::as_root());
+        let args = launch::args(&profile, platform::as_root(), mode);
         let log = base.join("chromium.log");
         let launched = platform::spawn(&executable, &args, Some(&log))
             .await
@@ -955,6 +1020,7 @@ impl BrowserManager {
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
             closing: std::sync::atomic::AtomicBool::new(false),
             profile,
+            sign_in: mode == launch::Mode::SignIn,
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
@@ -1044,7 +1110,32 @@ impl BrowserManager {
                 };
                 return Ok(Response::BrowserTabs { tabs });
             }
+            BrowserOp::SignIn { url, done } => {
+                if done {
+                    if let Some(instance) = self.existing(root).await.filter(|i| i.sign_in) {
+                        instance.stop_and_wait(self.exit_wait).await;
+                    }
+                    return Ok(Response::Ok);
+                }
+                self.begin_sign_in(root).await?;
+                let opened =
+                    Box::pin(self.run(root, BrowserOp::Open { url, opener: None }, caller, None))
+                        .await?;
+                if let Response::BrowserTab { tab, .. } = &opened
+                    && let Some(instance) = self.existing(root).await
+                    && let Ok(tab) = instance.resolve(Some(&tab.tab_id))
+                {
+                    let _ = instance
+                        .cdp
+                        .call(Some(&tab.session_id), "Page.bringToFront", json!({}))
+                        .await;
+                }
+                return Ok(opened);
+            }
             BrowserOp::Open { url, opener } => {
+                if opener.is_some() && self.existing(root).await.is_some_and(|i| i.sign_in) {
+                    return Err(signing_in_error());
+                }
                 let url = url.filter(|u| !u.trim().is_empty());
                 // Counted as a pending open from inside `get_or_launch`.
                 let instance = self.get_or_launch(root).await?;
@@ -1125,6 +1216,9 @@ impl BrowserManager {
         let instance = self.running(root).await?;
         instance.touch();
         let tab = instance.resolve(op.tab_id())?;
+        if op.acts_on_page() && caller == Caller::Agent && instance.sign_in {
+            return Err(signing_in_error());
+        }
         if op.acts_on_page() && caller == Caller::Agent && tab.driver() == BrowserDriver::Human {
             return Err(BrowserError::new(
                 "BROWSER_HUMAN_DRIVING",
@@ -1134,7 +1228,10 @@ impl BrowserManager {
         let cdp = &instance.cdp;
         let session = Some(tab.session_id.as_str());
         match op {
-            BrowserOp::Open { .. } | BrowserOp::List | BrowserOp::Close { .. } => unreachable!(),
+            BrowserOp::Open { .. }
+            | BrowserOp::List
+            | BrowserOp::Close { .. }
+            | BrowserOp::SignIn { .. } => unreachable!(),
             BrowserOp::Navigate { url, .. } => {
                 navigate(cdp, &tab, &url).await?;
                 Ok(Response::BrowserTab {
@@ -1289,6 +1386,10 @@ impl BrowserManager {
                 scale,
                 ..
             } => {
+                if instance.sign_in {
+                    // The window sets the page's size; panes only watch it.
+                    return Ok(Response::Ok);
+                }
                 let viewport = Viewport {
                     width: width.clamp(200, 4000),
                     height: height.clamp(150, 4000),
@@ -1326,6 +1427,53 @@ impl BrowserManager {
                 "ATTACH_REQUIRED",
                 "frame_ack is only meaningful on a browser_attach stream",
             )),
+        }
+    }
+}
+
+fn signing_in_error() -> BrowserError {
+    BrowserError::new(
+        "BROWSER_SIGNING_IN",
+        "a person is signing in, in the browser window; wait until they close it",
+    )
+}
+
+/// How often an open sign-in window's session cookies are saved, so they survive
+/// the person quitting the browser outright rather than closing its window.
+const SIGN_IN_SAVE: Duration = Duration::from_secs(5);
+
+/// Closes the sign-in window's browser once the person has closed its last tab,
+/// saving its session cookies as it goes.
+async fn watch_sign_in(instance: Weak<Instance>) {
+    let mut had_tab = false;
+    let mut since_save = Duration::ZERO;
+    let tick = Duration::from_millis(500);
+    loop {
+        tokio::time::sleep(tick).await;
+        let Some(instance) = instance.upgrade() else {
+            return;
+        };
+        if !instance.is_usable() {
+            return;
+        }
+        let opening = instance
+            .pending_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0;
+        if !instance.is_empty() {
+            had_tab = true;
+        } else if had_tab && !opening {
+            tracing::info!(
+                pid = instance.pid,
+                "sign-in window closed; back to headless"
+            );
+            instance.stop_and_wait(EXIT_WAIT).await;
+            return;
+        }
+        since_save += tick;
+        if since_save >= SIGN_IN_SAVE {
+            since_save = Duration::ZERO;
+            session_cookies::save(&instance.cdp, &instance.profile).await;
         }
     }
 }

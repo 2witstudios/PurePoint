@@ -94,6 +94,16 @@ pub enum BrowserAction {
     },
     /// Hand the tab to a person ("human") or back to agents ("agent")
     Control { driver: Driver },
+    /// Open the project's browser in a visible window on this machine to sign in to a
+    /// site (Google, passkeys, password managers). Close the window when done.
+    #[command(name = "sign-in")]
+    SignIn {
+        /// The page to sign in on (default: a blank tab)
+        url: Option<String>,
+        /// Close the sign-in window and go back to the headless browser
+        #[arg(long, conflicts_with = "url")]
+        done: bool,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +187,10 @@ pub fn op_for(action: BrowserAction, tab: Option<String>, cwd: Option<&Path>) ->
             tab_id,
             text,
             timeout_ms: timeout,
+        },
+        BrowserAction::SignIn { url, done } => BrowserOp::SignIn {
+            url: url.map(|url| page_address(&url, cwd)),
+            done,
         },
         BrowserAction::Control { driver } => BrowserOp::Control {
             tab_id,

@@ -22,6 +22,11 @@ export type BrowserTabInfo = {
    */
   opener?: string | null;
   /**
+   * The tab is in the visible sign-in window (`SignIn`): the person is signing in
+   * there, and agents' page actions wait until they are done.
+   */
+  sign_in?: boolean;
+  /**
    * The site whose passkey request the browser refused on this page: headless,
    * it has no window for the passkey prompt. Panes say so, and the person picks
    * another way to sign in. Cleared when the tab leaves that site.
