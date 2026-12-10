@@ -599,20 +599,14 @@ fn given_only_the_head_moving_should_not_count_as_an_identity_change() {
         head: Some(head.into()),
         ..ProjectGitIdentity::default()
     };
-    assert!(same_except_head_and_fetch_time(
+    assert!(same_except_head(
         &on(Some("main"), "a"),
         &on(Some("main"), "b")
     ));
     // A rebase step while detached.
-    assert!(same_except_head_and_fetch_time(
-        &on(None, "a"),
-        &on(None, "b")
-    ));
-    assert!(!same_except_head_and_fetch_time(
-        &on(Some("main"), "a"),
-        &on(None, "a")
-    ));
-    assert!(!same_except_head_and_fetch_time(
+    assert!(same_except_head(&on(None, "a"), &on(None, "b")));
+    assert!(!same_except_head(&on(Some("main"), "a"), &on(None, "a")));
+    assert!(!same_except_head(
         &on(Some("main"), "a"),
         &on(Some("topic"), "a")
     ));
@@ -988,6 +982,8 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
     let (app, _) = tracked_clone(tmp.path());
+    // HEAD and its upstream differ, so the counts need rev-list.
+    commit(&app, "local");
     let alternates = app.join(".git/objects/info/alternates");
     let status = Command::new("mkfifo").arg(&alternates).status().unwrap();
     assert!(status.success());
@@ -1003,14 +999,14 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     assert_eq!(identity.current_branch.as_deref(), Some("main"));
     assert_eq!(identity.upstream, None, "the slow upstream is dropped");
     assert!(
-        took < IDENTITY_READ_TIMEOUT + Duration::from_secs(1),
+        took < UPSTREAM_READ_TIMEOUT + Duration::from_millis(900),
         "within the upstream deadline: {took:?}"
     );
     // Unblocked, the next read (a commit) has its upstream again.
     std::fs::remove_file(&alternates).unwrap();
-    commit(&app, "local");
+    commit(&app, "local 2");
     until_cached(&engine, &root, |i| {
-        upstream(i) == Some(("origin/main".into(), 1, 0))
+        upstream(i) == Some(("origin/main".into(), 2, 0))
     })
     .await;
 }
@@ -1078,6 +1074,16 @@ async fn given_upstream_changes_in_a_burst_should_push_at_most_once_a_second() {
     );
 }
 
+/// `root`'s cached identity once the watch has re-read it to `done`.
+async fn refreshed_until(
+    engine: &Engine,
+    root: &str,
+    done: impl Fn(&ProjectGitIdentity) -> bool,
+) -> ProjectGitIdentity {
+    until_cached(engine, root, &done).await;
+    engine.cached_git_identity(root).unwrap()
+}
+
 /// Waits for the cached identity of `root` to satisfy `done`, without
 /// taking pushes off a receiver.
 async fn until_cached(engine: &Engine, root: &str, done: impl Fn(&ProjectGitIdentity) -> bool) {
@@ -1093,7 +1099,8 @@ async fn until_cached(engine: &Engine, root: &str, done: impl Fn(&ProjectGitIden
 }
 
 #[test]
-fn given_only_the_fetch_time_moving_should_not_count_as_an_identity_change() {
+fn given_only_the_fetch_time_moving_should_count_as_a_change_to_push() {
+    // C16 Rev 2.3.1: a fetch that moved nothing still freshens "as of".
     let with = |ahead: u32, fetched_at_ms: Option<u64>| ProjectGitIdentity {
         project_id: Some("p-x".into()),
         current_branch: Some("main".into()),
@@ -1106,19 +1113,179 @@ fn given_only_the_fetch_time_moving_should_not_count_as_an_identity_change() {
         }),
         ..ProjectGitIdentity::default()
     };
-    assert!(same_except_head_and_fetch_time(
-        &with(0, None),
-        &with(0, Some(5))
-    ));
-    assert!(!same_except_head_and_fetch_time(
-        &with(0, Some(5)),
-        &with(1, Some(5))
-    ));
+    assert!(!same_except_head(&with(0, None), &with(0, Some(5))));
+    assert!(!same_except_head(&with(0, Some(5)), &with(1, Some(5))));
+    let moved = ProjectGitIdentity {
+        head: Some("b".into()),
+        ..with(0, Some(5))
+    };
+    assert!(same_except_head(&with(0, Some(5)), &moved));
     let none = ProjectGitIdentity {
         upstream: None,
         ..with(0, None)
     };
-    assert!(!same_except_head_and_fetch_time(&none, &with(0, None)));
+    assert!(!same_except_head(&none, &with(0, None)));
+}
+
+#[tokio::test]
+async fn given_a_fetch_that_moves_nothing_should_push_the_new_fetch_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    let root = register(&engine, &app).await;
+    let mut pushes = engine.subscribe_projects();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorder = {
+        let count = count.clone();
+        tokio::spawn(async move {
+            while pushes.recv().await.is_ok() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+    };
+
+    git(&app, &["fetch", "-q"]);
+    let fetched = refreshed_until(&engine, &root, |i| {
+        i.upstream
+            .as_ref()
+            .is_some_and(|u| u.fetched_at_ms.is_some())
+    })
+    .await;
+    assert_eq!(upstream(&fetched), Some(("origin/main".into(), 0, 0)));
+    // Pushed, not only cached (its slot may be up to a second away).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while count.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a fetch-time change is pushed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    recorder.abort();
+}
+
+#[test]
+fn given_branch_config_the_upstream_should_resolve_as_git_does_without_a_process() {
+    let config = GitConfig::parse(
+        "[remote \"origin\"]\n\turl = https://h/o/r\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\
+         [remote \"fork\"]\n\turl = https://h/f/r\n\tfetch = ^refs/heads/skip\n\tfetch = +refs/heads/*:refs/remotes/mine/*\n\
+         [branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\
+         [branch \"topic\"]\n\tremote = fork\n\tmerge = refs/heads/feature/x\n\
+         [branch \"local\"]\n\tremote = .\n\tmerge = refs/heads/main\n\
+         [branch \"nofetch\"]\n\tremote = https://h/o/r\n\tmerge = refs/heads/main\n\
+         [branch \"bare\"]\n\tremote = origin\n",
+    )
+    .unwrap();
+    let of = |branch: &str| upstream_of(&config, branch);
+    assert_eq!(
+        of("main"),
+        Some(("refs/remotes/origin/main".into(), "origin/main".into()))
+    );
+    assert_eq!(
+        of("topic"),
+        Some((
+            "refs/remotes/mine/feature/x".into(),
+            "mine/feature/x".into()
+        ))
+    );
+    assert_eq!(of("local"), Some(("refs/heads/main".into(), "main".into())));
+    assert_eq!(of("nofetch"), None, "a URL remote has no tracking refs");
+    assert_eq!(of("bare"), None, "no merge");
+    assert_eq!(of("absent"), None);
+}
+
+#[tokio::test]
+async fn given_a_gone_upstream_should_report_none() {
+    // C16 Rev 2.3.1: the tracking ref was pruned; `gone` is MESH-ISSUE.26.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    let root = register(&engine, &app).await;
+    assert!(
+        engine
+            .cached_git_identity(&root)
+            .unwrap()
+            .upstream
+            .is_some()
+    );
+
+    git(&app, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    git(&app, &["pack-refs", "--all"]);
+    let identity = refreshed_until(&engine, &root, |i| i.upstream.is_none()).await;
+    assert!(identity.project_id.is_some());
+    assert_eq!(identity.current_branch.as_deref(), Some("main"));
+    assert_eq!(identity.git_identity_error, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_the_same_head_and_upstream_the_counts_should_be_reused_without_rev_list() {
+    // C16 Rev 2.3.1: rev-list runs only when the (HEAD, upstream) pair
+    // changed. With rev-list blocked (a FIFO alternates), a read for the
+    // same pair still has its counts.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    commit(&app, "local");
+    let root = register(&engine, &app).await;
+    assert_eq!(
+        upstream(&engine.cached_git_identity(&root).unwrap()),
+        Some(("origin/main".into(), 1, 0))
+    );
+    let alternates = app.join(".git/objects/info/alternates");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&alternates)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Something else changes (a fetch time), not the pair.
+    assert_eq!(
+        engine
+            .cached_git_identity(&root)
+            .unwrap()
+            .upstream
+            .unwrap()
+            .fetched_at_ms,
+        None
+    );
+    std::fs::write(app.join(".git/FETCH_HEAD"), "").unwrap();
+    let identity = refreshed_until(&engine, &root, |i| {
+        i.upstream
+            .as_ref()
+            .is_some_and(|u| u.fetched_at_ms.is_some())
+    })
+    .await;
+    assert_eq!(upstream(&identity), Some(("origin/main".into(), 1, 0)));
+    std::fs::remove_file(&alternates).unwrap();
+}
+
+#[tokio::test]
+async fn given_a_registration_push_right_after_a_watch_push_they_should_be_a_second_apart() {
+    // C16 Rev 2.3.1: registration pushes through the watch's limiter.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    let root = register(&engine, &app).await;
+    let mut pushes = engine.subscribe_projects();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sent = sent.clone();
+        tokio::spawn(async move {
+            while pushes.recv().await.is_ok() {
+                sent.lock().unwrap().push(tokio::time::Instant::now());
+            }
+        })
+    };
+    engine.push_identity_change(&root);
+    engine.push_identity_change(&root);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    recorder.abort();
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1] - sent[0] >= Duration::from_millis(950), "{sent:?}");
 }
 
 #[tokio::test]

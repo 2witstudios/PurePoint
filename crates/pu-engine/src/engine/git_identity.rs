@@ -180,14 +180,15 @@ fn read_identity(
                     if identity.default_branch.is_none() {
                         identity.default_branch = local_default;
                     }
+                    identity.upstream = read_upstream(
+                        root,
+                        &dirs,
+                        &config,
+                        &identity,
+                        std::time::Instant::now() + UPSTREAM_READ_TIMEOUT,
+                    );
                 }
             }
-            identity.upstream = read_upstream(
-                root,
-                &dirs,
-                &identity,
-                std::time::Instant::now() + UPSTREAM_READ_TIMEOUT,
-            );
         }
     }
     identity.project_id = Some(match &identity.remote_key {
@@ -204,41 +205,131 @@ fn read_identity(
     (identity, watch)
 }
 
-/// The current branch against its upstream (C16), from local refs only: the
-/// daemon never fetches for it. `None` on a detached HEAD, an unborn branch,
-/// a branch with no upstream (or whose upstream ref is gone), when git
-/// cannot run, or when its two git reads are not done by `deadline`: a slow
-/// upstream read loses only `upstream`, never the identity.
+/// The current branch against its upstream (C16 Rev 2.3.1), from local refs
+/// only: the daemon never fetches for it. The upstream is resolved from the
+/// parsed config and refs, with no git process. `rev-list` counts ahead and
+/// behind only when the `(HEAD, upstream)` commits changed since `root`'s
+/// last read, and only until `deadline`, its child killed past it. `None` on
+/// a detached HEAD, an unborn branch, a branch with no upstream, a gone
+/// upstream (its tracking ref pruned; `gone` is MESH-ISSUE.26), or a count
+/// that failed or ran out of time: an upstream problem never fails the
+/// identity read.
 fn read_upstream(
     root: &Path,
     dirs: &GitDirs,
+    config: &GitConfig,
     identity: &ProjectGitIdentity,
     deadline: std::time::Instant,
 ) -> Option<UpstreamStatus> {
-    identity.current_branch.as_ref()?;
-    identity.head.as_ref()?;
-    let upstream_ref = crate::git::local_git_blocking(
-        &[
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-        root,
-        deadline,
-    )?;
+    let branch = identity.current_branch.as_deref()?;
+    let head = identity.head.as_deref()?;
+    let (tracking, upstream_ref) = upstream_of(config, branch)?;
+    let upstream = resolve_ref(dirs, &tracking, 0)?;
+    let (ahead, behind) = upstream_counts(root, head, &upstream, deadline)?;
+    Some(UpstreamStatus {
+        upstream_ref,
+        ahead,
+        behind,
+        fetched_at_ms: fetched_at_ms(dirs),
+    })
+}
+
+/// `branch`'s upstream as git resolves `@{upstream}`: the full tracking ref
+/// (`refs/remotes/origin/main`, or `refs/heads/…` for a local upstream) and
+/// its short name (`origin/main`). `None` with no `branch.<name>.remote` and
+/// `.merge`, or when no fetch refspec of the remote maps the merge ref.
+fn upstream_of(config: &GitConfig, branch: &str) -> Option<(String, String)> {
+    let remote = config.get("branch", Some(branch), "remote")?;
+    let merge = config.get("branch", Some(branch), "merge")?;
+    let merge = if merge.starts_with("refs/") {
+        merge.to_owned()
+    } else {
+        format!("refs/heads/{merge}")
+    };
+    let tracking = if remote == "." {
+        merge
+    } else {
+        config
+            .entries
+            .iter()
+            .filter(|e| {
+                e.section == "remote" && e.subsection.as_deref() == Some(remote) && e.key == "fetch"
+            })
+            .filter_map(|e| e.value.as_deref())
+            .find_map(|refspec| map_refspec(refspec, &merge))?
+    };
+    let short = ["refs/remotes/", "refs/heads/"]
+        .iter()
+        .find_map(|prefix| tracking.strip_prefix(prefix))
+        .unwrap_or(&tracking)
+        .to_owned();
+    Some((tracking, short))
+}
+
+/// Where fetch `refspec` stores `source`: `+refs/heads/*:refs/remotes/o/*`
+/// maps `refs/heads/main` to `refs/remotes/o/main`. `None` when it does not
+/// match, is a negative refspec, or stores nothing.
+fn map_refspec(refspec: &str, source: &str) -> Option<String> {
+    let refspec = refspec.trim().trim_start_matches('+');
+    if refspec.starts_with('^') {
+        return None;
+    }
+    let (src, dst) = refspec.split_once(':')?;
+    if dst.is_empty() {
+        return None;
+    }
+    match (src.split_once('*'), dst.split_once('*')) {
+        (Some((src_pre, src_post)), Some((dst_pre, dst_post))) => {
+            let middle = source.strip_prefix(src_pre)?.strip_suffix(src_post)?;
+            Some(format!("{dst_pre}{middle}{dst_post}"))
+        }
+        (None, None) => (src == source).then(|| dst.to_owned()),
+        _ => None,
+    }
+}
+
+/// `root`'s last counted `(HEAD, upstream)` commits and their counts. A
+/// pair's counts never change (commits are content-addressed), so a read
+/// that finds the same pair reuses them instead of running `rev-list`.
+type CountsCache = HashMap<String, (String, String, u32, u32)>;
+static UPSTREAM_COUNTS: std::sync::LazyLock<Mutex<CountsCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Roots whose counts are kept; past it the cache starts over (one-off
+/// reads of unregistered folders must not grow it for ever).
+const UPSTREAM_COUNTS_ROOTS: usize = 1024;
+
+/// Commits on `head` not on `upstream`, and on `upstream` not on `head`.
+fn upstream_counts(
+    root: &Path,
+    head: &str,
+    upstream: &str,
+    deadline: std::time::Instant,
+) -> Option<(u32, u32)> {
+    if head == upstream {
+        return Some((0, 0));
+    }
+    let key = root.to_string_lossy().into_owned();
+    if let Some((h, u, ahead, behind)) = UPSTREAM_COUNTS.lock().unwrap().get(&key)
+        && h == head
+        && u == upstream
+    {
+        return Some((*ahead, *behind));
+    }
+    let range = format!("{head}...{upstream}");
     let counts = crate::git::local_git_blocking(
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        &["rev-list", "--left-right", "--count", &range],
         root,
         deadline,
     )?;
     let (ahead, behind) = counts.split_once(char::is_whitespace)?;
-    Some(UpstreamStatus {
-        upstream_ref,
-        ahead: ahead.trim().parse().ok()?,
-        behind: behind.trim().parse().ok()?,
-        fetched_at_ms: fetched_at_ms(dirs),
-    })
+    let (ahead, behind) = (ahead.trim().parse().ok()?, behind.trim().parse().ok()?);
+    let mut cache = UPSTREAM_COUNTS.lock().unwrap();
+    if cache.len() >= UPSTREAM_COUNTS_ROOTS && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, (head.to_owned(), upstream.to_owned(), ahead, behind));
+    Some((ahead, behind))
 }
 
 /// When the remote view was last fetched: the newest `FETCH_HEAD`. A fetch
@@ -347,10 +438,10 @@ fn is_local_key(key: &str) -> bool {
 /// project push report it as unreadable rather than wait.
 const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The upstream status's share of [`IDENTITY_READ_TIMEOUT`] (C16): past it
-/// the identity is reported without `upstream`, well before the whole read
-/// would time out and lose the project ID.
-const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// The upstream count's own deadline (C16 Rev 2.3.1): past it the identity
+/// is reported without `upstream`, well before the whole read would time out
+/// and lose the project ID.
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The identity of a root whose read timed out or panicked: `reason` and no
 /// `project_id` (C1 Rev 2.1.2). A substitute local ID would move a checkout
@@ -548,20 +639,13 @@ fn with_includes(config: GitConfig, dir: &Path, home: Option<&Path>, depth: usiz
     out
 }
 
-/// Whether two identities differ only in what is not pushed: `head` (a
-/// commit, or a move while detached) and the upstream's `fetched_at_ms` (a
-/// fetch that changed nothing). A commit that moves `ahead` or `behind` is
-/// pushed (C16).
-pub(super) fn same_except_head_and_fetch_time(
-    a: &ProjectGitIdentity,
-    b: &ProjectGitIdentity,
-) -> bool {
+/// Whether `a` and `b` differ in `head` alone, which is kept but not pushed
+/// (point guard ruling). Everything else pushes: what groups or labels a
+/// checkout, and its upstream status, `fetched_at_ms` included (C16 Rev
+/// 2.3.1), at most once per root per second.
+pub(super) fn same_except_head(a: &ProjectGitIdentity, b: &ProjectGitIdentity) -> bool {
     let unpushed = |identity: &ProjectGitIdentity| ProjectGitIdentity {
         head: None,
-        upstream: identity.upstream.clone().map(|upstream| UpstreamStatus {
-            fetched_at_ms: None,
-            ..upstream
-        }),
         ..identity.clone()
     };
     unpushed(a) == unpushed(b)
@@ -693,6 +777,28 @@ impl Engine {
             Ok((_, identity)) => identity,
             Err(_) => fallback_identity(root, "git identity read timed out").0,
         }
+    }
+
+    /// Pushes `root`'s identity change at its next slot (at most once per
+    /// root per [`PUSH_INTERVAL`], shared with the watch): now when the slot
+    /// is free, else from a task, so the caller never waits for it.
+    pub(super) fn push_identity_change(&self, root: &str) {
+        let at = self.git_identities.next_push_at(root);
+        if at <= tokio::time::Instant::now() {
+            let _ = self.projects_changed.send(());
+            self.git_identities.push_sent(root);
+            return;
+        }
+        let identities = Arc::downgrade(&self.git_identities);
+        let changed = self.projects_changed.clone();
+        let root = root.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let _ = changed.send(());
+            if let Some(identities) = identities.upgrade() {
+                identities.push_sent(&root);
+            }
+        });
     }
 
     /// The generation to pass to [`Self::refresh_git_identity_since`] for
@@ -924,9 +1030,9 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
                 cached.read = read;
                 // A new commit on the same branch is kept but not pushed
                 // (point guard ruling) unless it moves the upstream status
-                // (C16): only what groups or labels a checkout is.
-                let pushed = cached.identity != identity
-                    && !same_except_head_and_fetch_time(&cached.identity, &identity);
+                // (C16), its fetch time included (Rev 2.3.1).
+                let pushed =
+                    cached.identity != identity && !same_except_head(&cached.identity, &identity);
                 cached.identity = identity;
                 let old = replacement.and_then(|new| cached._watcher.replace(new));
                 (pushed, old)

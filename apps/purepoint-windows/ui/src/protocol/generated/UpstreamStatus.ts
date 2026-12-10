@@ -22,5 +22,5 @@ export type UpstreamStatus = {
    * When the remote view was last fetched (`FETCH_HEAD`'s modification
    * time, Unix milliseconds); `None` when the checkout was never fetched.
    */
-  fetched_at_ms?: number;
+  fetched_at_ms?: number | null;
 };

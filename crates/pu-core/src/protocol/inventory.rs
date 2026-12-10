@@ -106,7 +106,7 @@ pub struct UpstreamStatus {
     /// When the remote view was last fetched (`FETCH_HEAD`'s modification
     /// time, Unix milliseconds); `None` when the checkout was never fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional = nullable, type = "number"))]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, type = "number | null"))]
     pub fetched_at_ms: Option<u64>,
 }
 
