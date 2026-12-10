@@ -30,6 +30,7 @@ function relayed(report) {
                 ahead: value.ahead,
                 behind: value.behind,
                 fetchedAtMs: value.fetched_at_ms ?? null,
+                gone: value.gone === true,
               },
             ]
           : [camel(name), value],

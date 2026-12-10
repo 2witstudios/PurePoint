@@ -826,7 +826,7 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
     defaultBranch: "main",
     currentBranch: "main",
     head: "0123456789abcdef0123456789abcdef01234567",
-    upstream: { upstreamRef: "origin/main", ahead: 1, behind: 3, fetchedAtMs: 1765300000000 },
+    upstream: { upstreamRef: "origin/main", ahead: 1, behind: 3, fetchedAtMs: 1765300000000, gone: false },
   });
   assert.equal(metadata.projects[0].id, "/registered");
   assert.equal(metadata.worktrees[0].projectId, "/registered");

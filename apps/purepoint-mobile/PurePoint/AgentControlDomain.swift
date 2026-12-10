@@ -1023,22 +1023,26 @@ struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
     let behind: Int
     /// When the computer last fetched (FETCH_HEAD's mtime): how fresh `behind` is. Nil if never.
     var fetchedAtMs: Double? = nil
+    /// The configured upstream no longer exists (MESH-ISSUE.26): the counts are 0 and mean nothing.
+    var gone = false
 
     var isUpToDate: Bool { ahead == 0 && behind == 0 }
     var fetchedAt: Date? { fetchedAtMs.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
-    enum CodingKeys: String, CodingKey { case upstreamRef, ahead, behind, fetchedAtMs }
+    enum CodingKeys: String, CodingKey { case upstreamRef, ahead, behind, fetchedAtMs, gone }
 
-    init(upstreamRef: String, ahead: Int, behind: Int, fetchedAtMs: Double? = nil) {
+    init(upstreamRef: String, ahead: Int, behind: Int, fetchedAtMs: Double? = nil, gone: Bool = false) {
         self.upstreamRef = upstreamRef
         self.ahead = ahead
         self.behind = behind
         self.fetchedAtMs = fetchedAtMs
+        self.gone = gone
     }
 
     /// As the desktops decode it (C16 Rev 2.3.1, docs/reference/fixtures/project-grouping): an
     /// empty ref or a missing, negative or out-of-range count is no upstream at all (the
-    /// identity keeps the rest); a bad `fetchedAtMs` reads as never fetched.
+    /// identity keeps the rest); a bad `fetchedAtMs` reads as never fetched; anything but `true`
+    /// in `gone` as not gone.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let ref = try c.decode(String.self, forKey: .upstreamRef)
@@ -1048,19 +1052,23 @@ struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .upstreamRef, in: c, debugDescription: "invalid upstream")
         }
         let fetched = (try? c.decodeIfPresent(Double.self, forKey: .fetchedAtMs)) ?? nil
-        self.init(upstreamRef: ref, ahead: ahead, behind: behind, fetchedAtMs: fetched.flatMap { $0 >= 0 ? $0 : nil })
+        let gone = ((try? c.decodeIfPresent(Bool.self, forKey: .gone)) ?? nil) ?? false
+        self.init(upstreamRef: ref, ahead: ahead, behind: behind, fetchedAtMs: fetched.flatMap { $0 >= 0 ? $0 : nil }, gone: gone)
     }
 
-    /// The row's note, as the desktop words it (CheckoutDivergence.note): `↑n ↓m` when either
-    /// count is non-zero; "Up to date" only when `showsUpToDate`.
+    /// The row's note, as the desktop words it (CheckoutDivergence.note): "upstream gone" when the
+    /// upstream no longer exists; else `↑n ↓m` when either count is non-zero; "Up to date" only
+    /// when `showsUpToDate`.
     func note(showsUpToDate: Bool) -> String? {
+        if gone { return "upstream gone" }
         if !isUpToDate { return "↑\(ahead) ↓\(behind)" }
         return showsUpToDate ? "Up to date" : nil
     }
 
     /// The accessibility phrase, as the desktop's tooltip words it (CheckoutDivergence.summary).
     func summary(formatDate: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }) -> String {
-        let state = isUpToDate ? "Up to date with \(upstreamRef)" : "\(ahead) ahead, \(behind) behind \(upstreamRef)"
+        let state = gone ? "Upstream \(upstreamRef) is gone"
+            : isUpToDate ? "Up to date with \(upstreamRef)" : "\(ahead) ahead, \(behind) behind \(upstreamRef)"
         return state + ", " + (fetchedAt.map { "as of " + formatDate($0) } ?? "not fetched yet")
     }
 }
