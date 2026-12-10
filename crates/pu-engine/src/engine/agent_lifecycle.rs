@@ -1093,6 +1093,8 @@ mod bare_launch_resume_tests {
                 no_trigger: true,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         {
@@ -1247,6 +1249,8 @@ exec /bin/cat
                 plan_mode: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = result else {

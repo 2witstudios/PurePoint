@@ -187,6 +187,16 @@ nonisolated enum DaemonRequest: Encodable {
     case reopenProject(projectRoot: String)
     /// Forgets a project on the daemon for every device; its files are untouched (protocol 13).
     case removeProject(projectRoot: String, suspendAgents: Bool = false)
+    /// Adds a remote to a checkout with none and, with `push`, pushes its current branch (C4,
+    /// MESH-PROJ.3). `remoteName` nil is the daemon's default, `origin`.
+    case publishProject(projectRoot: String, remoteUrl: String, remoteName: String? = nil, push: Bool)
+    /// Where the daemon would clone `remoteUrl` by default (C5, MESH-PROJ.4).
+    case suggestCloneDir(remoteUrl: String)
+    /// Clones `remoteUrl` into `destDir` with the daemon's own git credentials and registers it;
+    /// streams `cloneProgress` until `cloneProjectResult` or an error (C5, MESH-PROJ.4).
+    case cloneProject(requestId: String, remoteUrl: String, destDir: String)
+    /// Stops a clone in flight; its folder goes only if the clone created it (C5).
+    case cancelClone(requestId: String)
     /// Streams the daemon's registered project roots, now and on every change (protocol 13).
     case subscribeProjects
     case status(projectRoot: String, agentId: String? = nil)
@@ -201,7 +211,11 @@ nonisolated enum DaemonRequest: Encodable {
         /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses the configured mode or the daemon default.
         mode: String? = nil,
         /// Legacy hint for older daemons that required clients to ask for the chat default.
-        preferChat: Bool = false)
+        preferChat: Bool = false,
+        /// A new worktree's base is fetched from the identifying remote first (C6, MESH-PROJ.5).
+        fetchBase: Bool = false,
+        /// After `worktreeFetchFailed`: the person chose to create from the local base (C6).
+        allowLocalBase: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// What Review… can target in the agent's folder (protocol 20).
@@ -258,7 +272,13 @@ nonisolated enum DaemonRequest: Encodable {
     case browser(projectRoot: String, op: BrowserOp)
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
-    case createWorktree(projectRoot: String, name: String?, base: String? = nil)
+    /// `fetchBase`: create from the base fetched from the identifying remote; `allowLocalBase`:
+    /// the explicit "Use local <base>" retry after `worktreeFetchFailed`, which creates from the
+    /// local tip without fetching and is sent without `fetchBase` (C6 Rev 2.1, MESH-PROJ.5). Both
+    /// are left out when false, so an older daemon sees the request it always has.
+    case createWorktree(
+        projectRoot: String, name: String?, base: String? = nil, fetchBase: Bool = false,
+        allowLocalBase: Bool = false)
     indirect case nestedWorktree(projectRoot: String, parentWorktreeId: String, request: DaemonRequest)
     case deleteWorktree(projectRoot: String, worktreeId: String, localOnly: Bool)
     case listTemplates(projectRoot: String)
@@ -309,7 +329,9 @@ nonisolated enum DaemonRequest: Encodable {
     case pushUnregister(deviceId: String)
     /// The daemon's registered projects; no project root means all of them.
     case inventory(kind: String, projectRoot: String? = nil)
-    /// Save the order of the daemon's registered projects, which every client shows (protocol 14).
+    /// Save the order of the daemon's registered projects (protocol 14). The project-first
+    /// sidebar keeps its own order by project ID (D-H18) and only reads the daemon's as the
+    /// first-run order; the request stays for the wire contract (the iPhone app until MESH-TREE.3).
     case reorderProjects(projectRoots: [String])
     // File and git access confined to registered projects (machines.md, protocol 9).
     case fsList(path: String, recursive: Bool = false, includeHidden: Bool = true, maxEntries: Int = 20_000)
@@ -377,6 +399,23 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("remove_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(suspendAgents, forKey: .key("suspend_agents"))
+        case .publishProject(let projectRoot, let remoteUrl, let remoteName, let push):
+            try container.encode("publish_project", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+            if let remoteName { try container.encode(remoteName, forKey: .key("remote_name")) }
+            try container.encode(push, forKey: .key("push"))
+        case .suggestCloneDir(let remoteUrl):
+            try container.encode("suggest_clone_dir", forKey: .key("type"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+        case .cloneProject(let requestId, let remoteUrl, let destDir):
+            try container.encode("clone_project", forKey: .key("type"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(remoteUrl, forKey: .key("remote_url"))
+            try container.encode(destDir, forKey: .key("dest_dir"))
+        case .cancelClone(let requestId):
+            try container.encode("cancel_clone", forKey: .key("type"))
+            try container.encode(requestId, forKey: .key("request_id"))
         case .subscribeProjects:
             try container.encode("subscribe_projects", forKey: .key("type"))
         case .status(let projectRoot, let agentId):
@@ -405,7 +444,7 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(rows, forKey: .key("rows"))
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
-            let placement, let mode, let preferChat
+            let placement, let mode, let preferChat, let fetchBase, let allowLocalBase
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -419,6 +458,8 @@ nonisolated enum DaemonRequest: Encodable {
             if let placement { try container.encode(placement, forKey: .key("placement")) }
             if let mode { try container.encode(mode, forKey: .key("mode")) }
             if preferChat { try container.encode(true, forKey: .key("prefer_chat")) }
+            if fetchBase { try container.encode(true, forKey: .key("fetch_base")) }
+            if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -554,11 +595,13 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("browser_attach", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encodeIfPresent(tabId, forKey: .key("tab_id"))
-        case .createWorktree(let projectRoot, let name, let base):
+        case .createWorktree(let projectRoot, let name, let base, let fetchBase, let allowLocalBase):
             try container.encode("create_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             if let name { try container.encode(name, forKey: .key("name")) }
             if let base { try container.encode(base, forKey: .key("base")) }
+            if fetchBase { try container.encode(true, forKey: .key("fetch_base")) }
+            if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
         case .nestedWorktree(let projectRoot, let parentWorktreeId, let request):
             try container.encode("nested_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -777,7 +820,17 @@ nonisolated enum DaemonResponse: Decodable {
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
-    case projectsChanged(projects: [String])
+    /// A published checkout's new identity, and the branch pushed (C4, MESH-PROJ.3).
+    case publishProjectResult(projectRoot: String, identity: ProjectIdentity, pushedBranch: String?)
+    /// The default folder for a clone (C5, MESH-PROJ.4).
+    case suggestedCloneDir(path: String)
+    /// A clone's progress: `phase` is connecting, receiving, resolving or checkout (C5).
+    case cloneProgress(requestId: String, phase: String, percent: Int?)
+    /// A finished clone, already registered on its daemon, with its identity (C5).
+    case cloneProjectResult(requestId: String, projectRoot: String, identity: ProjectIdentity)
+    /// The registered roots, with each root's git identity from a daemon that reports it (nil from
+    /// an older one, whose clients then read identity from the inventory).
+    case projectsChanged(projects: [String], identities: [String: ProjectIdentity]?)
     case statusReport(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case resync
     case ptySize(cols: Int, rows: Int, ownerClientId: String?)
@@ -799,6 +852,9 @@ nonisolated enum DaemonResponse: Decodable {
     case statusSubscribed
     case statusEvent(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case createWorktreeResult(worktreeId: String)
+    /// A `fetchBase` worktree whose base could not be fetched (C6): nothing was created.
+    /// `localTip` is the local base's commit, offered as the explicit "Use local <base>" choice.
+    case worktreeFetchFailed(WorktreeFetchFailure)
     case deleteWorktreeResult(worktreeId: String, killedAgents: [String], error: String?)
     case templateList(templates: [TemplateInfo])
     case templateDetail(
@@ -869,8 +925,21 @@ nonisolated enum DaemonResponse: Decodable {
                 projectRoot: p.projectRoot, removed: p.removed, suspended: p.suspended, killed: p.killed ?? [])
         case "projects_subscribed":
             self = .projectsSubscribed
+        case "publish_project_result":
+            let p = try PublishProjectResultPayload(from: decoder)
+            self = .publishProjectResult(projectRoot: p.projectRoot, identity: p.identity, pushedBranch: p.pushedBranch)
+        case "suggested_clone_dir":
+            let p = try SuggestedCloneDirPayload(from: decoder)
+            self = .suggestedCloneDir(path: p.path)
+        case "clone_progress":
+            let p = try CloneProgressPayload(from: decoder)
+            self = .cloneProgress(requestId: p.requestId, phase: p.phase, percent: p.percent)
+        case "clone_project_result":
+            let p = try CloneProjectResultPayload(from: decoder)
+            self = .cloneProjectResult(requestId: p.requestId, projectRoot: p.projectRoot, identity: p.identity)
         case "projects_changed":
-            self = .projectsChanged(projects: try ProjectsChangedPayload(from: decoder).projects)
+            let payload = try ProjectsChangedPayload(from: decoder)
+            self = .projectsChanged(projects: payload.projects, identities: payload.identitiesByRoot)
         case "status_report":
             let p = try StatusReportPayload(from: decoder)
             self = .statusReport(worktrees: p.worktrees, agents: p.agents)
@@ -924,6 +993,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "create_worktree_result":
             let p = try CreateWorktreeResultPayload(from: decoder)
             self = .createWorktreeResult(worktreeId: p.worktreeId)
+        case "worktree_fetch_failed":
+            self = .worktreeFetchFailed(try WorktreeFetchFailure(from: decoder))
         case "delete_worktree_result":
             let p = try DeleteWorktreeResultPayload(from: decoder)
             self = .deleteWorktreeResult(worktreeId: p.worktreeId, killedAgents: p.killedAgents, error: p.error)
@@ -1294,6 +1365,108 @@ private nonisolated struct ProjectRemovedPayload: Decodable {
 
 private nonisolated struct ProjectsChangedPayload: Decodable {
     let projects: [String]
+    /// Each root's git identity, in `projects` order (MESH-PROJ.1); older daemons omit it.
+    let identities: [ProjectIdentityEntryPayload]?
+
+    enum CodingKeys: String, CodingKey { case projects, identities }
+
+    /// An unreadable `identities` list, or entry, is dropped rather than losing the roots.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projects = try c.decode([String].self, forKey: .projects)
+        identities = ((try? c.decodeIfPresent([Lenient<ProjectIdentityEntryPayload>].self, forKey: .identities)) ?? nil)?
+            .compactMap(\.value)
+    }
+
+    var identitiesByRoot: [String: ProjectIdentity]? {
+        identities.map { entries in
+            Dictionary(entries.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+}
+
+private nonisolated struct SuggestedCloneDirPayload: Decodable {
+    let path: String
+}
+
+/// `clone_progress` (C5): a percent of the wrong type reads as absent.
+private nonisolated struct CloneProgressPayload: Decodable {
+    let requestId: String
+    let phase: String
+    let percent: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case phase, percent
+        case requestId = "request_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? ""
+        percent = (try? c.decodeIfPresent(Int.self, forKey: .percent)) ?? nil
+    }
+}
+
+/// `clone_project_result` (C5): the identity is nested and read leniently, like C4's.
+private nonisolated struct CloneProjectResultPayload: Decodable {
+    let requestId: String
+    let projectRoot: String
+    let identity: ProjectIdentity
+
+    enum CodingKeys: String, CodingKey {
+        case identity
+        case requestId = "request_id"
+        case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        projectRoot = try c.decode(String.self, forKey: .projectRoot)
+        identity = (try? c.decodeIfPresent(ProjectIdentity.self, forKey: .identity)) ?? ProjectIdentity()
+    }
+}
+
+/// `publish_project_result` (C4): the identity is nested, and read leniently like the push's.
+private nonisolated struct PublishProjectResultPayload: Decodable {
+    let projectRoot: String
+    let identity: ProjectIdentity
+    let pushedBranch: String?
+
+    enum CodingKeys: String, CodingKey {
+        case identity
+        case projectRoot = "project_root"
+        case pushedBranch = "pushed_branch"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectRoot = try c.decode(String.self, forKey: .projectRoot)
+        identity = (try? c.decodeIfPresent(ProjectIdentity.self, forKey: .identity)) ?? ProjectIdentity()
+        pushedBranch = (try? c.decodeIfPresent(String.self, forKey: .pushedBranch)) ?? nil
+    }
+}
+
+/// One root's git identity in the registry push: `project_root` beside the flat identity fields.
+private nonisolated struct ProjectIdentityEntryPayload: Decodable {
+    let projectRoot: String
+    let identity: ProjectIdentity
+
+    enum CodingKeys: String, CodingKey {
+        case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        projectRoot = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .projectRoot)
+        identity = try ProjectIdentity(from: decoder)
+    }
+}
+
+/// One element of a list that decodes to nil instead of failing the list.
+private nonisolated struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 private nonisolated struct HealthReportPayload: Decodable {
@@ -1416,13 +1589,17 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 22
+    static let version = 24
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's
     // capabilities list them, v21 the workspace commands, which an older
-    // daemon never sends, and v22 push notification devices, which the app
-    // registers only with a daemon that reports v22. Remote v17 daemons can
+    // daemon never sends, v22 push notification devices, which the app
+    // registers only with a daemon that reports v22, and v23 the project
+    // git identity (ProjectsChanged identities, ProjectInventoryEntry
+    // identity fields), which an older daemon omits, and v24 project
+    // placement (PublishProject, SuggestCloneDir, CloneProject, CancelClone,
+    // fetch-first worktrees), sent only to a daemon that reports v24. Remote v17 daemons can
     // still open projects via Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
@@ -1440,10 +1617,37 @@ nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {
     let name: String
     let available: Bool
     let error: String?
+    /// The checkout's git identity (MESH-PROJ.1); every field absent from an older daemon.
+    var identity = ProjectIdentity()
+
+    init(projectRoot: String, name: String, available: Bool, error: String?, identity: ProjectIdentity = ProjectIdentity()) {
+        self.projectRoot = projectRoot
+        self.name = name
+        self.available = available
+        self.error = error
+        self.identity = identity
+    }
 
     enum CodingKeys: String, CodingKey {
         case name, available, error
         case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectRoot = try container.decode(String.self, forKey: .projectRoot)
+        name = try container.decode(String.self, forKey: .name)
+        available = try container.decode(Bool.self, forKey: .available)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        // The identity fields sit beside the others on the same entry.
+        identity = try ProjectIdentity(from: decoder)
+    }
+}
+
+extension InventoryReportPayload {
+    /// Each reported root's identity, for `ProjectState.applyIdentity`.
+    var identitiesByRoot: [String: ProjectIdentity] {
+        Dictionary(projects.map { ($0.projectRoot, $0.identity) }, uniquingKeysWith: { first, _ in first })
     }
 }
 

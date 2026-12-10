@@ -589,6 +589,8 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
                 project_root: h.project_root(),
                 name: Some(name.into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         else {
@@ -660,6 +662,8 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
             project_root: h.project_root(),
             name: Some("stale-test".into()),
             base: None,
+            fetch_base: false,
+            allow_local_base: false,
         })
         .await;
     let wt_id = match resp {

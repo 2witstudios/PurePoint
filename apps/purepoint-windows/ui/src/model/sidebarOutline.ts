@@ -23,9 +23,32 @@ import {
   workspaceRenderState,
   type WorkspaceRenderState,
   projectIsRemote,
-  projectNode,
+  checkoutNodes,
+  legacyMachineKey,
+  projectGroupNodeId,
+  projectGroupRowKey,
   sectionHeaderNode,
 } from './sidebarItem.ts';
+import {
+  ALL_LOCATIONS,
+  type CheckoutHealth,
+  type CheckoutLocation,
+  type ExpansionMigrationRow,
+  type ProjectCheckout,
+  type ProjectGroup,
+  type ProjectIdentity,
+  type SidebarLocationFilter,
+  branchTitle,
+  filteredGroups,
+  groupPrimary,
+  groupProjects,
+  isReachable,
+  localLocation,
+  locationBadge,
+  machineLocation,
+  resolvedLocationFilter,
+  unreachableReason,
+} from './projectGroup.ts';
 
 /** Workspaces by project key id (`registry.workspacesByProject`). */
 export type WorkspacesByProject = Readonly<Record<string, readonly Workspace[] | undefined>>;
@@ -52,6 +75,8 @@ export interface ProjectRenderState {
   readonly worktreeMigrationRequired: boolean;
   readonly liveRootAgentCount: number;
   readonly projectRoot: string;
+  /** Which project the checkout joins, and the branch its row is titled by. */
+  readonly identity: ProjectIdentity | null;
   readonly rootWorkspaces: readonly WorkspaceRenderState[];
   readonly worktrees: readonly WorktreeRenderState[];
   /** Reaches the render state so a load that adds no rows still lets the tree be pruned. */
@@ -60,6 +85,7 @@ export interface ProjectRenderState {
 
 export interface MachineRenderState {
   readonly home: ProjectRenderState | null;
+  readonly isLocal: boolean;
   readonly sshHost: string;
   readonly id: string;
   readonly name: string;
@@ -70,6 +96,9 @@ export interface MachineRenderState {
   readonly hiddenRevision: number;
   readonly projects: readonly ProjectRenderState[];
   readonly hasLoadedProjects: boolean;
+  readonly showsSnapshot: boolean;
+  /** This computer's daemon, which greys the Local checkouts when it is stopped. */
+  readonly localHealth: CheckoutHealth | null;
 }
 
 /**
@@ -80,6 +109,9 @@ export interface SidebarRenderState {
   readonly activeWorkspaceId: string | null;
   readonly projects: readonly ProjectRenderState[];
   readonly machines: readonly MachineRenderState[];
+  /** Project order by project ID, and the location filter: both reshape the tree. */
+  readonly order: readonly string[];
+  readonly filter: SidebarLocationFilter;
 }
 
 function projectRenderState(
@@ -95,6 +127,7 @@ function projectRenderState(
     worktreeMigrationRequired: project.worktreeMigrationRequired === true,
     liveRootAgentCount: project.rootAgents.filter(isAgentAlive).length,
     projectRoot: project.projectId,
+    identity: project.identity ?? null,
     rootWorkspaces: workspaces
       .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
       .map((workspace) => workspaceRenderState(workspace, project, now)),
@@ -122,15 +155,20 @@ export function makeSidebarRenderState(
   workspacesByProject: WorkspacesByProject,
   activeWorkspaceId: string | null,
   now = Date.now(),
+  order: readonly string[] = [],
+  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarRenderState {
   const render = (project: ProjectSnapshot) =>
     projectRenderState(project, workspacesByProject[project.projectId] ?? [], now);
   return {
     activeWorkspaceId,
+    order,
+    filter,
     projects: projects.map(render),
     machines: machines.map((machine) => ({
       id: machine.id,
       name: machine.name,
+      isLocal: machine.isLocal === true,
       home: machine.home == null ? null : render(machine.home),
       sshHost: machine.sshHost,
       state: machine.state,
@@ -140,83 +178,186 @@ export function makeSidebarRenderState(
       hiddenRevision: machine.hiddenCountRevision,
       projects: machine.projects.map(render),
       hasLoadedProjects: machine.hasLoadedProjects,
+      showsSnapshot: machine.showsSnapshot === true,
+      localHealth: machine.localHealth ?? null,
     })),
   };
 }
 
 // MARK: - Tree
 
-/** The local projects, then a MACHINES section with each machine's projects nested under it. */
+/** The name this computer goes by in the tree when no local machine snapshot names it. */
+const THIS_COMPUTER = 'This computer';
+
+/** The name this computer's machine row and Local checkouts go by on Windows. */
+export const LOCAL_COMPUTER_NAME = 'Windows';
+
+/**
+ * Every checkout the sidebar shows, where it lives: local projects, then each computer's. The
+ * local ones take the local machine snapshot's location when there is one, else `localHealth`.
+ */
+export function projectCheckouts(
+  projects: readonly ProjectSnapshot[],
+  machines: readonly MachineSnapshot[],
+  localHealth?: CheckoutHealth,
+): ProjectCheckout[] {
+  const localMachine = machines.find((machine) => machine.isLocal === true);
+  const local =
+    localMachine === undefined
+      ? localLocation(THIS_COMPUTER, localHealth)
+      : machineLocation(localMachine);
+  return [
+    ...projects.map((project) => ({ project, location: local })),
+    ...machines.flatMap((machine) => {
+      const location = machineLocation(machine);
+      return machine.projects.map((project) => ({ project, location }));
+    }),
+  ];
+}
+
+/** The sidebar's projects, one per project ID, in this client's order. */
+export function sidebarProjectGroups(
+  projects: readonly ProjectSnapshot[],
+  machines: readonly MachineSnapshot[],
+  order: readonly string[] = [],
+  localHealth?: CheckoutHealth,
+): ProjectGroup[] {
+  return groupProjects(projectCheckouts(projects, machines, localHealth), order);
+}
+
+/**
+ * A project row: its main checkouts (Local first, then by computer name), then each checkout's
+ * worktrees in the same location order, so the same branch at two locations is two rows with Local
+ * first (D-H19).
+ */
+export function projectGroupNode(
+  group: ProjectGroup,
+  workspacesByProject: WorkspacesByProject,
+  now = Date.now(),
+): SidebarNode {
+  const mains: SidebarNode[] = [];
+  const worktrees: SidebarNode[] = [];
+  for (const checkout of group.checkouts) {
+    const rows = checkoutNodes(
+      checkout.project,
+      workspacesByProject[checkout.project.projectId] ?? [],
+      checkout.location,
+      now,
+    );
+    mains.push(rows.main);
+    worktrees.push(...rows.worktrees);
+  }
+  return {
+    kind: 'projectGroup',
+    group,
+    id: projectGroupNodeId(group.id),
+    rowKey: projectGroupRowKey(group.id),
+    children: [...mains, ...worktrees],
+    // The machine-first tree's project row for each checkout: closing it closed the project.
+    legacyRowKeys: group.checkouts.map((checkout) =>
+      rowKey('project', checkout.project.projectId, legacyMachineKey(checkout.location)),
+    ),
+  };
+}
+
+function compareMachineNames(a: MachineSnapshot, b: MachineSnapshot): number {
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * The project-first tree (D-H18, D-H19): one row per project, holding one row per checkout — each
+ * main checkout by its branch, each worktree by its branch, every one with its location badge —
+ * then the Computers section, which holds each computer's Home sessions. Machines are not a level
+ * of the project tree.
+ */
 export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
   machines: readonly MachineSnapshot[],
   workspacesByProject: WorkspacesByProject,
   now = Date.now(),
+  order: readonly string[] = [],
+  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarNode[] {
-  const nodes = projects.map((project) =>
-    projectNode(project, workspacesByProject[project.projectId] ?? [], null, now),
-  );
-  if (machines.length > 0) {
-    nodes.push(sectionHeaderNode('Environments'));
-    for (const machine of machines) {
-      const key = machineNode(machine, []).rowKey;
-      nodes.push(
-        machineNode(machine, [
-          ...(machine.home == null
-            ? []
-            : projectNode(
-                machine.home,
-                workspacesByProject[machine.home.projectId] ?? [],
-                key,
-                now,
-              ).children.map((child) => ({
-                ...child,
-                rowKey: rowKey('workspace', child.id, key),
-              }))),
-          ...machine.projects.map((project) =>
-            projectNode(project, workspacesByProject[project.projectId] ?? [], key, now),
-          ),
-        ]),
-      );
-    }
+  const allGroups = sidebarProjectGroups(projects, machines, order);
+  const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
+  const shown = filteredGroups(allGroups, resolvedLocationFilter(filter, remoteIds));
+  const nodes = shown.map((group) => projectGroupNode(group, workspacesByProject, now));
+  if (allGroups.length === 0) {
+    nodes.push({
+      kind: 'addProjectPrompt',
+      id: 'add-project',
+      rowKey: rowKey('prompt', 'add-project'),
+      children: [],
+    });
+  }
+  if (machines.length === 0) return nodes;
+  nodes.push(sectionHeaderNode('Computers'));
+  // This computer first, then the others by name (D-H18).
+  const ordered = [
+    ...machines.filter((machine) => machine.isLocal === true),
+    ...machines.filter((machine) => machine.isLocal !== true).sort(compareMachineNames),
+  ];
+  for (const machine of ordered) {
+    const key = machineNode(machine, []).rowKey;
+    const location = machineLocation(machine);
+    const home = machine.home;
+    nodes.push(
+      machineNode(
+        machine,
+        home == null
+          ? []
+          : checkoutNodes(
+              home,
+              workspacesByProject[home.projectId] ?? [],
+              location,
+              now,
+            ).main.children.map((child) => ({
+              ...child,
+              rowKey: rowKey('workspace', child.id, key),
+            })),
+      ),
+    );
   }
   return nodes;
 }
 
+/** Where a dropped project lands: the project ID it then sits before (null: the end). */
 export interface ProjectDrop {
-  readonly project: ProjectSnapshot;
-  readonly index: number;
+  readonly groupId: string;
+  readonly before: string | null;
 }
 
 /**
- * Where a dragged project lands when dropped at `childIndex` under `parent` (null for the top
- * level): the project and its index among its siblings once it's moved, or null when the drop is
- * outside its own section or would leave it where it is. A project only moves among its own
- * section: the local projects, or one machine's.
+ * Where a dragged project lands when dropped at `childIndex` among the top-level rows, or null when
+ * the drop is not among the projects or would leave it where it is. Projects move whole, by
+ * project ID; checkouts are ordered, not dragged.
  */
 export function projectDrop(
-  projectId: string,
+  groupId: string,
   parent: SidebarNode | null,
   childIndex: number,
   roots: readonly SidebarNode[],
 ): ProjectDrop | null {
-  let siblings: readonly SidebarNode[];
-  if (parent !== null) {
-    if (parent.kind !== 'machine') return null;
-    siblings = parent.children;
-  } else {
-    // Local projects lead the top level, ahead of the MACHINES section.
-    const end = roots.findIndex((node) => node.kind !== 'project');
-    siblings = end === -1 ? roots : roots.slice(0, end);
-  }
-  const projects = siblings.flatMap((node) => (node.kind === 'project' ? [node.project] : []));
-  const from = projects.findIndex((project) => project.projectId === projectId);
-  childIndex -= siblings.length - projects.length;
-  if (childIndex < 0 || childIndex > projects.length || from === -1) return null;
+  if (parent !== null) return null;
+  const end = roots.findIndex((node) => node.kind !== 'projectGroup');
+  const groups = (end === -1 ? roots : roots.slice(0, end)).flatMap((node) =>
+    node.kind === 'projectGroup' ? [node.group] : [],
+  );
+  const from = groups.findIndex((group) => group.id === groupId);
+  if (childIndex < 0 || childIndex > groups.length || from === -1) return null;
   // `childIndex` counts the dragged row, which leaves its old place first.
-  const to = childIndex > from ? childIndex - 1 : childIndex;
-  const project = projects[from];
-  return to === from || project === undefined ? null : { project, index: to };
+  if (childIndex === from || childIndex === from + 1) return null;
+  return { groupId, before: groups[childIndex]?.id ?? null };
+}
+
+/** The rows in the tree that were saved under other keys before projects had IDs. */
+export function migrationRows(nodes: readonly SidebarNode[]): ExpansionMigrationRow[] {
+  return nodes.flatMap((node) => [
+    ...(node.legacyRowKeys === undefined || node.legacyRowKeys.length === 0
+      ? []
+      : [{ rowKey: node.rowKey, legacyRowKeys: node.legacyRowKeys }]),
+    ...migrationRows(node.children),
+  ]);
 }
 
 /**
@@ -227,13 +368,19 @@ export function projectDrop(
 export function isSettled(nodes: readonly SidebarNode[]): boolean {
   return nodes.every((node) => {
     switch (node.kind) {
+      case 'projectGroup':
+        return isSettled(node.children);
       case 'project':
         return node.project.hasLoadedWorktrees && isSettled(node.children);
       case 'machine':
-        return machineReportsCompleteProjects(node.machine) && isSettled(node.children);
+        return (
+          (node.machine.isLocal === true || machineReportsCompleteProjects(node.machine)) &&
+          isSettled(node.children)
+        );
       case 'worktree':
       case 'workspace':
       case 'sectionHeader':
+      case 'addProjectPrompt':
         return true;
     }
   });
@@ -289,10 +436,12 @@ export function sidebarAncestors(
   return find(nodes, []) ?? [];
 }
 
-/** Local projects and every machine's projects, in sidebar order. */
+/** Every checkout and Home in the tree, in sidebar order. */
 export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapshot[] {
   return nodes.flatMap((node) => {
     switch (node.kind) {
+      case 'projectGroup':
+        return allSidebarProjects(node.children);
       case 'project':
         return [node.project];
       case 'machine':
@@ -321,12 +470,17 @@ export function worktreeNode(id: string, nodes: readonly SidebarNode[]): Sidebar
  * reach its actions — but it addresses nothing in the detail view.
  */
 export function isSelectable(node: SidebarNode): boolean {
-  return node.kind !== 'sectionHeader';
+  return node.kind !== 'sectionHeader' && node.kind !== 'addProjectPrompt';
 }
 
 /** What selecting a row tells the rest of the app; null for rows that report nothing. */
 export function selectionFor(node: SidebarNode): SidebarSelection | null {
   switch (node.kind) {
+    case 'projectGroup': {
+      // Pinned now: the row acts on this checkout until it is selected again.
+      const checkout = groupPrimary(node.group)?.projectId;
+      return checkout === undefined ? null : { kind: 'projectGroup', id: node.group.id, checkout };
+    }
     case 'project':
       return { kind: 'project', id: node.project.projectId };
     case 'worktree':
@@ -336,6 +490,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
     case 'machine':
       return { kind: 'environment', id: node.machine.id };
     case 'sectionHeader':
+    case 'addProjectPrompt':
       return null;
   }
 }
@@ -343,7 +498,9 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
 /** The row id a selection addresses; null means no row should be selected. */
 export function targetId(selection: SidebarSelection | null): string | null {
   if (selection === null || selection.kind === 'nav') return null;
-  return selection.kind === 'environment' ? machineNodeId(selection.id) : selection.id;
+  if (selection.kind === 'environment') return machineNodeId(selection.id);
+  if (selection.kind === 'projectGroup') return projectGroupNodeId(selection.id);
+  return selection.id;
 }
 
 // MARK: - Machine status
@@ -425,6 +582,10 @@ export function updateActiveProject(
     case 'channel':
       activeProjectRoot = selection.id;
       break;
+    case 'projectGroup':
+      // A project row speaks through the checkout pinned when it was selected.
+      activeProjectRoot = selection.checkout;
+      break;
     case 'environment':
       activeProjectRoot = null;
       break;
@@ -467,6 +628,13 @@ type SidebarNote = {
 
 type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number };
 
+/** A checkout's trailing location badge: `Local`, or the computer's name (D-H12). */
+export type SidebarBadge = {
+  /** Every computer is a desktop or server today; providers (Sprite) bring a cloud icon. */
+  readonly symbol: 'desktopcomputer';
+  readonly text: string;
+};
+
 export type SidebarRowPresentation = {
   readonly title: string;
   readonly glyph: SidebarGlyph | null;
@@ -475,6 +643,9 @@ export type SidebarRowPresentation = {
   readonly notes: readonly SidebarNote[];
   readonly counts: readonly SidebarCount[];
   readonly unreadCount: number;
+  readonly badge?: SidebarBadge;
+  /** The row's computer cannot be reached: drawn greyed with its last-known state. */
+  readonly isDimmed?: boolean;
   readonly warning?: string;
   readonly tooltip?: string;
   readonly accessibilityLabel: string;
@@ -577,10 +748,49 @@ export function workspacePresentation(state: WorkspaceRenderState): SidebarRowPr
   });
 }
 
-function presentProject(project: ProjectSnapshot, hasChildren: boolean): SidebarRowPresentation {
-  const title = projectName(project);
-  const unreadCount = project.channelUnread;
+function presentProjectGroup(
+  group: ProjectGroup,
+  hasChildren: boolean,
+  isExpanded: boolean,
+): SidebarRowPresentation {
+  const unreadCount = group.checkouts.reduce(
+    (sum, checkout) => sum + checkout.project.channelUnread,
+    0,
+  );
+  // Closed, the project row stands in for its checkouts' channel badges; open, each shows its own.
+  const badgeCount = isExpanded ? 0 : unreadCount;
   const prominent = projectIsProminent(hasChildren, unreadCount);
+  // A repository with no identifying remote (D-H16); its menu offers Publish… (MESH-PROJ.3).
+  const noRemote =
+    group.remoteKey === null &&
+    group.checkouts.some((checkout) => checkout.project.identity?.projectId != null);
+  const count = group.checkouts.length;
+  // "No remote" only when a daemon reported the identity; an older one reports none.
+  const tooltip = group.remoteKey ?? (noRemote ? 'No remote' : null);
+  const row = rowPresentation(group.name, 'project', {
+    unreadCount: badgeCount,
+    nameSize: 13,
+    nameIsMedium: prominent,
+    notes: noRemote ? [{ text: 'No remote', tone: 'quiet' }] : [],
+    ...(tooltip === null ? {} : { tooltip }),
+    accessibilityLabel:
+      group.name +
+      ', project' +
+      (noRemote ? ', no remote' : '') +
+      (count > 1 ? `, ${String(count)} checkouts` : '') +
+      (unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : ''),
+  });
+  // No checkout can be reached: the project is greyed like its rows, and says why.
+  const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
+  return reachable ? row : withHealth(row, group.checkouts[0]?.location ?? null);
+}
+
+function presentProject(
+  project: ProjectSnapshot,
+  location: CheckoutLocation | null,
+): SidebarRowPresentation {
+  const title = branchTitle(project.identity) ?? projectName(project);
+  const unreadCount = project.channelUnread;
   const layoutError = projectIsRemote(project) ? project.layoutError : null;
   const migration = 'Worktree migration required';
   const unread = unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : '';
@@ -589,6 +799,10 @@ function presentProject(project: ProjectSnapshot, hasChildren: boolean): Sidebar
     : project.worktreeMigrationRequired === true
       ? migration
       : layoutError;
+  const identityError = project.identity?.gitIdentityError ?? null;
+  const rootTooltip =
+    project.projectRoot +
+    (identityError === null ? '' : '\nGit identity unavailable: ' + identityError);
   const status = project.isUnavailable
     ? {
         notes: [{ text: 'Unavailable', tone: 'quiet' }] as const,
@@ -601,16 +815,17 @@ function presentProject(project: ProjectSnapshot, hasChildren: boolean): Sidebar
           tooltip: migration + '. Select this project for upgrade instructions.',
         }
       : layoutError === null
-        ? {}
+        ? { tooltip: rootTooltip }
         : {
             warning: 'Layout error',
             tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
           };
-  return rowPresentation(title, 'project', {
-    nameSize: 13,
-    nameIsMedium: prominent,
+  return rowPresentation(title, 'worktree', {
     unreadCount,
     accessibilityLabel: title + (details === null ? '' : ', ' + details) + unread,
+    ...(location == null
+      ? {}
+      : { badge: { symbol: 'desktopcomputer', text: locationBadge(location) } }),
     ...status,
   });
 }
@@ -640,26 +855,42 @@ function presentMachine(machine: MachineSnapshot): SidebarRowPresentation {
 
 function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresentation {
   switch (node.kind) {
+    case 'projectGroup':
+      // Every project holds its main checkouts; it is prominent once anything else is in it.
+      return presentProjectGroup(
+        node.group,
+        node.children.some((child) => child.kind !== 'project' || child.children.length > 0),
+        isExpanded,
+      );
     case 'project':
-      return presentProject(node.project, node.children.length > 0);
+      return presentProject(node.project, node.location ?? null);
     case 'machine':
       return node.machine.isLocal === true
         ? rowPresentation(node.machine.name, 'machine', {
             nameIsMedium: true,
-            notes: [{ text: '(this machine)', tone: 'quiet' }],
-            accessibilityLabel: `${node.machine.name} (this machine)`,
+            notes: [{ text: '(this computer)', tone: 'quiet' }],
+            accessibilityLabel: `${node.machine.name} (this computer)`,
           })
         : presentMachine(node.machine);
     case 'worktree': {
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;
+      const location = node.location ?? null;
       return rowPresentation(displayBranch(branch), 'worktree', {
         tooltip: branch,
         notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
         accessibilityLabel:
           count > 0 ? `${branch}, ${String(count)} ${count === 1 ? 'agent' : 'agents'}` : branch,
+        ...(location === null
+          ? {}
+          : { badge: { symbol: 'desktopcomputer', text: locationBadge(location) } }),
       });
     }
+    case 'addProjectPrompt':
+      return rowPresentation('No projects yet', null, {
+        tooltip: 'Add Project… registers a folder on this computer.',
+        accessibilityLabel: 'No projects yet. Add Project',
+      });
     case 'workspace':
       return workspacePresentation(node.workspaceState);
     case 'sectionHeader':
@@ -680,12 +911,33 @@ export function sidebarRowPresentation(
   node: SidebarNode,
   isExpanded: boolean,
 ): SidebarRowPresentation {
-  const row = presentNode(node, isExpanded);
+  let row = presentNode(node, isExpanded);
   // A closed row's descendants are missing from the visible rows, so only that ancestor gets the note.
-  if (isExpanded || !node.children.some(subtreeNeedsAttention)) return row;
+  if (!isExpanded && node.children.some(subtreeNeedsAttention)) {
+    row = {
+      ...row,
+      notes: [...row.notes, { text: 'Needs you', tone: 'accent' }],
+      accessibilityLabel: row.accessibilityLabel + ', Needs you',
+    };
+  }
+  if (row.badge !== undefined) {
+    row = { ...row, accessibilityLabel: row.accessibilityLabel + ', ' + row.badge.text };
+  }
+  return withHealth(row, node.location ?? null);
+}
+
+/** Greys a row whose computer cannot be reached and says why; it is never hidden. */
+function withHealth(
+  row: SidebarRowPresentation,
+  location: CheckoutLocation | null,
+): SidebarRowPresentation {
+  const reason = unreachableReason(location);
+  if (reason === null) return row;
   return {
     ...row,
-    notes: [...row.notes, { text: 'Needs you', tone: 'accent' }],
-    accessibilityLabel: row.accessibilityLabel + ', Needs you',
+    isDimmed: true,
+    tooltip:
+      (row.tooltip === undefined ? '' : row.tooltip + '\n') + reason + '. Shown as last known.',
+    accessibilityLabel: row.accessibilityLabel + ', ' + reason,
   };
 }

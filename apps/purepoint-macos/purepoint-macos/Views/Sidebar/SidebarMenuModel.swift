@@ -24,6 +24,10 @@ enum SidebarMenuAction: Equatable {
     case removeProject
     case moveProjectUp
     case moveProjectDown
+    /// Add a remote to a checkout that has none, and push it (MESH-PROJ.3).
+    case publishProject
+    /// Clone the project onto a computer that has no checkout of it (MESH-PROJ.4): nil is Local.
+    case openAt(machineId: UUID?)
 }
 
 extension SidebarMenuAction {
@@ -32,10 +36,14 @@ extension SidebarMenuAction {
         switch self {
         // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .moveProjectUp, .moveProjectDown, .startDaemon, .renameWorkspace:
+            .startDaemon, .renameWorkspace, .publishProject:
             true
+        // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
-            .removeMachine, .retryLayout, .hideProject:
+            .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+            false
+        // It runs on the chosen computer's daemon, which is offered only while it answers.
+        case .openAt:
             false
         }
     }
@@ -56,10 +64,63 @@ enum SidebarMenus {
         case .workspace(let workspace): entries = workspaceMenu(workspace)
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .project(let project): entries = projectMenu(project)
+        case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
         case .machine(let machine): return machineMenu(machine)
-        case .sectionHeader, .localMachine: return []
+        case .sectionHeader, .localMachine, .addProjectPrompt: return []
+        }
+        if let location = node.location, let reason = location.unreachableReason {
+            let unreachableEntries = unreachable(entries, reason: reason)
+            // A computer the user disconnected is one click from back (MESH-TREE.1).
+            guard location.health == .disconnected else { return unreachableEntries }
+            return [.action("Connect \(location.name)", .connectMachine)] + unreachableEntries
         }
         return node.owner?.isProvisional == true ? awaitingDaemon(entries) : entries
+    }
+
+    /// `entries` for a row whose computer cannot be reached: every action its daemon carries
+    /// out is disabled, under a first line that says why.
+    static func unreachable(_ entries: [SidebarMenuEntry], reason: String) -> [SidebarMenuEntry] {
+        [.action(reason, .showConnectionLog, isEnabled: false), .separator] + awaitingDaemon(entries)
+    }
+
+    /// A project row's menu: Publish… for a project with no remote (MESH-PROJ.3), Open at
+    /// <computer>… for each reachable computer without a checkout of it (MESH-PROJ.4), then
+    /// moving the whole project among the others (by project ID). Moves step among the
+    /// projects `shown` (the location filter may hide others).
+    private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
+        var entries: [SidebarMenuEntry] = []
+        if let checkout = group.publishableCheckout {
+            let publish: [SidebarMenuEntry] = [publishEntry]
+            if let reason = checkout.location.unreachableReason {
+                entries = unreachable(publish, reason: reason)
+            } else {
+                entries = checkout.project.isProvisional ? awaitingDaemon(publish) : publish
+            }
+        }
+        let openAt = openAtEntries(group)
+        if !openAt.isEmpty {
+            if !entries.isEmpty { entries.append(.separator) }
+            entries += openAt
+        }
+        guard let groups = shown.isEmpty ? group.primary?.appState?.projectGroups.map(\.id) : shown,
+            groups.count > 1, let index = groups.firstIndex(of: group.id),
+            !group.checkouts.allSatisfy(\.project.isProvisional)
+        else { return entries }
+        if !entries.isEmpty { entries.append(.separator) }
+        return entries + [
+            .action("Move Up", .moveProjectUp, isEnabled: index > 0),
+            .action("Move Down", .moveProjectDown, isEnabled: index < groups.count - 1),
+        ]
+    }
+
+    private static let publishEntry = SidebarMenuEntry.action("Publish\u{2026}", .publishProject)
+
+    /// "Open at <computer>…" for each computer the project can be cloned onto (MESH-PROJ.4).
+    static func openAtEntries(_ group: ProjectGroup) -> [SidebarMenuEntry] {
+        guard let appState = group.checkouts.lazy.compactMap(\.project.appState).first else { return [] }
+        return group.openAtLocations(among: appState.openAtComputers).map {
+            .action("Open at \($0.name)\u{2026}", .openAt(machineId: $0.machineId))
+        }
     }
 
     /// `entries` for a row drawn before the daemon confirmed its project (PERF-LAUNCH-1):
@@ -142,6 +203,11 @@ enum SidebarMenus {
 
     private static func projectMenu(_ project: ProjectState) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
+        // A checkout with no remote can be published from its own row (MESH-PROJ.3).
+        if project.identity?.isUnpublished == true {
+            entries.append(publishEntry)
+            entries.append(.separator)
+        }
         let aliveCount = project.allAgents.filter { $0.status.isAlive }.count
         if aliveCount > 0 {
             entries.append(.action("Kill All Agents (\(aliveCount))", .killAllProjectAgents))
@@ -149,13 +215,6 @@ enum SidebarMenus {
         }
         if project.isRemote, project.registry?.layoutErrorsByProject[project.projectId] != nil {
             entries.append(.action("Retry Layout", .retryLayout))
-        }
-        if let siblings = project.appState?.siblingProjects(of: project), siblings.count > 1,
-            let index = siblings.firstIndex(where: { $0 === project })
-        {
-            entries.append(.action("Move Up", .moveProjectUp, isEnabled: index > 0))
-            entries.append(.action("Move Down", .moveProjectDown, isEnabled: index < siblings.count - 1))
-            entries.append(.separator)
         }
         if project.isRemote {
             // Hiding is this device's choice; removing changes the machine for every device.
@@ -192,13 +251,6 @@ struct SidebarConfirmation: Equatable {
 
 @MainActor
 extension SidebarConfirmation {
-    static func disconnect(_ machine: MachineState, unsaved: [String]) -> SidebarConfirmation {
-        SidebarConfirmation(
-            title: "Disconnect \(machine.machine.name)?",
-            message: "Its projects close in PurePoint until you connect again." + unsavedWarning(unsaved),
-            confirmTitle: "Disconnect")
-    }
-
     static func removeMachine(_ machine: MachineState) -> SidebarConfirmation {
         SidebarConfirmation(
             title: "Remove \(machine.machine.name)?",

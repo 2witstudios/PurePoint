@@ -368,6 +368,20 @@ struct AgentShortcut: Identifiable {
     var id: String { scope.storageKey }
 }
 
+extension WorkspaceProject {
+    /// `projects` with each failed identity read replaced by the identity `previous` held for
+    /// the same root on the same machine (C1 Rev 2.1.2).
+    static func keepingIdentities(_ projects: [Self], previous: [Self]?) -> [Self] {
+        let known = Dictionary((previous ?? []).map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
+        return projects.map { project in
+            guard let before = known[project.id] else { return project }
+            var kept = project
+            kept.identity = PhoneProjectIdentity.merged(project.identity, previous: before)
+            return kept
+        }
+    }
+}
+
 struct WorkspaceProject: Codable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -376,6 +390,9 @@ struct WorkspaceProject: Codable, Identifiable, Sendable {
     /// The machine's saved workspaces in sidebar order. Older bridges, and a layout that
     /// couldn't be read, send none: the sidebar then lists agents.
     var workspaces: [SavedWorkspace]? = nil
+    /// The checkout's git identity (protocol 23, MESH-PROJ.1). Daemons below 23 and older
+    /// bridges send none, and the checkout then groups by its machine and root.
+    var identity: PhoneProjectIdentity? = nil
 }
 
 /// One saved workspace as the bridge summarizes it: each pane's tabs in order, as an agent
@@ -451,6 +468,8 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     var baseBranch: String?
     let status: String
     let agentIds: [String]
+    /// The owning project's git project ID (protocol 23); `projectId` is the project root.
+    var gitProjectId: String? = nil
 }
 
 struct WorkspaceWorktreeRow: Identifiable {
@@ -555,7 +574,13 @@ struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
 }
 
 struct WorkspaceOperation: Codable, Sendable {
-    struct Detail: Codable, Sendable { let agentId: String?; let worktreeId: String?; var projectIds: [String]? }
+    /// The base could not be fetched and nothing was created (C6). `localTip` is what the
+    /// explicit "Use local <base> at <sha>" retry would start from.
+    struct FetchFailure: Codable, Equatable, Sendable { let base: String; let reason: String; let localTip: String? }
+    struct Detail: Codable, Sendable {
+        let agentId: String?; let worktreeId: String?; var projectIds: [String]?
+        var fetchFailed: FetchFailure? = nil
+    }
     let operationId: String
     let state: String
     let message: String?
@@ -911,4 +936,240 @@ struct PhoneBrowserEvent: Sendable {
 @MainActor protocol PhoneBrowserStream: AnyObject {
     func receive(_ event: PhoneBrowserEvent)
     func transportChanged()
+}
+
+// MARK: - Projects by project ID (MESH-TREE.3)
+
+// The iPhone groups checkouts the way the desktop does (macOS ProjectGroup.swift, MESH-PROJ.2): every
+// checkout whose daemon reports the same project ID is one project, whichever computer it is on.
+// Each checkout keeps its machine and project root as the address its actions use. A phone has
+// no local checkout, so every badge names its computer (D-H12).
+
+/// A checkout's git identity, relayed by the bridge in camelCase (plan §9 C1). Every field is
+/// optional and read leniently: a field of the wrong type reads as absent.
+struct PhoneProjectIdentity: Codable, Equatable, Sendable {
+    var projectId: String?
+    var remoteKey: String?
+    /// The repository name in its original case (C1 Rev 2.1.2). Older daemons send none.
+    var repoName: String?
+    var remoteUrl: String?
+    var defaultBranch: String?
+    /// Nil when HEAD is detached.
+    var currentBranch: String?
+    /// HEAD's full SHA.
+    var head: String?
+    /// Why the identity could not be read; the checkout stays available.
+    var gitIdentityError: String?
+
+    init(projectId: String? = nil, remoteKey: String? = nil, repoName: String? = nil, remoteUrl: String? = nil,
+         defaultBranch: String? = nil, currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil) {
+        self.projectId = projectId; self.remoteKey = remoteKey; self.repoName = repoName; self.remoteUrl = remoteUrl
+        self.defaultBranch = defaultBranch; self.currentBranch = currentBranch; self.head = head
+        self.gitIdentityError = gitIdentityError
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, remoteKey, repoName, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), repoName: field(.repoName), remoteUrl: field(.remoteUrl),
+                  defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
+                  gitIdentityError: field(.gitIdentityError))
+    }
+
+    /// A read that failed (a timeout or a panic) reports the reason with no project ID (C1 Rev
+    /// 2.1.2); the client then keeps the last identity it knew for that checkout.
+    var isFailedRead: Bool { (projectId ?? "").isEmpty && !(gitIdentityError ?? "").isEmpty }
+
+    /// `next` for one checkout, or the identity known before it when `next` is a failed read:
+    /// the checkout stays in its project, carrying the new reason. Only removing the checkout
+    /// forgets it (the previous project list no longer holds it).
+    static func merged(_ next: Self?, previous: Self?) -> Self? {
+        guard let next, next.isFailedRead, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
+        kept.gitIdentityError = next.gitIdentityError
+        return kept
+    }
+
+    /// The project's title: the repository name in its original case (C1 Rev 2.1.2), else the
+    /// remote key's last path component, which some hosts lowercase (D-H15).
+    var repositoryName: String? {
+        if let repoName, !repoName.isEmpty { return repoName }
+        guard let remoteKey, let name = remoteKey.split(separator: "/").last, !name.isEmpty else { return nil }
+        return String(name)
+    }
+
+    /// What a checkout row is titled: its branch, or the short head when detached.
+    var branchTitle: String? {
+        if let currentBranch, !currentBranch.isEmpty { return currentBranch }
+        if let head, !head.isEmpty { return "detached at " + String(head.prefix(7)) }
+        return nil
+    }
+}
+
+/// Where a checkout lives. On a phone every location is a named computer (D-H12).
+struct PhoneCheckoutLocation: Hashable, Sendable {
+    enum Health: Hashable, Sendable {
+        case online
+        /// Not reachable now: its last-known checkouts stay, greyed, with the reason (D-H23).
+        case offline(String)
+    }
+
+    let machineId: String
+    let name: String
+    var health: Health = .online
+
+    /// The badge on every checkout row: the computer's name, never "Local" (D-H12).
+    var badge: String { name }
+    var isReachable: Bool { health == .online }
+    var unreachableReason: String? {
+        if case .offline(let reason) = health { return reason }
+        return nil
+    }
+
+    /// A machine's checkouts as the phone sees it now: reachable only while the bridge is
+    /// connected and the machine answered with usable metadata.
+    static func machine(_ machine: AgentMachine, connected: Bool) -> Self {
+        let health: Health
+        if !connected { health = .offline("Bridge disconnected") }
+        else if !machine.online { health = .offline(machine.error ?? "\(machine.name) is offline") }
+        else if machine.metadataStatus == "error" { health = .offline(machine.metadataError ?? "Inventory unavailable") }
+        else { health = .online }
+        return Self(machineId: machine.id, name: machine.name, health: health)
+    }
+
+    /// By computer name, then by machine ID (D-H19, with no Local on a phone).
+    static func precedes(_ a: Self, _ b: Self) -> Bool {
+        let order = a.name.localizedStandardCompare(b.name)
+        return order != .orderedSame ? order == .orderedAscending : a.machineId < b.machineId
+    }
+}
+
+/// One checkout of a project: a registered root on one computer.
+struct PhoneProjectCheckout: Identifiable {
+    let machine: AgentMachine
+    let project: WorkspaceProject
+    let location: PhoneCheckoutLocation
+    var id: String { WorkspaceLocation.key([machine.id, project.id]) }
+    /// The main checkout's row title: its branch, else (an older daemon) the project's name.
+    var title: String { project.identity?.branchTitle ?? project.name }
+    var isReachable: Bool { location.isReachable && project.available }
+    /// The checkout's worktrees, as the machine reports them.
+    var worktrees: [WorkspaceWorktree] { (machine.worktrees ?? []).filter { $0.projectId == project.id } }
+}
+
+/// One project: every checkout reporting the same project ID, or the one checkout its
+/// (machine, root) key names when its daemon reports no identity.
+struct PhoneProjectGroup: Identifiable {
+    let id: String
+    let name: String
+    let remoteKey: String?
+    /// By computer name.
+    let checkouts: [PhoneProjectCheckout]
+
+    /// The checkout that acts for the project row: the first reachable one.
+    var primary: PhoneProjectCheckout? { checkouts.first { $0.isReachable } ?? checkouts.first }
+    var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
+}
+
+enum PhoneProjectGrouping {
+    static let localOnlyPrefix = "l-"
+
+    /// The key a checkout groups by: its project ID, else its (machine, root) key, which is
+    /// how a daemon below protocol 23 is grouped (one project per root, as before).
+    static func groupKey(identity: PhoneProjectIdentity?, machine: String, root: String) -> String {
+        if let id = identity?.projectId, !id.isEmpty { return id }
+        return WorkspaceLocation.key([machine, root])
+    }
+
+    /// Every machine's registered projects grouped by project ID. Groups are in the order their
+    /// first checkout appears, reading computers by name and each computer's projects in its
+    /// saved order; checkouts within a group are by computer name. Home is not a project.
+    static func groups(_ machines: [AgentMachine], connected: Bool) -> [PhoneProjectGroup] {
+        let ordered = machines.enumerated().sorted { a, b in
+            let order = a.element.name.localizedStandardCompare(b.element.name)
+            return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
+        }.map(\.element)
+        var keys: [String] = []
+        var byKey: [String: [PhoneProjectCheckout]] = [:]
+        for machine in ordered {
+            let location = PhoneCheckoutLocation.machine(machine, connected: connected)
+            for project in machine.registeredProjects ?? [] where project.id != machine.machineHome?.id {
+                let key = groupKey(identity: project.identity, machine: machine.id, root: project.id)
+                if byKey[key] == nil { keys.append(key) }
+                byKey[key, default: []].append(PhoneProjectCheckout(machine: machine, project: project, location: location))
+            }
+        }
+        return keys.map { key in
+            let members = byKey[key, default: []].enumerated().sorted { a, b in
+                if a.element.location.machineId != b.element.location.machineId {
+                    return PhoneCheckoutLocation.precedes(a.element.location, b.element.location)
+                }
+                return a.offset < b.offset
+            }.map(\.element)
+            // Any checkout reporting the original-case name titles the project (C1 Rev 2.1.2).
+            let identities = members.compactMap(\.project.identity)
+            let identity = identities.first { $0.remoteKey != nil && $0.repoName?.isEmpty == false }
+                ?? identities.first { $0.remoteKey != nil }
+            return PhoneProjectGroup(id: key, name: identity?.repositoryName ?? members.first?.project.name ?? key,
+                                remoteKey: identity?.remoteKey, checkouts: members)
+        }
+    }
+
+    /// Computers for the Computers section (Home agents, connection state), by name.
+    static func computers(_ machines: [AgentMachine]) -> [AgentMachine] {
+        machines.enumerated().sorted { a, b in
+            let order = a.element.name.localizedStandardCompare(b.element.name)
+            return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
+        }.map(\.element)
+    }
+}
+
+// MARK: - New worktree location (MESH-PROJ.5)
+
+/// Where a new worktree runs: one of the computers that has a checkout of the project. The
+/// last choice is remembered per project ID on this phone (`lastLocation.<project_id>`, C6)
+/// until the hub keeps it (MESH-PROJ.6); with no history it is the first reachable checkout,
+/// since a phone has no Local (D-H13, D-H12).
+enum PhoneWorktreeLocations {
+    /// Fetch-first worktree creation needs protocol 24 (C6, C7).
+    static let fetchFirstProtocol = 24
+
+    static func storageKey(projectId: String) -> String { "lastLocation." + projectId }
+
+    /// The checkouts the picker lists, by computer name; unreachable ones are shown, not chosen.
+    static func choices(_ group: PhoneProjectGroup) -> [PhoneProjectCheckout] { group.checkouts }
+
+    /// The remembered computer when it still has a reachable checkout, else the first reachable.
+    static func defaultChoice(_ group: PhoneProjectGroup, remembered: String?) -> PhoneProjectCheckout? {
+        let reachable = group.checkouts.filter(\.isReachable)
+        return reachable.first { $0.machine.id == remembered } ?? reachable.first
+    }
+
+    static func remembered(_ group: PhoneProjectGroup, defaults: UserDefaults) -> String? {
+        defaults.string(forKey: storageKey(projectId: group.id))
+    }
+
+    static func remember(_ checkout: PhoneProjectCheckout, in group: PhoneProjectGroup, defaults: UserDefaults) {
+        defaults.set(checkout.machine.id, forKey: storageKey(projectId: group.id))
+    }
+
+    /// Whether to ask that computer's daemon to fetch the base from the remote first: only for a
+    /// checkout with a remote, on a daemon that can (otherwise the sheet says the base is local).
+    static func fetchesBase(_ checkout: PhoneProjectCheckout) -> Bool {
+        checkout.project.identity?.remoteKey != nil && (checkout.machine.protocolVersion ?? 0) >= fetchFirstProtocol
+    }
+
+    /// The group a checkout row or target belongs to.
+    static func group(machine: String, project: String, in groups: [PhoneProjectGroup]) -> PhoneProjectGroup? {
+        groups.first { $0.checkouts.contains { $0.machine.id == machine && $0.project.id == project } }
+    }
+
+    /// "Use local main at 0123456": the explicit choice offered when the fetch failed.
+    static func useLocalTitle(_ failure: WorkspaceOperation.FetchFailure) -> String? {
+        guard let tip = failure.localTip, !tip.isEmpty else { return nil }
+        return "Use local \(failure.base) at \(tip.prefix(7))"
+    }
 }

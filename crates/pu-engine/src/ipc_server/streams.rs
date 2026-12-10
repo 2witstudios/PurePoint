@@ -363,8 +363,7 @@ pub(super) async fn handle_conversation_stream(
 }
 
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
-    let projects = engine.registered_projects();
-    write_response(writer, &Response::ProjectsChanged { projects })
+    write_response(writer, &engine.project_list().await)
         .await
         .is_ok()
 }
@@ -890,6 +889,63 @@ async fn browser_stream_loop(
         }
     }
     true
+}
+
+/// `CloneProject`: every `CloneProgress` as it happens, then the final reply.
+/// A client that hangs up cancels the clone, as `CancelClone` would. The
+/// connection is the clone's alone: a request sent on it before the final
+/// reply is not served, and the connection closes after that reply.
+pub(super) async fn handle_clone_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    request_id: &str,
+    remote_url: &str,
+    dest_dir: &str,
+) -> bool {
+    let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let clone = engine.clone_project(request_id, remote_url, dest_dir, Some(progress));
+    tokio::pin!(clone);
+    let mut connected = true;
+    let mut cancelled = false;
+    // The connection is the clone's alone: a request sent on it is dropped,
+    // and the connection closes after the final reply. Reading goes on, so
+    // a hang-up still cancels the clone (gate review #8).
+    let mut sent_request = false;
+    let result = loop {
+        tokio::select! {
+            biased;
+            Some(update) = updates.recv() => {
+                if connected && write_response(writer, &update).await.is_err() {
+                    connected = false;
+                }
+            }
+            result = &mut clone => break result,
+            // Only a hang-up is acted on while the clone runs.
+            frame = read_frame(reader, partial), if connected && !cancelled => {
+                match frame {
+                    Ok(Frame::Line(_)) => sent_request = true,
+                    Ok(Frame::Eof) | Err(_) => connected = false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        connected = false;
+                    }
+                }
+            }
+        }
+        if !connected && !cancelled {
+            cancelled = true;
+            engine.cancel_clone_by_id(request_id);
+        }
+    };
+    // Progress sent before the clone ended goes out first.
+    while let Ok(update) = updates.try_recv() {
+        if connected && write_response(writer, &update).await.is_err() {
+            connected = false;
+        }
+    }
+    connected && write_response(writer, &result).await.is_ok() && !sent_request
 }
 
 #[cfg(test)]

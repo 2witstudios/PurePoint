@@ -35,6 +35,28 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
             }
             Err(CliError::DaemonError { code, message })
         }
+        Response::WorktreeFetchFailed {
+            ref base,
+            ref reason,
+            ref local_tip,
+            ..
+        } => {
+            if json {
+                print_response(&resp, true)?;
+            }
+            let hint = local_tip
+                .as_deref()
+                .map(|tip| {
+                    format!(
+                        "; run again with --allow-local-base to start from local {base} at {tip}"
+                    )
+                })
+                .unwrap_or_default();
+            Err(CliError::DaemonError {
+                code: "WORKTREE_FETCH_FAILED".into(),
+                message: format!("could not fetch {base}: {reason}{hint}"),
+            })
+        }
         other => Ok(other),
     }
 }
@@ -153,14 +175,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 c.unknown
             );
             for p in &report.projects {
-                if let Some(error) = &p.error {
-                    println!("{}: unavailable ({error})", p.project_root);
-                } else {
-                    println!(
-                        "{}: {} running, {} suspended, {} worktrees",
-                        p.project_root, p.counts.running, p.counts.suspended, p.counts.worktrees
-                    );
-                }
+                println!("{}", system::project_line(p));
             }
             for a in &report.agents {
                 println!(
@@ -237,7 +252,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ProjectsSubscribed => {
             println!("Projects subscription active");
         }
-        Response::ProjectsChanged { projects } => {
+        Response::ProjectsChanged { projects, .. } => {
             for root in projects {
                 println!("{root}");
             }
@@ -274,6 +289,26 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         } => {
             agents::print_assign_trigger_result(agent_id, trigger_name, *sequence_len);
         }
+        Response::PublishProjectResult {
+            project_root,
+            identity,
+            pushed_branch,
+        } => system::print_publish_result(project_root, identity, pushed_branch.as_deref()),
+        Response::SuggestedCloneDir { path } => println!("{path}"),
+        Response::CloneProgress { phase, percent, .. } => {
+            system::print_clone_progress(*phase, *percent);
+        }
+        Response::CloneProjectResult {
+            project_root,
+            identity,
+            ..
+        } => system::print_clone_result(project_root, identity),
+        Response::WorktreeFetchFailed {
+            base,
+            reason,
+            local_tip,
+            ..
+        } => system::print_worktree_fetch_failed(base, reason, local_tip.as_deref()),
         Response::CreateWorktreeResult { worktree_id } => {
             agents::print_create_worktree_result(worktree_id);
         }

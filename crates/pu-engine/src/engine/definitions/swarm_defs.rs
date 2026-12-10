@@ -283,7 +283,7 @@ impl Engine {
                     .replace("{index}", &wt_index.to_string())
             };
             match self
-                .handle_create_worktree(project_root, Some(wt_name.clone()), None, None)
+                .handle_create_worktree(project_root, Some(wt_name.clone()), None, None, false)
                 .await
             {
                 Response::CreateWorktreeResult { worktree_id } => {
@@ -458,6 +458,7 @@ fn swarm_spawn_params(
         no_trigger: false,
         trigger: None,
         placement: None,
+        fetch_base: false,
     }
 }
 

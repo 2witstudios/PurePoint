@@ -20,6 +20,20 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// Run git with no stdin (it can never stop to prompt) and a timeout, killing
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
+    let command = noninteractive_git(args, cwd).output();
+    tokio::time::timeout(GIT_TIMEOUT, command)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {} timed out", args.join(" ")),
+            )
+        })?
+}
+
+/// git that can never stop to prompt: no stdin, no askpass, no terminal
+/// prompt, killed when dropped. The caller chooses how to run it.
+fn noninteractive_git(args: &[&str], cwd: &Path) -> tokio::process::Command {
     let mut command = scoped_git_command(cwd);
     command
         .args(args)
@@ -40,18 +54,10 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
                 .as_deref(),
         ),
     );
-    let command = command
+    command
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    tokio::time::timeout(GIT_TIMEOUT, command)
-        .await
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("git {} timed out", args.join(" ")),
-            )
-        })?
+        .kill_on_drop(true);
+    command
 }
 
 fn scoped_git_command(cwd: &Path) -> tokio::process::Command {
@@ -111,6 +117,41 @@ async fn run_git(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Never let a remote URL a client supplied run a command (`ext::`) or
+/// reach a file descriptor (`fd::`).
+const REMOTE_GUARD: &[&str] = &[
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+];
+
+/// Run a git command that contacts a client-supplied remote: no prompts,
+/// the usual timeout, and the `ext::`/`fd::` transports refused. The caller
+/// reads the exit status and redacts stderr before showing it.
+pub(crate) async fn remote_git_output(
+    args: &[&str],
+    cwd: &Path,
+) -> Result<std::process::Output, std::io::Error> {
+    let mut full = REMOTE_GUARD.to_vec();
+    full.extend_from_slice(args);
+    git_output(&full, cwd).await
+}
+
+/// A git command against a client-supplied remote, for a caller that reads
+/// its output as it runs (a clone's progress): the same guards as
+/// [`remote_git_output`] and no timeout; the caller kills it by dropping it.
+pub(crate) fn remote_git_command(args: &[&str], cwd: &Path) -> tokio::process::Command {
+    let mut full = REMOTE_GUARD.to_vec();
+    full.extend_from_slice(args);
+    noninteractive_git(&full, cwd)
+}
+
+/// Run a local git command, returning trimmed stdout or the stderr as the error.
+pub(crate) async fn local_git(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
+    run_git(args, cwd).await
 }
 
 /// Prepare a selected folder for its first worktree without touching the index.
@@ -173,7 +214,11 @@ pub async fn create_worktree(
     base: &str,
 ) -> Result<(), std::io::Error> {
     let wt_str = worktree_path.to_string_lossy();
-    let add = ["worktree", "add", "-b", branch, &wt_str, base];
+    // A managed branch never tracks its base: from a remote-tracking start
+    // point (C6 fetch-first) git's default `branch.autoSetupMerge` would make
+    // `origin/main` its upstream, and `git push`/`pull`/`gh pr create` would
+    // then aim at the base branch.
+    let add = ["worktree", "add", "--no-track", "-b", branch, &wt_str, base];
     if run_git(&add, repo_root).await.is_ok() {
         return Ok(());
     }

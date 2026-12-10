@@ -41,19 +41,20 @@ struct SidebarOutlineModelTests {
 
     // MARK: - Tree
 
-    @Test func givenMachinesShouldAppendAMachinesSectionWithEachMachinesProjectsUnderIt() {
+    @Test func givenAMachineAndNoProjectsShouldShowAddProjectThenTheComputersSection() {
         let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
 
-        #expect(nodes.map(\.id) == ["section:ENVIRONMENTS", "machine-node:" + machine.id.uuidString.lowercased()])
-        #expect(nodes[1].rowKey == SidebarNode.machineKey(machine.id))
+        #expect(nodes.map(\.id) == ["add-project", "section:COMPUTERS", "machine-node:" + machine.id.uuidString.lowercased()])
+        #expect(nodes[2].rowKey == SidebarNode.machineKey(machine.id))
+        #expect(!SidebarTree.isSelectable(nodes[0]))
     }
 
-    @Test func givenNoMachinesShouldShowNoMachinesSection() {
+    @Test func givenNoMachinesShouldShowTheProjectWithItsCheckoutRowsAndNoComputersSection() {
         let project = makeProject(root: "/tmp/p", worktreeCount: 1)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
-        #expect(nodes.map(\.id) == [project.projectId])
-        #expect(nodes[0].children.map(\.id) == ["wt-0"])
+        #expect(nodes.map(\.id) == [SidebarNode.projectGroupID(project.groupKey)])
+        #expect(nodes[0].children.map(\.id) == [project.projectId, "wt-0"])
     }
 
     @Test func givenAChangedWorktreeParentShouldRebuildTheOutlineAndKeepItsRowKey() throws {
@@ -62,16 +63,16 @@ struct SidebarOutlineModelTests {
         let scopedWorkspaces = [project.projectId: [workspace]]
         let oldRender = SidebarRenderState.make(
             projects: [project], machines: [], workspacesByProject: scopedWorkspaces)
-        let oldChild = SidebarNode.projectNode(project, workspaces: [workspace]).children[2]
+        let oldChild = SidebarNode.checkoutNodes(project, workspaces: [workspace]).worktrees[2]
         project.worktrees[1].parentWorktreeId = "wt-0"
         project.worktrees[2].parentWorktreeId = "wt-1"
         let newRender = SidebarRenderState.make(
             projects: [project], machines: [], workspacesByProject: scopedWorkspaces)
-        let root = SidebarNode.projectNode(project, workspaces: [workspace])
-        let child = try #require(root.children.first?.children.first?.children.first)
+        let rows = SidebarNode.checkoutNodes(project, workspaces: [workspace])
+        let child = try #require(rows.worktrees.first?.children.first?.children.first)
 
         #expect(newRender != oldRender)
-        #expect(root.children.map(\.id) == ["wt-0", "wt-3"])
+        #expect(rows.worktrees.map(\.id) == ["wt-0", "wt-3"])
         #expect(child.id == "wt-2")
         #expect(child.rowKey == oldChild.rowKey)
         #expect(child.children.map(\.id) == [workspace.id])
@@ -81,14 +82,15 @@ struct SidebarOutlineModelTests {
         let project = makeProject(root: "/tmp/expansion", worktreeCount: 2)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
         let projectKey = nodes[0].rowKey
-        let closedChild = nodes[0].children[0].rowKey
+        let checkoutKey = nodes[0].children[0].rowKey
+        let closedChild = nodes[0].children[1].rowKey
 
         let closedParent = SidebarTree.expansion(nodes, closedRowKeys: [projectKey, closedChild])
         #expect(closedParent.open.isEmpty)
         #expect(closedParent.closed == [projectKey, closedChild])
 
         let openParent = SidebarTree.expansion(nodes, closedRowKeys: [closedChild, "gone"])
-        #expect(openParent.open.map(\.rowKey) == [projectKey, nodes[0].children[1].rowKey])
+        #expect(openParent.open.map(\.rowKey) == [projectKey, checkoutKey, nodes[0].children[2].rowKey])
         #expect(openParent.closed == [closedChild])
     }
 
@@ -100,16 +102,19 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.isSettled(nodes()))
     }
 
-    @Test func givenHomeSessionsShouldShowThemBeforeProjectsOnTheLocalMachine() {
+    @Test func givenHomeSessionsShouldShowThemUnderThisComputerBelowTheProjects() {
         let home = makeProject(root: "/tmp/desktop-home-state", worktreeCount: 0)
         let project = makeProject(root: "/tmp/desktop-project", worktreeCount: 0)
         let workspace = Workspace.adopting(agentId: "home-terminal", container: .projectRoot)
         let nodes = SidebarTree.build(
             projects: [project], machines: [], workspacesByProject: [home.projectId: [workspace]],
             localName: "Mac Studio", localHome: home)
-        #expect(nodes.map(\.id) == ["section:ENVIRONMENTS", SidebarNode.machineID(nil)])
-        #expect(nodes[1].children.map(\.id) == [workspace.id, project.projectId])
-        #expect(SidebarTree.selection(for: nodes[1]) == .environment(nil))
+        #expect(nodes.map(\.id) == [
+            SidebarNode.projectGroupID(project.groupKey), "section:COMPUTERS", SidebarNode.machineID(nil),
+        ])
+        #expect(nodes[2].children.map(\.id) == [workspace.id])
+        #expect(nodes[2].presentation(isExpanded: true).notes == [.init(text: "(this computer)", tone: .quiet)])
+        #expect(SidebarTree.selection(for: nodes[2]) == .environment(nil))
     }
 
     @Test func givenARowShouldReportTheSelectionTheMacReports() {
@@ -118,9 +123,13 @@ struct SidebarOutlineModelTests {
         let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(
             projects: [project], machines: [machine], workspacesByProject: [project.projectId: [workspace]])
-        let worktree = nodes[0].children[0]
+        let checkout = nodes[0].children[0]
+        let worktree = nodes[0].children[1]
 
-        #expect(SidebarTree.selection(for: nodes[0]) == .project(project.projectId))
+        #expect(SidebarTree.selection(for: nodes[0]) == .projectGroup(project.groupKey, checkout: project.projectId))
+        #expect(SidebarTree.matches(nodes[0], selection: .projectGroup(project.groupKey, checkout: project.projectId)))
+        #expect(!SidebarTree.matches(checkout, selection: .projectGroup(project.groupKey, checkout: project.projectId)))
+        #expect(SidebarTree.selection(for: checkout) == .project(project.projectId))
         #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0", projectId: project.projectId))
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))
         #expect(SidebarTree.selection(for: nodes[1]) == nil)
@@ -129,7 +138,8 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.isSelectable(nodes[2]))
         #expect(SidebarTree.targetId(for: .nav(.agents)) == nil)
         #expect(SidebarTree.targetId(for: .channel(project.projectId)) == project.projectId)
-        #expect(SidebarTree.ancestors(where: { $0.id == workspace.id }, in: nodes).map(\.id) == [project.projectId, "wt-0"])
+        #expect(SidebarTree.ancestors(where: { $0.id == workspace.id }, in: nodes).map(\.id)
+            == [SidebarNode.projectGroupID(project.groupKey), "wt-0"])
         #expect(SidebarTree.worktreeNode(id: "wt-0", in: nodes) === worktree)
     }
 }
@@ -211,8 +221,10 @@ extension SidebarOutlineModelTests {
         #expect(SidebarRowPresentation.displayBranch("release/1.4") == "release/1.4")
         #expect(SidebarRowPresentation.displayBranch("topic/pu/sample") == "topic/pu/sample")
 
-        let quiet = SidebarNode.projectNode(makeProject(root: "/tmp/quiet", worktreeCount: 0), workspaces: [])
-        let populated = SidebarNode.projectNode(makeProject(root: "/tmp/populated", worktreeCount: 1), workspaces: [])
+        let quiet = SidebarTree.build(
+            projects: [makeProject(root: "/tmp/quiet", worktreeCount: 0)], machines: [], workspacesByProject: [:])[0]
+        let populated = SidebarTree.build(
+            projects: [makeProject(root: "/tmp/populated", worktreeCount: 1)], machines: [], workspacesByProject: [:])[0]
         #expect(quiet.presentation(isExpanded: false).nameTone == .primary)
         #expect(!quiet.presentation(isExpanded: false).nameIsMedium)
         #expect(populated.presentation(isExpanded: true).nameTone == .primary)
@@ -228,17 +240,17 @@ extension SidebarOutlineModelTests {
         #expect(row.accessibilityLabel == "pu/sample")
     }
 
-    @Test func givenAttentionUnderAMachineShouldShowItOnlyOnTheVisibleClosedAncestor() throws {
+    @Test func givenAttentionUnderAProjectShouldShowItOnlyOnTheVisibleClosedAncestor() throws {
         let now = Date()
         let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
         let workspace = Workspace.adopting(agentId: "primary", container: .worktree("wt-0"))
-        let machine = MachineState(machine: Machine(name: "Sample", sshHost: "sample"), appState: nil, registry: nil)
         for state in ["permission", "working"] {
             project.worktrees[0].agents = [sidebarSignalAgent("primary", state: state, now: now)]
-            let parent = SidebarNode.projectNode(project, workspaces: [workspace], now: now)
-            let root = SidebarNode(kind: .machine(machine), rowKey: "sample", children: [parent])
-            let worktree = try #require(parent.children.first)
-            for node in [root, parent, worktree] {
+            let root = try #require(SidebarTree.build(
+                projects: [project], machines: [], workspacesByProject: [project.projectId: [workspace]], now: now).first)
+            let worktree = try #require(root.children.last)
+            #expect(!root.children[0].presentation(isExpanded: false).notes.contains(.needsYou))
+            for node in [root, worktree] {
                 let collapsed = node.presentation(isExpanded: false)
                 #expect(collapsed.notes.contains(.needsYou) == (state == "permission"))
                 #expect(collapsed.accessibilityLabel.contains("Needs you") == (state == "permission"))
@@ -273,7 +285,8 @@ extension SidebarOutlineModelTests {
         let nodes = SidebarTree.build(
             projects: [project], machines: [], workspacesByProject: [project.projectId: workspaces],
             now: drawnAt ?? now)
-        let keys = nodes[0].children.map { $0.children[0].rowKey }
+        // The main checkout leads the project's rows; each worktree holds one workspace.
+        let keys = nodes[0].children.dropFirst().map { $0.children[0].rowKey }
         return (SidebarTree.rowSnapshots(nodes), keys)
     }
 
@@ -306,8 +319,8 @@ extension SidebarOutlineModelTests {
         let project = makeProject(root: "/tmp/sidebar-diff-attention", worktreeCount: 0)
         let before = signalTree(project, states: ["idle", "idle"], now: now)
         let after = signalTree(project, states: ["permission", "idle"], now: now)
-        let projectKey = SidebarNode.rowKey("project", project.projectId)
-        let worktreeKey = SidebarNode.rowKey("worktree", "wt-0", under: projectKey)
+        let projectKey = SidebarNode.projectGroupRowKey(project.groupKey)
+        let worktreeKey = SidebarNode.rowKey("worktree", "wt-0", under: SidebarNode.checkoutRowKey(project))
         #expect(SidebarTree.change(from: before.rows, to: after.rows)
             == .rows([projectKey, worktreeKey, after.workspaceKeys[0]]))
     }

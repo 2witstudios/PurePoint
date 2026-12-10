@@ -8,7 +8,7 @@ use pu_core::protocol::{Request, Response};
 
 use super::{Emit, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState};
 use super::{emit_state, next_reply};
-use crate::daemon::client::{DaemonClient, DaemonError, write_request};
+use crate::daemon::client::{DaemonClient, DaemonError, parse, write_request};
 
 /// Runs until the task is aborted.
 pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
@@ -58,14 +58,22 @@ async fn stream(client: &DaemonClient, emit: &Emit) -> DaemonError {
         SubscriptionState::Subscribed,
     );
     loop {
-        match next_reply(&mut reader).await {
-            Ok(Ok(Response::ProjectsChanged { projects })) => {
-                // Before the front end hears of them, so its first reads are allowed.
-                crate::files::roots::global().set_daemon_projects(&projects);
-                emit(SubscriptionEvent::Projects { projects });
-            }
-            Ok(_) => {}
-            Err(error) => return error,
+        let line = match reader.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => return DaemonError::Eof,
+            Err(e) => return DaemonError::Io(format!("Reading from the daemon failed: {e}")),
+        };
+        if let Ok(Response::ProjectsChanged {
+            projects,
+            identities,
+        }) = parse(line)
+        {
+            // Before the front end hears of them, so its first reads are allowed.
+            crate::files::roots::global().set_daemon_projects(&projects);
+            emit(SubscriptionEvent::Projects {
+                projects,
+                identities,
+            });
         }
     }
 }

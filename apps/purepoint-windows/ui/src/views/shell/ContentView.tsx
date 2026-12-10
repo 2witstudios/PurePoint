@@ -27,6 +27,8 @@ import { runWindowAction } from '../../services/windowChrome.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { SettingsView } from '../settings/SettingsView.tsx';
 import { SidebarView } from '../sidebar/SidebarView.tsx';
+import { NewWorktreeLocationDialog } from '../sidebar/NewWorktreeLocationDialog.tsx';
+import { useNewWorktreeDialog } from '../../state/newWorktreeDialog.ts';
 import { createPaneActions } from '../panegrid/paneCommands.ts';
 import {
   TabCloseConfirmationDialog,
@@ -283,6 +285,24 @@ export function ContentView() {
     followSelection(app, selection);
   }, [app, selection]);
 
+  // A selected project row whose project changed ID (published, MESH-PROJ.3) follows it, keeping
+  // its pinned checkout: AppState moves its own selection, and this one takes it.
+  useEffect(
+    () =>
+      app.store.subscribe((state) => {
+        const moved = state.activeSidebarSelection;
+        if (moved?.kind !== 'projectGroup') return;
+        setSelection((current) =>
+          current?.kind === 'projectGroup' &&
+          current.checkout === moved.checkout &&
+          current.id !== moved.id
+            ? moved
+            : current,
+        );
+      }),
+    [app],
+  );
+
   // A workspace row picks that workspace's pane grid; Ctrl+click has nothing to add to it.
   const select = useCallback(
     (next: SidebarSelection | null) => {
@@ -469,6 +489,7 @@ export function ContentView() {
         <ShellBanners />
         <TabCloseConfirmationDialog />
         <CommandPaletteHost />
+        <NewWorktreeLocationHost />
         {showSettings && (
           <SettingsOverlay
             app={app}
@@ -480,5 +501,21 @@ export function ContentView() {
         <UpdateDialog />
       </div>
     </TitlebarClearanceProvider>
+  );
+}
+
+/** The New worktree location dialog (MESH-PROJ.5), above everything while it is up. */
+function NewWorktreeLocationHost() {
+  const target = useNewWorktreeDialog((state) => state.target);
+  const serial = useNewWorktreeDialog((state) => state.serial);
+  if (target === null) return null;
+  return (
+    <NewWorktreeLocationDialog
+      key={serial}
+      target={target}
+      onDismiss={() => {
+        useNewWorktreeDialog.getState().open(null);
+      }}
+    />
   );
 }

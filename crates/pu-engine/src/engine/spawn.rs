@@ -448,6 +448,7 @@ impl Engine {
             trigger: trigger_param,
             placement,
             mode,
+            fetch_base,
         } = params;
         let _perf = crate::perf::span("spawn");
         // The project lock orders spawns against project removal. Removal
@@ -778,13 +779,23 @@ impl Engine {
             )
         };
 
+        // C6: only a new worktree fetches its base.
+        let fetch_base = fetch_base && !root && worktree.is_none();
+        let (base, start) = match self
+            .prefetch_worktree_base(&project_root, base, fetch_base)
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(error) => return error,
+        };
         let WorktreeBase {
             branch: base_branch,
+            start,
             pinned_commit,
             parent_worktree_id,
             _parent_activity,
         } = match self
-            .resolve_worktree_base(&project_root, base, parent_worktree_id)
+            .resolve_worktree_base(&project_root, base, parent_worktree_id, start)
             .await
         {
             Ok(base) => base,
@@ -860,7 +871,7 @@ impl Engine {
                     root_path,
                     &wt_path,
                     &branch,
-                    &base_branch,
+                    start.as_deref().unwrap_or(&base_branch),
                     pinned_commit.as_deref(),
                 )
                 .await
@@ -1826,6 +1837,8 @@ mod project_lock_tests {
             project_root: root.clone(),
             name: Some("same".into()),
             base: None,
+            fetch_base: false,
+            allow_local_base: false,
         };
 
         // when

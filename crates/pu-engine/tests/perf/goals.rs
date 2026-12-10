@@ -429,6 +429,8 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
                 project_root: root(&p),
                 name: Some(format!("ag7-{i}")),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await?;
         let Response::CreateWorktreeResult { worktree_id } = reply else {

@@ -263,6 +263,8 @@ async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_a
             no_trigger: false,
             trigger: None,
             placement: None,
+            fetch_base: false,
+            allow_local_base: false,
         })
         .await;
     let agent_id = match resp {

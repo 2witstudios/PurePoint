@@ -24,6 +24,16 @@ import type {
 } from '../protocol';
 import { normalizeAgentStatus } from '../model/agentStatus';
 import { daemonRequest } from './daemon';
+import type {
+  ClonePhase,
+  CloneProgress,
+  CloneProjectResult,
+  ProjectGitIdentity,
+  ProjectIdentityEntry,
+  PublishProjectResult,
+  SuggestedCloneDir,
+  WorktreeFetchFailed,
+} from './subscriptions';
 
 // MARK: - Requesters
 
@@ -37,6 +47,40 @@ export const localDaemonClient: DaemonRequester = { send: daemonRequest };
 
 // A machine's daemon is `machineDaemonClient` (services/machines.ts, WIN-8.14): the backend's
 // ssh relay carries every request to it.
+
+/**
+ * A request whose reply is a stream of frames (a C5 `clone_project`): `onFrame` gets each reply,
+ * parsed, until it returns true. Rejects when the stream ends first.
+ */
+export interface DaemonStreamRequester {
+  stream(request: unknown, onFrame: (frame: unknown) => boolean): Promise<void>;
+}
+
+/** A {@link DaemonStreamRequester} over a line-framed transport: one stream for the request. */
+export function transportStreamRequester(transport: DaemonTransport): DaemonStreamRequester {
+  return {
+    async stream(request, onFrame) {
+      const stream = await transport.openStream();
+      try {
+        await stream.send(new TextEncoder().encode(JSON.stringify(request) + '\n'));
+        const reader = new DaemonLineReader(stream);
+        const decoder = new TextDecoder();
+        for (;;) {
+          const line = decoder.decode(await reader.readLine());
+          let frame: unknown;
+          try {
+            frame = JSON.parse(line);
+          } catch {
+            frame = undefined;
+          }
+          if (onFrame(frame)) return;
+        }
+      } finally {
+        stream.close();
+      }
+    },
+  };
+}
 
 // MARK: - Errors
 
@@ -365,6 +409,171 @@ function passthrough<K extends Response['type']>(): VariantDecoder<K> {
   return (o) => o as Variant<K>;
 }
 
+const IDENTITY_FIELDS = [
+  'project_id',
+  'remote_key',
+  'remote_url',
+  'default_branch',
+  'current_branch',
+  'head',
+  'git_identity_error',
+] as const;
+
+/**
+ * One root's git identity (MESH-PROJ.1): its root plus whichever identity fields the daemon
+ * sent. A field that is absent stays absent; one that is not a string is dropped.
+ */
+const projectIdentityEntry: Decoder<ProjectIdentityEntry> = (v, p) => {
+  const o = object(v, p);
+  const entry: Record<string, string | null> = { project_root: at(o, 'project_root', string, p) };
+  for (const field of IDENTITY_FIELDS) {
+    if (field in o) entry[field] = lenient(string)(o[field], `${p}.${field}`);
+  }
+  return entry as unknown as ProjectIdentityEntry;
+};
+
+/** A C1 identity: whichever identity fields the daemon sent, each dropped if not a string. */
+const projectGitIdentity: Decoder<ProjectGitIdentity> = (v, p) => {
+  const o = object(v, p);
+  const identity: Record<string, string | null> = {};
+  for (const field of IDENTITY_FIELDS) {
+    if (field in o) identity[field] = lenient(string)(o[field], `${p}.${field}`);
+  }
+  return identity;
+};
+
+// MARK: Protocol 24 (C4 to C6), each read leniently in DECODERS.
+
+/** `publish_project_result` (C4): the published root, its new identity and the branch pushed. */
+const decodePublishProjectResultVariant: VariantDecoder<'publish_project_result'> = (o) => ({
+  type: 'publish_project_result',
+  project_root: at(o, 'project_root', string, '$'),
+  identity: at(o, 'identity', projectGitIdentity, '$'),
+  pushed_branch: at(o, 'pushed_branch', lenient(string), '$'),
+});
+
+/** `suggested_clone_dir` (C5): where a clone would go by default. */
+const decodeSuggestedCloneDirVariant: VariantDecoder<'suggested_clone_dir'> = (o) => ({
+  type: 'suggested_clone_dir',
+  path: at(o, 'path', string, '$'),
+});
+
+const CLONE_PHASES = [
+  'connecting',
+  'receiving',
+  'resolving',
+  'checkout',
+] as const satisfies readonly ClonePhase[];
+
+/** `clone_progress` (C5); `percent` is null while git reports none, absent or not. */
+const decodeCloneProgressVariant: VariantDecoder<'clone_progress'> = (o) => {
+  const percent = at(o, 'percent', lenient(number), '$');
+  return {
+    type: 'clone_progress',
+    request_id: at(o, 'request_id', string, '$'),
+    phase: at(o, 'phase', oneOf(CLONE_PHASES), '$'),
+    percent: percent === null ? null : Math.min(100, Math.max(0, Math.round(percent))),
+  };
+};
+
+/** `clone_project_result` (C5): the registered checkout and its identity. */
+const decodeCloneProjectResultVariant: VariantDecoder<'clone_project_result'> = (o) => ({
+  type: 'clone_project_result',
+  request_id: at(o, 'request_id', string, '$'),
+  project_root: at(o, 'project_root', string, '$'),
+  identity: at(o, 'identity', projectGitIdentity, '$'),
+});
+
+/** `worktree_fetch_failed` (C6): the base could not be fetched and nothing was created. */
+const decodeWorktreeFetchFailedVariant: VariantDecoder<'worktree_fetch_failed'> = (o) => ({
+  type: 'worktree_fetch_failed',
+  project_root: at(o, 'project_root', string, '$'),
+  base: at(o, 'base', string, '$'),
+  reason: at(o, 'reason', string, '$'),
+  local_tip: at(o, 'local_tip', lenient(string), '$'),
+});
+
+/** `value` read with the `DECODERS` entry for `type`, or null when it is not one. */
+function decodeOne<K extends Response['type']>(
+  type: K,
+  decode: VariantDecoder<K>,
+  value: unknown,
+): Variant<K> | null {
+  try {
+    const o = object(value, '$');
+    return o.type === type ? decode(o) : null;
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
+
+/** `publish_project_result` (C4), or null when `value` is not one. */
+export function decodePublishProjectResult(value: unknown): PublishProjectResult | null {
+  return decodeOne('publish_project_result', decodePublishProjectResultVariant, value);
+}
+
+/** `suggested_clone_dir` (C5), or null when `value` is not one. */
+export function decodeSuggestedCloneDir(value: unknown): SuggestedCloneDir | null {
+  return decodeOne('suggested_clone_dir', decodeSuggestedCloneDirVariant, value);
+}
+
+/** One reply a `clone_project` stream carries: progress, the result, or the daemon's refusal. */
+export type CloneFrame =
+  | CloneProgress
+  | CloneProjectResult
+  | { readonly type: 'error'; readonly code: string; readonly message: string };
+
+/**
+ * One frame of a `clone_project` stream (C5). Null for anything else, including a phase this
+ * client does not know.
+ */
+export function decodeCloneFrame(value: unknown): CloneFrame | null {
+  try {
+    const o = object(value, '$');
+    switch (o.type) {
+      case 'clone_progress':
+        return decodeCloneProgressVariant(o);
+      case 'clone_project_result':
+        return decodeCloneProjectResultVariant(o);
+      case 'error':
+        return {
+          type: 'error',
+          code: at(o, 'code', lenient(string), '$') ?? '',
+          message: at(o, 'message', lenient(string), '$') ?? '',
+        };
+      default:
+        return null;
+    }
+  } catch (error) {
+    if (error instanceof DecodeError) return null;
+    throw error;
+  }
+}
+
+/** `worktree_fetch_failed` (C6), or null when `value` is not one. */
+export function decodeWorktreeFetchFailed(value: unknown): WorktreeFetchFailed | null {
+  return decodeOne('worktree_fetch_failed', decodeWorktreeFetchFailedVariant, value);
+}
+
+/**
+ * `projects_changed` with each root's git identity (`identities`) when the daemon sends it. A
+ * daemon without the identity push leaves the field undefined, so the app reads identities from
+ * `inventory(kind: projects)` instead.
+ */
+type ProjectsChangedWire = Variant<'projects_changed'> & {
+  readonly identities?: Array<ProjectIdentityEntry> | null;
+};
+
+function decodeProjectsChanged(o: Record<string, unknown>): ProjectsChangedWire {
+  const identities = at(o, 'identities', optional(array(projectIdentityEntry), undefined), '$');
+  return {
+    type: 'projects_changed',
+    projects: at(o, 'projects', strings, '$'),
+    ...(identities === undefined ? {} : { identities }),
+  };
+}
+
 const statusPayload = (o: Record<string, unknown>) => ({
   worktrees: at(o, 'worktrees', optional(array(decodeWorktreeEntry), []), '$'),
   agents: at(o, 'agents', optional(array(decodeAgentStatusReport), []), '$'),
@@ -381,6 +590,12 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   agent_resolved: passthrough(),
   push_devices: passthrough(),
   push_test_result: passthrough(),
+  // Protocol 24 (C4 to C6).
+  publish_project_result: decodePublishProjectResultVariant,
+  suggested_clone_dir: decodeSuggestedCloneDirVariant,
+  clone_progress: decodeCloneProgressVariant,
+  clone_project_result: decodeCloneProjectResultVariant,
+  worktree_fetch_failed: decodeWorktreeFetchFailedVariant,
   project_order: (o) => ({
     type: 'project_order',
     project_roots: at(o, 'project_roots', strings, '$'),
@@ -402,10 +617,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   init_result: (o) => ({ type: 'init_result', created: at(o, 'created', boolean, '$') }),
   project_removed: passthrough(),
   projects_subscribed: () => ({ type: 'projects_subscribed' }),
-  projects_changed: (o) => ({
-    type: 'projects_changed',
-    projects: at(o, 'projects', strings, '$'),
-  }),
+  projects_changed: decodeProjectsChanged,
   spawn_result: (o) => ({
     type: 'spawn_result',
     worktree_id: at(o, 'worktree_id', optional(string, null), '$'),

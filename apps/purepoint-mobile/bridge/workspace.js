@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { daemonRequest, inventoryAgent } from "./daemon.js";
 import { grantedHome, readHomeAgents } from "./machine-home.js";
 import { workspaceLayout } from "./workspace-layout.js";
+import { projectIdentity, worktreeProjectId } from "./project-identity.js";
 
 export const workspaceFeatures = Object.freeze({
   version: 1,
@@ -139,6 +140,8 @@ const inventoryProject = (p) => ({
   available: p.available,
   error: p.error ?? null,
   counts: p.counts,
+  // Protocol 23 git identity (C1). Undefined from older daemons, so JSON leaves it out.
+  identity: projectIdentity(p),
 });
 
 const inventoryWorktree = (w) => ({
@@ -151,6 +154,8 @@ const inventoryWorktree = (w) => ({
   baseBranch: w.base_branch ?? null,
   status: w.status,
   agentIds: w.agent_ids,
+  // The owning project's git project ID (C1); `projectId` stays the project root.
+  gitProjectId: worktreeProjectId(w),
 });
 
 /**
@@ -317,9 +322,11 @@ const fields = {
     "presetId",
     "prompt",
     "planMode",
+    "fetchBase",
+    "allowLocalBase",
     ...placementFields,
   ],
-  "workspace.createWorktree": ["name", "base", "parentWorktreeId"],
+  "workspace.createWorktree": ["name", "base", "parentWorktreeId", "fetchBase", "allowLocalBase"],
   "workspace.terminal": ["target", "worktreeId", ...placementFields],
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
@@ -334,6 +341,55 @@ const fingerprint = (request) =>
       .sort()
       .map((k) => [k, request[k]]),
   );
+
+/** Fetch-first worktrees (C6) need protocol 24 (C7). */
+export const fetchFirstProtocol = 24;
+
+/**
+ * The C6 flags for a new worktree (Rev 2.1). `fetchBase` fetches the base from the remote first;
+ * `allowLocalBase` is the explicit "Use local <base> at <sha>" choice: create from the local tip
+ * and do not fetch, so the daemon gets `fetch_base: false, allow_local_base: true`. Both need
+ * protocol 24; an older daemon is refused rather than sent the request without the fetch.
+ * Nested worktrees never fetch, so the flags are refused there.
+ */
+async function fetchFirst(machine, r, signal, check) {
+  if (r.fetchBase === undefined && r.allowLocalBase === undefined) return {};
+  if (
+    (r.fetchBase !== undefined && typeof r.fetchBase !== "boolean") ||
+    (r.allowLocalBase !== undefined && typeof r.allowLocalBase !== "boolean")
+  )
+    fail("invalid", "fetchBase and allowLocalBase must be booleans");
+  if (r.parentWorktreeId !== undefined)
+    fail("invalid", "A child worktree starts from its parent and never fetches");
+  if (r.allowLocalBase === true && r.fetchBase === true)
+    fail("invalid", "Use the local base or fetch it, not both");
+  if (r.fetchBase !== true && r.allowLocalBase !== true) return {};
+  const health = await daemonRequest(machine.socket, { type: "health" }, { signal });
+  check();
+  if (!Number.isInteger(health.protocol_version) || health.protocol_version < fetchFirstProtocol)
+    fail("unsupported", "Update the machine's daemon to fetch the base before creating a worktree");
+  return r.allowLocalBase === true
+    ? { fetch_base: false, allow_local_base: true }
+    : { fetch_base: true };
+}
+
+/** Only a top-level create or spawn that fetches can answer `worktree_fetch_failed` (C6 Rev 2.1). */
+const ipcFetches = (ipc) =>
+  ["create_worktree", "spawn"].includes(ipc?.type) && ipc.fetch_base === true;
+
+/** `worktree_fetch_failed` (C6) as the phone sees it; anything malformed is an unexpected receipt. */
+function fetchFailure(reply, projectRoot) {
+  const reasonText = typeof reply.reason === "string" ? reply.reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim() : "";
+  if (
+    reply.project_root !== projectRoot ||
+    !bounded(reply.base, 256) ||
+    !reasonText ||
+    Buffer.byteLength(reasonText) > 2048 ||
+    (reply.local_tip != null && !(typeof reply.local_tip === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(reply.local_tip)))
+  )
+    throw new Error("Unexpected daemon receipt");
+  return { base: reply.base, reason: reasonText, localTip: reply.local_tip ?? null };
+}
 
 /** Shared process ledger is device-scoped; socket disposal never authorizes replay. */
 export function workspaceConnection({
@@ -780,6 +836,7 @@ export function workspaceConnection({
           project_root: project.id,
           name: r.name,
           ...(r.base ? { base: r.base } : {}),
+          ...(await fetchFirst(machine, r, abort.signal, check)),
         };
       } else {
         if (project.isMachineHome && r.target !== "root")
@@ -809,6 +866,8 @@ export function workspaceConnection({
           fail("invalid", "Root/new target cannot include existing worktree");
         if (r.target === "newWorktree" && !bounded(r.name, 80))
           fail("invalid", "New worktree name required");
+        if (r.target !== "newWorktree" && (r.fetchBase !== undefined || r.allowLocalBase !== undefined))
+          fail("invalid", "Fetching a base applies to a new worktree only");
         const choices = await catalog(machine, project.id, abort.signal, check, project.isMachineHome);
         let prompt = "",
           agent = "terminal";
@@ -862,6 +921,7 @@ export function workspaceConnection({
           ...(r.name ? { name: r.name } : {}),
           ...(r.base ? { base: r.base } : {}),
           plan_mode: r.planMode === true,
+          ...(r.target === "newWorktree" ? await fetchFirst(machine, r, abort.signal, check) : {}),
         };
       }
       if (r.parentWorktreeId !== undefined) {
@@ -913,6 +973,18 @@ export function workspaceConnection({
         "workspace.removeWorktreeLocal": "delete_worktree_result",
         "workspace.reorderProjects": "project_order",
       }[r.op];
+      // C6: the base could not be fetched and nothing was created. The phone may retry with
+      // `allowLocalBase`, the explicit "Use local <base> at <sha>" choice; never automatically.
+      if (reply.type === "worktree_fetch_failed" && ipcFetches(ipc)) {
+        const failure = fetchFailure(reply, project.id);
+        entry.result = {
+          operationId: r.operationId,
+          state: "failed",
+          message: `workspace_fetch_failed: Could not fetch ${failure.base} from the remote: ${failure.reason}`,
+          detail: { agentId: null, worktreeId: null, fetchFailed: failure },
+        };
+        return visible(entry.result, entry.homeBinding);
+      }
       if (
         reply.type !== expected ||
         (expected === "spawn_result" && !identifier(reply.agent_id))

@@ -31,6 +31,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     protocolVersion = 10,
     catalogKeys = ["custom"],
     presetType = "custom";
+  let createWorktreeReply = null;
   let homeGrant = null;
   let reportedHome = "/private/state/home";
   const homeAgents = [];
@@ -207,7 +208,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               : { type: "create_worktree_result", worktree_id: "wt-child" },
           );
         else if (r.type === "create_worktree")
-          send({ type: "create_worktree_result", worktree_id: "wt-created" });
+          send(createWorktreeReply?.(r) ?? { type: "create_worktree_result", worktree_id: "wt-created" });
         else if (r.type === "delete_worktree_local")
           send(
             legacy
@@ -292,6 +293,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     },
     legacy(v) {
       legacy = v;
+    },
+    createWorktreeReply(reply) {
+      createWorktreeReply = reply;
     },
     hold(v) {
       hold = v;
@@ -390,6 +394,98 @@ test("a phone scopes child creation and receives the saved worktree parent", asy
     fixtureState.requests.some((r) => r.type === "create_worktree"),
     false,
   );
+});
+
+test("a new worktree fetches its base first (C6) and a failed fetch offers the local tip without retrying", async (t) => {
+  const f = await fixture(t);
+  const client = f.connect();
+  t.after(client.dispose);
+  const request = {
+    op: "workspace.createWorktree",
+    operationId: "fetch-0001",
+    machine: "local",
+    projectId: "/registered",
+    name: "feature",
+    fetchBase: true,
+  };
+  const creates = () => f.requests.filter((r) => r.type === "create_worktree");
+
+  // A daemon below 24 cannot fetch: refused, never sent without the fetch.
+  const old = await client.request(request);
+  assert.equal(old.state, "failed");
+  assert.match(old.message, /Update the machine's daemon to fetch the base/);
+  assert.equal(creates().length, 0);
+
+  f.protocolVersion(24);
+  const fetched = await client.request({ ...request, operationId: "fetch-0002" });
+  assert.equal(fetched.state, "succeeded");
+  assert.deepEqual(creates().at(-1), {
+    type: "create_worktree",
+    project_root: "/registered",
+    name: "feature",
+    fetch_base: true,
+  });
+
+  const tip = "0123456789abcdef0123456789abcdef01234567";
+  f.createWorktreeReply((r) =>
+    r.allow_local_base
+      ? null
+      : { type: "worktree_fetch_failed", project_root: "/registered", base: "main", reason: "Could not resolve host\ngithub.com", local_tip: tip },
+  );
+  const failed = await client.request({ ...request, operationId: "fetch-0003" });
+  assert.equal(failed.state, "failed");
+  assert.match(failed.message, /^workspace_fetch_failed: Could not fetch main/);
+  assert.deepEqual(failed.detail.fetchFailed, { base: "main", reason: "Could not resolve host github.com", localTip: tip });
+  assert.equal(creates().length, 2, "the bridge never retries with the local tip by itself");
+
+  // The explicit "Use local main at 0123456" choice: the local tip, and no fetch (C6 Rev 2.1).
+  const local = await client.request({ ...request, operationId: "fetch-0004", fetchBase: false, allowLocalBase: true });
+  assert.equal(local.state, "succeeded");
+  assert.equal(creates().at(-1).allow_local_base, true);
+  assert.equal(creates().at(-1).fetch_base, false);
+  const both = await client.request({ ...request, operationId: "fetch-0008", allowLocalBase: true });
+  assert.equal(both.state, "failed");
+
+  // Without a fetch the request is today's, and the flags are refused where they mean nothing.
+  f.createWorktreeReply(null);
+  const plain = await client.request({ ...request, operationId: "fetch-0005", fetchBase: undefined });
+  assert.equal(plain.state, "succeeded");
+  assert.equal("fetch_base" in creates().at(-1), false);
+  const wrongType = await client.request({ ...request, operationId: "fetch-0007", fetchBase: "yes" });
+  assert.equal(wrongType.state, "failed");
+  assert.equal(creates().length, 4);
+
+  // Nested worktrees never fetch: the flags are refused, and nothing is sent.
+  const nested = await client.request({ ...request, operationId: "fetch-0009", parentWorktreeId: "wt-one" });
+  assert.equal(nested.state, "failed");
+  assert.match(nested.message, /never fetches/);
+  assert.equal(f.requests.some((r) => r.type === "nested_worktree"), false);
+});
+
+test("a fetch failure answering a request that did not fetch is an unexpected receipt", async (t) => {
+  const f = await fixture(t);
+  const client = f.connect();
+  t.after(client.dispose);
+  f.protocolVersion(24);
+  f.createWorktreeReply(() => ({ type: "worktree_fetch_failed", project_root: "/registered", base: "main", reason: "x", local_tip: null }));
+  const result = await client.request({
+    op: "workspace.createWorktree", operationId: "fetch-0201", machine: "local",
+    projectId: "/registered", name: "feature", fetchBase: false, allowLocalBase: true,
+  });
+  assert.equal(result.state, "uncertain");
+});
+
+test("a malformed fetch failure is an unexpected receipt, not a retryable failure", async (t) => {
+  const f = await fixture(t);
+  const client = f.connect();
+  t.after(client.dispose);
+  f.protocolVersion(24);
+  f.createWorktreeReply(() => ({ type: "worktree_fetch_failed", project_root: "/elsewhere", base: "main", reason: "x", local_tip: null }));
+  const result = await client.request({
+    op: "workspace.createWorktree", operationId: "fetch-0101", machine: "local",
+    projectId: "/registered", name: "feature", fetchBase: true,
+  });
+  assert.equal(result.state, "uncertain");
 });
 
 const layoutForm = form({
@@ -700,6 +796,46 @@ test("fleet metadata carries each project's saved workspaces in the same stage",
   assert.doesNotMatch(JSON.stringify(metadata), /notes\.md/);
   // Without the agents inventory's project list nothing is read, and nothing is guessed.
   assert.equal((await projectMetadata(machine)).projects[0].workspaces, undefined);
+});
+
+test("fleet metadata relays each project's and worktree's git identity (protocol 23, C1)", async (t) => {
+  const f = await fixture(t);
+  const machine = (await f.daemons.machines())[0];
+  const identity = {
+    project_id: "p-abcdefghijklmnop",
+    remote_key: "github.com/2witstudios/purepoint",
+    repo_name: "PurePoint",
+    remote_url: "https://github.com/2witstudios/purepoint.git",
+    default_branch: "main",
+    current_branch: "main",
+    head: "0123456789abcdef0123456789abcdef01234567",
+  };
+  f.inventory((request, reply) => ({
+    ...reply,
+    projects: reply.projects.map((p) => ({ ...p, ...identity })),
+    worktrees: reply.worktrees.map((w) => ({ ...w, project_id: identity.project_id })),
+  }));
+  const metadata = await projectMetadata(machine);
+  assert.equal(metadata.metadataStatus, "complete");
+  assert.deepEqual(metadata.projects[0].identity, {
+    projectId: "p-abcdefghijklmnop",
+    remoteKey: "github.com/2witstudios/purepoint",
+    repoName: "PurePoint",
+    remoteUrl: "https://github.com/2witstudios/purepoint.git",
+    defaultBranch: "main",
+    currentBranch: "main",
+    head: "0123456789abcdef0123456789abcdef01234567",
+  });
+  assert.equal(metadata.projects[0].id, "/registered");
+  assert.equal(metadata.worktrees[0].projectId, "/registered");
+  assert.equal(metadata.worktrees[0].gitProjectId, "p-abcdefghijklmnop");
+  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key|repo_name/);
+
+  // An older daemon reports none: no identity key at all, so the phone groups as before.
+  f.inventory((request, reply) => reply);
+  const legacy = JSON.parse(JSON.stringify(await projectMetadata(machine)));
+  assert.equal("identity" in legacy.projects[0], false);
+  assert.equal("gitProjectId" in legacy.worktrees[0], false);
 });
 
 test("registered empty projects, partial metadata, offline machines and malformed names stay distinct", async (t) => {

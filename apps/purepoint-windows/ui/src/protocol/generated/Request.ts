@@ -91,6 +91,19 @@ export type Request =
     }
   | { type: 'subscribe_projects' }
   | {
+      type: 'publish_project';
+      project_root: string;
+      remote_url: string;
+      /**
+       * The remote's name; `origin` when left out.
+       */
+      remote_name?: string | null;
+      push?: boolean;
+    }
+  | { type: 'suggest_clone_dir'; remote_url: string }
+  | { type: 'clone_project'; request_id: string; remote_url: string; dest_dir: string }
+  | { type: 'cancel_clone'; request_id: string }
+  | {
       type: 'spawn';
       project_root: string;
       prompt: string;
@@ -125,6 +138,17 @@ export type Request =
        * the same capability-based default even if the hint is absent.
        */
       prefer_chat?: boolean;
+      /**
+       * Fetch `base` from the identifying remote first and branch from the
+       * remote-tracking ref (C6, protocol 24). A failed fetch answers
+       * `WorktreeFetchFailed` and creates nothing.
+       */
+      fetch_base?: boolean;
+      /**
+       * With `fetch_base`, the explicit "Use local <base>" choice after a
+       * `WorktreeFetchFailed`: branch from the local base without fetching.
+       */
+      allow_local_base?: boolean;
     }
   | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
@@ -291,7 +315,23 @@ export type Request =
   | { type: 'browser_attach'; project_root: string; tab_id?: string | null }
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
   | { type: 'assign_trigger'; project_root: string; agent_id: string; trigger_name: string }
-  | { type: 'create_worktree'; project_root: string; name?: string | null; base?: string | null }
+  | {
+      type: 'create_worktree';
+      project_root: string;
+      name?: string | null;
+      base?: string | null;
+      /**
+       * Fetch `base` from the identifying remote first and branch from the
+       * remote-tracking ref (C6, protocol 24). A failed fetch answers
+       * `WorktreeFetchFailed` and creates nothing.
+       */
+      fetch_base?: boolean;
+      /**
+       * With `fetch_base`, the explicit "Use local <base>" choice after a
+       * `WorktreeFetchFailed`: branch from the local base without fetching.
+       */
+      allow_local_base?: boolean;
+    }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
   | { type: 'delete_worktree_local'; project_root: string; worktree_id: string }

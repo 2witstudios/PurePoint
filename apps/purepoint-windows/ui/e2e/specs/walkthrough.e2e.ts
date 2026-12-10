@@ -24,6 +24,7 @@ import { waitForSavedFile } from '../fixtures/savedFile.ts';
 import {
   agentRow,
   agentRowSelector,
+  checkoutRow,
   launchTerminalFromWorktree,
   projectRow,
   worktreeRow,
@@ -301,9 +302,10 @@ describe('Parity walkthrough', () => {
     const first = await fixture.spawnWorktreeTerminal(WORKTREE);
     await expect(worktreeRow(WORKTREE)).toBeDisplayed({ wait: 30_000 });
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
-    await expect($('[role="tree"][aria-label="Environments"]')).toBeDisplayed();
+    await expect($('[role="tree"][aria-label="Projects"]')).toBeDisplayed();
 
-    await projectRow('e2e-project').click({ button: 'right' });
+    // The project's own actions are on its checkout row; the project row orders projects.
+    await checkoutRow('e2e-project').click({ button: 'right' });
     expect((await menuTitles()).at(-1)).toBe('Remove Project…');
     await shot('sidebar-project-menu');
     await closeSidebarMenu();

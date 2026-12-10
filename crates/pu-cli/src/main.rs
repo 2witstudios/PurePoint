@@ -76,6 +76,17 @@ enum Commands {
         /// Create a top-level worktree even when running in a managed worktree
         #[arg(long, conflicts_with_all = ["root", "worktree", "home"])]
         top_level: bool,
+        /// Fetch the base branch from the project's remote first and start the
+        /// new worktree from it (fails, creating nothing, if the fetch fails)
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
+        fetch: bool,
+        /// Start the new worktree from the local base as it is, without fetching
+        /// (the explicit choice after a failed --fetch)
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
+        allow_local_base: bool,
+        /// The computer to run on: the same as --machine
+        #[arg(long = "at", value_name = "MACHINE", conflicts_with_all = ["machine", "socket"])]
+        at: Option<String>,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -759,6 +770,31 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Publish a local-only project: add a remote (checked with `git ls-remote`
+    /// on that machine) and optionally push the current branch
+    Publish {
+        /// The remote's URL; credentials in it stay on that machine
+        remote: String,
+        /// Also push the current branch and track it
+        #[arg(long)]
+        push: bool,
+        /// The remote's name (default: origin)
+        #[arg(long = "name", value_name = "REMOTE")]
+        remote_name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clone a repository onto this machine (or --machine) with that machine's
+    /// own git credentials, register it, and print its project ID
+    Clone {
+        /// The remote's URL
+        remote: String,
+        /// Destination folder (default: beside the most recent project, else
+        /// in Home, named after the repository)
+        dir: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project from this daemon on every device; its files are kept
     Remove {
         /// Project folder (default: --project, then the current directory)
@@ -959,7 +995,11 @@ fn main() {
 }
 
 async fn async_main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // `pu spawn --at <machine>` is `--machine` (plan §9 C6).
+    if let Commands::Spawn { at: Some(at), .. } = &cli.command {
+        cli.machine = Some(at.clone());
+    }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
@@ -1077,6 +1117,9 @@ async fn async_main() {
             worktree,
             parent_worktree,
             top_level,
+            fetch,
+            allow_local_base,
+            at: _,
             template,
             file,
             command,
@@ -1118,6 +1161,10 @@ async fn async_main() {
                 trigger,
                 mode,
                 cli.home,
+                commands::spawn::FetchBase {
+                    fetch,
+                    allow_local_base,
+                },
                 json,
             )
             .await
@@ -1764,6 +1811,33 @@ mod tests {
 
         assert!(Cli::try_parse_from(["pu", "spawn", "--chat", "--terminal"]).is_err());
         assert!(Cli::try_parse_from(["pu", "spawn", "--root", "--plan-mode"]).is_ok());
+    }
+
+    #[test]
+    fn given_spawn_fetch_flags_and_at_should_parse_as_c6() {
+        let cli = Cli::try_parse_from([
+            "pu", "spawn", "--at", "mini", "--fetch", "--name", "x", "--base", "main",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Spawn { fetch: true, allow_local_base: false, at: Some(ref at), .. } if at == "mini"
+        ));
+        assert!(
+            Cli::try_parse_from(["pu", "spawn", "--at", "a", "--machine", "b"]).is_err(),
+            "--at and --machine name one computer"
+        );
+        let local =
+            Cli::try_parse_from(["pu", "spawn", "--allow-local-base", "--name", "x"]).unwrap();
+        assert!(matches!(
+            local.command,
+            Commands::Spawn {
+                allow_local_base: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["pu", "spawn", "--root", "--fetch"]).is_err());
+        assert!(Cli::try_parse_from(["pu", "spawn", "--worktree", "wt-1", "--fetch"]).is_err());
     }
 
     #[test]

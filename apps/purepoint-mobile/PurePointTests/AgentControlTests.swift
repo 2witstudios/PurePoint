@@ -477,3 +477,243 @@ extension AgentControlTests {
         try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
     }
 }
+
+// MARK: - MESH-TREE.3: projects by project ID
+
+final class PhoneProjectGroupingTests: XCTestCase {
+    private static let head = "0123456789abcdef0123456789abcdef01234567"
+
+    private func project(_ root: String, name: String, identity: String? = nil, available: Bool = true) -> String {
+        let fields = identity.map { #","identity":\#($0)"# } ?? ""
+        return #"{"id":"\#(root)","name":"\#(name)","available":\#(available),"error":null\#(fields)}"#
+    }
+
+    private func identity(_ id: String, key: String? = nil, branch: String? = nil, head: String? = nil) -> String {
+        var fields = [#""projectId":"\#(id)""#]
+        if let key { fields.append(#""remoteKey":"\#(key)""#) }
+        if let branch { fields.append(#""currentBranch":"\#(branch)""#) }
+        if let head { fields.append(#""head":"\#(head)""#) }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+
+    private func machine(
+        _ id: String, name: String, online: Bool = true, projects: [String], worktrees: String = "[]",
+        home: String? = nil, agents: String = "[]", metadataStatus: String = "complete"
+    ) throws -> AgentMachine {
+        let homeField = home.map { #","machineHome":{"id":"\#($0)","name":"Home","available":true,"error":null}"# } ?? ""
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":\#(online),"protocolVersion":23,"screenMayBeInexact":false,"error":\#(online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":\#(agents),"projects":[\#(projects.joined(separator: ","))],"worktrees":\#(worktrees),"metadataStatus":"\#(metadataStatus)"\#(homeField)}"#
+        return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+    }
+
+    func testGivenTheSameProjectIdOnTwoComputersShouldShowOneProjectWithACheckoutPerComputerByName() throws {
+        let key = "github.com/2witstudios/purepoint"
+        let studio = try machine("studio", name: "Studio", projects: [
+            project("/Users/me/purepoint", name: "purepoint", identity: identity("p-abcdefghijklmnop", key: key, branch: "main"))])
+        let mini = try machine("mini", name: "Mini", projects: [
+            project("/home/me/pp", name: "pp", identity: identity("p-abcdefghijklmnop", key: key, branch: "pu/hub"))])
+        let groups = PhoneProjectGrouping.groups([studio, mini], connected: true)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].id, "p-abcdefghijklmnop")
+        XCTAssertEqual(groups[0].name, "purepoint")
+        XCTAssertEqual(groups[0].remoteKey, key)
+        XCTAssertEqual(groups[0].checkouts.map(\.location.badge), ["Mini", "Studio"])
+        XCTAssertEqual(groups[0].checkouts.map(\.title), ["pu/hub", "main"])
+        // Actions keep the checkout's machine and root as their address.
+        XCTAssertEqual(groups[0].checkouts.map(\.machine.id), ["mini", "studio"])
+        XCTAssertEqual(groups[0].checkouts.map(\.project.id), ["/home/me/pp", "/Users/me/purepoint"])
+    }
+
+    func testGivenEveryBadgeShouldNameItsComputerBecauseAPhoneHasNoLocal() throws {
+        let local = try machine("local", name: "MacBook", projects: [project("/a", name: "a", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/a"))])
+        let groups = PhoneProjectGrouping.groups([local], connected: true)
+        XCTAssertEqual(groups[0].checkouts[0].location.badge, "MacBook")
+    }
+
+    func testGivenADaemonBelow23ShouldGroupEachRootOnItsOwnAsBefore() throws {
+        let old = try machine("old", name: "Old", projects: [project("/x/app", name: "app"), project("/x/web", name: "web")])
+        let other = try machine("other", name: "Other", projects: [project("/x/app", name: "app")])
+        let groups = PhoneProjectGrouping.groups([old, other], connected: true)
+        XCTAssertEqual(groups.map(\.name), ["app", "web", "app"])
+        XCTAssertEqual(groups.map(\.id), [
+            WorkspaceLocation.key(["old", "/x/app"]), WorkspaceLocation.key(["old", "/x/web"]),
+            WorkspaceLocation.key(["other", "/x/app"]),
+        ])
+        XCTAssertEqual(groups[0].checkouts[0].title, "app")
+    }
+
+    func testGivenAForkWithItsOwnOriginShouldBeASeparateProject() throws {
+        let a = try machine("a", name: "A", projects: [project("/up", name: "up", identity: identity("p-aaaaaaaaaaaaaaaa", key: "github.com/up/repo"))])
+        let b = try machine("b", name: "B", projects: [project("/fork", name: "fork", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/me/repo"))])
+        XCTAssertEqual(PhoneProjectGrouping.groups([a, b], connected: true).count, 2)
+    }
+
+    func testGivenAnOfflineComputerShouldKeepItsCheckoutsGreyedWithTheReason() throws {
+        let away = try machine("away", name: "Away", online: false, projects: [
+            project("/p", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p", branch: "main"))],
+            worktrees: #"[{"projectId":"/p","id":"wt-1","name":"one","path":"/p/.pu/worktrees/wt-1","branch":"pu/one","status":"active","agentIds":[],"gitProjectId":"p-aaaaaaaaaaaaaaaa"}]"#,
+            metadataStatus: "offline")
+        let groups = PhoneProjectGrouping.groups([away], connected: true)
+        let checkout = try XCTUnwrap(groups.first?.checkouts.first)
+        XCTAssertFalse(checkout.isReachable)
+        XCTAssertEqual(checkout.location.unreachableReason, "Machine unavailable")
+        XCTAssertEqual(checkout.title, "main")
+        XCTAssertEqual(checkout.worktrees.map(\.branch), ["pu/one"])
+        XCTAssertEqual(checkout.worktrees.first?.gitProjectId, "p-aaaaaaaaaaaaaaaa")
+
+        let online = try machine("on", name: "On", projects: [project("/q", name: "q")])
+        let disconnected = PhoneProjectGrouping.groups([online], connected: false)
+        XCTAssertEqual(disconnected[0].checkouts[0].location.unreachableReason, "Bridge disconnected")
+    }
+
+    func testGivenTheProjectRowShouldActOnTheFirstReachableCheckout() throws {
+        let key = "h/o/p"
+        let a = try machine("a", name: "A", online: false, projects: [project("/a", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: key))], metadataStatus: "offline")
+        let b = try machine("b", name: "B", projects: [project("/b", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: key))])
+        let group = try XCTUnwrap(PhoneProjectGrouping.groups([a, b], connected: true).first)
+        XCTAssertEqual(group.primary?.machine.id, "b")
+    }
+
+    func testGivenHomeShouldStayUnderComputersAndNotBecomeAProject() throws {
+        let zed = try machine("z", name: "Zed", projects: [project("/home", name: "Home")], home: "/home")
+        let alpha = try machine("a", name: "alpha", projects: [])
+        XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
+        XCTAssertEqual(PhoneProjectGrouping.computers([zed, alpha]).map(\.id), ["a", "z"])
+    }
+
+    func testGivenADetachedHeadOrNoRemoteShouldTitleAndMarkTheCheckout() throws {
+        let m = try machine("m", name: "M", projects: [
+            project("/d", name: "d", identity: identity("p-dddddddddddddddd", key: "h/o/d", head: Self.head)),
+            project("/l", name: "scratch", identity: identity("l-llllllllllllllll")),
+        ])
+        let groups = PhoneProjectGrouping.groups([m], connected: true)
+        XCTAssertEqual(groups[0].checkouts[0].title, "detached at 0123456")
+        XCTAssertFalse(groups[0].isLocalOnly)
+        XCTAssertEqual(groups[1].name, "scratch")
+        XCTAssertTrue(groups[1].isLocalOnly)
+    }
+
+    func testGivenARepoNameShouldTitleTheProjectInItsOriginalCaseElseTheRemoteKeyTail() throws {
+        let named = try machine("a", name: "A", projects: [project("/a", name: "a", identity: #"{"projectId":"p-aaaaaaaaaaaaaaaa","remoteKey":"github.com/2witstudios/purepoint","repoName":"PurePoint"}"#)])
+        let unnamed = try machine("b", name: "B", projects: [project("/b", name: "b", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/2witstudios/purepoint"))])
+        let groups = PhoneProjectGrouping.groups([named, unnamed], connected: true)
+        XCTAssertEqual(groups.map(\.name), ["PurePoint", "purepoint"])
+        // One checkout reporting it names the whole project.
+        let mixed = try machine("0", name: "0-first", projects: [project("/c", name: "c", identity: identity("p-aaaaaaaaaaaaaaaa", key: "github.com/2witstudios/purepoint"))])
+        XCTAssertEqual(PhoneProjectGrouping.groups([named, mixed], connected: true).first?.name, "PurePoint")
+    }
+
+    func testGivenAGoodReadThenATimedOutReadShouldKeepTheCheckoutInItsProject() throws {
+        let key = "github.com/2witstudios/purepoint"
+        let good = identity("p-abcdefghijklmnop", key: key, branch: "main")
+        let timedOut = #"{"gitIdentityError":"git identity read timed out"}"#
+        let other = try machine("b", name: "B", projects: [project("/b", name: "pp", identity: good)])
+        let first = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: good)])
+        let second = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: timedOut)])
+        let before = PhoneProjectGrouping.groups([first, other], connected: true)
+
+        var merged = second
+        merged.registeredProjects = WorkspaceProject.keepingIdentities(
+            second.registeredProjects ?? [], previous: first.registeredProjects)
+        let after = PhoneProjectGrouping.groups([merged, other], connected: true)
+        XCTAssertEqual(after.map(\.id), before.map(\.id))
+        XCTAssertEqual(after.map(\.name), before.map(\.name))
+        XCTAssertEqual(after[0].checkouts.map(\.id), before[0].checkouts.map(\.id))
+        let kept = try XCTUnwrap(merged.registeredProjects?.first?.identity)
+        XCTAssertEqual(kept.projectId, "p-abcdefghijklmnop")
+        XCTAssertEqual(kept.currentBranch, "main")
+        XCTAssertEqual(kept.gitIdentityError, "git identity read timed out")
+
+        // With nothing known before (or a removed checkout coming back), the failed read stands.
+        let fresh = WorkspaceProject.keepingIdentities(second.registeredProjects ?? [], previous: [])
+        XCTAssertNil(fresh.first?.identity?.projectId)
+        // A good read replaces what was kept; a local-only ID is a real answer, not a failure.
+        let local = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: #"{"projectId":"l-llllllllllllllll","gitIdentityError":"no remote"}"#)])
+        let replaced = WorkspaceProject.keepingIdentities(local.registeredProjects ?? [], previous: merged.registeredProjects)
+        XCTAssertEqual(replaced.first?.identity?.projectId, "l-llllllllllllllll")
+    }
+
+    func testGivenAMalformedIdentityFieldShouldReadItAsAbsentAndKeepTheProject() throws {
+        let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"projectId":7,"remoteKey":"h/o/p","currentBranch":"main"}"#)])
+        let identity = try XCTUnwrap(m.registeredProjects?.first?.identity)
+        XCTAssertNil(identity.projectId)
+        XCTAssertEqual(identity.remoteKey, "h/o/p")
+        // No project ID: it groups by machine and root.
+        XCTAssertEqual(PhoneProjectGrouping.groups([m], connected: true).first?.id, WorkspaceLocation.key(["m", "/p"]))
+    }
+}
+
+// MARK: - MESH-PROJ.5: new worktree location
+
+final class PhoneWorktreeLocationTests: XCTestCase {
+    private func group(_ specs: [(id: String, name: String, online: Bool, version: Int, remote: Bool)]) throws -> PhoneProjectGroup {
+        let machines = try specs.map { spec -> AgentMachine in
+            let identity = spec.remote
+                ? #"{"projectId":"p-abcdefghijklmnop","remoteKey":"github.com/o/repo","currentBranch":"main"}"#
+                : #"{"projectId":"p-abcdefghijklmnop"}"#
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.name)","online":\#(spec.online),"protocolVersion":\#(spec.version),"screenMayBeInexact":false,"error":\#(spec.online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(identity)}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+
+    func testGivenARememberedReachableLocationShouldDefaultToIt() throws {
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "b")?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.choices(g).map(\.location.badge), ["Alpha", "Beta"])
+    }
+
+    func testGivenNoHistoryOrAnOfflineRememberedLocationShouldDefaultToTheFirstReachable() throws {
+        let g = try group([("a", "Alpha", false, 24, true), ("b", "Beta", true, 24, true), ("c", "Gamma", true, 24, true)])
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: nil)?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "a")?.machine.id, "b")
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "gone")?.machine.id, "b")
+    }
+
+    func testGivenAChoiceShouldRememberItPerProjectIdUnderTheContractKey() throws {
+        let suite = "PhoneWorktreeLocationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
+        PhoneWorktreeLocations.remember(g.checkouts[1], in: g, defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "lastLocation.p-abcdefghijklmnop"), "b")
+        XCTAssertEqual(PhoneWorktreeLocations.remembered(g, defaults: defaults), "b")
+    }
+
+    func testGivenARemoteOnAProtocol24DaemonShouldFetchTheBaseFirstAndOtherwiseNot() throws {
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 23, true)])
+        XCTAssertTrue(PhoneWorktreeLocations.fetchesBase(g.checkouts[0]))
+        XCTAssertFalse(PhoneWorktreeLocations.fetchesBase(g.checkouts[1]))
+        let local = try group([("c", "Gamma", true, 24, false)])
+        XCTAssertFalse(PhoneWorktreeLocations.fetchesBase(local.checkouts[0]))
+    }
+
+    func testGivenAFailedFetchShouldOfferTheLocalTipOnlyWhenThereIsOne() throws {
+        let receipt = try JSONDecoder().decode(WorkspaceOperation.self, from: Data(#"{"operationId":"op-0001","state":"failed","message":"workspace_fetch_failed: Could not fetch main","detail":{"agentId":null,"worktreeId":null,"fetchFailed":{"base":"main","reason":"Could not resolve host","localTip":"0123456789abcdef0123456789abcdef01234567"}}}"#.utf8))
+        let failure = try XCTUnwrap(receipt.detail?.fetchFailed)
+        XCTAssertEqual(PhoneWorktreeLocations.useLocalTitle(failure), "Use local main at 0123456")
+        XCTAssertNil(PhoneWorktreeLocations.useLocalTitle(.init(base: "main", reason: "x", localTip: nil)))
+    }
+
+    func testGivenANewWorktreeLaunchShouldSendTheFetchFlagsAndTheLocalRetryAsANewRequest() {
+        let launch = QuickLaunch(id: "op-1", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                 worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature", fetchBase: true)
+        XCTAssertEqual(launch.fields["fetchBase"] as? Bool, true)
+        XCTAssertNil(launch.fields["allowLocalBase"])
+        // "Use local <base> at <sha>": the tip shown, without fetching (C6 Rev 2.1).
+        let retry = launch.usingLocalBase(id: "op-2")
+        XCTAssertEqual(retry.id, "op-2")
+        XCTAssertEqual(retry.fields["fetchBase"] as? Bool, false)
+        XCTAssertEqual(retry.fields["allowLocalBase"] as? Bool, true)
+        XCTAssertEqual(retry.fields["name"] as? String, "feature")
+        // A child worktree never fetches.
+        let child = QuickLaunch(id: "op-4", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                worktree: "wt-parent", branch: "pu/parent", kind: "createWorktree", label: "Worktree",
+                                name: "child", fetchBase: true)
+        XCTAssertNil(child.fields["fetchBase"])
+        XCTAssertNil(child.fields["allowLocalBase"])
+        XCTAssertEqual(child.fields["parentWorktreeId"] as? String, "wt-parent")
+        let plain = QuickLaunch(id: "op-3", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
+                                worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature")
+        XCTAssertNil(plain.fields["fetchBase"])
+    }
+}

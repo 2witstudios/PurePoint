@@ -24,6 +24,10 @@ pub(super) struct ProjectRegistry {
     /// it only matters for the seconds an open takes (`REQUESTED_ORDER_TTL`).
     #[serde(skip)]
     requested_order: Option<RequestedOrder>,
+    /// The root registered most recently, whatever the order: a clone goes
+    /// beside it by default (C5 `SuggestCloneDir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_registered: Option<String>,
 }
 
 /// A client's requested project order, and when it asked.
@@ -142,6 +146,11 @@ impl Engine {
         registry.registered = ordered;
         let needs_prune = legacy || !registry.legacy_pending.is_empty();
         *engine.project_registry.lock().unwrap() = registry;
+        // The default daemon's registry sits in `~/.pu/`, so its install ID
+        // does too.
+        engine.install_id_path = path.parent().map(pu_core::install_id::install_id_path);
+        // Read (or create) it now, at startup, never on an async worker.
+        engine.install_id();
         engine.project_registry_path = Some(path);
         // Only legacy clients represented removal by deleting a manifest.
         engine.registry_scan_done.send_replace(!needs_prune);
@@ -333,12 +342,36 @@ impl Engine {
         .map_err(std::io::Error::other)?
     }
 
-    /// Only explicit reopen may clear a tombstone, including inside the writer.
+    /// Registers `root` (see [`Self::register_project_entry`]), then reads
+    /// its git identity again, pushing the project list when it changed
+    /// other than in `head` since it was last read.
     pub(super) async fn register_project(
         &self,
         root: &str,
         explicit: bool,
     ) -> Result<(), Response> {
+        // A read that starts after this point is as good as our own: a
+        // client that saw the registration may have made it already.
+        let since = self.git_identity_generation();
+        self.register_project_entry(root, explicit).await?;
+        let path = PathBuf::from(root);
+        if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
+            let canonical = canonical.to_string_lossy().into_owned();
+            if self.registered_projects().contains(&canonical) {
+                let (before, after) = self.refresh_git_identity_since(&canonical, since).await;
+                // As the watch: a new head alone is not pushed.
+                if before
+                    .is_some_and(|before| !super::git_identity::same_except_head(&before, &after))
+                {
+                    let _ = self.projects_changed.send(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Only explicit reopen may clear a tombstone, including inside the writer.
+    async fn register_project_entry(&self, root: &str, explicit: bool) -> Result<(), Response> {
         let root = root.to_owned();
         let home = self.home.clone();
         self.update_project_registry(move |next| {
@@ -374,6 +407,7 @@ impl Engine {
             next.removed.retain(|root| project_key(root) != key);
             let now = Instant::now();
             let index = next.registration_index(&root, now);
+            next.last_registered = Some(root.clone());
             next.registered.insert(index, root);
             let settled = next.requested_order.as_ref().is_some_and(|requested| {
                 now.saturating_duration_since(requested.at) >= REQUESTED_ORDER_TTL
@@ -442,6 +476,17 @@ impl Engine {
     }
 
     async fn unregister_projects(
+        &self,
+        roots: Vec<String>,
+        mode: Unregister,
+    ) -> std::io::Result<Vec<String>> {
+        let removed = self.unregister_project_entries(roots, mode).await?;
+        // A removed root's identity and watch go with it, on every removal path.
+        self.forget_git_identities(&removed);
+        Ok(removed)
+    }
+
+    async fn unregister_project_entries(
         &self,
         roots: Vec<String>,
         mode: Unregister,
@@ -730,6 +775,26 @@ impl Engine {
         Ok(())
     }
 
+    /// The project registry push: every registered root and its git
+    /// identity, in registry order. Identities come from the cache; removed
+    /// roots drop theirs.
+    pub async fn project_list(&self) -> Response {
+        let projects = self.registered_projects();
+        self.forget_unregistered_git_identities(&projects);
+        // In parallel, each bounded (see `scan_inventory`).
+        let identities = futures_util::future::join_all(projects.iter().map(|root| async move {
+            ProjectIdentityEntry {
+                project_root: root.clone(),
+                identity: self.git_identity(root).await,
+            }
+        }))
+        .await;
+        Response::ProjectsChanged {
+            projects,
+            identities: Some(identities),
+        }
+    }
+
     pub(super) async fn inventory(
         &self,
         project_root: Option<String>,
@@ -806,13 +871,31 @@ impl Engine {
         } else {
             self.registered_projects().into_iter().collect()
         };
+        if report.project_root.is_none() {
+            // The registry now, not as the scan began: a project registered
+            // meanwhile keeps its identity and watch.
+            self.forget_unregistered_git_identities(&self.registered_projects());
+        }
+        // Cached for registered roots; a miss is read in parallel, each
+        // bounded, so one stalled root cannot hold up the rest.
+        let mut identities: std::collections::HashMap<String, _> = futures_util::future::join_all(
+            manifests
+                .iter()
+                .map(|(root, _)| async move { (root.clone(), self.git_identity(root).await) }),
+        )
+        .await
+        .into_iter()
+        .collect();
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
         // Screens whose phase is read once the session lock is released, by
         // index into `report.agents`.
         let mut phase_screens = Vec::new();
         for (root, result) in manifests {
+            let identity = identities.remove(&root).unwrap_or_default();
+            let project_id = identity.project_id.clone();
             let mut project = ProjectInventoryEntry {
+                identity,
                 name: Path::new(&root)
                     .file_name()
                     .unwrap_or_default()
@@ -921,6 +1004,7 @@ impl Engine {
                         parent_worktree_id: wt.parent_worktree_id.clone(),
                         status: wt.status,
                         agent_ids,
+                        project_id: project_id.clone(),
                     });
                 }
             }
@@ -1606,6 +1690,8 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let parent = tmp.path().join("blocked");
         let engine = Engine::with_project_registry(parent.join("registry.json")).unwrap();
+        // Loading created the folder for the install ID; replace it with a file.
+        let _ = std::fs::remove_dir_all(&parent);
         std::fs::write(&parent, b"not a directory").unwrap();
         let response = engine
             .handle_request(Request::Init {
@@ -1705,6 +1791,8 @@ mod tests {
             project_root: root.clone(),
             name: Some("wt".into()),
             base: None,
+            fetch_base: false,
+            allow_local_base: false,
         };
         for refused in [spawn, worktree] {
             let response = engine.handle_request(refused).await;
@@ -1752,6 +1840,8 @@ mod tests {
                 project_root: root.clone(),
                 name: None,
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             },
         ] {
             let allowed = allowed_on_too_broad_root(&refused);

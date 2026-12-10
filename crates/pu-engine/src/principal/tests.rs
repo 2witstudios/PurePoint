@@ -129,6 +129,9 @@ fn explicit_grant_samples() -> Vec<Request> {
         json!({"type": "fs_write", "path": "/p/f", "data_base64": ""}),
         json!({"type": "fs_delete", "path": "/p/f"}),
         json!({"type": "git_exec", "cwd": "/p", "program": "git"}),
+        json!({"type": "publish_project", "project_root": "/p", "remote_url": "u"}),
+        json!({"type": "clone_project", "request_id": "c1", "remote_url": "u", "dest_dir": "/d/r"}),
+        json!({"type": "cancel_clone", "request_id": "c1"}),
     ]
     .into_iter()
     .map(request)
@@ -289,6 +292,18 @@ fn given_an_explicit_grant_operation_should_need_its_own_grant() {
         );
     }
     assert!(!needs_explicit_grant(&request(health())));
+}
+
+/// C8 for project placement (PF-2): a clone-destination suggestion is a
+/// plain operation; publishing, cloning and cancelling a clone each need
+/// their own grant (covered by the explicit-grant test above).
+#[test]
+fn given_a_clone_dir_suggestion_should_be_a_plain_peer_operation() {
+    let suggest = request(json!({"type": "suggest_clone_dir", "remote_url": "u"}));
+    assert_eq!(classify(&suggest), RequestClass::Operation);
+    assert!(!needs_explicit_grant(&suggest));
+    assert!(peer().authorize(&suggest).is_ok());
+    assert_eq!(peer_with(&[]).authorize(&suggest), Err(NotGranted));
 }
 
 #[test]

@@ -24,6 +24,12 @@ final class MachineState: Identifiable {
     /// anything that has to tell the two apart — the sidebar replaying which rows are closed
     /// — reads this instead.
     private(set) var hasLoadedProjects = false
+    /// Whether `projects` are this computer's last snapshot, seeded at launch, rather than what
+    /// it reports now. They are shown greyed ("Not connected yet") until its first inventory.
+    private(set) var showsSnapshot = false
+    /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
+    /// nil while it is not running or has not answered. Gates project placement (C5, C7).
+    private(set) var daemonProtocol: Int?
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -50,25 +56,58 @@ final class MachineState: Identifiable {
     /// Closing the forward after pending layout saves were flushed; a reconnect waits for it.
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
     @ObservationIgnored private var isUserDisconnecting = false
+    @ObservationIgnored private let snapshots: MachineCheckoutSnapshotStore
+    /// Set by Remove Machine: nothing this computer still reports may write its snapshot back.
+    @ObservationIgnored private var isForgotten = false
 
     /// How often the project list is re-read while the daemon is up, in case a pushed
     /// change was missed.
     private static let refreshInterval: Duration = .seconds(30)
-    /// Bumped by each local move, so a project list fetched before it can't undo it.
-    @ObservationIgnored private var orderRevision = 0
     @ObservationIgnored private var projectListRevision = 0
-    @ObservationIgnored private lazy var orderSaver = ProjectOrderSaver(endpoint: endpoint)
+    /// Bumped when the daemon stops running, so a late `health` reply can't stamp a newer one.
+    @ObservationIgnored private var daemonRunRevision = 0
 
     var endpoint: DaemonEndpoint { .machine(machine.id) }
     var isConnectedOrConnecting: Bool { state != .disconnected }
 
-    init(machine: Machine, appState: AppState?, registry: WorkspaceRegistry?) {
+    init(
+        machine: Machine, appState: AppState?, registry: WorkspaceRegistry?,
+        snapshots: MachineCheckoutSnapshotStore = .shared
+    ) {
         self.machine = machine
         self.machineId = machine.id
         self.appState = appState
         self.registry = registry
+        self.snapshots = snapshots
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
+        seedFromSnapshot()
+    }
+
+    /// Shows the checkouts this computer last reported, greyed, until it answers (MESH-TREE.1).
+    /// Nothing is watched: the first live inventory restores the ones still registered.
+    private func seedFromSnapshot() {
+        guard let snapshot = snapshots.snapshot(for: machineId), !snapshot.checkouts.isEmpty else { return }
+        projects = snapshot.checkouts.filter { !hiddenRoots.contains($0.root) }.map { checkout in
+            let project = makeProject(root: checkout.root)
+            project.applyIdentity(checkout.identity)
+            project.worktrees = checkout.worktrees.map(\.model)
+            project.isUnavailable = true
+            return project
+        }
+        showsSnapshot = !projects.isEmpty
+    }
+
+    /// Records what this computer reports now, for the next launch. Only a live report is
+    /// written; agents and terminals are not kept (D-H23).
+    func saveCheckoutSnapshot() {
+        guard hasLoadedProjects, !showsSnapshot, !isForgotten else { return }
+        let checkouts = projects.map { project in
+            MachineCheckoutSnapshot.Checkout(
+                root: project.projectRoot, identity: project.identity,
+                worktrees: project.worktrees.map(MachineCheckoutSnapshot.Worktree.init))
+        }
+        snapshots.save(MachineCheckoutSnapshot(checkouts: checkouts), for: machineId)
     }
 
     /// Update from a fresh registry read: refresh the name, and when the SSH host changed,
@@ -155,11 +194,22 @@ final class MachineState: Identifiable {
     /// closing it cannot cut off the last save. Callers confirm discarding unsaved file tabs
     /// (`unsavedFileNames`) before an explicit disconnect. With `keepUnsaved`, projects with
     /// open edits are retained as unavailable instead of dropped.
-    func disconnect(remember: Bool = false, keepUnsaved: Bool = false) {
+    /// Disconnecting stops talking to the computer; it does not forget its work: its checkouts
+    /// stay, greyed ("Disconnected"). Only `forgetting` (Remove Computer) drops them and their
+    /// snapshot.
+    func disconnect(remember: Bool = false, keepUnsaved: Bool = false, forgetting: Bool = false) {
         if remember { Self.setUserDisconnected(machine.id, true) }
         isUserDisconnecting = true
         stopRefreshing()
-        let savers = removeAllProjects(keepingUnsaved: keepUnsaved)
+        let savers: [RemoteLayoutSaver]
+        if forgetting {
+            isForgotten = true
+            savers = removeAllProjects(keepingUnsaved: keepUnsaved)
+            snapshots.remove(machineId)
+            showsSnapshot = false
+        } else {
+            savers = retainAllProjects()
+        }
         setState(.disconnected)
         let connection = self.connection!
         let previous = disconnectTask
@@ -176,6 +226,7 @@ final class MachineState: Identifiable {
     /// Quit: write pending layout saves synchronously (bounded), then close the forward.
     func disconnectForTermination(deadline: DispatchTime) {
         isUserDisconnecting = true
+        saveCheckoutSnapshot()
         stopRefreshing()
         for saver in removeAllProjects(keepingUnsaved: false) { saver.flush(until: deadline) }
         setState(.disconnected)
@@ -335,11 +386,11 @@ final class MachineState: Identifiable {
         } else {
             stopRefreshing()
             // An incompatible daemon gets no further requests; a stopped one (after several
-            // failed probes) has nothing to stream. Projects come back with the daemon. While
-            // only the SSH link is down (connecting/offline) they stay, as do projects with
-            // unsaved file tabs, which are shown as unavailable instead.
-            if case .connected = newState { removeAllProjects(keepingUnsaved: true) }
-            if newState == .disconnected { removeAllProjects(keepingUnsaved: true) }
+            // failed probes) has nothing to stream; a disconnected computer is not asked. Its
+            // checkouts stay, greyed with the reason, until it answers again (MESH-TREE.1: never
+            // hidden). While only the SSH link is down (connecting/offline) they stay as they are.
+            if case .connected = newState { retainAllProjects() }
+            if newState == .disconnected { retainAllProjects() }
         }
     }
 
@@ -351,15 +402,38 @@ final class MachineState: Identifiable {
         hasLoadedProjects = true
     }
 
+    /// Sets the connection state without connecting, for the sidebar fixture.
+    func setStateForTesting(_ state: MachineConnectionState) {
+        self.state = state
+    }
+
+    /// Runs a connection-state report as the connection would deliver it.
+    func applyForTesting(_ state: MachineConnectionState) {
+        apply(state)
+    }
+
+    /// Sets the protocol its daemon reported, without asking it.
+    func setDaemonProtocolForTesting(_ version: Int?) {
+        daemonProtocol = version
+    }
+
     private func startRefreshing() {
         stopRefreshing()
+        Task { [weak self] in await self?.readDaemonProtocol() }
         let subscription = DaemonProjectsSubscription(client: endpoint.makeClient())
         projectsSubscription = subscription
         Task { [weak self] in
-            await subscription.start { [weak self] roots in
+            await subscription.start { [weak self] roots, identities in
                 guard let self, self.projectsSubscription === subscription, self.state.isDaemonRunning else { return }
                 self.projectListRevision += 1
                 self.setProjects(roots: roots)
+                // An identity-aware push (MESH-PROJ.1) carries each root's git identity; an older one names roots only.
+                if let identities {
+                    self.applyIdentities(identities)
+                } else {
+                    Task { [weak self] in await self?.refreshIdentities() }
+                }
+                self.saveCheckoutSnapshot()
             }
         }
         refreshTask = Task { [weak self] in
@@ -380,6 +454,9 @@ final class MachineState: Identifiable {
 
     private func stopRefreshing() {
         projectListRevision += 1
+        daemonRunRevision += 1
+        // A daemon that comes back may be another version: it is asked again then.
+        if daemonProtocol != nil { daemonProtocol = nil }
         refreshTask?.cancel()
         refreshTask = nil
         let subscription = projectsSubscription
@@ -387,31 +464,63 @@ final class MachineState: Identifiable {
         Task { await subscription?.stop() }
     }
 
+    /// Asks the running daemon its protocol (`health`); kept only while that daemon still runs.
+    private func readDaemonProtocol() async {
+        let revision = daemonRunRevision
+        let response = try? await endpoint.makeClient().send(.health)
+        guard state.isDaemonRunning, revision == daemonRunRevision else { return }
+        if case .healthReport(_, _, let version, _)? = response {
+            daemonProtocol = version
+        } else {
+            daemonProtocol = nil
+        }
+    }
+
     /// Discover the daemon's registered projects (`inventory`, kind projects, all roots).
     func refreshProjects() async {
         let client = endpoint.makeClient()
-        let order = orderRevision
         projectListRevision += 1
         let revision = projectListRevision
         let response: DaemonResponse
         do {
             response = try await client.send(.inventory(kind: "projects"))
         } catch {
-            if state.isDaemonRunning, revision == projectListRevision, order == orderRevision {
+            if state.isDaemonRunning, revision == projectListRevision {
                 actionError = "Could not list projects on \(machine.name): \(error.localizedDescription)"
             }
             return
         }
-        guard state.isDaemonRunning, revision == projectListRevision, order == orderRevision else { return }
+        guard state.isDaemonRunning, revision == projectListRevision else { return }
         switch response {
         case .inventory(let report) where report.projectRoot == nil:
             actionError = nil
             let roots = report.projects.map(\.projectRoot)
             setProjects(roots: roots, complete: report.complete)
+            applyIdentities(report.identitiesByRoot)
+            saveCheckoutSnapshot()
         case .error(_, let message):
             actionError = "Could not list projects on \(machine.name): \(message)"
         default:
             break
+        }
+    }
+
+    /// Re-reads every project's git identity without touching the list, which the push owns.
+    func refreshIdentities() async {
+        guard state.isDaemonRunning,
+            case .inventory(let report)? = try? await endpoint.makeClient().send(.inventory(kind: "projects")),
+            report.projectRoot == nil, state.isDaemonRunning
+        else { return }
+        applyIdentities(report.identitiesByRoot)
+        saveCheckoutSnapshot()
+    }
+
+    /// Gives each project the identity its daemon reported. A root the report leaves out keeps
+    /// its last-known identity, so an offline or partial report never splits a project.
+    func applyIdentities(_ identities: [String: ProjectIdentity]) {
+        for project in projects {
+            guard let identity = identities[project.projectRoot] else { continue }
+            project.applyIdentity(identity)
         }
     }
 
@@ -429,14 +538,12 @@ final class MachineState: Identifiable {
 
     private func setProjects(roots: [String], complete: Bool = true) {
         var visible = roots.filter { !hiddenRoots.contains($0) }
-        if orderSaver.pending > 0 {
-            // The list may predate a move still being saved: keep the order on screen.
-            visible = ProjectOrder.sorted(visible, by: projects.map(\.projectRoot), root: { $0 })
-        }
         let observed = Set(visible)
         if !complete {
             // The registry stream confirms removals independently of manifest availability.
-            let existing = projects.map(\.projectRoot)
+            // Rows seeded from the last snapshot are not carried through: this computer may
+            // have unregistered them while the app was closed.
+            let existing = showsSnapshot ? [] : projects.map(\.projectRoot)
             let existingRoots = Set(existing)
             visible = existing + visible.filter { !existingRoots.contains($0) }
         }
@@ -467,26 +574,12 @@ final class MachineState: Identifiable {
         let restored = next.filter { $0.isUnavailable && observed.contains($0.projectRoot) }
         if next.map(\.projectRoot) != projects.map(\.projectRoot) { projects = next }
         hasLoadedProjects = true
+        // Live now, from the inventory or the push: the launch snapshot is replaced.
+        showsSnapshot = false
         for project in added { project.startWatching() }
         for project in restored {
             project.isUnavailable = false
             project.startWatching()
-        }
-    }
-
-    /// Move a project to `index` among this machine's projects and save the order on the
-    /// machine, so every device lists its projects the same way.
-    func moveProject(root: String, to index: Int) {
-        guard let next = ProjectOrder.moving(root, to: index, in: projects) else { return }
-        projects = next
-        orderRevision += 1
-        orderSaver.save(next.map(\.projectRoot)) { [weak self] in
-            guard let self else { return }
-            Task {
-                // Show the order the machine kept.
-                await self.refreshProjects()
-                self.actionError = "Could not save the project order on \(self.machine.name)."
-            }
         }
     }
 
@@ -545,6 +638,16 @@ final class MachineState: Identifiable {
         guard hiddenRoots.remove(root) != nil else { return }
         hiddenCountRevision += 1
         UserDefaults.standard.set(Array(hiddenRoots), forKey: Self.hiddenKey(machine.id))
+    }
+
+    /// Keep every project, unwatched and shown as unavailable, saving what it last reported
+    /// first. Returns the savers whose queued layout writes should be flushed.
+    @discardableResult
+    func retainAllProjects() -> [RemoteLayoutSaver] {
+        saveCheckoutSnapshot()
+        if let home = homeWorkspace { markUnavailable(home) }
+        for project in projects { markUnavailable(project) }
+        return projects.compactMap(\.remoteLayoutSaver)
     }
 
     /// Drop every project, returning the savers whose queued layout writes should be flushed

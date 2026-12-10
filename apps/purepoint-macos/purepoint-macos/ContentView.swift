@@ -241,6 +241,21 @@ struct ContentView: View {
             appState.pendingSelectWorktree = nil
             selection = worktreeSelection
         }
+        .onChange(of: appState.pendingSelectProjectGroup) { _, groupSelection in
+            // A selected project row whose project ID changed (published) stays selected.
+            guard let groupSelection else { return }
+            appState.pendingSelectProjectGroup = nil
+            selection = groupSelection
+        }
+        .sheet(item: Bindable(appState).publishProject) { model in
+            PublishProjectSheet(model: model).environment(appState)
+        }
+        .sheet(item: Bindable(appState).openAtComputer) { model in
+            OpenAtComputerSheet(model: model).environment(appState)
+        }
+        .sheet(item: Bindable(appState).newWorktree) { model in
+            NewWorktreeSheet(model: model).environment(appState)
+        }
         .onChange(of: selection) { _, newValue in
             // A sidebar click has already applied this in the same transaction (one body
             // pass); programmatic selections are applied here.

@@ -8,6 +8,13 @@ use pu_core::template;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// `--fetch` and `--allow-local-base` (plan §9 C6).
+#[derive(Clone, Copy, Default)]
+pub struct FetchBase {
+    pub fetch: bool,
+    pub allow_local_base: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     socket: &Path,
@@ -30,11 +37,24 @@ pub async fn run(
     trigger: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
     home: bool,
+    fetch_base: FetchBase,
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    if fetch_base.fetch || fetch_base.allow_local_base {
+        daemon_ctrl::ensure_protocol(
+            socket,
+            daemon_ctrl::PROJECT_PLACEMENT_PROTOCOL,
+            "--fetch and --allow-local-base",
+        )
+        .await?;
+    }
 
+    // A fetched base starts a top-level worktree: never nest under the
+    // worktree the command runs in.
     let infer_parent = !home
+        && !fetch_base.fetch
+        && !fetch_base.allow_local_base
         && parent_worktree.is_none()
         && !root
         && worktree.is_none()
@@ -113,6 +133,9 @@ pub async fn run(
         no_trigger,
         trigger,
         placement: None,
+        // Rev 2.1: the local base overrides fetching.
+        fetch_base: fetch_base.fetch && !fetch_base.allow_local_base,
+        allow_local_base: fetch_base.allow_local_base,
     };
     let request = if home {
         Request::SpawnMachineHome {

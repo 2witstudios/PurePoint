@@ -10,6 +10,7 @@ mod conpty_tests;
 mod control;
 mod definitions;
 mod fs_ops;
+mod git_identity;
 mod guardian_link;
 mod helpers;
 mod inventory;
@@ -17,6 +18,7 @@ mod launch_runs;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
+mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
 mod pty_operations;
@@ -81,6 +83,9 @@ pub(super) struct SpawnParams {
     placement: Option<pu_core::types::SpawnPlacement>,
     /// Chat or terminal; unset uses the configured mode or capability-based default.
     mode: Option<pu_core::types::AgentMode>,
+    /// Fetch the base before creating a new worktree (C6): the request's
+    /// `fetch_base` unless `allow_local_base` overrides it.
+    fetch_base: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -165,8 +170,17 @@ pub struct Engine {
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
-    /// Signalled whenever a project is added, removed or reordered in the registry.
+    /// Signalled whenever a project is added, removed or reordered in the
+    /// registry, or a registered project's git identity changes.
     projects_changed: tokio::sync::broadcast::Sender<()>,
+    /// Registered projects' git identities, refreshed by watching `.git`.
+    git_identities: Arc<git_identity::GitIdentities>,
+    /// Clones in flight, by request ID; signalled to cancel one.
+    clones: placement::Clones,
+    /// Keys local-only projects (D-H16); read lazily from `install_id_path`.
+    install_id: std::sync::OnceLock<String>,
+    /// `<daemon state dir>/install-id`; `None` keeps a per-engine random ID.
+    install_id_path: Option<std::path::PathBuf>,
     /// Whether startup finished checking the legacy registry for removals.
     registry_scan_done: tokio::sync::watch::Sender<bool>,
     /// Agents with a resume in progress, so two resumes of one agent can never
@@ -194,6 +208,10 @@ pub struct Engine {
     /// Per project, held while Git adds or removes a worktree for a spawn or
     /// worktree creation: Git cannot add worktrees to one repository at once.
     worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// Per repository (git common dir), held while a fetch-first worktree
+    /// fetches its base: our own fetches of one repository would otherwise
+    /// race for `refs/remotes/...` locks. Never held with a project lock.
+    worktree_fetch: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// Probes in progress by probe key, so concurrent callers share one.
     agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
@@ -346,6 +364,10 @@ impl Engine {
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
+            git_identities: Arc::default(),
+            clones: Default::default(),
+            install_id: std::sync::OnceLock::new(),
+            install_id_path: None,
             registry_scan_done: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -362,6 +384,7 @@ impl Engine {
             agent_probes: Arc::default(),
             agent_probe_flights: Default::default(),
             worktree_git: Default::default(),
+            worktree_fetch: Default::default(),
             chat_fallbacks: Arc::default(),
             action_routes: Arc::default(),
             browsers: Arc::default(),
@@ -816,6 +839,25 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
+            Request::PublishProject {
+                project_root,
+                remote_url,
+                remote_name,
+                push,
+            } => {
+                self.handle_publish_project(&project_root, &remote_url, remote_name, push)
+                    .await
+            }
+            Request::SuggestCloneDir { remote_url } => self.suggest_clone_dir(&remote_url),
+            Request::CloneProject {
+                request_id,
+                remote_url,
+                dest_dir,
+            } => {
+                self.clone_project(&request_id, &remote_url, &dest_dir, None)
+                    .await
+            }
+            Request::CancelClone { request_id } => self.cancel_clone(&request_id),
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,
@@ -832,9 +874,19 @@ impl Engine {
                 project_root,
                 name,
                 base,
+                fetch_base,
+                allow_local_base,
             } => {
-                self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
-                    .await
+                // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+                let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
+                self.handle_create_worktree(
+                    &project_root,
+                    name,
+                    base,
+                    parent_worktree_id,
+                    fetch_base,
+                )
+                .await
             }
             Request::NestedWorktree { .. } => unreachable!("validated above"),
             Request::Kill {
@@ -1398,10 +1450,14 @@ impl Engine {
             placement,
             mode,
             prefer_chat: _,
+            fetch_base,
+            allow_local_base,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
         };
+        // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+        let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
         self.handle_spawn(SpawnParams {
             project_root,
             prompt,
@@ -1419,6 +1475,7 @@ impl Engine {
             trigger,
             placement,
             mode,
+            fetch_base,
         })
         .await
     }
@@ -1742,6 +1799,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -1805,6 +1864,8 @@ mod tests {
                 no_trigger: true,
                 trigger: None,
                 placement: Some(placement.clone()),
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let agent_id = match resp {
@@ -2345,6 +2406,8 @@ mod workspace_catalog_tests {
                 project_root: root.clone(),
                 name: Some("terminal-fixture".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         else {

@@ -44,14 +44,22 @@ import { containerWorktreeId, surfaceById } from '../model/workspace';
 import { daemonLayoutHostIO } from '../services/fs';
 import {
   DaemonClientError,
+  decodeWorktreeFetchFailed,
   localDaemonClient,
   type DaemonRequester,
 } from '../services/daemonConnection';
 import {
   startProjectSubscriptions,
   stopProjectSubscriptions,
+  type FetchFirstFlags,
   type SubscriptionStateEvent,
+  type WorktreeFetchFailed,
 } from '../services/subscriptions';
+import {
+  type NewWorktreeOutcome,
+  fetchFirstFlags,
+  withFetchFirstFlags,
+} from '../model/locationPicker.ts';
 import {
   sendReleasingWatchers,
   unwatch,
@@ -72,6 +80,7 @@ import { RemoteLayoutSaver } from './remoteLayoutSaver';
 import { resolveSpawnTarget } from './spawnTargetResolver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
 import { spawnMode } from '../model/conversation.ts';
+import { type ProjectIdentity, groupKey } from '../model/projectGroup.ts';
 
 // MARK: - Seams
 
@@ -112,6 +121,9 @@ export const DEFAULT_PROJECT_ENVIRONMENT: ProjectEnvironment = {
   },
 };
 
+/** A `spawn` into a new top-level worktree; {@link ProjectState.spawnNewWorktree} aims it at a checkout. */
+export type NewWorktreeSpawnRequest = Extract<Request, { type: 'spawn' }>;
+
 /** The AppState members a project reaches (Swift's `weak var appState`). */
 export interface ProjectStateOwner {
   showError(message: string): void;
@@ -120,6 +132,31 @@ export interface ProjectStateOwner {
   setActiveProjectRoot(root: string | null): void;
   setPendingSelectAgentId(agentId: string | null): void;
   setPendingWorktreeDestination(destination: WorktreeDestination | null): void;
+  /**
+   * New worktree at the project level (MESH-PROJ.5): the owner offers the location picker and
+   * fetches the base first. False when it does not take it, and the project creates it as before.
+   */
+  beginNewWorktree?(projectId: string, name: string | null): boolean;
+  /**
+   * An agent into a new top-level worktree (desktop-app APP-023): the owner offers the location
+   * picker when the project has checkouts at several locations. False when it does not take it,
+   * and the project spawns here, fetching the base first.
+   */
+  beginNewWorktreeSpawn?(projectId: string, spawn: NewWorktreeSpawnRequest): boolean;
+  /**
+   * Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). Fetch-first
+   * flags go only to one that does; without an owner none are sent.
+   */
+  speaksProjectPlacement?(machineId: string | null): boolean;
+  /**
+   * A spawn into a new worktree whose base could not be fetched (C6): nothing was created, and
+   * `retry` sends it again, with the local tip when `allowLocalBase`.
+   */
+  showWorktreeFetchFailure?(
+    projectId: string,
+    failure: WorktreeFetchFailed,
+    retry: (allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
+  ): void;
 }
 
 export interface ProjectStateFields {
@@ -136,6 +173,11 @@ export interface ProjectStateFields {
    * tabs with unsaved edits. Nothing is watched until the daemon is back.
    */
   readonly isUnavailable: boolean;
+  /**
+   * This checkout's git identity, once its daemon reports it (MESH-PROJ.1). Null until then, and
+   * always from a daemon older than the identity fields.
+   */
+  readonly identity: ProjectIdentity | null;
 }
 
 import { type MachineHome, spawnHomeRequest } from './machineHome.ts';
@@ -260,6 +302,7 @@ export class ProjectState {
       hasLoadedWorktrees: false,
       worktreeMigrationRequired: false,
       isUnavailable: false,
+      identity: null,
     }));
   }
 
@@ -306,6 +349,32 @@ export class ProjectState {
     this.store.setState({ hasLoadedWorktrees: true });
   }
 
+  get identity(): ProjectIdentity | null {
+    return this.store.getState().identity;
+  }
+
+  /**
+   * The project this checkout belongs to: its project ID, or its own key when its daemon reports
+   * none (RF-6). `projectId` stays the checkout's address.
+   */
+  get groupKey(): string {
+    return groupKey({ projectId: this.projectId, identity: this.identity });
+  }
+
+  /**
+   * Takes a fresh identity report, writing only a change. A changed `origin` moves the checkout to
+   * its new project on the next build, and its checkout-level state (keyed by `projectId`) goes
+   * with it (D-H17). A report that names no project ID (a transient git error, or an entry without
+   * identity fields) keeps the last-known identity, so a checkout never drops out of its project
+   * for one bad read; only a different ID moves it.
+   */
+  applyIdentity(next: ProjectIdentity | null): void {
+    if ((next?.projectId ?? null) === null && (this.identity?.projectId ?? null) !== null) return;
+    if (JSON.stringify(next) !== JSON.stringify(this.identity)) {
+      this.store.setState({ identity: next });
+    }
+  }
+
   /** What the sidebar reads (WIN-6.5's `ProjectSnapshot`). */
   snapshot(): ProjectSnapshot {
     const s = this.store.getState();
@@ -319,6 +388,7 @@ export class ProjectState {
       isUnavailable: s.isUnavailable,
       channelUnread: this.channel.unreadCount,
       layoutError: this.registry?.layoutErrorsByProject[this.projectId] ?? null,
+      identity: s.identity,
     };
   }
 
@@ -699,21 +769,69 @@ export class ProjectState {
       command: options.command ?? null,
       mode: spawnMode(),
     } as const;
+    const parent = options.isWorktree ? this.worktreeParentForSelection(options.selection) : null;
+    if (options.isWorktree === true && parent === null && !this.isMachineHome) {
+      // A new worktree at the project level asks where when the project is at several
+      // locations (MESH-PROJ.5), and fetches its base first (C6).
+      if (this.owner?.beginNewWorktreeSpawn?.(this.projectId, request) === true) return;
+      void this.spawnFetchFirst(request, false).then((outcome) => {
+        if (outcome.kind === 'error' && outcome.message !== '')
+          this.owner?.showError(outcome.message);
+        if (outcome.kind !== 'fetchFailed') return;
+        this.owner?.showWorktreeFetchFailure?.(this.projectId, outcome.failure, (allowLocalBase) =>
+          this.spawnFetchFirst(request, allowLocalBase),
+        );
+      });
+      return;
+    }
     this.sendDaemonRequest(
-      this.isMachineHome
-        ? this.scopedSpawn(request)
-        : this.withWorktreeParent(
-            request,
-            options.isWorktree ? this.worktreeParentForSelection(options.selection) : null,
-          ),
+      this.isMachineHome ? this.scopedSpawn(request) : this.withWorktreeParent(request, parent),
       (response) => {
         if (response.type !== 'spawn_result') return;
-        if (this.owner?.projectState(this.projectId) != null) {
-          this.owner.setActiveProjectRoot(this.projectId);
-        }
-        this.owner?.setPendingSelectAgentId(response.agent_id);
+        this.showSpawnedAgent(response.agent_id);
       },
     );
+  }
+
+  private showSpawnedAgent(agentId: string): void {
+    if (this.owner?.projectState(this.projectId) != null) {
+      this.owner.setActiveProjectRoot(this.projectId);
+    }
+    this.owner?.setPendingSelectAgentId(agentId);
+  }
+
+  /** Sends `spawn`, an agent into a new top-level worktree, to this checkout, fetch-first (C6). */
+  spawnNewWorktree(
+    spawn: NewWorktreeSpawnRequest,
+    allowLocalBase: boolean,
+  ): Promise<NewWorktreeOutcome> {
+    return this.spawnFetchFirst({ ...spawn, project_root: this.projectRoot }, allowLocalBase);
+  }
+
+  /** A spawn into a new worktree with fetch-first (C6); see {@link createWorktreeFetchFirst}. */
+  private async spawnFetchFirst(
+    request: Extract<Request, { type: 'spawn' }>,
+    allowLocalBase: boolean,
+  ): Promise<NewWorktreeOutcome> {
+    const flagged = withFetchFirstFlags(request, this.fetchFlags(allowLocalBase));
+    let response: Response;
+    try {
+      response = await this.send(flagged);
+    } catch (error) {
+      // A cancelled request (the project closed) says nothing.
+      return { kind: 'error', message: isCancellation(error) ? '' : errorMessage(error) };
+    }
+    const failure = decodeWorktreeFetchFailed(response);
+    if (failure !== null) return { kind: 'fetchFailed', failure };
+    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type !== 'spawn_result') {
+      return {
+        kind: 'error',
+        message: `The daemon did not start an agent in ${this.projectName}.`,
+      };
+    }
+    this.showSpawnedAgent(response.agent_id);
+    return { kind: 'created', worktreeId: response.worktree_id ?? null };
   }
 
   reopenHomeTerminal(agentId: string): void {
@@ -838,6 +956,56 @@ export class ProjectState {
         };
   }
 
+  /** The C6 flags for a new top-level worktree here, gated on this checkout's daemon (C7). */
+  private fetchFlags(allowLocalBase: boolean): FetchFirstFlags {
+    return fetchFirstFlags(
+      this.identity?.remoteKey ?? null,
+      this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
+      allowLocalBase,
+    );
+  }
+
+  /**
+   * New worktree at the project level with fetch-first (MESH-PROJ.5, contract C6): the daemon
+   * fetches the base from the identifying remote and creates the worktree from it. A checkout with
+   * no remote creates as before. A failed fetch creates nothing and comes back as `fetchFailed`;
+   * `allowLocalBase` is the person's explicit choice of the local tip.
+   */
+  async createWorktreeFetchFirst(
+    name: string | null,
+    allowLocalBase = false,
+  ): Promise<NewWorktreeOutcome> {
+    const request = withFetchFirstFlags(
+      { type: 'create_worktree', project_root: this.projectRoot, name } as const,
+      this.fetchFlags(allowLocalBase),
+    );
+    let response: Response;
+    try {
+      response = await this.send(request);
+    } catch (error) {
+      // A cancelled request (the project closed) says nothing.
+      return { kind: 'error', message: isCancellation(error) ? '' : errorMessage(error) };
+    }
+    const failure = decodeWorktreeFetchFailed(response);
+    if (failure !== null) return { kind: 'fetchFailed', failure };
+    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type !== 'create_worktree_result') {
+      return {
+        kind: 'error',
+        message: `The daemon did not create a worktree in ${this.projectName}.`,
+      };
+    }
+    this.showCreatedWorktree(response.worktree_id);
+    return { kind: 'created', worktreeId: response.worktree_id };
+  }
+
+  private showCreatedWorktree(worktreeId: string): void {
+    if (this.owner?.projectState(this.projectId) != null) {
+      this.owner.setActiveProjectRoot(this.projectId);
+    }
+    this.owner?.setPendingWorktreeDestination({ projectId: this.projectId, worktreeId });
+  }
+
   createWorktree(name: string | null, parentWorktreeId: string | null = null): void {
     const request = { type: 'create_worktree', project_root: this.projectRoot, name } as const;
     this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
@@ -898,6 +1066,12 @@ export class ProjectState {
         // Only Child Worktree creates under the selection. Worktree creates at the project level
         // even while a worktree is selected, which is where the selection is left after creating
         // one or spawning into it.
+        if (
+          !result.nested &&
+          this.owner?.beginNewWorktree?.(this.projectId, result.name) === true
+        ) {
+          return;
+        }
         this.createWorktree(result.name, result.nested ? parentWorktreeId : null);
         return;
       case 'openFilePane':
@@ -1020,6 +1194,14 @@ export class ProjectState {
     }
     this.merge(filteredRoot, filteredWorktrees);
     this.reconcile();
+  }
+
+  /**
+   * Shows the worktrees a computer last reported until it answers (its snapshot, MESH-TREE.1);
+   * the next status replaces them.
+   */
+  restoreWorktrees(worktrees: readonly WorktreeModel[]): void {
+    this.store.setState({ worktrees });
   }
 
   /** Replace only what changed, so unchanged lists keep their identity for subscribers. */

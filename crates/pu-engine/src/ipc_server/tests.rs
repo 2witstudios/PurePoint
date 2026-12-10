@@ -663,7 +663,7 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
     ));
     assert!(matches!(
         next_response(&mut reader).await,
-        Response::ProjectsChanged { projects } if projects.is_empty()
+        Response::ProjectsChanged { projects, .. } if projects.is_empty()
     ));
 
     let send = |request: Request| {
@@ -685,7 +685,7 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
     .await;
     assert!(matches!(
         next_response(&mut reader).await,
-        Response::ProjectsChanged { projects } if projects == vec![root.clone()]
+        Response::ProjectsChanged { projects, .. } if projects == vec![root.clone()]
     ));
     send(Request::RemoveProject {
         project_root: root.clone(),
@@ -694,7 +694,7 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
     .await;
     assert!(matches!(
         next_response(&mut reader).await,
-        Response::ProjectsChanged { projects } if projects.is_empty()
+        Response::ProjectsChanged { projects, .. } if projects.is_empty()
     ));
 
     handle.abort();
@@ -751,7 +751,7 @@ async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_orde
     ));
     assert!(matches!(
         next_response(&mut reader).await,
-        Response::ProjectsChanged { projects } if projects == vec![first.clone()]
+        Response::ProjectsChanged { projects, .. } if projects == vec![first.clone()]
     ));
 
     // The client moved the project it is still opening to the top.
@@ -770,7 +770,7 @@ async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_orde
     // The reorder changed nothing clients see, so it pushed nothing: the
     // next push is the registration's, with the project in its place.
     match next_response(&mut reader).await {
-        Response::ProjectsChanged { projects } => assert_eq!(projects, vec![opening, first]),
+        Response::ProjectsChanged { projects, .. } => assert_eq!(projects, vec![opening, first]),
         other => panic!("unexpected {other:?}"),
     }
 

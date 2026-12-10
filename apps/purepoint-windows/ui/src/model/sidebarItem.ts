@@ -28,6 +28,12 @@ import {
 } from './workspace.ts';
 import { lastPathComponent, parseProjectKey } from './projectKey.ts';
 import type { SshFailureCause } from './machineConnectionPolicy.ts';
+import type {
+  CheckoutHealth,
+  CheckoutLocation,
+  ProjectGroup,
+  ProjectIdentity,
+} from './projectGroup.ts';
 
 // MARK: - Nav items
 
@@ -52,7 +58,11 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
  *
  * There is no `agent` case: agents live in panes, and panes live in workspaces, so a pane can
  * never reappear as its own row. `channel` and `project` carry a project key id (the root path
- * for local projects).
+ * for local projects): `project` is a main checkout's row. `projectGroup` is a project's row, by
+ * project ID — or the legacy key from an older daemon (RF-6) — with the checkout it acts on,
+ * pinned when it was selected (its `ProjectKey` id). The footer, detail and spawn use that
+ * checkout and never re-resolve the project's primary, so a regroup or a computer going offline
+ * cannot move an action to another computer.
  */
 export type SidebarSelection =
   | { readonly kind: 'nav'; readonly item: SidebarNavItem }
@@ -60,7 +70,8 @@ export type SidebarSelection =
   | { readonly kind: 'workspace'; readonly id: string }
   | { readonly kind: 'worktree'; readonly id: string; readonly projectId?: string }
   | { readonly kind: 'channel'; readonly id: string }
-  | { readonly kind: 'project'; readonly id: string };
+  | { readonly kind: 'project'; readonly id: string }
+  | { readonly kind: 'projectGroup'; readonly id: string; readonly checkout: string };
 
 export interface WorktreeDestination {
   readonly projectId: string;
@@ -75,6 +86,11 @@ export const selection = {
     projectId === undefined ? { kind: 'worktree', id } : { kind: 'worktree', id, projectId },
   channel: (id: string): SidebarSelection => ({ kind: 'channel', id }),
   project: (id: string): SidebarSelection => ({ kind: 'project', id }),
+  projectGroup: (id: string, checkout: string): SidebarSelection => ({
+    kind: 'projectGroup',
+    id,
+    checkout,
+  }),
 };
 
 export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection | null): boolean {
@@ -86,6 +102,14 @@ export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection 
     return (
       a.id === b.id &&
       (a.projectId === undefined || b.projectId === undefined || a.projectId === b.projectId)
+    );
+  }
+  if (a.kind === 'projectGroup' || b.kind === 'projectGroup') {
+    return (
+      a.kind === 'projectGroup' &&
+      b.kind === 'projectGroup' &&
+      a.id === b.id &&
+      a.checkout === b.checkout
     );
   }
   return a.kind === b.kind && a.id === b.id;
@@ -109,6 +133,11 @@ export interface ProjectSnapshot {
   readonly channelUnread: number;
   /** `registry.layoutErrorsByProject[projectId]`; only ever shown for a remote project. */
   readonly layoutError: string | null;
+  /**
+   * The checkout's git identity once its daemon reports it (MESH-PROJ.1); null or absent until
+   * then, and always from a daemon older than the identity fields.
+   */
+  readonly identity?: ProjectIdentity | null;
 }
 
 export function projectIsRemote(project: ProjectSnapshot): boolean {
@@ -228,6 +257,8 @@ export interface MachineSnapshot {
   readonly name: string;
   readonly sshHost: string;
   readonly isLocal?: boolean;
+  /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
+  readonly localHealth?: CheckoutHealth;
   readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;
@@ -239,6 +270,11 @@ export interface MachineSnapshot {
   readonly hiddenCountRevision: number;
   /** Whether the machine has reported its project list at least once. */
   readonly hasLoadedProjects: boolean;
+  /**
+   * Whether `projects` are this computer's last snapshot, seeded at launch, rather than what it
+   * reports now. They are shown greyed ("Not connected yet") until its first inventory.
+   */
+  readonly showsSnapshot?: boolean;
   readonly projects: readonly ProjectSnapshot[];
 }
 
@@ -266,9 +302,19 @@ interface NodeBase {
    */
   readonly rowKey: string;
   readonly children: readonly SidebarNode[];
+  /**
+   * Where a checkout row, and every row under it, lives: its badge and health. Absent for project
+   * and computer rows.
+   */
+  readonly location?: CheckoutLocation | null;
+  /** The keys this row was saved under in the machine-first tree, for the expansion migration. */
+  readonly legacyRowKeys?: readonly string[];
 }
 
 export type SidebarNode =
+  /** A project: every checkout of one repository, wherever it is (RF-6). */
+  | (NodeBase & { readonly kind: 'projectGroup'; readonly group: ProjectGroup })
+  /** A main checkout, titled by its current branch with its location badge (D-H19). */
   | (NodeBase & { readonly kind: 'project'; readonly project: ProjectSnapshot })
   | (NodeBase & {
       readonly kind: 'worktree';
@@ -282,12 +328,19 @@ export type SidebarNode =
       readonly workspaceState: WorkspaceRenderState;
       readonly projectId: string;
     })
-  /** The "MACHINES" section title below the local projects. */
+  /** The "Computers" section title below the projects. */
   | (NodeBase & { readonly kind: 'sectionHeader'; readonly title: string })
-  | (NodeBase & { readonly kind: 'machine'; readonly machine: MachineSnapshot });
+  | (NodeBase & { readonly kind: 'machine'; readonly machine: MachineSnapshot })
+  /** The empty state: no projects yet, with Add Project. */
+  | (NodeBase & { readonly kind: 'addProjectPrompt' });
 
 export function isExpandable(node: SidebarNode): boolean {
-  return node.kind === 'project' || node.kind === 'worktree' || node.kind === 'machine';
+  return (
+    node.kind === 'projectGroup' ||
+    node.kind === 'project' ||
+    node.kind === 'worktree' ||
+    node.kind === 'machine'
+  );
 }
 
 /**
@@ -335,11 +388,32 @@ export function machineNode(
   };
 }
 
+/** A main checkout row's key: its `ProjectKey`, whichever project it belongs to. */
+export function checkoutRowKey(projectId: string): string {
+  return rowKey('checkout', projectId);
+}
+
+/** A project row's key, by project ID. */
+export function projectGroupRowKey(groupId: string): string {
+  return rowKey('project', groupId);
+}
+
+export function projectGroupNodeId(groupId: string): string {
+  return 'project-group:' + groupId;
+}
+
+/** The machine row a checkout's project sat under in the machine-first tree. */
+export function legacyMachineKey(location: CheckoutLocation | null | undefined): string {
+  const machineId = location?.machineId ?? null;
+  return machineId === null ? rowKey('machine', 'local') : machineKey(machineId);
+}
+
 function workspaceNode(
   workspace: Workspace,
   parentKey: string,
   project: ProjectSnapshot,
   now: number,
+  location: CheckoutLocation | null,
 ): SidebarNode {
   return {
     kind: 'workspace',
@@ -349,22 +423,28 @@ function workspaceNode(
     id: workspace.id,
     rowKey: rowKey('workspace', workspace.id, parentKey),
     children: [],
+    location,
   };
 }
 
 /**
- * A project row with root workspaces, then worktree groups with their workspaces and children.
+ * A checkout's rows (D-H19): its main checkout, titled by its current branch and holding the
+ * project-root workspaces, then its top-level worktrees, each holding its workspaces and nested
+ * worktrees. Every row carries the checkout's location, for its badge and health. Checkout rows are
+ * keyed by their `ProjectKey`, not their project, so a checkout whose `origin` changes keeps its
+ * rows' state as it moves (D-H17). Nothing here assumes where a worktree lives on disk (WTLOC).
  */
-export function projectNode(
+export function checkoutNodes(
   project: ProjectSnapshot,
   workspaces: readonly Workspace[],
-  parentKey: string | null = null,
+  location: CheckoutLocation | null = null,
   now = Date.now(),
-): SidebarNode {
-  const projectKey = rowKey('project', project.projectId, parentKey);
-  const children: SidebarNode[] = workspaces
+): { main: SidebarNode; worktrees: SidebarNode[] } {
+  const checkoutKey = checkoutRowKey(project.projectId);
+  const legacyProjectKey = rowKey('project', project.projectId, legacyMachineKey(location));
+  const rootWorkspaces: SidebarNode[] = workspaces
     .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
-    .map((workspace) => workspaceNode(workspace, projectKey, project, now));
+    .map((workspace) => workspaceNode(workspace, checkoutKey, project, now, location));
   const knownIds = new Set(project.worktrees.map((worktree) => worktree.id));
   const childrenByParent = new Map<string | null, WorktreeModel[]>();
   for (const worktree of project.worktrees) {
@@ -379,8 +459,8 @@ export function projectNode(
     worktrees.flatMap((worktree) => {
       if (shown.has(worktree.id)) return [];
       shown.add(worktree.id);
-      // Keep identity stable for a worktree on this project, independent of its tree position.
-      const worktreeKey = rowKey('worktree', worktree.id, projectKey);
+      // Keep identity stable for a worktree on this checkout, independent of its tree position.
+      const worktreeKey = rowKey('worktree', worktree.id, checkoutKey);
       const container = worktreeContainer(worktree.id);
       return [
         {
@@ -389,17 +469,29 @@ export function projectNode(
           projectId: project.projectId,
           id: worktree.id,
           rowKey: worktreeKey,
+          location,
+          legacyRowKeys: [rowKey('worktree', worktree.id, legacyProjectKey)],
           children: [
             ...workspaces
               .filter((workspace) => containersEqual(workspace.container, container))
-              .map((workspace) => workspaceNode(workspace, worktreeKey, project, now)),
+              .map((workspace) => workspaceNode(workspace, worktreeKey, project, now, location)),
             ...worktreeNodes(childrenByParent.get(worktree.id) ?? []),
           ],
         },
       ];
     });
-  children.push(...worktreeNodes(childrenByParent.get(null) ?? []));
+  const worktrees = worktreeNodes(childrenByParent.get(null) ?? []);
   // A partial or malformed snapshot must still leave every checkout reachable.
-  children.push(...worktreeNodes(project.worktrees));
-  return { kind: 'project', project, id: project.projectId, rowKey: projectKey, children };
+  worktrees.push(...worktreeNodes(project.worktrees));
+  return {
+    main: {
+      kind: 'project',
+      project,
+      id: project.projectId,
+      rowKey: checkoutKey,
+      children: rootWorkspaces,
+      location,
+    },
+    worktrees,
+  };
 }

@@ -41,14 +41,44 @@ import { opaqueKey, signalQualificationKey } from '../model/agentSignalSnapshot'
 import { isPointGuard, workspaceSurfaces } from '../model/workspace';
 import type { AgentSignalNotifications } from '../services/agentSignalNotifications';
 import { parseProjectKey, projectKey, projectKeyId } from '../model/projectKey';
-import { ProjectOrderSaver, movingProject, sortedByProjectOrder } from '../model/projectOrder';
+import { sortedByProjectOrder } from '../model/projectOrder';
+import {
+  type CheckoutHealth,
+  type ProjectGroup,
+  type ProjectIdentity,
+  ONLINE,
+  groupIndexBefore,
+  identitiesByRoot,
+  identityFromWire,
+  localLocation,
+  machineLocation,
+  movingGroup,
+  nextLocalDaemonHealth,
+  stepTarget,
+  unreachableReason,
+} from '../model/projectGroup';
+import { LOCAL_COMPUTER_NAME, sidebarProjectGroups } from '../model/sidebarOutline';
 import type {
   MachineSnapshot,
   ProjectSnapshot,
   SidebarSelection,
   WorktreeDestination,
 } from '../model/sidebarItem';
-import { selection as sidebarSelection } from '../model/sidebarItem';
+import {
+  isDaemonRunning,
+  projectGroupRowKey,
+  selection as sidebarSelection,
+} from '../model/sidebarItem';
+import { PublishProjectError } from '../model/publishProject';
+import {
+  type OpenAtTarget,
+  CloneProjectError,
+  cancelCloneRequest,
+  cloneProjectRequest,
+  openAtTargets,
+  speaksProjectPlacement,
+  suggestCloneDirRequest,
+} from '../model/openAtComputer';
 import { updateActiveProject } from '../model/sidebarOutline';
 import {
   loadWorktreeSelection,
@@ -58,7 +88,15 @@ import {
   type SelectionStorage,
 } from '../model/workspaceSelection';
 import { daemonBannerMessage, onDaemonState, type DaemonConnectionState } from '../services/daemon';
-import { localDaemonClient, type DaemonRequester } from '../services/daemonConnection';
+import {
+  decodeCloneFrame,
+  decodePublishProjectResult,
+  decodeSuggestedCloneDir,
+  localDaemonClient,
+  type DaemonRequester,
+  type DaemonStreamRequester,
+} from '../services/daemonConnection';
+import { backendStreamRequester, DaemonStreamEnded } from '../services/daemonStream';
 import {
   answerWorkspace,
   onProjectsChanged,
@@ -67,7 +105,11 @@ import {
   onWorkspaceEvent,
   startProjectsSubscription,
   stopProjectsSubscription,
+  type CloneProgress,
+  type CloneProjectResult,
   type ProjectsChanged,
+  type PublishProjectRequest,
+  type PublishProjectResult,
   type StatusEvent,
   type SubscriptionStateEvent,
   type WorkspaceEvent,
@@ -75,7 +117,12 @@ import {
 import { onManifestChanged, type ManifestChanged } from '../services/watchers';
 import { DaemonWorkspaceService, type WorkspaceService } from '../services/workspaceService';
 import type { CachedWorkspacePersistence } from './cachedWorkspacePersistence';
-import { ProjectState, type ProjectEnvironment, type ProjectStateOwner } from './projectState';
+import {
+  ProjectState,
+  type NewWorktreeSpawnRequest,
+  type ProjectEnvironment,
+  type ProjectStateOwner,
+} from './projectState';
 import {
   resolvePendingWorkspaceSelection as resolvePending,
   type WorkspaceRegistry,
@@ -83,6 +130,18 @@ import {
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
 import type { SettingsSection } from '../views/settings/SettingsSection.ts';
+import { type SidebarExpansionState, useSidebarExpansionStore } from './sidebarExpansionStore.ts';
+import {
+  type LocationOption,
+  type NewWorktreeOutcome,
+  defaultLocation,
+  locationKey,
+  locationOptions,
+  showsLocationPicker,
+} from '../model/locationPicker.ts';
+import { type LastLocationStore, lastLocationStore } from './lastLocationStore.ts';
+import { type NewWorktreeDialogTarget, useNewWorktreeDialog } from './newWorktreeDialog.ts';
+import type { WorktreeFetchFailed } from '../services/subscriptions.ts';
 
 // MARK: - Machines seam (WIN-8.14)
 
@@ -97,6 +156,15 @@ export interface MachineState {
   readonly machine: Machine;
   readonly projects: readonly ProjectState[];
   readonly homeWorkspace?: ProjectState | null;
+  /** Gives each project the identity its daemon reported (by root). */
+  applyIdentities?(identities: ReadonlyMap<string, ProjectIdentity | null>): void;
+  /** Read the daemon's projects again (a clone just registered one, MESH-PROJ.4). */
+  refreshProjects?(): Promise<void>;
+  /**
+   * The protocol the machine's daemon reported in its last `health_report` while running; null
+   * or absent while unknown. Open at… is offered only from protocol 24 (C5 Rev 2.1, C7).
+   */
+  readonly daemonProtocol?: number | null;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
@@ -105,7 +173,12 @@ export interface MachineState {
   update(from: Machine): void;
   connect(): void;
   /** `remember`: stay disconnected at the next launch (an explicit Disconnect). */
-  disconnect(options?: { readonly keepUnsaved?: boolean; readonly remember?: boolean }): void;
+  /** `forgetting`: drop its checkouts and their snapshot too (Remove Machine). */
+  disconnect(options?: {
+    readonly keepUnsaved?: boolean;
+    readonly remember?: boolean;
+    readonly forgetting?: boolean;
+  }): void;
   startDaemon(): void;
   showHiddenProjects(): void;
   dismissError(): void;
@@ -113,7 +186,6 @@ export interface MachineState {
   openProject(root: string): Promise<void>;
   hideProject(root: string): void;
   removeProject(root: string, suspendAgents: boolean): Promise<void>;
-  moveProject(root: string, index: number): void;
   /** Swift `unsavedFileNames`: files with unsaved edits across the machine's projects. */
   readonly unsavedFileNames?: readonly string[];
   /** Swift `unsavedFileNames(in:)`. */
@@ -132,6 +204,8 @@ export interface MachineDirectory {
   makeState(machine: Machine, appState: AppState): MachineState;
   /** Watch the registry file; returns the stop function. */
   watch?(onChange: () => void): () => void;
+  /** Forget the checkout snapshots of every computer not in `ids` (Swift `retain(machineIds:)`). */
+  retainSnapshots?(ids: ReadonlySet<string>): void;
 }
 
 // MARK: - Observable state
@@ -151,6 +225,17 @@ export interface AppStateFields {
   readonly toast: string | null;
   /** The local daemon connection (the backend's `daemon-state`). */
   readonly daemonConnection: DaemonConnectionState;
+  /**
+   * This computer's daemon as the Local checkouts show it, from the live connection to it:
+   * online while connected, "Daemon stopped" when it could not be started or is lost
+   * mid-session until it is back (MESH-TREE.1).
+   */
+  readonly localDaemonHealth: CheckoutHealth;
+  /**
+   * The protocol this computer's daemon reported while connected; null while unknown. Open at…
+   * offers this PC only from protocol 24 (C5 Rev 2.1, C7).
+   */
+  readonly localDaemonProtocol: number | null;
   readonly showSettings: boolean;
   /** A Settings section to show, asked for by a link such as Point Guard's Open Devices. */
   readonly requestedSettingsSection: SettingsSection | null;
@@ -164,6 +249,11 @@ export interface AppStateFields {
   readonly pendingSignalDestination: AgentSignalDestination | null;
   /** Advances when any project's (or machine's) own state changes. */
   readonly projectRevision: number;
+  /**
+   * Project order by project ID on this client (D-H18: order is per client until a hub syncs it).
+   * Before the first move it is empty and the daemons' saved order stands.
+   */
+  readonly projectGroupOrder: readonly string[];
 }
 
 /** Key/value storage (Swift `UserDefaults.standard`). */
@@ -188,9 +278,24 @@ export interface AppStateOptions {
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** Toasts and the taskbar badge (WIN-7.7); none unless given. */
   readonly signalNotifications?: AgentSignalNotifications | null;
+  /** The sidebar's closed rows (tests pass their own); defaults to the app's. */
+  readonly sidebarExpansion?: {
+    getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
+  };
+  /**
+   * The streamed-reply channel to a computer's daemon (null `machineId`: this PC), which a C5
+   * clone needs for its progress frames. The backend's streamed-request command by default.
+   */
+  readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester;
+  /** The location picker's per-project default (C6); defaults to the app's stored one. */
+  readonly lastLocations?: LastLocationStore;
+  /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
+  readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
+/** Swift `ProjectGroupOrderStore.storageKey`. */
+export const PROJECT_GROUP_ORDER_KEY = 'PurePointProjectGroupOrder';
 const POINT_GUARD_FOLDERS_KEY = 'PurePointPointGuardFolders';
 
 function defaultStorage(): AppStorage | null {
@@ -295,11 +400,15 @@ export class AppState implements ProjectStateOwner {
   private followingLocalProjects = false;
   /** The local daemon's projects as last reported; null until the first report. */
   private lastLocalProjects: Set<string> | null = null;
-  private localProjectOrder: readonly string[] = [];
-  private readonly localOrderSaver: ProjectOrderSaver;
   private readonly projectUnsubscribers = new Map<ProjectState, () => void>();
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
+  private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
+  private readonly lastLocations: LastLocationStore;
+  private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
+  private readonly sidebarExpansion: {
+    getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
+  };
   /** Whether the main window has focus; assumed until the window reports otherwise. */
   private windowFocused = true;
   private savedWorktreeDestination: WorktreeDestination | null;
@@ -322,13 +431,15 @@ export class AppState implements ProjectStateOwner {
     this.machineDirectory = options.machines ?? null;
     this.projectEnvironment = options.projectEnvironment;
     this.signalNotifications = options.signalNotifications ?? null;
-    this.localOrderSaver = new ProjectOrderSaver(async (roots) => {
-      const response = await this.daemon.send({
-        type: 'reorder_projects',
-        project_roots: [...roots],
+    this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
+    // The backend has no streamed-request command yet, so the app has no clone channel (MESH-PROJ.4).
+    this.cloneStreams = options.cloneStreams ?? backendStreamRequester;
+    this.lastLocations = options.lastLocations ?? lastLocationStore;
+    this.showNewWorktreeDialog =
+      options.showNewWorktreeDialog ??
+      ((target) => {
+        useNewWorktreeDialog.getState().open(target);
       });
-      return response.type === 'project_order';
-    });
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -338,6 +449,8 @@ export class AppState implements ProjectStateOwner {
       daemonError: null,
       toast: null,
       daemonConnection: { state: 'idle' },
+      localDaemonHealth: ONLINE,
+      localDaemonProtocol: null,
       showSettings: false,
       requestedSettingsSection: null,
       pendingSelectAgentId: null,
@@ -346,6 +459,7 @@ export class AppState implements ProjectStateOwner {
       pendingFocusAgentId: null,
       pendingSignalDestination: null,
       projectRevision: 0,
+      projectGroupOrder: readList(this.storage, PROJECT_GROUP_ORDER_KEY) ?? [],
     }));
   }
 
@@ -428,6 +542,161 @@ export class AppState implements ProjectStateOwner {
 
   setPendingSelectAgentId(agentId: string | null): void {
     this.store.setState({ pendingSelectAgentId: agentId });
+  }
+
+  // MARK: New worktree at a location (MESH-PROJ.5, contract C6)
+
+  /**
+   * New worktree at the project level. A project with checkouts at several locations offers the
+   * location picker, starting on the location last chosen in it (else the project row's pinned
+   * checkout, else the first reachable); one with a single checkout creates at once. Either way
+   * the base is fetched first, and a failed fetch opens the dialog on that failure.
+   */
+  beginNewWorktree(projectId: string, name: string | null): boolean {
+    const group = this.groupContaining(projectId);
+    if (group === undefined) return false;
+    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
+    const submit = (option: LocationOption, allowLocalBase: boolean) =>
+      this.createWorktreeAt(group.id, option, (project) =>
+        project.createWorktreeFetchFirst(name, allowLocalBase),
+      );
+    if (!showsLocationPicker(group)) {
+      const project = this.projectState(projectId);
+      const only = options.find((candidate) => candidate.checkoutId === projectId);
+      if (project === null || only === undefined) return false;
+      void project.createWorktreeFetchFirst(name).then((outcome) => {
+        this.presentOutcome(outcome, {
+          projectName: group.name,
+          options,
+          showsPicker: false,
+          key: only.key,
+          submit,
+        });
+      });
+      return true;
+    }
+    this.showLocationPicker(group, projectId, options, submit);
+    return true;
+  }
+
+  /**
+   * An agent into a new top-level worktree (desktop-app APP-023): a project with checkouts at
+   * several locations asks where first, then sends `spawn` to the chosen checkout, fetching the
+   * base first. False with a single checkout: the project spawns at once, as before.
+   */
+  beginNewWorktreeSpawn(projectId: string, spawn: NewWorktreeSpawnRequest): boolean {
+    const group = this.groupContaining(projectId);
+    if (group === undefined || !showsLocationPicker(group)) return false;
+    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
+    this.showLocationPicker(group, projectId, options, (option, allowLocalBase) =>
+      this.createWorktreeAt(group.id, option, (project) =>
+        project.spawnNewWorktree(spawn, allowLocalBase),
+      ),
+    );
+    return true;
+  }
+
+  private groupContaining(projectId: string): ProjectGroup | undefined {
+    return this.projectGroups.find((candidate) =>
+      candidate.checkouts.some((checkout) => checkout.project.projectId === projectId),
+    );
+  }
+
+  /** The picker, starting on the last location chosen, else the pinned checkout, else the first. */
+  private showLocationPicker(
+    group: ProjectGroup,
+    projectId: string,
+    options: readonly LocationOption[],
+    submit: (option: LocationOption, allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
+  ): void {
+    const selection = this.activeSidebarSelection;
+    const pinned =
+      selection?.kind === 'projectGroup' && selection.id === group.id
+        ? selection.checkout
+        : projectId;
+    const initial = defaultLocation(options, this.lastLocations.get(group.id), pinned);
+    this.showNewWorktreeDialog({
+      projectName: group.name,
+      options,
+      showsPicker: true,
+      initialKey: initial?.key ?? null,
+      initialFailure: null,
+      submit,
+    });
+  }
+
+  /** A spawn into a new worktree whose base could not be fetched: the dialog, on that failure. */
+  showWorktreeFetchFailure(
+    projectId: string,
+    failure: WorktreeFetchFailed,
+    retry: (allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
+  ): void {
+    const project = this.projectState(projectId);
+    const checkout = this.projectGroups
+      .flatMap((group) => group.checkouts)
+      .find((candidate) => candidate.project.projectId === projectId);
+    if (project === null || checkout === undefined) return;
+    const option: LocationOption = {
+      key: projectId,
+      locationKey: locationKey(checkout.location),
+      label: checkout.location.name,
+      root: null,
+      checkoutId: projectId,
+      isEnabled: true,
+      reason: null,
+      // Only a protocol 24 daemon reports a failed fetch.
+      baseIsLocal: false,
+    };
+    this.showNewWorktreeDialog({
+      projectName: project.projectName,
+      options: [option],
+      showsPicker: false,
+      initialKey: option.key,
+      initialFailure: { failure, key: option.key },
+      submit: (_option, allowLocalBase) => retry(allowLocalBase),
+    });
+  }
+
+  /** Creates the worktree in `option`'s checkout, remembering the location chosen in the project. */
+  private createWorktreeAt(
+    groupId: string,
+    option: LocationOption,
+    create: (project: ProjectState) => Promise<NewWorktreeOutcome>,
+  ): Promise<NewWorktreeOutcome> {
+    this.lastLocations.set(groupId, option.locationKey);
+    const project = this.projectState(option.checkoutId);
+    if (project === null) {
+      return Promise.resolve({
+        kind: 'error',
+        message: `${option.label} no longer has a checkout of this project.`,
+      });
+    }
+    return create(project);
+  }
+
+  private presentOutcome(
+    outcome: NewWorktreeOutcome,
+    dialog: {
+      readonly projectName: string;
+      readonly options: readonly LocationOption[];
+      readonly showsPicker: boolean;
+      readonly key: string;
+      readonly submit: NewWorktreeDialogTarget['submit'];
+    },
+  ): void {
+    if (outcome.kind === 'error') {
+      if (outcome.message !== '') this.showError(outcome.message);
+      return;
+    }
+    if (outcome.kind !== 'fetchFailed') return;
+    this.showNewWorktreeDialog({
+      projectName: dialog.projectName,
+      options: dialog.options,
+      showsPicker: dialog.showsPicker,
+      initialKey: dialog.key,
+      initialFailure: { failure: outcome.failure, key: dialog.key },
+      submit: dialog.submit,
+    });
   }
 
   setPendingWorktreeDestination(destination: WorktreeDestination | null): void {
@@ -593,13 +862,24 @@ export class AppState implements ProjectStateOwner {
 
   handleProjectsChanged(event: ProjectsChanged): void {
     this.applyLocalProjects(event.projects);
+    // A current daemon sends each root's git identity with the push (and pushes again when only
+    // an identity changed); an older one names roots only, so read them from the inventory.
+    const identities = event.identities ?? null;
+    if (identities === null) {
+      void this.refreshLocalIdentities();
+    } else {
+      this.applyLocalIdentities(identitiesByRoot(identities));
+    }
     if (this.localHome === null && this.followsLocalDaemon) {
       void this.discoverLocalHome().catch(() => undefined);
     }
   }
 
   handleDaemonState(state: DaemonConnectionState): void {
-    this.store.setState({ daemonConnection: state });
+    const localDaemonHealth = nextLocalDaemonHealth(this.s.localDaemonHealth, state);
+    this.store.setState({ daemonConnection: state, localDaemonHealth });
+    if (state.state === 'connected') void this.readLocalDaemonProtocol();
+    else this.noteLocalDaemonProtocol(null);
     const banner = daemonBannerMessage(state);
     if (banner !== null) {
       this.setDaemonError(banner);
@@ -795,32 +1075,323 @@ export class AppState implements ProjectStateOwner {
     this.homeDirectory = path;
   }
 
-  // MARK: Project order
+  // MARK: Projects by project ID (RF-6)
 
-  /** The projects listed beside `project`: the local ones, or its machine's. */
-  siblingProjects(project: ProjectState): readonly ProjectState[] {
-    if (project.machineId === null) return this.projects;
-    return this.machines.find((m) => m.machine.id === project.machineId)?.projects ?? [];
+  /** The sidebar's projects, one per project ID, in this client's order (unfiltered). */
+  get projectGroups(): ProjectGroup[] {
+    return sidebarProjectGroups(
+      this.projectSnapshots(),
+      this.machineSnapshots(),
+      this.s.projectGroupOrder,
+      this.s.localDaemonHealth,
+    );
   }
 
-  /** Move a project among its siblings. The order is saved on the machine that owns it. */
-  moveProject(project: ProjectState, index: number): void {
-    const machine = this.machine(project);
-    if (machine !== null) {
-      machine.moveProject(project.projectRoot, index);
-      return;
-    }
-    const next = movingProject(project.projectRoot, index, this.projects, (p) => p.projectRoot);
+  /**
+   * Move a whole project, every checkout with it, to `index` among the projects. The order is this
+   * client's (D-H18) until a hub syncs it.
+   */
+  moveProjectGroup(groupId: string, index: number): void {
+    const next = movingGroup(this.s.projectGroupOrder, groupId, index, this.projectGroups);
     if (next === null) return;
-    this.store.setState({ projects: next });
-    // On success the daemon pushes the new order to every device following it.
-    void this.localOrderSaver.save(
-      next.map((p) => p.projectRoot),
-      () => {
-        this.reportBackground('Could not save the project order.', 'project order');
-        this.sortLocalProjects(this.localProjectOrder);
+    this.store.setState({ projectGroupOrder: next });
+    writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+  }
+
+  /**
+   * Move a whole project to just before another (null: to the end), as a drop places it. Works from
+   * the full list, so a drop made while the location filter hides some projects keeps the hidden
+   * ones where they were.
+   */
+  moveProjectGroupBefore(groupId: string, before: string | null): void {
+    this.moveProjectGroup(groupId, groupIndexBefore(this.projectGroups, groupId, before));
+  }
+
+  /**
+   * Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`, past the
+   * neighbour there; projects the location filter hides keep their places.
+   */
+  stepProjectGroup(groupId: string, step: number, shown: readonly string[]): void {
+    const all = this.projectGroups.map((group) => group.id);
+    const target = stepTarget(groupId, step, shown, all);
+    if (target !== null) this.moveProjectGroupBefore(groupId, target.before);
+  }
+
+  /** Reads each local project's git identity (MESH-PROJ.1) from the local daemon. */
+  async refreshLocalIdentities(): Promise<void> {
+    const response = await this.daemon
+      .send({ type: 'inventory', kind: 'projects' })
+      .catch(() => null);
+    if (response?.type !== 'inventory' || response.project_root !== null) return;
+    this.applyLocalIdentities(identitiesByRoot(response.projects));
+  }
+
+  /** Apply reported git identities to the local projects by root. */
+  applyLocalIdentities(identities: ReadonlyMap<string, ProjectIdentity | null>): void {
+    this.trackProjectGroupChanges(() => {
+      // A root the report leaves out keeps its last-known identity.
+      for (const project of this.projects) {
+        for (const [root, identity] of identities) {
+          if (samePath(root, project.projectRoot)) {
+            project.applyIdentity(identity);
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Runs `apply` (which applies identities) and carries the UI state of every project whose ID it
+   * changed to the new ID (MESH-PROJ.3): a checkout with no remote that is published moves from its
+   * `l-` ID to its `p-` ID, alone or into the project its remote already names.
+   */
+  trackProjectGroupChanges(apply: () => void): void {
+    const checkouts = () => [...this.projects, ...this.remoteProjects];
+    const before = new Map(checkouts().map((project) => [project, project.groupKey] as const));
+    const existed = new Set(before.values());
+    apply();
+    const after = checkouts();
+    const remaining = new Set(after.map((project) => project.groupKey));
+    const moves = new Map<string, string>();
+    for (const project of after) {
+      const from = before.get(project);
+      // A project another checkout still holds keeps its state where it is.
+      if (from === undefined || from === project.groupKey || remaining.has(from)) continue;
+      moves.set(from, project.groupKey);
+    }
+    for (const [from, to] of moves) this.migrateProjectGroup(from, to, existed.has(to));
+  }
+
+  /**
+   * Moves a project's UI state from ID `from` to `to`: its place in this client's order, whether
+   * its row is closed, and a selection of its row (which keeps its pinned checkout). When `to`
+   * already exists (`joinsExisting`: the checkout joined a project shown from another computer),
+   * that project keeps its own place and row state. Idempotent; nothing happens when the IDs match.
+   */
+  migrateProjectGroup(from: string, to: string, joinsExisting = false): void {
+    if (from === to) return;
+    const order = this.s.projectGroupOrder;
+    if (order.includes(from)) {
+      const next = order.includes(to)
+        ? order.filter((id) => id !== from)
+        : order.map((id) => (id === from ? to : id));
+      this.store.setState({ projectGroupOrder: next });
+      writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+    }
+    const expansion = this.sidebarExpansion.getState();
+    const fromKey = projectGroupRowKey(from);
+    if (expansion.closedRowKeys.has(fromKey)) {
+      const keys = new Set(expansion.closedRowKeys);
+      keys.delete(fromKey);
+      if (!joinsExisting) keys.add(projectGroupRowKey(to));
+      expansion.record(keys);
+    }
+    const selection = this.activeSidebarSelection;
+    if (selection?.kind === 'projectGroup' && selection.id === from) {
+      this.store.setState({
+        activeSidebarSelection: sidebarSelection.projectGroup(to, selection.checkout),
+      });
+    }
+  }
+
+  /**
+   * Publish… (MESH-PROJ.3, contract C4): ask the checkout's own daemon to add the remote and push,
+   * then apply the identity it returns at once, so the checkout joins its project without waiting
+   * for the next report. Rejects with a `PublishProjectError` carrying the daemon's code.
+   */
+  async publishProject(
+    project: ProjectState,
+    request: PublishProjectRequest,
+  ): Promise<PublishProjectResult> {
+    const machine = this.machine(project);
+    if (project.machineId !== null && machine === null) {
+      throw new PublishProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+    }
+    const client = machine?.client ?? this.daemon;
+    const response = await client.send(request);
+    if (response.type === 'error') throw new PublishProjectError(response.code, response.message);
+    const result = decodePublishProjectResult(response);
+    if (result === null) {
+      const name = machine?.machine.name ?? LOCAL_COMPUTER_NAME;
+      throw new PublishProjectError(
+        'UNEXPECTED',
+        `${name} did not publish ${project.projectRoot}.`,
+      );
+    }
+    const identities = new Map([[project.projectRoot, identityFromWire(result.identity)]]);
+    if (machine === null) this.applyLocalIdentities(identities);
+    else machine.applyIdentities?.(identities);
+    return result;
+  }
+
+  // MARK: Open at <computer> (MESH-PROJ.4, contract C5)
+
+  /** Record this computer's daemon protocol (null: unknown, as while it is not connected). */
+  noteLocalDaemonProtocol(protocol: number | null): void {
+    if (this.s.localDaemonProtocol !== protocol)
+      this.store.setState({ localDaemonProtocol: protocol });
+  }
+
+  /** Ask the connected local daemon its protocol; kept only while it is still connected. */
+  private async readLocalDaemonProtocol(): Promise<void> {
+    const health = await this.daemon.send({ type: 'health' }).catch(() => null);
+    if (this.s.daemonConnection.state !== 'connected') return;
+    this.noteLocalDaemonProtocol(health?.type === 'health_report' ? health.protocol_version : null);
+  }
+
+  /**
+   * The computers "Open at <computer>…" offers for `group` (desktop-app APP-022): this PC while
+   * its daemon is up, then by name each machine whose daemon is connected and running with its
+   * projects read, less those with a checkout of it. None for a project without a remote to clone.
+   */
+  openAtTargets(group: ProjectGroup): OpenAtTarget[] {
+    const machines = this.machines
+      .map((machine) => {
+        const snapshot = machine.snapshot();
+        return {
+          machineId: machine.machine.id,
+          name: machine.machine.name,
+          isRunning: isDaemonRunning(snapshot.state) && snapshot.hasLoadedProjects,
+          protocol: machine.daemonProtocol ?? null,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return openAtTargets(group, [
+      {
+        machineId: null,
+        name: LOCAL_COMPUTER_NAME,
+        isRunning: this.s.localDaemonHealth.kind === 'online',
+        protocol: this.s.localDaemonProtocol,
       },
-    );
+      ...machines,
+    ]);
+  }
+
+  /** The request channel to a computer's daemon; null for a machine no longer in the sidebar. */
+  private computerClient(machineId: string | null): DaemonRequester | null {
+    if (machineId === null) return this.daemon;
+    return this.machines.find((machine) => machine.machine.id === machineId)?.client ?? null;
+  }
+
+  /** The protocol that computer's daemon reported; null while unknown or for a gone machine. */
+  /** Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). */
+  speaksProjectPlacement(machineId: string | null): boolean {
+    return speaksProjectPlacement(this.computerProtocol(machineId));
+  }
+
+  private computerProtocol(machineId: string | null): number | null {
+    if (machineId === null) return this.s.localDaemonProtocol;
+    const machine = this.machines.find((candidate) => candidate.machine.id === machineId);
+    return machine?.daemonProtocol ?? null;
+  }
+
+  /**
+   * Where a clone of `remoteUrl` would go on that computer by default; null when it cannot say.
+   * Asked only of a daemon at protocol 24 or later; any error means no suggestion (C5 Rev 2.1).
+   */
+  async suggestCloneDir(machineId: string | null, remoteUrl: string): Promise<string | null> {
+    const client = this.computerClient(machineId);
+    if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return null;
+    const response = await client.send(suggestCloneDirRequest(remoteUrl)).catch(() => null);
+    return decodeSuggestedCloneDir(response)?.path ?? null;
+  }
+
+  /**
+   * Clone `remoteUrl` into `destDir` on that computer (contract C5), reporting each progress frame.
+   * The daemon registers the clone once it completes; the computer's projects are then read again
+   * and the returned identity applied, so the checkout joins its project at once, and the project
+   * row is selected with the new checkout pinned. Rejects with a `CloneProjectError` carrying the
+   * daemon's code; then nothing was registered and the sidebar is unchanged.
+   */
+  async cloneProject(
+    machineId: string | null,
+    remoteUrl: string,
+    destDir: string,
+    requestId: string,
+    onProgress: (progress: CloneProgress) => void = () => undefined,
+  ): Promise<CloneProjectResult> {
+    const machine =
+      machineId === null
+        ? null
+        : (this.machines.find((candidate) => candidate.machine.id === machineId) ?? null);
+    const name =
+      machineId === null ? LOCAL_COMPUTER_NAME : (machine?.machine.name ?? 'That computer');
+    if (machineId !== null && machine === null) {
+      throw new CloneProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+    }
+    if (!speaksProjectPlacement(this.computerProtocol(machineId))) {
+      throw new CloneProjectError(
+        'UNSUPPORTED',
+        `${name}'s daemon can't open projects yet. Update PurePoint there.`,
+      );
+    }
+    const streams = this.cloneStreams(machineId);
+    const stoppedAnswering = () =>
+      new CloneProjectError('UNEXPECTED', `${name} stopped answering before the clone finished.`);
+    let outcome: CloneProjectResult | CloneProjectError | null = null;
+    const streamed = streams.stream(cloneProjectRequest(requestId, remoteUrl, destDir), (value) => {
+      const frame = decodeCloneFrame(value);
+      if (frame === null) return false;
+      if (frame.type === 'error') {
+        outcome = new CloneProjectError(frame.code, frame.message);
+        return true;
+      }
+      if (frame.request_id !== requestId) return false;
+      if (frame.type === 'clone_progress') {
+        onProgress(frame);
+        return false;
+      }
+      outcome = frame;
+      return true;
+    });
+    try {
+      await streamed;
+    } catch (error) {
+      if (error instanceof DaemonStreamEnded) throw stoppedAnswering();
+      throw error;
+    }
+    const result = outcome as CloneProjectResult | CloneProjectError | null;
+    if (result === null) throw stoppedAnswering();
+    if (result instanceof CloneProjectError) throw result;
+    await this.showClonedCheckout(machine, result);
+    return result;
+  }
+
+  /**
+   * Ask the daemon to stop a clone. It answers Ok at once, even for a clone already finished
+   * (C5 Rev 2.1): that means the cancel was sent. The clone's own stream then ends, with CANCELLED
+   * or, for a clone that had already finished, its result.
+   */
+  async cancelClone(machineId: string | null, requestId: string): Promise<void> {
+    const client = this.computerClient(machineId);
+    if (client === null || !speaksProjectPlacement(this.computerProtocol(machineId))) return;
+    await client.send(cancelCloneRequest(requestId)).catch(() => null);
+  }
+
+  /** The cloned checkout, in the sidebar with its identity and its project row selected. */
+  private async showClonedCheckout(
+    machine: MachineState | null,
+    result: CloneProjectResult,
+  ): Promise<void> {
+    const identity = identityFromWire(result.identity);
+    const identities = new Map([[result.project_root, identity]]);
+    if (machine === null) {
+      const roots = this.projects.map((project) => project.projectRoot);
+      if (!roots.some((root) => samePath(root, result.project_root))) {
+        this.applyLocalProjects([...roots, result.project_root]);
+      }
+      this.applyLocalIdentities(identities);
+    } else {
+      await machine.refreshProjects?.();
+      machine.applyIdentities?.(identities);
+    }
+    const checkout = projectKeyId(projectKey(result.project_root, machine?.machine.id ?? null));
+    const project = this.projectState(checkout);
+    if (project === null) return;
+    this.store.setState({
+      activeSidebarSelection: sidebarSelection.projectGroup(project.groupKey, checkout),
+    });
   }
 
   /**
@@ -892,10 +1463,9 @@ export class AppState implements ProjectStateOwner {
       const owner = [...this.pointGuardProjects.keys()].find((path) => samePath(path, root));
       this.openProject(owner ?? root, resuming, 'registry');
     }
-    // The daemon's list is in its saved order, which every device shows, unless it may predate a
-    // move this PC is still saving.
-    this.localProjectOrder = roots;
-    if (this.localOrderSaver.pending === 0) this.sortLocalProjects(roots);
+    // The daemon's list is in its saved order. Projects are shown in this client's order by project
+    // ID (`projectGroupOrder`), which starts from this one.
+    this.sortLocalProjects(roots);
     this.lastLocalProjects = registered;
   }
 
@@ -957,8 +1527,10 @@ export class AppState implements ProjectStateOwner {
     }
     // Remove machines no longer in the registry; unsaved tabs keep their projects unavailable.
     const ids = new Set(registered.map((machine) => machine.id));
+    // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
+    directory.retainSnapshots?.(ids);
     for (const state of machines.filter((candidate) => !ids.has(candidate.machine.id))) {
-      state.disconnect({ keepUnsaved: true });
+      state.disconnect({ keepUnsaved: true, forgetting: true });
       machines = machines.filter((candidate) => candidate !== state);
       const active = this.activeProjectRoot;
       if (active !== null && parseProjectKey(active).machineId === state.machine.id) {
@@ -987,7 +1559,7 @@ export class AppState implements ProjectStateOwner {
 
   /** Forget a machine: its forward closes and it leaves the registry; its daemon is untouched. */
   removeMachine(state: MachineState): void {
-    state.disconnect();
+    state.disconnect({ forgetting: true });
     this.store.setState({ machines: this.machines.filter((candidate) => candidate !== state) });
     const { id, name } = state.machine;
     const directory = this.machineDirectory;
@@ -1116,6 +1688,35 @@ export class AppState implements ProjectStateOwner {
   /** The project with this key (`ProjectKey` id; a local project's id is its root). */
   projectState(id: string): ProjectState | null {
     return this.managedProjects.find((project) => project.projectId === id) ?? null;
+  }
+
+  /** This computer's daemon as the Local checkouts show it. */
+  get localDaemonHealth(): CheckoutHealth {
+    return this.s.localDaemonHealth;
+  }
+
+  /**
+   * Why the checkout a project row was pinned to cannot take an action now, or null when it can:
+   * it left the project's computers, or its computer (this one included) cannot answer.
+   */
+  pinnedCheckoutUnavailableReason(checkout: string): string | null {
+    const project = this.projectState(checkout);
+    if (project === null) {
+      return 'The checkout this project row acted on is gone. Select the project again.';
+    }
+    const machineId = project.machineId?.toLowerCase() ?? null;
+    let reason: string | null;
+    if (machineId === null) {
+      reason = unreachableReason(localLocation(LOCAL_COMPUTER_NAME, this.s.localDaemonHealth));
+    } else {
+      const machine = this.machines.find(
+        (candidate) => candidate.machine.id.toLowerCase() === machineId,
+      );
+      reason =
+        machine === undefined ? null : unreachableReason(machineLocation(machine.snapshot()));
+    }
+    if (reason !== null) return reason;
+    return project.isUnavailable ? `${project.projectName} is unavailable.` : null;
   }
 
   projectStateForWorkspace(workspaceId: string): ProjectState | null {

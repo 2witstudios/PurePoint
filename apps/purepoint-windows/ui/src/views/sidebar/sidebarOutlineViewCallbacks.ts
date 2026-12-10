@@ -127,9 +127,12 @@ export function wireCallbacks(
       app.projectState(projectId)?.retryRemoteLayout();
     },
 
-    onMoveProject: (projectId, index) => {
-      const project = app.projectState(projectId);
-      if (project !== null) app.moveProject(project, index);
+    onStepProjectGroup: (groupId, step, shown) => {
+      app.stepProjectGroup(groupId, step, shown);
+    },
+
+    onDropProjectGroup: (groupId, before) => {
+      app.moveProjectGroupBefore(groupId, before);
     },
 
     onConnectMachine: (machineId) => {
@@ -150,6 +153,14 @@ export function wireCallbacks(
 
     onShowConnectionLog: (machineId) => {
       useMachineSheets.getState().openConnectionLog(machineId);
+    },
+
+    onPublishProject: (projectId) => {
+      useMachineSheets.getState().openPublishProject(projectId);
+    },
+
+    onOpenAtComputer: (groupId, machineId) => {
+      useMachineSheets.getState().openOpenAt({ groupId, machineId });
     },
   };
 }

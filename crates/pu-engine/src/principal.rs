@@ -242,14 +242,23 @@ request_classes! {
         FsRead,
         SubscribeFs,
         AttachFile,
+        // Project placement (PF-2, C5): a destination suggestion reads nothing
+        // but the target's home and registry.
+        SuggestCloneDir,
     ],
     // Operations that change disk or the registry on the target: a peer needs
-    // a grant naming each one (C8). `publish_project`, `clone_project` and
-    // `cancel_clone` join this list.
+    // a grant naming each one (C8).
     explicit_grant: [
         FsWrite,
         FsDelete,
         GitExec,
+        // Project placement (PF-2, C4/C5). MESH-ISSUE.18: even with its
+        // grant, cancel_clone must stop only clones the same principal (or
+        // the owner) started; the clone handle does not record its starter
+        // yet (C5 Rev 2.1.2, a P1 exit criterion).
+        PublishProject,
+        CloneProject,
+        CancelClone,
     ],
 }
 

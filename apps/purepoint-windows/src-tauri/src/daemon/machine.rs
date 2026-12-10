@@ -96,8 +96,9 @@ pub enum HealthProbe {
 /// Swift `MachineConnection.classify`, for a reply line.
 pub fn classify(response: Result<Response, DaemonError>) -> HealthProbe {
     match response {
+        // Swift `DaemonProtocol.supportsRemote`: 17 through this protocol.
         Ok(Response::HealthReport {
-            protocol_version: PROTOCOL_VERSION | 20 | 19 | 18 | 17,
+            protocol_version: 17..=PROTOCOL_VERSION,
             ..
         }) => HealthProbe::Running {
             legacy_relay: false,
@@ -732,10 +733,19 @@ mod tests {
                 legacy_relay: false
             }
         );
+        for version in 17..PROTOCOL_VERSION {
+            assert_eq!(
+                classify(Ok(report(version))),
+                HealthProbe::Running {
+                    legacy_relay: false
+                },
+                "v{version}"
+            );
+        }
         assert_eq!(
-            classify(Ok(report(17))),
-            HealthProbe::Running {
-                legacy_relay: false
+            classify(Ok(report(PROTOCOL_VERSION + 1))),
+            HealthProbe::Incompatible {
+                version: PROTOCOL_VERSION + 1
             }
         );
         assert_eq!(
