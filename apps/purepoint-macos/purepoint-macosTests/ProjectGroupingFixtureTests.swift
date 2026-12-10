@@ -67,14 +67,15 @@ nonisolated struct ProjectGroupingFixture: Decodable, Sendable {
 
     let cases: [Case]
 
+    static let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
+
     static func load() throws -> ProjectGroupingFixture {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()  // purepoint-macosTests
-            .deletingLastPathComponent()  // purepoint-macos
-            .deletingLastPathComponent()  // apps
-            .deletingLastPathComponent()  // repository root
-            .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
-        return try JSONDecoder().decode(ProjectGroupingFixture.self, from: Data(contentsOf: url))
+        try JSONDecoder().decode(ProjectGroupingFixture.self, from: Data(contentsOf: url))
     }
 
     static var allCases: [Case] { (try? load().cases) ?? [] }
@@ -122,5 +123,48 @@ struct ProjectGroupingFixtureTests {
                 })
         }
         #expect(actual == fixture.expect)
+    }
+
+    /// C16 (Rev 2.3.1): the fixture's `upstream` table, decoded through `ProjectIdentity` as the
+    /// daemon's identity reports reach it, then the row's note and the summary for the tooltip and
+    /// VoiceOver label, with a fixed formatter that writes the Unix milliseconds.
+    @Test func givenTheSharedUpstreamCasesShouldDecodeAndWordThemLikeEveryClient() throws {
+        let data = try Data(contentsOf: ProjectGroupingFixture.url)
+        let fixture = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cases = try #require(fixture["upstream"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        let fixedDate: (Date) -> String = { String(Int64((($0.timeIntervalSince1970) * 1000).rounded())) }
+        for upstreamCase in cases {
+            let name = upstreamCase["name"] as? String ?? "?"
+            var report: [String: Any] = ["project_id": "p-abcdefghijklmnop"]
+            if let wire = upstreamCase["wire"], !(wire is NSNull) { report["upstream"] = wire }
+            let identity = try JSONDecoder().decode(
+                ProjectIdentity.self, from: JSONSerialization.data(withJSONObject: report))
+            let upstream = identity.upstream
+            let branch = upstreamCase["branch"] as? String
+            let others = (upstreamCase["otherBranches"] as? [Any] ?? []).map { $0 as? String }
+            let shared = CheckoutDivergence.sharedBranches(
+                ([branch] + others).map { ProjectIdentity(projectId: "p-abcdefghijklmnop", currentBranch: $0) })
+            let sharesBranch = branch.map { shared.contains($0) } ?? false
+            let decoded: Any = upstream.map { status -> [String: Any] in
+                [
+                    "upstreamRef": status.upstreamRef, "ahead": status.ahead, "behind": status.behind,
+                    "fetchedAtMs": status.fetchedAtMs.map { $0 as Any } ?? NSNull(),
+                ]
+            } ?? NSNull()
+            let actual: [String: Any] = [
+                "decoded": decoded,
+                "sharesBranch": sharesBranch,
+                "note": CheckoutDivergence.note(upstream, showsUpToDate: sharesBranch) ?? NSNull() as Any,
+                "summary": upstream.map { CheckoutDivergence.summary($0, formatDate: fixedDate) } ?? NSNull() as Any,
+            ]
+            let expected: [String: Any] = [
+                "decoded": upstreamCase["decoded"] ?? NSNull(),
+                "sharesBranch": upstreamCase["sharesBranch"] ?? false,
+                "note": upstreamCase["note"] ?? NSNull(),
+                "summary": upstreamCase["summary"] ?? NSNull(),
+            ]
+            #expect(NSDictionary(dictionary: actual) == NSDictionary(dictionary: expected), "\(name)")
+        }
     }
 }

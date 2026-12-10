@@ -1027,6 +1027,30 @@ struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
     var isUpToDate: Bool { ahead == 0 && behind == 0 }
     var fetchedAt: Date? { fetchedAtMs.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
+    enum CodingKeys: String, CodingKey { case upstreamRef, ahead, behind, fetchedAtMs }
+
+    init(upstreamRef: String, ahead: Int, behind: Int, fetchedAtMs: Double? = nil) {
+        self.upstreamRef = upstreamRef
+        self.ahead = ahead
+        self.behind = behind
+        self.fetchedAtMs = fetchedAtMs
+    }
+
+    /// As the desktops decode it (C16 Rev 2.3.1, docs/reference/fixtures/project-grouping): an
+    /// empty ref or a missing, negative or out-of-range count is no upstream at all (the
+    /// identity keeps the rest); a bad `fetchedAtMs` reads as never fetched.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let ref = try c.decode(String.self, forKey: .upstreamRef)
+        let ahead = try c.decode(Int.self, forKey: .ahead), behind = try c.decode(Int.self, forKey: .behind)
+        let counts = 0...Int(UInt32.max)
+        guard !ref.isEmpty, counts.contains(ahead), counts.contains(behind) else {
+            throw DecodingError.dataCorruptedError(forKey: .upstreamRef, in: c, debugDescription: "invalid upstream")
+        }
+        let fetched = (try? c.decodeIfPresent(Double.self, forKey: .fetchedAtMs)) ?? nil
+        self.init(upstreamRef: ref, ahead: ahead, behind: behind, fetchedAtMs: fetched.flatMap { $0 >= 0 ? $0 : nil })
+    }
+
     /// The row's note, as the desktop words it (CheckoutDivergence.note): `↑n ↓m` when either
     /// count is non-zero; "Up to date" only when `showsUpToDate`.
     func note(showsUpToDate: Bool) -> String? {

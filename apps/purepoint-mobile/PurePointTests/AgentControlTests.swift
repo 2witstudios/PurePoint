@@ -880,3 +880,73 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
         }
     }
 }
+
+/// C16 (Rev 2.3.1): the shared fixture's `upstream` table, as the iPhone decodes and words it.
+/// Each wire value reaches the decoder in camelCase as is (not filtered by the bridge first), so
+/// the phone's own decoder must reject what the desktops reject.
+final class PhoneUpstreamFixtureTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // PurePointTests
+        .deletingLastPathComponent()  // purepoint-mobile
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
+
+    private func json(_ value: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]), as: UTF8.self)
+    }
+
+    /// The project: this checkout (computer "a", with the upstream) and one per other branch.
+    private func group(branch: String?, upstream: Any?, others: [String?]) throws -> PhoneProjectGroup {
+        let specs: [(id: String, branch: String?, upstream: Any?)] =
+            [("a", branch, upstream)] + others.enumerated().map { ("b\($0.offset)", $0.element, nil) }
+        let machines = try specs.map { spec -> AgentMachine in
+            var identity: [String: Any] = ["projectId": "p-abcdefghijklmnop", "remoteKey": "github.com/o/repo"]
+            if let branch = spec.branch { identity["currentBranch"] = branch }
+            if let wire = spec.upstream as? [String: Any] {
+                identity["upstream"] = Dictionary(uniqueKeysWithValues: wire.map { key, value in
+                    (["upstream_ref": "upstreamRef", "fetched_at_ms": "fetchedAtMs"][key] ?? key, value)
+                })
+            }
+            let machineJSON = #"{"id":"\#(spec.id)","name":"\#(spec.id)","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(try self.json(identity))}],"worktrees":[],"metadataStatus":"complete"}"#
+            return try JSONDecoder().decode(AgentMachine.self, from: Data(machineJSON.utf8))
+        }
+        return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
+    }
+
+    func testGivenTheSharedUpstreamCasesShouldDecodeAndWordThemLikeEveryClient() throws {
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "the shared fixture is only readable from the source tree (simulator)")
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
+        let cases = try XCTUnwrap(fixture["upstream"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        let fixedDate: (Date) -> String = { String(Int64(($0.timeIntervalSince1970 * 1000).rounded())) }
+        for upstreamCase in cases {
+            let name = upstreamCase["name"] as? String ?? "?"
+            let branch = upstreamCase["branch"] as? String
+            let others = (upstreamCase["otherBranches"] as? [Any] ?? []).map { $0 as? String }
+            let g = try group(branch: branch, upstream: upstreamCase["wire"], others: others)
+            let checkout = try XCTUnwrap(g.checkouts.first { $0.machine.id == "a" }, name)
+            let status = checkout.project.identity?.upstream
+            let sharesBranch = branch.map { g.sharedBranches.contains($0) } ?? false
+            let decoded: Any = status.map { s -> [String: Any] in
+                ["upstreamRef": s.upstreamRef, "ahead": s.ahead, "behind": s.behind,
+                 "fetchedAtMs": s.fetchedAtMs.map { $0 as Any } ?? NSNull()]
+            } ?? NSNull()
+            let actual: [String: Any] = [
+                "decoded": decoded,
+                "sharesBranch": sharesBranch,
+                "note": g.upstreamNote(for: checkout)?.note ?? NSNull() as Any,
+                "summary": status.map { $0.summary(formatDate: fixedDate) } ?? NSNull() as Any,
+            ]
+            let expected: [String: Any] = [
+                "decoded": upstreamCase["decoded"] ?? NSNull(),
+                "sharesBranch": upstreamCase["sharesBranch"] ?? false,
+                "note": upstreamCase["note"] ?? NSNull(),
+                "summary": upstreamCase["summary"] ?? NSNull(),
+            ]
+            XCTAssertEqual(NSDictionary(dictionary: actual), NSDictionary(dictionary: expected), name)
+        }
+    }
+}
+

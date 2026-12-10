@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { projectIdentity } from "./project-identity.js";
+import { projectIdentity, upstreamStatus } from "./project-identity.js";
 
 const fixture = JSON.parse(
   readFileSync(
@@ -49,5 +49,12 @@ for (const fixtureCase of fixture.cases) {
         assert.deepEqual(projectIdentity(report), relayed(report));
       }
     }
+  });
+}
+
+// C16: the bridge relays `upstream` whole or not at all, as every client decodes it.
+for (const upstreamCase of fixture.upstream) {
+  test(`bridge relays upstream as clients decode it: ${upstreamCase.name}`, () => {
+    assert.deepEqual(upstreamStatus(upstreamCase.wire), upstreamCase.decoded ?? undefined);
   });
 }

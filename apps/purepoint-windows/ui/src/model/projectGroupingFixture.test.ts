@@ -5,6 +5,12 @@ import fixtureText from '../../../../../docs/reference/fixtures/project-grouping
 import type { ProjectGitIdentity } from '../protocol';
 import { makeProject } from './sidebarFixtures.ts';
 import { fetchFirstFlags } from './locationPicker.ts';
+import {
+  divergenceNote,
+  divergenceSummary,
+  sharedBranches,
+  upstreamFromWire,
+} from './checkoutDivergence.ts';
 import { speaksProjectPlacement } from './openAtComputer.ts';
 import {
   ONLINE,
@@ -41,7 +47,34 @@ interface FixtureCase {
   }[];
 }
 
-const { cases } = JSON.parse(fixtureText) as { cases: FixtureCase[] };
+interface UpstreamCase {
+  readonly name: string;
+  readonly wire: unknown;
+  readonly branch: string | null;
+  readonly otherBranches: readonly (string | null)[];
+  readonly decoded: unknown;
+  readonly sharesBranch: boolean;
+  readonly note: string | null;
+  readonly summary: string | null;
+}
+
+const { cases, upstream: upstreamCases } = JSON.parse(fixtureText) as {
+  cases: FixtureCase[];
+  upstream: UpstreamCase[];
+};
+
+/** A checkout's identity with just its branch, for `sharedBranches`. */
+function onBranch(branch: string | null): ProjectIdentity {
+  return {
+    projectId: 'p-abcdefghijklmnop',
+    remoteKey: null,
+    remoteUrl: null,
+    defaultBranch: null,
+    currentBranch: branch,
+    head: null,
+    gitIdentityError: null,
+  };
+}
 
 function required<T>(value: T | undefined | null, what: string): T {
   if (value === undefined || value === null) throw new Error(`fixture: no ${what}`);
@@ -97,6 +130,31 @@ describe('project grouping fixture (docs/reference/fixtures/project-grouping)', 
         })),
       }));
       expect(actual).toEqual(fixture.expect);
+    });
+  }
+});
+
+describe('upstream fixture (C16, docs/reference/fixtures/project-grouping)', () => {
+  it('has cases', () => {
+    expect(upstreamCases.length).toBeGreaterThan(0);
+  });
+
+  for (const fixture of upstreamCases) {
+    it(fixture.name, () => {
+      const decoded = upstreamFromWire(fixture.wire);
+      const shared = sharedBranches([fixture.branch, ...fixture.otherBranches].map(onBranch));
+      const sharesBranch = fixture.branch !== null && shared.has(fixture.branch);
+      expect({
+        decoded,
+        sharesBranch,
+        note: divergenceNote(decoded, sharesBranch),
+        summary: decoded === null ? null : divergenceSummary(decoded, (ms) => String(ms)),
+      }).toEqual({
+        decoded: fixture.decoded,
+        sharesBranch: fixture.sharesBranch,
+        note: fixture.note,
+        summary: fixture.summary,
+      });
     });
   }
 });

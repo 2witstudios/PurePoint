@@ -1073,9 +1073,10 @@ struct HomeView: View {
             Text(checkout.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
             locationBadge(checkout.location)
             if let upstream {
-                // C16: ahead/behind against the upstream, as of the computer's last fetch.
+                // C16: ahead/behind against the upstream, as of the computer's last fetch, in the
+                // quiet tone on every client (Rev 2.3.1).
                 Text(upstream.note).font(.caption2.monospacedDigit()).lineLimit(1)
-                    .foregroundStyle(upstream.status.behind > 0 ? Theme.warning : WorkspaceSidebarPalette.secondaryText)
+                    .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
                     .accessibilityLabel(upstream.status.summary())
             }
             if !available { Text(online ? "Unavailable" : "Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
