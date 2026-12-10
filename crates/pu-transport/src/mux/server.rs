@@ -417,9 +417,13 @@ async fn channel_task<Fut, S>(
             }
         }
     };
+    tokio::pin!(download);
     let daemon_eof = tokio::select! {
-        eof = download => eof,
-        () = upload => false,
+        eof = &mut download => eof,
+        // The daemon stopped reading (it refused the request, say), but what
+        // it already wrote, and anything it still writes, goes out before
+        // the channel closes. A client closing the channel ends this task.
+        () = upload => download.await,
     };
     if session.finish(id) {
         if daemon_eof {
