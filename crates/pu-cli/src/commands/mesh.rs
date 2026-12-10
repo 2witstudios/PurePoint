@@ -104,7 +104,8 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: AdminAction,
     },
-    /// Become an admin from the paper recovery key (read from stdin)
+    /// Become an admin from the paper recovery key (one line on stdin, not
+    /// echoed on a terminal)
     Recover {
         #[arg(long)]
         json: bool,
@@ -118,6 +119,9 @@ pub enum PolicyAction {
         /// Members reachable over SSH
         #[arg(long = "ssh", required = true)]
         hosts: Vec<String>,
+        /// Report each member on stderr
+        #[arg(long)]
+        json: bool,
     },
     /// Apply a signed policy (a file, or stdin with --stdin)
     Apply {
@@ -133,6 +137,8 @@ pub enum AdminAction {
     Add {
         #[arg(long)]
         ssh: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Take the root key (base64 PKCS#8) from stdin
     Import,
@@ -302,17 +308,24 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             let reply = send(socket, Request::MeshRevoke { member, reason }, json).await?;
             print_policy(&reply, json)?;
             if let Response::MeshPolicyResult { envelope, .. } = &reply {
-                push(envelope, &push_ssh).await?;
+                push(envelope, &push_ssh, json).await?;
             }
             Ok(())
         }
         MeshAction::Policy { action } => match action {
-            PolicyAction::Push { hosts } => {
-                let envelope = MeshStore::new(&pu_dir(socket)?)
-                    .envelope()
-                    .map_err(|e| CliError::Other(e.to_string()))?
-                    .ok_or_else(|| CliError::Other("this computer has no mesh policy".into()))?;
-                push(&envelope, &hosts).await
+            PolicyAction::Push { hosts, json } => {
+                // Read under the mesh lock, so a policy mid-edit is never
+                // pushed (a daemon admin request replaces this read with
+                // MESH-ISSUE.24).
+                let store = MeshStore::new(&pu_dir(socket)?);
+                let envelope = {
+                    let _lock = store.lock().map_err(|e| CliError::Other(e.to_string()))?;
+                    store
+                        .envelope()
+                        .map_err(|e| CliError::Other(e.to_string()))?
+                        .ok_or_else(|| CliError::Other("this computer has no mesh policy".into()))?
+                };
+                push(&envelope, &hosts, json).await
             }
             PolicyAction::Apply { file, stdin } => {
                 let text = match (file, stdin) {
@@ -326,11 +339,20 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         },
         MeshAction::Admin { action } => match action {
-            AdminAction::Add { ssh } => {
-                let root = MeshStore::new(&pu_dir(socket)?)
-                    .root()
-                    .map_err(|e| CliError::Other(e.to_string()))?
-                    .ok_or_else(|| CliError::Other("this computer is not a mesh admin".into()))?;
+            AdminAction::Add { ssh, json } => {
+                // Under the mesh lock, like every other reader of the store
+                // outside the daemon (MESH-ISSUE.24 moves it behind a daemon
+                // admin request).
+                let store = MeshStore::new(&pu_dir(socket)?);
+                let root = {
+                    let _lock = store.lock().map_err(|e| CliError::Other(e.to_string()))?;
+                    store
+                        .root()
+                        .map_err(|e| CliError::Other(e.to_string()))?
+                        .ok_or_else(|| {
+                            CliError::Other("this computer is not a mesh admin".into())
+                        })?
+                };
                 let key = base64::engine::general_purpose::STANDARD.encode(root.pkcs8());
                 let reply =
                     ssh_exchange(&ssh, &["mesh", "admin", "import"], key.as_bytes()).await?;
@@ -341,12 +363,16 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                         grant: None,
                         admin: Some(member_id.clone()),
                     },
-                    false,
+                    json,
                 )
                 .await?;
-                println!("{member_id} is now a mesh admin");
+                if json {
+                    print_json(&reply)?;
+                } else {
+                    println!("{member_id} is now a mesh admin");
+                }
                 if let Response::MeshPolicyResult { envelope, .. } = &reply {
-                    push(envelope, std::slice::from_ref(&ssh)).await?;
+                    push(envelope, std::slice::from_ref(&ssh), json).await?;
                 }
                 Ok(())
             }
@@ -371,8 +397,8 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         },
         MeshAction::Recover { json } => {
-            eprintln!("Enter the recovery key:");
-            let key = read_stdin()?;
+            // One line, not echoed on a terminal.
+            let key = super::phone::read_secret("Enter the recovery key: ")?;
             let reply = send(
                 socket,
                 Request::MeshRecover {
@@ -417,12 +443,14 @@ async fn join_request(socket: &Path) -> Result<SignedJoinRequest, CliError> {
     }
 }
 
-/// Send the policy to each host over SSH, reporting each.
-async fn push(envelope: &Envelope, hosts: &[String]) -> Result<(), CliError> {
+/// Send the policy to each host over SSH, reporting each (on stderr with
+/// `--json`, so stdout stays one JSON document).
+async fn push(envelope: &Envelope, hosts: &[String], json: bool) -> Result<(), CliError> {
     let body = serde_json::to_vec(envelope)?;
     let mut failed = 0;
     for host in hosts {
         match ssh_exchange(host, &["mesh", "policy", "apply", "--stdin"], &body).await {
+            Ok(_) if json => eprintln!("{host}: policy applied"),
             Ok(_) => println!("{host}: policy applied"),
             Err(error) => {
                 failed += 1;
@@ -444,6 +472,8 @@ async fn ssh_exchange(host: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>
     use tokio::io::AsyncWriteExt as _;
     let mut child = tokio::process::Command::from(pu_core::process::command("ssh"))
         .arg("-T")
+        // The host is never an option, whatever it starts with.
+        .arg("--")
         .arg(host)
         .arg("pu")
         .args(args)
@@ -480,10 +510,7 @@ fn pu_dir(socket: &Path) -> Result<PathBuf, CliError> {
 }
 
 fn print_summary(mesh: &MeshSummary) {
-    match &mesh.name {
-        Some(name) => println!("Mesh {} ({name})", mesh.mesh_id),
-        None => println!("Mesh {}", mesh.mesh_id),
-    }
+    println!("Mesh {} ({})", mesh.mesh_id, mesh.name);
     println!("  root fingerprint  {}", mesh.root_fingerprint);
     println!(
         "  this computer     {}{}",

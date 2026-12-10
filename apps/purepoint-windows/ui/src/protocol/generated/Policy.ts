@@ -8,7 +8,7 @@ export type Policy = {
   /**
    * The mesh's display name, the same on every member (Rev 2.4.2).
    */
-  name: string | null;
+  name: string;
   version: number;
   /**
    * Unix seconds.

@@ -5,7 +5,7 @@
  */
 export type MeshSummary = {
   mesh_id: string;
-  name: string | null;
+  name: string;
   member_id: string;
   admin: boolean;
   policy_version: number;

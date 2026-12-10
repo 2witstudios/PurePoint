@@ -252,15 +252,15 @@ pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign 
 pu mesh join --bundle bundle.json
 pu mesh leave [--forget-root]
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
-pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…]
-pu mesh policy push --ssh <host>…
+pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…] [--json]
+pu mesh policy push --ssh <host>… [--json]
 pu mesh policy apply <file> | --stdin
-pu mesh admin add --ssh <member-host>    # sends the root key over SSH
+pu mesh admin add --ssh <member-host> [--json]   # sends the root key over SSH
 pu mesh admin import                     # reads the root key from stdin
-pu mesh recover                          # reads the recovery key from stdin
+pu mesh recover                          # reads one line, not echoed on a terminal
 ```
 
-Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running).
+Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). An admin cannot be revoked, because it holds the root key: to remove one, re-create the mesh. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
 
 ## daemon
 

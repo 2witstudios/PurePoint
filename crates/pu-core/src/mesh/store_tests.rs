@@ -73,9 +73,9 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     let policy = member.store.policy().unwrap().unwrap();
     assert_eq!(policy.members.len(), 2);
     // The name is in the signed policy, so every member shows it (Rev 2.4.2).
-    assert_eq!(policy.name.as_deref(), Some("home"));
+    assert_eq!(policy.name, "home");
     let summary = member.store.summary(&member.spki).unwrap().unwrap();
-    assert_eq!(summary.name.as_deref(), Some("home"));
+    assert_eq!(summary.name, "home");
     assert!(
         policy
             .members
@@ -205,5 +205,128 @@ fn given_mesh_state_should_be_private() {
     assert!(
         !audit.contains(&recovery) && !audit.contains("BEGIN"),
         "{audit}"
+    );
+}
+
+#[test]
+fn given_a_concurrent_revoke_and_sign_should_keep_both() {
+    for _ in 0..8 {
+        let (admin, member, _) = mesh();
+        let me = member.store.own_member(now()).unwrap().unwrap().member_id;
+        let joiner = computer();
+        let request = joiner.request("studio");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                admin.store.revoke(&me, "lost", now()).unwrap();
+            });
+            scope.spawn(|| {
+                barrier.wait();
+                admin.store.sign_join(&request, now()).unwrap();
+            });
+        });
+        let policy = admin.store.policy().unwrap().unwrap();
+        assert_eq!(policy.version, 4, "each edit signed its own version");
+        assert!(policy.revoked.iter().any(|r| r.id.as_deref() == Some(&me)));
+        assert!(policy.members.iter().any(|m| m.name == "studio"));
+    }
+}
+
+#[test]
+fn given_an_admin_should_refuse_to_revoke_it() {
+    let (admin, member, recovery) = mesh();
+    let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
+    let error = admin.store.revoke(&admin_id, "lost", now()).unwrap_err();
+    assert!(
+        error.to_string().contains("rotate the mesh root"),
+        "{error}"
+    );
+    // A computer that recovered the root is an admin too.
+    member
+        .store
+        .recover(&recovery, &member.spki, now())
+        .unwrap();
+    let me = member.store.own_member(now()).unwrap().unwrap().member_id;
+    assert!(member.store.revoke(&me, "lost", now()).is_err());
+}
+
+#[test]
+fn given_names_should_be_unique_and_refuse_an_ambiguous_revoke() {
+    let (admin, member, _) = mesh();
+    // A second computer cannot join under a name already on the roster.
+    let rogue = computer();
+    let error = admin
+        .store
+        .sign_join(&rogue.request("laptop"), now())
+        .unwrap_err();
+    assert!(error.to_string().contains("taken"), "{error}");
+    // The same member signing again keeps its name.
+    admin
+        .store
+        .sign_join(&member.request("laptop"), now())
+        .unwrap();
+
+    // A roster that already has two members with one name (signed before
+    // names were unique) refuses a revoke by that name and lists the IDs.
+    let root = admin.store.root().unwrap().unwrap();
+    let mut policy = admin.store.policy().unwrap().unwrap().next(now());
+    let mut twin = policy.members[1].clone();
+    twin.id = "c-twin".into();
+    policy.members.push(twin);
+    admin
+        .store
+        .write_envelope(&policy.sign(&root).unwrap())
+        .unwrap();
+    let error = admin.store.revoke("laptop", "lost", now()).unwrap_err();
+    let me = member.store.own_member(now()).unwrap().unwrap().member_id;
+    assert!(
+        error.to_string().contains(&me) && error.to_string().contains("c-twin"),
+        "{error}"
+    );
+    admin.store.revoke(&me, "lost", now()).unwrap();
+}
+
+#[test]
+fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
+    let admin = computer();
+    // A create that stopped before the membership marker landed: staged
+    // files and a stray root key, but no root.pem.
+    let staging = admin.store.dir.join("staging");
+    create_private_dir(&staging).unwrap();
+    write_private_file(&staging.join("policy.json"), b"{}").unwrap();
+    write_private_file(&admin.store.dir.join("root.key"), b"stale").unwrap();
+    assert!(admin.store.pinned_root().unwrap().is_none());
+    let (summary, recovery) = admin
+        .store
+        .create(&admin.spki, "admin", None, now())
+        .unwrap();
+    assert_eq!(summary.name, "admin", "named after the computer");
+    assert!(!staging.exists());
+    // Its reply lost: create again returns the same mesh and recovery key.
+    let (again, recovery_again) = admin
+        .store
+        .create(&admin.spki, "admin", None, now())
+        .unwrap();
+    assert_eq!(again.mesh_id, summary.mesh_id);
+    assert_eq!(recovery_again, recovery);
+
+    // A join that stopped part-way left no marker, so it can run again.
+    let member = computer();
+    let (bundle, _) = admin
+        .store
+        .sign_join(&member.request("laptop"), now())
+        .unwrap();
+    create_private_dir(&member.store.dir).unwrap();
+    write_private_file(&member.store.dir.join("member.pem"), b"half").unwrap();
+    write_private_file(&member.store.dir.join("root.key"), b"stray").unwrap();
+    let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
+    assert!(!joined.admin, "a stray root key is removed");
+    // Once the mesh changed, create refuses instead of resuming.
+    assert!(
+        admin
+            .store
+            .create(&admin.spki, "admin", None, now())
+            .is_err()
     );
 }

@@ -22,10 +22,40 @@ fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
     }
 }
 
+#[test]
+fn given_a_forked_lineage_should_refuse_a_higher_version_that_drops_a_revocation() {
+    let root = MeshRoot::generate().unwrap();
+    let mut v5 = policy();
+    v5.mesh_id = root.mesh_id().into();
+    v5.version = 5;
+    // Admin A revokes m-two as v6; admin B, still on v5, signs its own v6
+    // and then v7 without the revocation.
+    let mut a6 = v5.next(300);
+    a6.revoked.push(Revoked {
+        id: Some("m-two".into()),
+        cert_serial: Some("02".into()),
+        at: 300,
+        reason: "lost".into(),
+    });
+    let b7 = v5.next(310).next(320).sign(&root).unwrap();
+    let error = b7
+        .verify_newer(root.spki(), root.mesh_id(), Some(&a6))
+        .unwrap_err();
+    assert!(error.to_string().contains("drops a revocation"), "{error}");
+    // A later policy that keeps it is applied.
+    let a7 = a6.next(330).sign(&root).unwrap();
+    assert_eq!(
+        a7.verify_newer(root.spki(), root.mesh_id(), Some(&a6))
+            .unwrap()
+            .version,
+        7
+    );
+}
+
 fn policy() -> Policy {
     let mut policy = Policy::initial(
         "x-test",
-        Some("home"),
+        "home",
         entry("m-admin", MemberKind::Computer, "01", true),
         100,
     );
@@ -59,19 +89,20 @@ fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unkno
 
     assert!(
         envelope
-            .verify_newer(root.spki(), root.mesh_id(), Some(1))
+            .verify_newer(root.spki(), root.mesh_id(), Some(&policy))
             .is_err(),
         "same version"
     );
+    let v2 = policy.next(200);
     assert!(
         envelope
-            .verify_newer(root.spki(), root.mesh_id(), Some(2))
+            .verify_newer(root.spki(), root.mesh_id(), Some(&v2))
             .is_err(),
         "rollback"
     );
-    let next = policy.next(200).sign(&root).unwrap();
+    let next = v2.sign(&root).unwrap();
     assert_eq!(
-        next.verify_newer(root.spki(), root.mesh_id(), Some(1))
+        next.verify_newer(root.spki(), root.mesh_id(), Some(&policy))
             .unwrap()
             .version,
         2

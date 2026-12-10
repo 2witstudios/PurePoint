@@ -3,8 +3,10 @@
 //! An envelope `{format: 1, alg: "ES256", policy, sig}` carries the policy
 //! and the root's signature over its RFC 8785 canonical bytes. A computer
 //! applies a policy only if the signature verifies against the pinned root,
-//! it names the pinned mesh, and its version is above the cached one: a
-//! rollback is refused. `local.json` (unsigned) can only take grants away.
+//! it names the pinned mesh, its version is above the cached one (a
+//! rollback is refused), and it keeps every revocation the cached one had (a
+//! policy signed from a stale copy cannot undo one). `local.json` (unsigned)
+//! can only take grants away.
 
 use base64::Engine as _;
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
@@ -40,8 +42,7 @@ pub struct Envelope {
 pub struct Policy {
     pub mesh_id: String,
     /// The mesh's display name, the same on every member (Rev 2.4.2).
-    #[serde(default)]
-    pub name: Option<String>,
+    pub name: String,
     pub version: u64,
     /// Unix seconds.
     pub issued_at: i64,
@@ -112,10 +113,10 @@ fn policy_error(error: impl std::fmt::Display) -> MeshError {
 impl Policy {
     /// The first policy of a new mesh: its creator, an admin, and the default
     /// reads between computers (every mutation needs an explicit grant).
-    pub fn initial(mesh_id: &str, name: Option<&str>, creator: RosterEntry, now: i64) -> Self {
+    pub fn initial(mesh_id: &str, name: &str, creator: RosterEntry, now: i64) -> Self {
         Self {
             mesh_id: mesh_id.to_string(),
-            name: name.map(str::to_string),
+            name: name.to_string(),
             version: 1,
             issued_at: now,
             hub: None,
@@ -198,21 +199,29 @@ impl Envelope {
         Ok(policy)
     }
 
-    /// [`Self::verify`], and newer than `cached` (a rollback is refused).
+    /// [`Self::verify`], newer than `cached` (a rollback is refused) and
+    /// keeping every revocation `cached` has: revocations only grow, so a
+    /// policy an admin signed from a stale copy cannot undo one.
     pub fn verify_newer(
         &self,
         root_spki: &[u8],
         mesh_id: &str,
-        cached: Option<u64>,
+        cached: Option<&Policy>,
     ) -> Result<Policy, MeshError> {
         let policy = self.verify(root_spki, mesh_id)?;
-        if let Some(cached) = cached
-            && policy.version <= cached
-        {
+        let Some(cached) = cached else {
+            return Ok(policy);
+        };
+        if policy.version <= cached.version {
             return Err(MeshError::Policy(format!(
-                "version {} is not newer than {cached}: rollback refused",
-                policy.version
+                "version {} is not newer than {}: rollback refused",
+                policy.version, cached.version
             )));
+        }
+        if !cached.revoked.iter().all(|r| policy.revoked.contains(r)) {
+            return Err(MeshError::Policy(
+                "this policy drops a revocation: pull the newest policy first".into(),
+            ));
         }
         Ok(policy)
     }

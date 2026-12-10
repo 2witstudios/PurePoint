@@ -6,6 +6,11 @@ export type MeshJoinRequest = {
   kind: MemberKind;
   name: string;
   spki_der_b64: string;
+  /**
+   * Not checked against a replay cache, on purpose: submitting a request
+   * takes the admin's SSH or socket, and a replay only re-issues a
+   * certificate for the joiner's own key.
+   */
   nonce: string;
   /**
    * Unix seconds.

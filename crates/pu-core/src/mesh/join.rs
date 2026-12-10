@@ -26,6 +26,9 @@ pub struct MeshJoinRequest {
     pub kind: MemberKind,
     pub name: String,
     pub spki_der_b64: String,
+    /// Not checked against a replay cache, on purpose: submitting a request
+    /// takes the admin's SSH or socket, and a replay only re-issues a
+    /// certificate for the joiner's own key.
     pub nonce: String,
     /// Unix seconds.
     pub issued_at: i64,
