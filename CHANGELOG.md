@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+- On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
+
 ## [0.15.0] — 2026-12-07
 
 ### Added
