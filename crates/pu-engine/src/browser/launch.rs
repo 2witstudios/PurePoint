@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub(super) use unix as platform;
 #[cfg(windows)]
 pub(super) use windows as platform;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 pub(super) mod windows;
 
@@ -289,6 +291,7 @@ pub(super) mod unix {
         executable: &Path,
         args: &[std::ffi::OsString],
         log: Option<&Path>,
+        own_permissions: bool,
     ) -> std::io::Result<Launched> {
         // Browser reads `to_browser_read` (fd 3), writes `from_browser_write` (fd 4).
         let (to_browser_read, to_browser_write) = cloexec_pipe()?;
@@ -302,6 +305,30 @@ pub(super) mod unix {
         let reader = pipe::Receiver::from_owned_fd(from_browser_read)?;
         let writer = pipe::Sender::from_owned_fd(to_browser_write)?;
 
+        let log = log.and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
+        #[cfg(target_os = "macos")]
+        if own_permissions {
+            let pid = super::macos::spawn(executable, args, child_in, child_out, log.as_ref())?;
+            drop(to_browser_read);
+            drop(from_browser_write);
+            return Ok(Launched {
+                child: Child {
+                    pid: u32::try_from(pid).ok(),
+                    process: Process::Spawned(super::macos::Spawned::new(pid)),
+                },
+                reader,
+                writer,
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = own_permissions;
+
         let mut command = tokio::process::Command::new(executable);
         command
             .args(args)
@@ -310,13 +337,7 @@ pub(super) mod unix {
             .kill_on_drop(true)
             // Its own group, so stopping it also stops its renderer processes.
             .process_group(0);
-        match log.and_then(|p| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
-        }) {
+        match log {
             Some(file) => command.stderr(file),
             None => command.stderr(std::process::Stdio::null()),
         };
@@ -343,7 +364,7 @@ pub(super) mod unix {
         Ok(Launched {
             child: Child {
                 pid: child.id(),
-                process: child,
+                process: Process::Tokio(child),
             },
             reader,
             writer,
@@ -352,7 +373,14 @@ pub(super) mod unix {
 
     pub struct Child {
         pid: Option<u32>,
-        process: tokio::process::Child,
+        process: Process,
+    }
+
+    enum Process {
+        Tokio(tokio::process::Child),
+        /// Started with posix_spawn so it owns its own permissions (macOS sign-in).
+        #[cfg(target_os = "macos")]
+        Spawned(super::macos::Spawned),
     }
 
     impl Child {
@@ -369,11 +397,23 @@ pub(super) mod unix {
 
         pub fn stop(&mut self) {
             self.stop_tree();
-            let _ = self.process.start_kill();
+            match &mut self.process {
+                Process::Tokio(child) => {
+                    let _ = child.start_kill();
+                }
+                #[cfg(target_os = "macos")]
+                Process::Spawned(child) => child.kill(),
+            }
         }
 
         pub async fn wait(&mut self) -> std::io::Result<()> {
-            self.process.wait().await?;
+            match &mut self.process {
+                Process::Tokio(child) => {
+                    child.wait().await?;
+                }
+                #[cfg(target_os = "macos")]
+                Process::Spawned(child) => child.wait().await?,
+            }
             self.pid = None;
             Ok(())
         }

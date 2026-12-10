@@ -362,6 +362,8 @@ pub async fn spawn(
     executable: &Path,
     args: &[OsString],
     log: Option<&Path>,
+    // Windows has no per-process privacy responsibility to hand over.
+    _own_permissions: bool,
 ) -> io::Result<Launched> {
     let (writer, browser_input) = pipe_pair(GENERIC_READ).await?;
     let (reader, browser_output) = pipe_pair(GENERIC_WRITE).await?;
