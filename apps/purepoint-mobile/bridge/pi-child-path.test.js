@@ -4,7 +4,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -117,9 +123,10 @@ test(
       ],
       { env: { ...env, [key]: value } },
     );
+    // The temp folder may come back as an 8.3 short name (RUNNER~1), so compare real paths.
     assert.equal(
-      stdout.trim().toLowerCase(),
-      path.join(gitBin, "bash.exe").toLowerCase(),
+      realpathSync.native(stdout.trim()).toLowerCase(),
+      realpathSync.native(path.join(gitBin, "bash.exe")).toLowerCase(),
     );
   },
 );
