@@ -284,6 +284,8 @@ struct PhoneBrowserView: View {
     @StateObject private var session: PhoneBrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
+    /// The site whose passkey banner the person closed; it returns for another site.
+    @State private var dismissedPasskeySite: String?
     @Environment(\.scenePhase) private var scenePhase
 
     init(model: AgentControlModel, machine: String, project: String, tabId: String, url: String?) {
@@ -309,6 +311,9 @@ struct PhoneBrowserView: View {
                 default:
                     canvas
                 }
+                if let tab = session.tab, let text = tab.passkeyNotice(dismissedSite: dismissedPasskeySite) {
+                    passkeyBanner(text) { dismissedPasskeySite = tab.passkeyRefused }
+                }
                 if let notice = session.notice {
                     Text(notice)
                         .font(.footnote).foregroundStyle(Theme.ink)
@@ -330,6 +335,25 @@ struct PhoneBrowserView: View {
         }
         .onChange(of: model.permission) { _, permission in session.permissionChanged(permission) }
         .onChange(of: session.tab?.url) { _, url in if !addressFocused, let url { address = url } }
+    }
+
+    /// Why a passkey sign-in did nothing: the computer's browser is headless, with no window
+    /// for the prompt, and this phone's own passkeys cannot reach it.
+    private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "key").foregroundStyle(Theme.warning)
+            Text(text)
+                .font(.footnote).foregroundStyle(Theme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+            }
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Theme.raised)
+        .overlay(alignment: .bottom) { Divider().overlay(Theme.line) }
     }
 
     @ViewBuilder private var canvas: some View {

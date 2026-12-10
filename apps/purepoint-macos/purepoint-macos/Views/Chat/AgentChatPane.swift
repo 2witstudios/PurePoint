@@ -130,6 +130,7 @@ struct AgentChatPane: View {
         AgentChatTranscriptItems(
             items: conversation.items,
             window: conversation.transcriptWindow,
+            cache: conversation.transcriptCache,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
                 deliveriesByMessage: deliveryIndex.value(

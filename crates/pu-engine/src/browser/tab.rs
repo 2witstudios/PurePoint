@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::cdp::{Cdp, CdpEvent};
+use super::passkeys;
 
 /// Console entries kept per tab; older ones are dropped.
 const CONSOLE_LIMIT: usize = 500;
@@ -79,6 +80,9 @@ pub struct Tab {
     /// Whether the recorded viewport is known to be the one Chromium uses (false
     /// after a resize failed partway, so the next one is applied, not skipped).
     viewport_confirmed: std::sync::atomic::AtomicBool,
+    /// The origin of the page whose passkey request was refused, while the
+    /// notice stands.
+    passkey_origin: Mutex<Option<String>>,
 }
 
 impl Tab {
@@ -95,6 +99,7 @@ impl Tab {
             height: viewport.height,
             opener: None,
             sign_in: false,
+            passkey_refused: None,
         };
         Self {
             target_id,
@@ -115,6 +120,7 @@ impl Tab {
             next_ref: AtomicU64::new(1),
             history: Mutex::new(0),
             viewport_confirmed: std::sync::atomic::AtomicBool::new(true),
+            passkey_origin: Mutex::default(),
         }
     }
 
@@ -320,6 +326,57 @@ impl Tab {
         self.document.fetch_add(1, Ordering::SeqCst);
         refs.clear();
         self.publish_page(url, None);
+        drop(refs);
+        if let Some(url) = url {
+            self.end_passkey_notice_off(url);
+        }
+    }
+
+    /// Records a passkey request the page's script refused, for the panes.
+    fn passkey_refused(&self, refused: passkeys::Refused) {
+        let verb = if refused.kind == "create" {
+            "create a passkey"
+        } else {
+            "sign in with a passkey"
+        };
+        self.log(
+            "warning",
+            format!(
+                "{} asked to {verb}; refused: passkeys are not available in the PurePoint browser",
+                refused.site
+            ),
+        );
+        let origin = if refused.origin.is_empty() {
+            passkeys::origin_of(&self.info.borrow().url).to_string()
+        } else {
+            refused.origin
+        };
+        *self
+            .passkey_origin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(origin);
+        self.info.send_if_modified(|info| {
+            let changed = info.passkey_refused.as_deref() != Some(refused.site.as_str());
+            info.passkey_refused = Some(refused.site);
+            changed
+        });
+    }
+
+    /// Ends the passkey notice once the tab shows a page of another site.
+    fn end_passkey_notice_off(&self, url: &str) {
+        let mut origin = self
+            .passkey_origin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if origin
+            .as_deref()
+            .is_none_or(|origin| origin == passkeys::origin_of(url))
+        {
+            return;
+        }
+        *origin = None;
+        self.info
+            .send_if_modified(|info| info.passkey_refused.take().is_some());
     }
 
     pub fn resolve_ref(&self, reference: &str) -> Option<i64> {
@@ -552,6 +609,11 @@ impl Tab {
                     .or_else(|| details.and_then(|d| d.get("text")).and_then(Value::as_str))
                     .unwrap_or("uncaught exception");
                 self.log("exception", text.to_string());
+            }
+            "Runtime.bindingCalled" => {
+                if let Some(refused) = passkeys::refused(params) {
+                    self.passkey_refused(refused);
+                }
             }
             "Page.javascriptDialogOpening" => {
                 // A dialog blocks the page for everyone; accept it and record it,

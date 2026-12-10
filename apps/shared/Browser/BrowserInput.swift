@@ -17,12 +17,23 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     /// The page viewport in CSS pixels.
     let width: Int
     let height: Int
+    /// The site whose passkey request the headless browser refused on this page (it has no
+    /// window for the passkey prompt); absent from older daemons.
+    var passkeyRefused: String? = nil
 
     /// In the visible sign-in window on the project's machine (absent from older daemons).
     var signIn: Bool? = nil
 
     var isHumanDriving: Bool { driver == "human" }
     var isSigningIn: Bool { signIn == true }
+
+    /// The banner explaining a refused passkey request, unless the person dismissed it for
+    /// that site (Windows `passkeyNotice`).
+    func passkeyNotice(dismissedSite: String?) -> String? {
+        guard let site = passkeyRefused, !site.isEmpty, site != dismissedSite else { return nil }
+        return "\(site) asked for a passkey, which this browser can't use yet. "
+            + "Choose another way to sign in, such as a password or a code."
+    }
 
     enum CodingKeys: String, CodingKey {
         case tabId = "tab_id"
@@ -31,6 +42,7 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
         case canGoForward = "can_go_forward"
         case width, height
         case signIn = "sign_in"
+        case passkeyRefused = "passkey_refused"
     }
 }
 

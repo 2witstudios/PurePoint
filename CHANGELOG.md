@@ -32,6 +32,8 @@ relaunch. If recovery already ran, you're done.
 
 ### Added
 - Sign in to sites the browser pane can't handle, such as Google, passkeys and password managers, in a real browser window. Click the key button in a browser pane on the Mac or Windows, or run `pu browser sign-in <url>`. The project's browser opens as a normal window on this computer with the same profile. Sign in there, then close the window or click **Done**. The pane comes back on the same page, still signed in, and agents use that sign-in too. Agents wait while the window is open. Works only for projects on this computer. On a Mac the window can use a passkey on your phone (the QR code), not just a security key or one saved in Passwords.
+- Push notifications on iPhone and iPad. When an agent asks a question or needs permission, your device gets a notification even while PurePoint is closed or the device is locked; tap it to open the agent. Finished turns and errors can be turned on too. Previews (the agent, project and question) are encrypted on the machine for your device alone, so the PurePoint relay and Apple see only that an agent needs you. Choose events on iPad in Settings › General › Push notifications, and on iPhone under Devices › Notifications. Machines need daemon protocol 22. On the machine, `pu push devices`, `pu push test` and `pu push remove` manage the devices it pushes to. See the [guide](docs/guide/push-notifications.md).
+- A machine can send push notifications straight to Apple with your own APNs key instead of through the relay. It is off by default; turn it on with `~/.pu/push/sender.yaml` ([guide](docs/guide/push-notifications.md#send-with-your-own-apns-key)).
 - On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
 
 ### Changed
@@ -40,6 +42,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 - Signing in to a site in the browser pane and then closing the pane, or the browser stopping after 30 idle minutes or with the daemon, no longer loses the sign-in. The daemon now asks Chrome to close, which saves cookies and site storage, instead of killing it. Chrome saves them only about every 30 seconds, so a sign-in made shortly before the stop was lost.
 - Sites that keep you signed in with a session cookie no longer sign you out each time the project's browser stops after 30 idle minutes, closes with its last tab or restarts with the daemon. PurePoint saves those cookies, readable only by you, when it closes the browser and restores them when it starts again.
+- Signing in with a passkey in the browser pane no longer freezes. The pane's browser runs without a window, so Chrome's passkey prompt had nowhere to appear and the request waited until the site gave up. Passkey requests are now refused at once, as if cancelled, so the site offers another way to sign in. The browser pane on Mac, iPad, Windows and iPhone shows a banner naming the site. Agents see the refusal in `pu browser console`.
 
 ## [0.15.0] — 2026-12-07
 

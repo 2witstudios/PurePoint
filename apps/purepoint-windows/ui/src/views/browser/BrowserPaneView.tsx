@@ -31,6 +31,7 @@ import {
   isHumanDriving,
   keyInput,
   mouseInput,
+  passkeyNotice,
   viewportOf,
   wheelInput,
   type Size,
@@ -109,6 +110,9 @@ export function BrowserPaneView({
   const frameSize = useStore(session.store, (s) => s.frameSize);
   const stream = useStore(session.store, (s) => s.stream);
   const notice = useStore(session.store, (s) => s.notice);
+  /** The site whose passkey banner the person closed; it returns for another site. */
+  const [dismissedPasskeySite, setDismissedPasskeySite] = useState<string | null>(null);
+  const passkey = passkeyNotice(tab, dismissedPasskeySite);
 
   useEffect(() => {
     session.start();
@@ -334,6 +338,22 @@ export function BrowserPaneView({
               }}
             >
               Done
+            </button>
+          </div>
+        )}
+        {passkey !== null && (
+          <div className="browser-passkey" role="alert" data-testid="browser-passkey">
+            <Icon name="key" size={14} className="browser-passkey-icon" />
+            <span className="browser-passkey-text">{passkey}</span>
+            <button
+              type="button"
+              className="browser-passkey-dismiss"
+              aria-label="Dismiss"
+              onClick={() => {
+                setDismissedPasskeySite(tab?.passkey_refused ?? null);
+              }}
+            >
+              <Icon name="xmark" size={12} />
             </button>
           </div>
         )}

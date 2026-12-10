@@ -12,18 +12,38 @@ struct ChatMarkdownView: View, Equatable {
     var agentNames: [String: String] = [:]
     @Environment(\.chatMarkdownStyle) private var style
     @State private var document: Document?
+    /// A document already in `ChatMarkdownDocumentCache`, styled once. Not observed: filling it
+    /// during `body` does not invalidate the view.
+    @State private var cached = CachedDocument()
     @State private var requestedImages: Set<URL> = []
     private struct Document {
         let blocks: [ChatMarkdownBlock]
         let inlineContent: [String: AttributedString]
         let agentNames: [String: String]
     }
-    private var scopedDocument: Document? { document?.agentNames == agentNames ? document : nil }
+    private final class CachedDocument {
+        var input: Input?
+        var document: Document?
+    }
+    /// The parsed document for this text: this view's own parse, or one any view made before,
+    /// so a reply drawn again shows its Markdown in its first frame.
+    private var scopedDocument: Document? {
+        if let document, document.agentNames == agentNames { return document }
+        let input = Input(text: text, agentNames: agentNames)
+        if cached.input == input { return cached.document }
+        guard let prepared = ChatMarkdownDocumentCache.shared.document(for: text, agentNames: agentNames) else { return nil }
+        let styled = Document(
+            blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline), agentNames: agentNames)
+        cached.input = input
+        cached.document = styled
+        return styled
+    }
     private struct Input: Hashable { let text: String; let agentNames: [String: String] }
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         ChatPerf.measure("ChatMarkdownView.==") { lhs.text == rhs.text && lhs.agentNames == rhs.agentNames }
     }
     var body: some View {
+        let _ = ChatPerf.event("ChatMarkdownView.body")
         Group {
             if let scopedDocument {
                 blocksView(scopedDocument.blocks)
@@ -40,6 +60,8 @@ struct ChatMarkdownView: View, Equatable {
         .task(id: Input(text: text, agentNames: agentNames)) {
             let source = text
             let names = agentNames
+            // Drawn from the shared cache already: nothing to parse.
+            if cached.input == Input(text: source, agentNames: names), cached.document != nil { return }
             let parser = Task.detached(priority: .userInitiated) {
                 await ChatMarkdownPreparation.shared.prepare(source, agentNames: names)
             }
