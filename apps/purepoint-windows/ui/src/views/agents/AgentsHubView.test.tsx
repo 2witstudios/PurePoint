@@ -1,5 +1,5 @@
 // The Agents hub (WIN-8.7) against an in-memory daemon: list, create, spawn and run.
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SwarmDefInfo, TemplateInfo, AgentDefInfo } from '../../protocol';
 import { AppStateContext } from '../shell/appContext.ts';
@@ -118,6 +118,36 @@ beforeEach(() => {
 });
 
 describe('AgentsHubView', () => {
+  it('given projects that load after a sheet opened, should save a project prompt into the shown project', async () => {
+    // At app start (the first e2e spec) the sheet can open before the project list arrives.
+    const app = makeTestApp();
+    render(
+      <AppStateContext.Provider value={app}>
+        <AgentsHubView />
+      </AppStateContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Prompts' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New prompt' }));
+    act(() => {
+      app.openProject('C:\\repos\\demo');
+    });
+    const dialog = within(sheet());
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'late' } });
+    fireEvent.click(dialog.getByRole('radio', { name: 'Project' }));
+    expect(dialog.getByLabelText<HTMLSelectElement>('Project').value).toBe('C:\\repos\\demo');
+    fireEvent.click(dialog.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(sent.find((r) => r.type === 'save_template')).toMatchObject({
+      project_root: 'C:\\repos\\demo',
+      name: 'late',
+      scope: 'local',
+    });
+    expect(screen.queryByText(/Failed to save template/)).toBeNull();
+  });
+
   it('creates a project prompt and spawns from it', async () => {
     renderHub();
     fireEvent.click(screen.getByRole('tab', { name: 'Prompts' }));
