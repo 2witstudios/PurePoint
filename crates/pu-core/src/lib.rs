@@ -10,6 +10,8 @@ pub mod fs_retry;
 pub mod git_hook;
 pub mod guidance;
 pub mod id;
+pub mod identity;
+pub mod install_id;
 pub mod machines;
 pub mod manifest;
 pub mod opencode_server;

@@ -64,6 +64,14 @@ jobs:
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --all-targets
+      # C14: the run-lifetime proofs again inside a cgroup delegated to the
+      # runner user, so the `cgroup` mechanism is exercised, not skipped.
+      - name: Run-lifetime proofs in a delegated cgroup
+        run: |
+          sudo mkdir /sys/fs/cgroup/pu-ci
+          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/pu-ci
+          echo $$ | sudo tee /sys/fs/cgroup/pu-ci/cgroup.procs > /dev/null
+          cargo test -p pu-engine --test engine_state -- --nocapture
 
   windows:
     name: Windows

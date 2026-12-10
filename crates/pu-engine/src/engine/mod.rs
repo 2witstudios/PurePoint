@@ -7,15 +7,22 @@ mod chat_actions;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
+mod control;
 mod definitions;
 mod fs_ops;
+mod guardian_link;
 mod helpers;
 mod inventory;
+mod launch_runs;
+pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
+mod machine_identity;
+pub use machine_identity::MachineIdentityState;
 mod point_guard;
 mod pty_operations;
 mod push;
 pub(crate) mod workspace_context;
+pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
 mod scheduler;
@@ -43,6 +50,7 @@ use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
+use crate::principal::Principal;
 use crate::pty_manager::{AgentHandle, NativePtyHost};
 #[cfg(unix)]
 use crate::pty_manager::{descendants_from_tree, snapshot_process_tree};
@@ -103,6 +111,18 @@ type EarlyChatStartProbe = (
 pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
+    /// Opened once at startup (MESH-ID); unset when there is none.
+    machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// Durable runs, control and operations (MESH-STATE); unset when the
+    /// daemon has no state home (most unit tests).
+    engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
+    /// Each agent's current run as status reports it, kept in step with
+    /// `engine_state` so status never waits on the database.
+    run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
+    /// Per-agent control locks and active writers (C13).
+    controls: control::Controls,
+    /// The run guardian's state (C14).
+    guardian: Arc<guardian_link::GuardianLink>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
@@ -292,6 +312,11 @@ impl Engine {
 
     pub fn new() -> Self {
         Self {
+            machine_identity: std::sync::OnceLock::new(),
+            engine_state: std::sync::OnceLock::new(),
+            run_states: Arc::default(),
+            controls: Default::default(),
+            guardian: Arc::default(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             push: Arc::new(crate::push::PushService::new(
@@ -471,6 +496,18 @@ impl Engine {
             )
         })
         .await;
+        // This incarnation's cgroup base goes with it (P0 gate C6).
+        #[cfg(unix)]
+        if let Some(delegation) = self.guardian.delegation.get() {
+            let base = delegation.base().to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::guardian::cgroup::kill_base(
+                    &base,
+                    std::time::Instant::now() + crate::guardian::SWEEP_DEADLINE,
+                )
+            })
+            .await;
+        }
     }
 
     /// Drain every active session and stop its whole tree with the `kill`
@@ -600,15 +637,42 @@ impl Engine {
         }
     }
 
-    pub async fn handle_request(&self, mut request: Request) -> Response {
+    /// Handles a request from a local client ([`Principal::Local`]).
+    pub async fn handle_request(&self, request: Request) -> Response {
+        self.handle_request_as(&Principal::Local, request).await
+    }
+
+    /// Handles a request on behalf of `principal`, which must be allowed to call it
+    /// (see [`crate::principal`]); otherwise the reply is `not_granted`.
+    pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
+        if let Err(denied) = principal.authorize(&request) {
+            return denied.into_response();
+        }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
         }
 
-        self.handle_prepared_request(request).await
+        self.handle_prepared_request_as(principal, request).await
     }
 
+    /// Handles a prepared request from a local client.
+    #[cfg(test)]
     pub(crate) async fn handle_prepared_request(&self, request: Request) -> Response {
+        self.handle_prepared_request_as(&Principal::Local, request)
+            .await
+    }
+
+    /// Handles a prepared request on behalf of `principal`.
+    pub(crate) async fn handle_prepared_request_as(
+        &self,
+        principal: &Principal,
+        request: Request,
+    ) -> Response {
+        // Checked again here: preparation may rewrite a request, and this is the
+        // one entry every dispatch path shares.
+        if let Err(denied) = principal.authorize(&request) {
+            return denied.into_response();
+        }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -752,6 +816,10 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
+            Request::RecoverRun {
+                agent_id,
+                mark_interrupted,
+            } => self.handle_recover_run(&agent_id, mark_interrupted).await,
             Request::Status {
                 project_root,
                 agent_id,
@@ -1357,7 +1425,14 @@ impl Engine {
 
     async fn handle_health(&self) -> Response {
         let sessions = self.sessions.lock().await;
+        let (machine_id, machine_identity_error) = match self.machine_identity() {
+            Some(Ok(key)) => (Some(key.machine_id()), None),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
+        };
         Response::HealthReport {
+            machine_id,
+            machine_identity_error,
             pid: std::process::id(),
             uptime_seconds: self.start_time.elapsed().as_secs(),
             protocol_version: PROTOCOL_VERSION,

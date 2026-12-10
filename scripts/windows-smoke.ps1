@@ -75,7 +75,7 @@ $SkippedRows = [ordered]@{
 # CSV rows that name planning-era commands this CLI does not have. The script
 # verifies each is still absent (clap rejects it), so a new command fails the
 # run until it is covered here.
-$AbsentRows = @('pu aggregate', 'pu merge', 'pu list', 'pu restart', 'pu recover', 'pu pr',
+$AbsentRows = @('pu aggregate', 'pu merge', 'pu list', 'pu restart', 'pu pr',
     'pu reset', 'pu worktree create', 'pu ui',
     'pu cron start', 'pu cron stop', 'pu cron list', 'pu cron add', 'pu cron remove')
 
@@ -479,6 +479,14 @@ function Invoke-Scenario {
         Assert ($r.agent_type -eq $Agent) "agent_type is $($r.agent_type)"
         Assert ($r.status -eq 'running') "status is $($r.status)"
         if ($Agent -eq 'claude') { Assert ([bool](Get-Prop $r 'session_id')) 'claude agent has no session_id' }
+    }
+
+    Step 'pu recover' {
+        # A running agent holds no unknown run: nothing to release.
+        $r = Invoke-PuJson @('recover', $s.term)
+        Assert ($r.type -eq 'recover_run_result') "type is $($r.type)"
+        Assert ($r.agent_id -eq $s.term) "agent_id is $($r.agent_id)"
+        Assert (@($r.runs).Count -eq 0) "runs: $(@($r.runs).Count)"
     }
 
     Step 'pu send' {

@@ -1086,6 +1086,7 @@ impl Engine {
                 trigger_unsupported: false,
                 trigger_total: None,
                 placement: None,
+                run: Default::default(),
             }));
         }
         drop(sessions);

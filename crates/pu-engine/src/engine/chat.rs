@@ -32,6 +32,7 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 pub(super) fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
+        ChatError::Run { code, .. } => code.as_str(),
         ChatError::ActionFailed(_) => "ACTION_FAILED",
         ChatError::Timeout(..) => "TIMEOUT",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
@@ -441,6 +442,9 @@ impl Engine {
                 self.status_notifier(project_root),
                 window,
             );
+            if let Some(launcher) = self.run_launcher() {
+                let _ = session.runs.set(launcher);
+            }
             chats.insert(agent_id.to_owned(), session.clone());
             if has_trigger {
                 self.watch_chat_triggers(&session);
@@ -2464,6 +2468,46 @@ mod tests {
         let chat = engine.chat(&agent_id).await.expect("a chat agent");
         assert_eq!(chat.launch().model.as_deref(), Some("fast/model"));
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_engine_state_should_run_a_chats_host_process_as_a_durable_run() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let report = engine
+            .init_engine_state_with(
+                &tmp.path().join("home"),
+                crate::engine_state::Limits::default(),
+            )
+            .await
+            .unwrap();
+        assert!(report.is_empty());
+
+        // when
+        let agent_id = spawned(&engine, &pr, "hello").await;
+
+        // then
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let run = loop {
+            let run = engine.run_state(&agent_id);
+            if run.lifecycle.as_deref() == Some("running") {
+                break run;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the chat never ran: {run:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let run_id = run.run_id.expect("a run id");
+        let stored = engine.engine_state().unwrap().current_runs().await.unwrap();
+        assert!(
+            stored
+                .iter()
+                .any(|current| current.run_id.as_deref() == Some(run_id.as_str())
+                    && current.agent_id == agent_id),
+            "{stored:?}"
+        );
     }
 
     /// The config for one chat agent running `command`.

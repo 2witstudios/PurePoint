@@ -18,6 +18,7 @@
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
+| [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
 | [`pu daemon`](#daemon) | Start, stop or supervise the daemon |
 | [`pu pulse`](#pulse) | Workspace overview at a glance |
 | [`pu diff`](#diff) | Show git diffs across worktrees |
@@ -126,6 +127,10 @@ Show workspace status.
 pu status [--agent <id>] [--json]
 ```
 
+Without `--agent`, status also names the computer: its machine ID (`machine_id` in JSON) and, on this computer, where its key is kept (`machine_key_backend`: `secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment reports `machine_identity_error` instead.
+
+In JSON, each agent also carries its current run, when the daemon keeps one: `run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`, `interrupted` or `unknown`), `control_epoch`, `session_revision` and `lifetime_mechanism` (how the run is kept from outliving the daemon: `job` on Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise `tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted daemon could not confirm had stopped; it keeps its place against the run limit.
+
 ## bench
 
 Suspend (bench) agents. Pauses the agent process.
@@ -223,6 +228,14 @@ Check daemon health.
 
 ```sh
 pu health [--json]
+```
+
+## recover
+
+Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.
+
+```sh
+pu recover <agent-id> [--mark-interrupted] [--json]
 ```
 
 ## daemon
@@ -450,7 +463,7 @@ Work with PurePoint daemons on other computers you can reach over SSH. Machines 
 pu machine list [--json]
 pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
-pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable
+pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
 pu machine start <name>                     # runs `pu health` on the machine over ssh
 ```
 
