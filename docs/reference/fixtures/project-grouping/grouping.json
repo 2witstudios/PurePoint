@@ -1,207 +1,905 @@
 {
-  "about": "Project grouping and identity (MESH-ISSUE.17; plan §9 C1, C6, C7). One table, loaded by the macOS/iPad Swift tests (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts), the phone bridge tests (project-grouping-fixture.test.js) and the iPhone Swift tests (PhoneProjectGroupingFixtureTests). Each case lists computers (no Local: a phone has none) and each computer's registered checkouts in registry order. A checkout's `reports` are the identity fields its daemon sent, oldest first, in wire form (snake_case, as on an inventory entry or the projects_changed push); null is an entry with no identity fields (a daemon older than protocol 23). A computer's `protocol` is its daemon's health protocol, null when not known. `expect` is the projects in order, each checkout in order with what the client derives. `key` is the project ID, or null when the project is keyed by its single checkout (machine, root), as for an older daemon. Rules: a checkout groups by its project ID; a report with no project ID keeps the last identity that had one, carrying the report's git_identity_error (null when it has none); a project is titled by the repo_name of any checkout that reports one, else the remote_key's last component, else the checkout's folder name; checkouts are ordered by computer name; fetch-first (C6) needs a remote and protocol 24 or later.",
+  "about": "Project grouping and identity (MESH-ISSUE.17; plan §9 C1, C6, C7). One table, loaded by the macOS/iPad Swift tests (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts), the phone bridge tests (project-grouping-fixture.test.js) and the iPhone Swift tests (PhoneProjectGroupingFixtureTests). Each case lists computers (no Local: a phone has none) and each computer's registered checkouts in registry order. A checkout's `reports` are the identity fields its daemon sent, oldest first, in wire form (snake_case, as on an inventory entry or the projects_changed push); null is an entry with no identity fields (a daemon older than protocol 23). A computer's `protocol` is its daemon's health protocol, null when not known. `expect` is the projects in order, each checkout in order with what the client derives. `key` is the project ID, or null when the project is keyed by its single checkout (machine, root), as for an older daemon. Rules: a checkout groups by its project ID; a report with no project ID keeps the last identity that had one, carrying the report's git_identity_error (null when it has none) and dropping its upstream, whose counts may be stale; a project is titled by the repo_name of any checkout that reports one, else the remote_key's last component, else the checkout's folder name; checkouts are ordered by computer name; fetch-first (C6) needs a remote and protocol 24 or later. `upstream` (C16, Rev 2.3.1) is a second table: a checkout's wire `upstream` (null when absent), its branch and the branches of the project's other checkouts, then what every client derives: the decoded status (null when absent or rejected: an empty upstream_ref, or a missing, negative or non-integer count; a bad fetched_at_ms reads as never fetched), whether the branch is shared (a detached HEAD never is), the row's note (↑n ↓m when either count is non-zero, \"Up to date\" only on a shared branch, none without an upstream) and the summary for the tooltip and accessibility label, with a fixed date formatter that writes the Unix milliseconds. Notes use the quiet tone on every client.",
   "cases": [
     {
       "name": "the same project ID on two computers is one project, titled by repo_name",
       "computers": [
-        { "id": "m-mini", "name": "mini", "protocol": 24 },
-        { "id": "m-studio", "name": "studio", "protocol": 24 }
+        {
+          "id": "m-mini",
+          "name": "mini",
+          "protocol": 24
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
       ],
       "checkouts": [
-        { "computer": "m-mini", "root": "/home/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "pu/hub", "head": "0123456789abcdef0123456789abcdef01234567" }
-        ] },
-        { "computer": "m-studio", "root": "/Users/me/purepoint", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main", "head": "89abcdef0123456789abcdef0123456789abcdef" }
-        ] }
+        {
+          "computer": "m-mini",
+          "root": "/home/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "pu/hub",
+              "head": "0123456789abcdef0123456789abcdef01234567"
+            }
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/purepoint",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main",
+              "head": "89abcdef0123456789abcdef0123456789abcdef"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-mini", "root": "/home/me/pp", "branchTitle": "pu/hub", "gitIdentityError": null, "fetchesBase": true },
-          { "computer": "m-studio", "root": "/Users/me/purepoint", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-mini",
+              "root": "/home/me/pp",
+              "branchTitle": "pu/hub",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            },
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/purepoint",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a project is titled by whichever checkout reports repo_name, even when an older daemon's checkout comes first",
       "computers": [
-        { "id": "m-attic", "name": "attic", "protocol": 23 },
-        { "id": "m-studio", "name": "studio", "protocol": 24 }
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "protocol": 23
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
       ],
       "checkouts": [
-        { "computer": "m-attic", "root": "/srv/purepoint", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "current_branch": "main" }
-        ] },
-        { "computer": "m-studio", "root": "/Users/me/purepoint", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" }
-        ] }
+        {
+          "computer": "m-attic",
+          "root": "/srv/purepoint",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "current_branch": "main"
+            }
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/purepoint",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-attic", "root": "/srv/purepoint", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": false },
-          { "computer": "m-studio", "root": "/Users/me/purepoint", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-attic",
+              "root": "/srv/purepoint",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            },
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/purepoint",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "without repo_name (a daemon before C1 Rev 2.1.2) the title is the remote key's last component",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "current_branch": "main" }
-        ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "current_branch": "main"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "purepoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "purepoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "below protocol 23 there is no identity: each checkout is its own project, titled by its folder, and none fetches first",
       "computers": [
-        { "id": "m-attic", "name": "attic", "protocol": 22 },
-        { "id": "m-studio", "name": "studio", "protocol": 22 }
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "protocol": 22
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 22
+        }
       ],
       "checkouts": [
-        { "computer": "m-attic", "root": "/srv/notes", "reports": [ null ] },
-        { "computer": "m-studio", "root": "/Users/me/notes", "reports": [ null ] }
+        {
+          "computer": "m-attic",
+          "root": "/srv/notes",
+          "reports": [
+            null
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/notes",
+          "reports": [
+            null
+          ]
+        }
       ],
       "expect": [
-        { "key": null, "title": "notes", "remoteKey": null, "noRemote": false, "checkouts": [
-          { "computer": "m-attic", "root": "/srv/notes", "branchTitle": null, "gitIdentityError": null, "fetchesBase": false }
-        ] },
-        { "key": null, "title": "notes", "remoteKey": null, "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/notes", "branchTitle": null, "gitIdentityError": null, "fetchesBase": false }
-        ] }
+        {
+          "key": null,
+          "title": "notes",
+          "remoteKey": null,
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-attic",
+              "root": "/srv/notes",
+              "branchTitle": null,
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        },
+        {
+          "key": null,
+          "title": "notes",
+          "remoteKey": null,
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/notes",
+              "branchTitle": null,
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "an empty project ID reads as none",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/notes", "reports": [ { "project_id": "", "current_branch": "main" } ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/notes",
+          "reports": [
+            {
+              "project_id": "",
+              "current_branch": "main"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": null, "title": "notes", "remoteKey": null, "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/notes", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": false }
-        ] }
+        {
+          "key": null,
+          "title": "notes",
+          "remoteKey": null,
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/notes",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a repository with no remote is a local-only project: No remote, titled by its folder, never fetched first",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/scratch", "reports": [ { "project_id": "l-scratchabcdefghi", "current_branch": "main" } ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/scratch",
+          "reports": [
+            {
+              "project_id": "l-scratchabcdefghi",
+              "current_branch": "main"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "l-scratchabcdefghi", "title": "scratch", "remoteKey": null, "noRemote": true, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/scratch", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": false }
-        ] }
+        {
+          "key": "l-scratchabcdefghi",
+          "title": "scratch",
+          "remoteKey": null,
+          "noRemote": true,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/scratch",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a detached HEAD is titled by its short SHA; a daemon whose protocol is not known yet does not fetch first",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": null } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": null
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "head": "0123456789abcdef0123456789abcdef01234567" }
-        ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "head": "0123456789abcdef0123456789abcdef01234567"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "detached at 0123456", "gitIdentityError": null, "fetchesBase": false }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "detached at 0123456",
+              "gitIdentityError": null,
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a failed identity read keeps the last-known identity and shows the read's reason (C1 Rev 2.1.2)",
       "computers": [
-        { "id": "m-mini", "name": "mini", "protocol": 24 },
-        { "id": "m-studio", "name": "studio", "protocol": 24 }
+        {
+          "id": "m-mini",
+          "name": "mini",
+          "protocol": 24
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
       ],
       "checkouts": [
-        { "computer": "m-mini", "root": "/home/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" }
-        ] },
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "feature" },
-          { "git_identity_error": "git identity read timed out" }
-        ] }
+        {
+          "computer": "m-mini",
+          "root": "/home/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            }
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "feature"
+            },
+            {
+              "git_identity_error": "git identity read timed out"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-mini", "root": "/home/me/pp", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true },
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "feature", "gitIdentityError": "git identity read timed out", "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-mini",
+              "root": "/home/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            },
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "feature",
+              "gitIdentityError": "git identity read timed out",
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a failed read keeps the last-known identity but not its ahead/behind, which may be stale",
+      "computers": [
+        {
+          "id": "m-mini",
+          "name": "mini",
+          "protocol": 24
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
+      "checkouts": [
+        {
+          "computer": "m-mini",
+          "root": "/home/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main",
+              "upstream": {
+                "upstream_ref": "origin/main",
+                "ahead": 1,
+                "behind": 0
+              }
+            }
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main",
+              "upstream": {
+                "upstream_ref": "origin/main",
+                "ahead": 2,
+                "behind": 3
+              }
+            },
+            {
+              "git_identity_error": "git identity read timed out"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-mini",
+              "root": "/home/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": "origin/main"
+            },
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": "git identity read timed out",
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "an entry with no identity fields after a good read also keeps the last-known identity",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" },
-          null
-        ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            },
+            null
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a failed read with nothing known before stands: the checkout is keyed by itself, with the reason",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [ { "git_identity_error": "git identity read failed" } ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "git_identity_error": "git identity read failed"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": null, "title": "pp", "remoteKey": null, "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": null, "gitIdentityError": "git identity read failed", "fetchesBase": false }
-        ] }
+        {
+          "key": null,
+          "title": "pp",
+          "remoteKey": null,
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": null,
+              "gitIdentityError": "git identity read failed",
+              "fetchesBase": false,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a good read after a failed one replaces what was kept",
-      "computers": [ { "id": "m-studio", "name": "studio", "protocol": 24 } ],
+      "computers": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
+      ],
       "checkouts": [
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" },
-          { "git_identity_error": "git identity read timed out" },
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "release" }
-        ] }
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            },
+            {
+              "git_identity_error": "git identity read timed out"
+            },
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "release"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "release", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "release",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
     },
     {
       "name": "a new origin moves the checkout to its new project; the other checkout stays",
       "computers": [
-        { "id": "m-mini", "name": "mini", "protocol": 24 },
-        { "id": "m-studio", "name": "studio", "protocol": 24 }
+        {
+          "id": "m-mini",
+          "name": "mini",
+          "protocol": 24
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "protocol": 24
+        }
       ],
       "checkouts": [
-        { "computer": "m-mini", "root": "/home/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" }
-        ] },
-        { "computer": "m-studio", "root": "/Users/me/pp", "reports": [
-          { "project_id": "p-purepointabcdefg", "remote_key": "github.com/2witstudios/purepoint", "repo_name": "PurePoint", "current_branch": "main" },
-          { "project_id": "p-forkforkforkfork", "remote_key": "github.com/me/purepoint", "repo_name": "purepoint-fork", "current_branch": "main" }
-        ] }
+        {
+          "computer": "m-mini",
+          "root": "/home/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            }
+          ]
+        },
+        {
+          "computer": "m-studio",
+          "root": "/Users/me/pp",
+          "reports": [
+            {
+              "project_id": "p-purepointabcdefg",
+              "remote_key": "github.com/2witstudios/purepoint",
+              "repo_name": "PurePoint",
+              "current_branch": "main"
+            },
+            {
+              "project_id": "p-forkforkforkfork",
+              "remote_key": "github.com/me/purepoint",
+              "repo_name": "purepoint-fork",
+              "current_branch": "main"
+            }
+          ]
+        }
       ],
       "expect": [
-        { "key": "p-purepointabcdefg", "title": "PurePoint", "remoteKey": "github.com/2witstudios/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-mini", "root": "/home/me/pp", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] },
-        { "key": "p-forkforkforkfork", "title": "purepoint-fork", "remoteKey": "github.com/me/purepoint", "noRemote": false, "checkouts": [
-          { "computer": "m-studio", "root": "/Users/me/pp", "branchTitle": "main", "gitIdentityError": null, "fetchesBase": true }
-        ] }
+        {
+          "key": "p-purepointabcdefg",
+          "title": "PurePoint",
+          "remoteKey": "github.com/2witstudios/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-mini",
+              "root": "/home/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        },
+        {
+          "key": "p-forkforkforkfork",
+          "title": "purepoint-fork",
+          "remoteKey": "github.com/me/purepoint",
+          "noRemote": false,
+          "checkouts": [
+            {
+              "computer": "m-studio",
+              "root": "/Users/me/pp",
+              "branchTitle": "main",
+              "gitIdentityError": null,
+              "fetchesBase": true,
+              "upstreamRef": null
+            }
+          ]
+        }
       ]
+    }
+  ],
+  "upstream": [
+    {
+      "name": "ahead and behind: the note shows both, the summary dates the last fetch",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 2,
+        "behind": 3,
+        "fetched_at_ms": 1765238400000
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 2,
+        "behind": 3,
+        "fetchedAtMs": 1765238400000
+      },
+      "sharesBranch": false,
+      "note": "↑2 ↓3",
+      "summary": "2 ahead, 3 behind origin/main, as of 1765238400000"
+    },
+    {
+      "name": "behind only still shows both counts",
+      "wire": {
+        "upstream_ref": "origin/feature",
+        "ahead": 0,
+        "behind": 1
+      },
+      "branch": "feature",
+      "otherBranches": [
+        "main"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/feature",
+        "ahead": 0,
+        "behind": 1,
+        "fetchedAtMs": null
+      },
+      "sharesBranch": false,
+      "note": "↑0 ↓1",
+      "summary": "0 ahead, 1 behind origin/feature, not fetched yet"
+    },
+    {
+      "name": "up to date on a branch no other checkout has: no note",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetched_at_ms": 1765238400000
+      },
+      "branch": "main",
+      "otherBranches": [
+        "feature"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetchedAtMs": 1765238400000
+      },
+      "sharesBranch": false,
+      "note": null,
+      "summary": "Up to date with origin/main, as of 1765238400000"
+    },
+    {
+      "name": "up to date on a branch another checkout has: Up to date",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetched_at_ms": 1765238400000
+      },
+      "branch": "main",
+      "otherBranches": [
+        "feature",
+        "main"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetchedAtMs": 1765238400000
+      },
+      "sharesBranch": true,
+      "note": "Up to date",
+      "summary": "Up to date with origin/main, as of 1765238400000"
+    },
+    {
+      "name": "no upstream: no note, even on a shared branch",
+      "wire": null,
+      "branch": "main",
+      "otherBranches": [
+        "main"
+      ],
+      "decoded": null,
+      "sharesBranch": true,
+      "note": null,
+      "summary": null
+    },
+    {
+      "name": "a detached HEAD never shares a branch",
+      "wire": null,
+      "branch": null,
+      "otherBranches": [
+        null
+      ],
+      "decoded": null,
+      "sharesBranch": false,
+      "note": null,
+      "summary": null
+    },
+    {
+      "name": "an empty upstream_ref reads as no upstream",
+      "wire": {
+        "upstream_ref": "",
+        "ahead": 1,
+        "behind": 0
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": null,
+      "sharesBranch": false,
+      "note": null,
+      "summary": null
+    },
+    {
+      "name": "a negative count reads as no upstream",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": -1,
+        "behind": 0
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": null,
+      "sharesBranch": false,
+      "note": null,
+      "summary": null
+    },
+    {
+      "name": "a missing count reads as no upstream",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 1
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": null,
+      "sharesBranch": false,
+      "note": null,
+      "summary": null
+    },
+    {
+      "name": "a bad fetched_at_ms reads as never fetched",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 1,
+        "behind": 0,
+        "fetched_at_ms": "soon"
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 1,
+        "behind": 0,
+        "fetchedAtMs": null
+      },
+      "sharesBranch": false,
+      "note": "↑1 ↓0",
+      "summary": "1 ahead, 0 behind origin/main, not fetched yet"
     }
   ]
 }

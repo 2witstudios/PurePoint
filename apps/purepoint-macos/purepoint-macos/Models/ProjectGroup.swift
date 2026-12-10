@@ -83,8 +83,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     /// The identity a checkout holds after `report` arrives (C1 Rev 2.1.2). A report that names
     /// no project ID (a timed-out or failed read, or an entry without identity fields) keeps the
     /// last identity that had one, so a checkout never drops out of its project for one bad
-    /// read, and carries the report's `gitIdentityError` (nil when it has none). Anything else
-    /// replaces it. Shared with Windows and the phone through
+    /// read, and carries the report's `gitIdentityError` (nil when it has none). It drops the kept
+    /// `upstream`, whose ahead/behind may be stale, so no old counts show. Anything else replaces it. Shared with Windows and the phone through
     /// docs/reference/fixtures/project-grouping (MESH-ISSUE.17).
     static func merged(_ report: ProjectIdentity?, keeping previous: ProjectIdentity?) -> ProjectIdentity? {
         let next = report?.isReported == true ? report : nil
@@ -92,6 +92,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
             return next
         }
         kept.gitIdentityError = next?.gitIdentityError
+        // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
+        kept.upstream = nil
         return kept
     }
 

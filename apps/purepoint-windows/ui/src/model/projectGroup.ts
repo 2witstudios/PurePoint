@@ -106,7 +106,8 @@ export function repositoryName(identity: ProjectIdentity | null | undefined): st
  * The identity a checkout holds after `next` arrives (C1 Rev 2.1.2). A report that names no
  * project ID (a timed-out or failed read, or an entry without identity fields) keeps the last
  * identity that had one, so a checkout never drops out of its project for one bad read, and
- * carries the report's `gitIdentityError` (null when it has none). Anything else replaces it.
+ * carries the report's `gitIdentityError` (null when it has none). It drops the kept `upstream`,
+ * whose ahead/behind may be stale, so no old counts show. Anything else replaces it.
  * Shared with macOS and the phone through docs/reference/fixtures/project-grouping (MESH-ISSUE.17).
  */
 export function mergedIdentity(
@@ -116,7 +117,13 @@ export function mergedIdentity(
   if ((next?.projectId ?? null) !== null || previous === null || previous.projectId === null) {
     return next;
   }
-  return { ...previous, gitIdentityError: next?.gitIdentityError ?? null };
+  // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
+  const kept: { -readonly [K in keyof ProjectIdentity]: ProjectIdentity[K] } = {
+    ...previous,
+    gitIdentityError: next?.gitIdentityError ?? null,
+  };
+  delete kept.upstream;
+  return kept;
 }
 
 /** What a checkout row is titled: its branch, or the short head when detached. */

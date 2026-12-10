@@ -453,6 +453,39 @@ async fn given_project_subscriptions_should_write_answers_on_the_workspace_conne
     server.abort();
 }
 
+/// The local stream never gives up on a refused subscribe (an error reply, an unparseable line or
+/// another reply): it retries until the daemon subscribes it, like the Mac's.
+#[tokio::test]
+async fn given_the_local_projects_stream_refused_should_retry_until_subscribed() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("d.sock");
+    let (server, _requests) = fake_daemon(
+        &socket,
+        vec![
+            hold(&[r#"{"type":"error","code":"INTERNAL","message":"not ready"}"#]),
+            hold(&["not json"]),
+            hold(&[STATUS_SUBSCRIBED]),
+            hold(&[
+                PROJECTS_SUBSCRIBED,
+                r#"{"type":"projects_changed","projects":["C:\\a"]}"#,
+            ]),
+        ],
+    );
+    let (emit, mut events) = collector();
+    let client = DaemonClient::local(&socket).unwrap();
+    let task = tokio::spawn(projects::run(client, fast(RetryPolicy::PROJECTS), emit));
+    for attempt in 1..=3 {
+        assert_eq!(retrying(&next_state(&mut events).await), Some(attempt));
+    }
+    assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+    match next(&mut events).await {
+        SubscriptionEvent::Projects { projects, .. } => assert_eq!(projects, vec![r"C:\a"]),
+        other => panic!("{other:?}"),
+    }
+    task.abort();
+    server.abort();
+}
+
 #[tokio::test]
 async fn given_projects_stream_should_resubscribe_after_a_restart() {
     let tmp = tempfile::TempDir::new().unwrap();
