@@ -44,6 +44,22 @@ struct DraggableSplitTests {
         #expect(Split.ratio(start: 0.3, translation: 50, total: 0) == 0.5)
     }
 
+    @Test func aDragCommitsItsWholeTranslationWithoutLiveUpdates() {
+        // MESH-ISSUE.10: a flick whose live updates never arrived still moves the divider.
+        let committed = Split.committedRatio(start: 0.5, translation: 48, total: 480)
+        #expect(committed.map { abs($0 - 0.6) < 1e-9 } == true)
+        #expect(Split.committedRatio(start: 0.5, translation: -100, total: 1000) == Split.ratio(start: 0.5, translation: -100, total: 1000))
+    }
+
+    @Test func aDragThatEndsWhereItBeganCommitsNothing() {
+        #expect(Split.committedRatio(start: 0.4, translation: 0, total: 1000) == nil)
+    }
+
+    @Test func aCommittedDragKeepsEachPaneAtItsMinimum() {
+        let total: CGFloat = 1000
+        #expect(Split.committedRatio(start: 0.5, translation: -900, total: total) == Split.minPaneSize / total)
+    }
+
     @Test func theDividerHitAreaIsWideEnoughForAFingerOrPointer() {
         #expect(Split.dragInset * 2 >= 16)
     }
