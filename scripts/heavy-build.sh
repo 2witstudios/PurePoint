@@ -10,12 +10,21 @@
 #
 # The lock is a kernel flock on an open file, inherited by the command: it is released only
 # when the wrapper and everything it started have exited, so a killed wrapper never leaves a
-# stale lock, and an orphaned build keeps holding it.
+# stale lock, and an orphaned build keeps holding it. Commands run under it see
+# PU_HEAVY_BUILD_HELD=<wrapper pid>, so nested calls pass through.
 set -uo pipefail
 
 if [ $# -eq 0 ]; then
   echo "usage: scripts/heavy-build.sh <command> [args...]" >&2
   exit 2
+fi
+
+# Re-entrant: a command run under the lock (npm test, whose helper build calls this script
+# again) already holds it, so a nested call runs straight through: no second lock, which
+# would wait forever on its own holder, and no second disk check. The marker counts only
+# while the wrapper that set it is alive, so a stale exported value never bypasses the lock.
+if [ -n "${PU_HEAVY_BUILD_HELD:-}" ] && kill -0 "$PU_HEAVY_BUILD_HELD" 2>/dev/null; then
+  exec "$@"
 fi
 
 LOCK="${PU_HEAVY_BUILD_LOCK:-$HOME/.pu/heavy-build.lock}"
@@ -51,6 +60,7 @@ if [ "$free_gib" -lt "$MIN_FREE_GIB" ]; then
   exit 75
 fi
 
+export PU_HEAVY_BUILD_HELD=$$
 "$@" &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM
