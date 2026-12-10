@@ -381,6 +381,7 @@ export type Response =
   | { type: 'mesh_result'; mesh: MeshSummary | null; recovery_key?: string; policy?: Policy }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
+  | { type: 'mesh_root_key'; root_key_b64: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

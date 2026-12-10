@@ -320,13 +320,8 @@ impl IpcServer {
         // everything (C20), including the streamed requests below (clone, attach,
         // subscriptions), and an admin request a principal may not call must neither
         // shut the daemon down nor open a stream.
-        if let Err(revoked) = engine.refuse_revoked(principal) {
-            return write_response(writer, &revoked).await.is_ok();
-        }
-        if let Err(denied) = principal.authorize(&request) {
-            return write_response(writer, &denied.into_response())
-                .await
-                .is_ok();
+        if let Err(refusal) = engine.authorize_request(principal, &request) {
+            return write_response(writer, &refusal).await.is_ok();
         }
         if let Err(response) = engine.prepare_request(&mut request).await {
             return write_response(writer, &response).await.is_ok();

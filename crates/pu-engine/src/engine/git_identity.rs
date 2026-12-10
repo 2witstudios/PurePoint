@@ -555,7 +555,6 @@ impl Engine {
     }
 
     /// The cached identity of `root`, if it has been read.
-    #[cfg(test)]
     pub(super) fn cached_git_identity(&self, root: &str) -> Option<ProjectGitIdentity> {
         self.git_identities
             .entries

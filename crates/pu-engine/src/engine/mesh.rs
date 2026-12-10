@@ -24,7 +24,7 @@ use pu_core::protocol::{Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
-use crate::principal::{Principal, peer_key};
+use crate::principal::{Grants, Principal, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
 pub(crate) type Refusal = Box<Response>;
@@ -148,6 +148,58 @@ impl Engine {
         self.revoke_member(member_id).await;
     }
 
+    /// Whether `principal` may call `request` now: `REVOKED` first (C20),
+    /// then, for a peer, the signed policy in force, read fresh for this
+    /// request with this computer's member ID and the request's project
+    /// (MESH-ISSUE.24). Unreadable mesh state refuses a peer (fail closed).
+    pub(crate) fn authorize_request(
+        &self,
+        principal: &Principal,
+        request: &Request,
+    ) -> Result<(), Refusal> {
+        self.refuse_revoked(principal)?;
+        let Principal::Peer(_) = principal else {
+            return Ok(());
+        };
+        let grants = self.peer_grants();
+        let project = self.project_of(request);
+        principal
+            .authorize(request, grants.as_ref(), project.as_deref())
+            .map_err(|denied| Box::new(denied.into_response()))
+    }
+
+    /// The signed policy, local denies and this computer's member ID, or
+    /// `None` when any of them cannot be read or verified.
+    fn peer_grants(&self) -> Option<Grants> {
+        let store = self.mesh.get()?;
+        let now = now();
+        let read = || -> Result<Option<Grants>, MeshError> {
+            let (Some(policy), Some(me)) = (store.policy()?, store.own_member(now)?) else {
+                return Ok(None);
+            };
+            Ok(Some(Grants {
+                policy,
+                local: store.local()?,
+                me: me.member_id,
+                now,
+            }))
+        };
+        read().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the mesh policy cannot be read: refusing peers");
+            None
+        })
+    }
+
+    /// The project ID of the registered project `request` names, from the
+    /// identity cache (no I/O). A request with no project, or one this
+    /// computer has not read, has none: a project-scoped grant does not
+    /// cover it.
+    fn project_of(&self, request: &Request) -> Option<String> {
+        let mut request = request.clone();
+        let root = request.project_root_mut()?.clone();
+        self.cached_git_identity(&root)?.project_id
+    }
+
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
         match self.machine_identity() {
             Some(Ok(key)) => Ok(key.clone()),
@@ -174,7 +226,10 @@ impl Engine {
         // Every mesh request but a status or a join request changes the
         // state: one at a time (A2).
         let _edit = match request {
-            Request::MeshStatus | Request::MeshJoin { bundle: None } => None,
+            Request::MeshStatus
+            | Request::MeshJoin { bundle: None }
+            | Request::MeshPolicyGet
+            | Request::MeshAdminExport => None,
             _ => Some(self.mesh_edits.lock().await),
         };
         let now = now();
@@ -308,6 +363,35 @@ impl Engine {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                }
+            }
+            // The CLI reads the mesh store only through these, so it never
+            // reads a file the daemon is changing (MESH-ISSUE.24).
+            Request::MeshPolicyGet => {
+                let envelope = {
+                    let _lock = store.lock().map_err(mesh_error)?;
+                    store.envelope().map_err(mesh_error)?
+                };
+                let envelope = envelope.ok_or_else(|| {
+                    Box::new(mesh_error(MeshError::Policy(
+                        "this computer has no mesh policy".into(),
+                    )))
+                })?;
+                policy_result(envelope, Vec::new())?
+            }
+            Request::MeshAdminExport => {
+                let root = {
+                    let _lock = store.lock().map_err(mesh_error)?;
+                    store.root().map_err(mesh_error)?
+                };
+                let root = root.ok_or_else(|| {
+                    Box::new(mesh_error(MeshError::Key(
+                        "this computer is not a mesh admin (no root key)".into(),
+                    )))
+                })?;
+                store.audit(now, "admin export");
+                Response::MeshRootKey {
+                    root_key_b64: base64::engine::general_purpose::STANDARD.encode(root.pkcs8()),
                 }
             }
             other => {

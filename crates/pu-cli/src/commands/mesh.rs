@@ -6,11 +6,10 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
 use clap::Subcommand;
 use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
 use pu_core::mesh::policy::{Envelope, Grant};
-use pu_core::mesh::store::{MeshStore, MeshSummary};
+use pu_core::mesh::store::MeshSummary;
 use pu_core::protocol::{Request, Response};
 
 use crate::client;
@@ -314,18 +313,13 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         }
         MeshAction::Policy { action } => match action {
             PolicyAction::Push { hosts, json } => {
-                // Read under the mesh lock, so a policy mid-edit is never
-                // pushed (a daemon admin request replaces this read with
-                // MESH-ISSUE.24).
-                let store = MeshStore::new(&pu_dir(socket)?);
-                let envelope = {
-                    let _lock = store.lock().map_err(|e| CliError::Other(e.to_string()))?;
-                    store
-                        .envelope()
-                        .map_err(|e| CliError::Other(e.to_string()))?
-                        .ok_or_else(|| CliError::Other("this computer has no mesh policy".into()))?
-                };
-                push(&envelope, &hosts, json).await
+                // Through the daemon, never from disk (MESH-ISSUE.24).
+                match send(socket, Request::MeshPolicyGet, json).await? {
+                    Response::MeshPolicyResult { envelope, .. } => {
+                        push(&envelope, &hosts, json).await
+                    }
+                    other => unexpected(other),
+                }
             }
             PolicyAction::Apply { file, stdin } => {
                 let text = match (file, stdin) {
@@ -340,20 +334,12 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         },
         MeshAction::Admin { action } => match action {
             AdminAction::Add { ssh, json } => {
-                // Under the mesh lock, like every other reader of the store
-                // outside the daemon (MESH-ISSUE.24 moves it behind a daemon
-                // admin request).
-                let store = MeshStore::new(&pu_dir(socket)?);
-                let root = {
-                    let _lock = store.lock().map_err(|e| CliError::Other(e.to_string()))?;
-                    store
-                        .root()
-                        .map_err(|e| CliError::Other(e.to_string()))?
-                        .ok_or_else(|| {
-                            CliError::Other("this computer is not a mesh admin".into())
-                        })?
+                // The root key comes from the daemon, never from disk
+                // (MESH-ISSUE.24).
+                let key = match send(socket, Request::MeshAdminExport, json).await? {
+                    Response::MeshRootKey { root_key_b64 } => root_key_b64,
+                    other => return unexpected(other),
                 };
-                let key = base64::engine::general_purpose::STANDARD.encode(root.pkcs8());
                 let reply =
                     ssh_exchange(&ssh, &["mesh", "admin", "import"], key.as_bytes()).await?;
                 let member_id = String::from_utf8_lossy(&reply).trim().to_string();
@@ -500,13 +486,6 @@ fn read_stdin() -> Result<String, CliError> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     Ok(text)
-}
-
-fn pu_dir(socket: &Path) -> Result<PathBuf, CliError> {
-    socket
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| CliError::Other("no daemon state directory".into()))
 }
 
 fn print_summary(mesh: &MeshSummary) {

@@ -680,14 +680,10 @@ impl Engine {
     /// Handles a request on behalf of `principal`, which must be allowed to call it
     /// (see [`crate::principal`]); otherwise the reply is `not_granted`.
     pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
-        // REVOKED wins over not_granted (C20): a revoked peer gets REVOKED for
-        // everything. Per-request authorization against the signed policy is
-        // MESH-ISSUE.24.
-        if let Err(revoked) = self.refuse_revoked(principal) {
-            return *revoked;
-        }
-        if let Err(denied) = principal.authorize(&request) {
-            return denied.into_response();
+        // REVOKED wins over not_granted (C20); a peer is then checked against
+        // the signed policy in force (MESH-ISSUE.24).
+        if let Err(refusal) = self.authorize_request(principal, &request) {
+            return *refusal;
         }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
@@ -711,11 +707,8 @@ impl Engine {
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
-        if let Err(revoked) = self.refuse_revoked(principal) {
-            return *revoked;
-        }
-        if let Err(denied) = principal.authorize(&request) {
-            return denied.into_response();
+        if let Err(refusal) = self.authorize_request(principal, &request) {
+            return *refusal;
         }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
@@ -888,7 +881,9 @@ impl Engine {
             | Request::MeshGrant { .. }
             | Request::MeshRevoke { .. }
             | Request::MeshAdminImport { .. }
-            | Request::MeshRecover { .. }) => self.handle_mesh(request).await,
+            | Request::MeshRecover { .. }
+            | Request::MeshPolicyGet
+            | Request::MeshAdminExport) => self.handle_mesh(request).await,
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

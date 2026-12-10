@@ -549,13 +549,6 @@ async fn given_a_request_id_already_running_a_second_clone_is_refused() {
     server.abort();
 }
 
-fn peer(member: &str) -> Principal {
-    Principal::Peer(crate::principal::PeerContext {
-        machine_id: member.into(),
-        grants: ["cancel_clone".to_string(), "clone_project".to_string()].into(),
-    })
-}
-
 /// MESH-ISSUE.18 (C5 Rev 2.1.2): a clone in flight is cancelled only by the
 /// principal that started it or by this computer's owner. Another peer,
 /// even with the cancel_clone grant, gets `not_granted` and the clone keeps
@@ -564,6 +557,17 @@ fn peer(member: &str) -> Principal {
 async fn given_a_clone_started_by_one_peer_should_be_cancelled_only_by_it_or_the_owner() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = std::sync::Arc::new(Engine::new());
+    // Two peers, each granted cancel_clone by the signed policy.
+    let mesh = crate::test_helpers::TestMesh::new();
+    mesh.install(&engine);
+    let (peer_a, peer_b) = (
+        mesh.peer("a", &["cancel_clone", "clone_project"]),
+        mesh.peer("b", &["cancel_clone", "clone_project"]),
+    );
+    let peer = |member: &str| match member {
+        "m-a" => peer_a.clone(),
+        _ => peer_b.clone(),
+    };
     let (url, server) = silent_git_server().await;
     let start = |id: &'static str, by: Principal| {
         let (sink, updates) = tokio::sync::mpsc::unbounded_channel();

@@ -878,6 +878,12 @@ pub enum Request {
     MeshRecover {
         recovery_key: String,
     },
+    /// The signed policy in force here, as an envelope to distribute
+    /// (answered by `MeshPolicyResult`).
+    MeshPolicyGet,
+    /// On an admin: the mesh root (PKCS#8, base64) for `pu mesh admin add`
+    /// to hand a member over SSH (answered by `MeshRootKey`).
+    MeshAdminExport,
     Diff {
         project_root: String,
         #[serde(default)]
@@ -1442,6 +1448,10 @@ pub enum Response {
         bundle: crate::mesh::join::JoinBundle,
         member_id: String,
         name: String,
+    },
+    /// The mesh root, for a second admin (never logged).
+    MeshRootKey {
+        root_key_b64: String,
     },
     /// The policy now in force here, and the members it newly revoked.
     MeshPolicyResult {

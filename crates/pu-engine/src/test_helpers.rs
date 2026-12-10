@@ -177,3 +177,127 @@ pub(crate) fn fake_submits(project_root: &str, agent_id: &str) -> Vec<String> {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
+
+/// A real mesh for tests that need a peer authorized by the signed policy
+/// (MESH-ISSUE.24): this computer creates it (an admin), and each peer joins
+/// with its own key and gets the grants named.
+pub(crate) struct TestMesh {
+    _dir: TempDir,
+    pub home: std::path::PathBuf,
+    store: pu_core::mesh::store::MeshStore,
+    pub me: String,
+}
+
+fn test_key() -> (ring::signature::EcdsaKeyPair, Vec<u8>) {
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let spki = pu_core::identity::p256_spki(pair.public_key().as_ref()).unwrap();
+    (pair, spki)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+impl TestMesh {
+    pub(crate) fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let store = pu_core::mesh::store::MeshStore::new(&home);
+        let (_, spki) = test_key();
+        let (summary, _) = store.create(&spki, "this", None, unix_now()).unwrap();
+        Self {
+            _dir: dir,
+            home,
+            store,
+            me: summary.member_id,
+        }
+    }
+
+    /// A computer joined to the mesh as `name`, granted `ops` on this
+    /// computer (none: the default reads only).
+    pub(crate) fn peer(&self, name: &str, ops: &[&str]) -> crate::principal::Principal {
+        use pu_core::mesh::join::MeshJoinRequest;
+        use pu_core::mesh::root::{MemberKind, from_pem, mesh_id_of_root, verify_member};
+        let (pair, spki) = test_key();
+        let request = MeshJoinRequest::new(MemberKind::Computer, name, &spki, unix_now())
+            .unwrap()
+            .sign(|bytes| {
+                pair.sign(&ring::rand::SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            })
+            .unwrap();
+        let (bundle, entry) = self.store.sign_join(&request, unix_now()).unwrap();
+        if !ops.is_empty() {
+            self.store
+                .grant(
+                    pu_core::mesh::policy::Grant {
+                        from: entry.id.clone(),
+                        to: self.me.clone(),
+                        ops: ops.iter().map(|op| op.to_string()).collect(),
+                        projects: None,
+                        expires_at: None,
+                    },
+                    unix_now(),
+                )
+                .unwrap();
+        }
+        let root = from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+        let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+        let cert =
+            verify_member(&root, &cert, &mesh_id_of_root(&root).unwrap(), unix_now()).unwrap();
+        crate::principal::Principal::Peer(crate::principal::PeerContext { cert })
+    }
+
+    /// Grant `peer` `ops` on this computer, limited to `projects`.
+    pub(crate) fn grant(
+        &self,
+        peer: &crate::principal::Principal,
+        ops: &[&str],
+        projects: Option<Vec<String>>,
+    ) {
+        let crate::principal::Principal::Peer(peer) = peer else {
+            panic!("grants are for peers");
+        };
+        self.store
+            .grant(
+                pu_core::mesh::policy::Grant {
+                    from: peer.member_id().to_string(),
+                    to: self.me.clone(),
+                    ops: ops.iter().map(|op| op.to_string()).collect(),
+                    projects,
+                    expires_at: None,
+                },
+                unix_now(),
+            )
+            .unwrap();
+    }
+
+    /// The mesh state this daemon authorizes peers against.
+    pub(crate) fn install(&self, engine: &Engine) {
+        engine.init_mesh(&self.home);
+    }
+}
+
+/// A peer principal with a certificate that is never checked against a
+/// policy: enough where the request is refused before its grants are read
+/// (a revoked member, an admin request).
+pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
+    crate::principal::Principal::Peer(crate::principal::PeerContext {
+        cert: pu_core::mesh::root::MemberCert {
+            member_id: member_id.into(),
+            kind: pu_core::mesh::root::MemberKind::Computer,
+            mesh_id: "x-test".into(),
+            serial: "00".into(),
+            spki: Vec::new(),
+            expires_at: i64::MAX,
+        },
+    })
+}

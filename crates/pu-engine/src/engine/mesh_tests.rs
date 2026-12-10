@@ -12,7 +12,6 @@ use tempfile::TempDir;
 use super::*;
 use crate::delivery::DeliveryError;
 use crate::engine_state::{Limits, OpState};
-use crate::principal::PeerContext;
 
 fn now() -> i64 {
     super::now()
@@ -182,10 +181,7 @@ async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_
     // Every later request from the peer is refused.
     let later = engine
         .handle_request_as(
-            &Principal::Peer(PeerContext {
-                machine_id: peer_id.clone(),
-                grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
-            }),
+            &crate::test_helpers::unchecked_peer(&peer_id),
             Request::Status {
                 project_root: root.clone(),
                 agent_id: Some(agent_id.clone()),
@@ -227,10 +223,7 @@ async fn given_a_policy_with_a_revocation_should_refuse_the_member_after_a_resta
 
     let engine = Engine::new();
     engine.init_mesh(&home);
-    let peer = Principal::Peer(PeerContext {
-        machine_id: entry.id,
-        grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
-    });
+    let peer = crate::test_helpers::unchecked_peer(&entry.id);
     assert!(engine.refuse_revoked(&peer).is_err());
     assert!(engine.refuse_revoked(&Principal::Local).is_ok());
 }
@@ -318,9 +311,48 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         panic!("{applied:?}")
     };
     assert_eq!(revoked, vec![entry.id.clone()]);
-    let peer = Principal::Peer(PeerContext {
-        machine_id: entry.id,
-        grants: Default::default(),
-    });
+    let peer = crate::test_helpers::unchecked_peer(&entry.id);
     assert!(engine.refuse_revoked(&peer).is_err());
+}
+
+/// MESH-ISSUE.24: the CLI reads the policy and the root key only through
+/// the daemon. An admin hands out its envelope and root; a member without
+/// the root gets an error, not a key.
+#[tokio::test]
+async fn given_policy_get_and_admin_export_should_answer_from_the_store() {
+    let tmp = TempDir::new().unwrap();
+    let admin_home = tmp.path().join("admin");
+    let admin = MeshStore::new(&admin_home);
+    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let engine = Engine::new();
+    engine.init_mesh(&admin_home);
+
+    let policy = engine.handle_request(Request::MeshPolicyGet).await;
+    let Response::MeshPolicyResult { envelope, .. } = policy else {
+        panic!("{policy:?}")
+    };
+    assert_eq!(Some(envelope), admin.envelope().unwrap());
+    let exported = engine.handle_request(Request::MeshAdminExport).await;
+    let Response::MeshRootKey { root_key_b64 } = exported else {
+        panic!("{exported:?}")
+    };
+    let pkcs8 = base64::engine::general_purpose::STANDARD
+        .decode(root_key_b64)
+        .unwrap();
+    assert_eq!(pkcs8, admin.root().unwrap().unwrap().pkcs8());
+
+    // A member holds no root.
+    let this = key();
+    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let member_home = tmp.path().join("member");
+    MeshStore::new(&member_home)
+        .join(&bundle, &this.spki, now())
+        .unwrap();
+    let member = Engine::new();
+    member.init_mesh(&member_home);
+    let refused = member.handle_request(Request::MeshAdminExport).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "MESH"),
+        "{refused:?}"
+    );
 }

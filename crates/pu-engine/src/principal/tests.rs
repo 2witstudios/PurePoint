@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
+use pu_core::mesh::policy::{Grant, RosterEntry};
+use pu_core::mesh::root::MemberKind;
+
 use super::*;
 use crate::engine::Engine;
 
@@ -119,22 +122,73 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_revoke", "member": "m-x"}),
         json!({"type": "mesh_admin_import", "root_key_b64": ""}),
         json!({"type": "mesh_recover", "recovery_key": ""}),
+        json!({"type": "mesh_policy_get"}),
+        json!({"type": "mesh_admin_export"}),
     ]
     .into_iter()
     .map(request)
     .collect()
 }
 
-/// A peer granted every plain operation.
-fn peer() -> Principal {
-    peer_with(&[ALL_PLAIN_OPERATIONS])
+const ME: &str = "m-me";
+const PEER: &str = "m-peer";
+
+fn cert(member_id: &str) -> MemberCert {
+    MemberCert {
+        member_id: member_id.into(),
+        kind: MemberKind::Computer,
+        mesh_id: "x-test".into(),
+        serial: format!("s-{member_id}"),
+        spki: Vec::new(),
+        expires_at: i64::MAX,
+    }
 }
 
-fn peer_with(grants: &[&str]) -> Principal {
-    Principal::Peer(PeerContext {
-        machine_id: "m-peer".into(),
-        grants: grants.iter().map(|grant| grant.to_string()).collect(),
-    })
+fn entry(member_id: &str, admin: bool) -> RosterEntry {
+    RosterEntry {
+        id: member_id.into(),
+        kind: MemberKind::Computer,
+        name: member_id.into(),
+        cert_serial: format!("s-{member_id}"),
+        admin,
+    }
+}
+
+fn grant(ops: &[&str]) -> Grant {
+    Grant {
+        from: PEER.into(),
+        to: ME.into(),
+        ops: ops.iter().map(|op| op.to_string()).collect(),
+        projects: None,
+        expires_at: None,
+    }
+}
+
+/// The signed policy as this computer (`m-me`, an admin) holds it: the
+/// default reads between computers, `m-peer` in the roster, and `grants`.
+fn grants_with(grants: Vec<Grant>) -> Grants {
+    let mut policy = Policy::initial("x-test", "home", entry(ME, true), 100);
+    policy.members.push(entry(PEER, false));
+    policy.grants.extend(grants);
+    Grants {
+        policy,
+        local: LocalRestrictions::default(),
+        me: ME.into(),
+        now: 1_000,
+    }
+}
+
+fn granted(ops: &[&str]) -> Grants {
+    grants_with(vec![grant(ops)])
+}
+
+fn peer() -> Principal {
+    Principal::Peer(PeerContext { cert: cert(PEER) })
+}
+
+/// `peer()` asking for `request` under a policy granting it `ops`.
+fn ask(ops: &[&str], request: &Request) -> Result<(), Denied> {
+    peer().authorize(request, Some(&granted(ops)), None)
 }
 
 /// One sample of each operation that needs an explicit grant.
@@ -212,17 +266,23 @@ fn given_the_admin_samples_should_cover_every_admin_request_and_classify_as_admi
 #[test]
 fn given_a_local_principal_should_allow_every_request() {
     for sample in admin_samples() {
-        assert!(Principal::Local.authorize(&sample).is_ok(), "{sample:?}");
+        assert!(
+            Principal::Local.authorize(&sample, None, None).is_ok(),
+            "{sample:?}"
+        );
     }
-    assert!(Principal::Local.authorize(&request(health())).is_ok());
+    assert!(
+        Principal::Local
+            .authorize(&request(health()), None, None)
+            .is_ok()
+    );
 }
 
 #[test]
-fn given_a_peer_principal_should_allow_an_allowlisted_operation() {
+fn given_a_peer_granted_an_operation_should_allow_it() {
     let status = request(json!({"type": "status", "project_root": "/p"}));
     assert_eq!(classify(&status), RequestClass::Operation);
-    assert!(peer().authorize(&status).is_ok());
-    assert!(peer().authorize(&request(health())).is_ok());
+    assert!(ask(&["health"], &request(health())).is_ok());
 }
 
 #[test]
@@ -232,11 +292,40 @@ fn given_a_peer_principal_should_check_a_nested_request_too() {
                        "parent_worktree_id": "wt-1", "request": inner}))
     };
     let create = json!({"type": "create_worktree", "project_root": "/p"});
-    assert!(peer().authorize(&nested(create)).is_ok());
-    assert_eq!(
-        peer().authorize(&nested(json!({"type": "shutdown"}))),
-        Err(NotGranted)
+    assert!(
+        ask(
+            &["nested_worktree", "create_worktree"],
+            &nested(create.clone())
+        )
+        .is_ok()
     );
+    assert_eq!(
+        ask(&["nested_worktree"], &nested(create)),
+        Err(Denied::NotGranted),
+        "the inner request needs its own grant"
+    );
+    assert_eq!(
+        ask(
+            &["nested_worktree", "shutdown"],
+            &nested(json!({"type": "shutdown"}))
+        ),
+        Err(Denied::NotGranted)
+    );
+}
+
+/// Admin requests stay local, whatever the policy says: even a roster admin
+/// (who holds every grant) cannot call one as a peer.
+#[test]
+fn given_a_peer_even_a_roster_admin_should_reach_no_admin_request() {
+    let mut grants = granted(&[]);
+    grants.policy.members[1].admin = true;
+    for sample in admin_samples() {
+        assert_eq!(
+            peer().authorize(&sample, Some(&grants), None),
+            Err(Denied::NotGranted),
+            "{sample:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -250,39 +339,49 @@ async fn given_a_peer_principal_should_reach_no_admin_request() {
     }
 }
 
+/// MESH-ISSUE.24: the engine authorizes a peer against the signed policy on
+/// disk: granted, it reaches the operation; without the policy it reaches
+/// nothing (fail closed).
 #[tokio::test(flavor = "current_thread")]
-async fn given_a_peer_principal_should_still_reach_an_operation() {
+async fn given_a_peer_should_reach_an_operation_only_through_the_signed_policy() {
+    let mesh = crate::test_helpers::TestMesh::new();
     let engine = Engine::new();
-    let response = engine.handle_request_as(&peer(), request(health())).await;
+    let granted = mesh.peer("granted", &["health"]);
+    let bare = mesh.peer("bare", &[]);
+    // No mesh state in this daemon: nothing is allowed.
+    assert_not_granted(&engine.handle_request_as(&granted, request(health())).await);
+    mesh.install(&engine);
+    let response = engine.handle_request_as(&granted, request(health())).await;
     assert!(
         matches!(response, Response::HealthReport { .. }),
         "{response:?}"
     );
+    assert_not_granted(&engine.handle_request_as(&bare, request(health())).await);
 }
 
-/// P0 gate A6: a peer with no grants may call nothing, not even a read.
+/// P0 gate A6, under the signed policy: a peer with no grant of its own
+/// gets the default reads between computers (C19) and nothing else.
 #[test]
-fn given_a_peer_with_no_grants_should_be_refused_every_operation() {
-    let bare = peer_with(&[]);
+fn given_a_peer_with_no_grants_should_get_only_the_default_reads() {
     let status = request(json!({"type": "status", "project_root": "/p"}));
-    for sample in [request(health()), status]
+    assert!(ask(&[], &status).is_ok());
+    for sample in [request(health())]
         .into_iter()
         .chain(explicit_grant_samples())
     {
-        assert_eq!(bare.authorize(&sample), Err(NotGranted), "{sample:?}");
+        assert_eq!(ask(&[], &sample), Err(Denied::NotGranted), "{sample:?}");
     }
 }
 
 #[test]
 fn given_a_named_grant_should_cover_only_that_operation() {
-    let reader = peer_with(&["status"]);
-    let status = request(json!({"type": "status", "project_root": "/p"}));
-    assert!(reader.authorize(&status).is_ok());
-    assert_eq!(reader.authorize(&request(health())), Err(NotGranted));
+    let suggest = request(json!({"type": "suggest_clone_dir", "remote_url": "u"}));
+    assert!(ask(&["health"], &request(health())).is_ok());
+    assert_eq!(ask(&["health"], &suggest), Err(Denied::NotGranted));
 }
 
-/// The explicit-grant operations are covered only by a grant naming each one:
-/// the plain-operations wildcard does not reach them.
+/// MESH-ISSUE.24: there is no wildcard. A grant naming `*` covers nothing,
+/// and an explicit-grant operation is covered only by a grant naming it.
 #[test]
 fn given_an_explicit_grant_operation_should_need_its_own_grant() {
     let samples = explicit_grant_samples();
@@ -295,29 +394,112 @@ fn given_an_explicit_grant_operation_should_need_its_own_grant() {
         tags, expected,
         "a sample for every explicit-grant operation"
     );
+    assert_eq!(ask(&["*"], &request(health())), Err(Denied::NotGranted));
     for sample in &samples {
         assert_eq!(classify(sample), RequestClass::Operation, "{sample:?}");
         assert!(needs_explicit_grant(sample), "{sample:?}");
-        assert_eq!(peer().authorize(sample), Err(NotGranted), "{sample:?}");
-        let name = operation_name(sample);
-        assert!(
-            peer_with(&[name.as_str()]).authorize(sample).is_ok(),
-            "{name}"
+        assert_eq!(
+            ask(&["*", "health"], sample),
+            Err(Denied::NotGranted),
+            "{sample:?}"
         );
+        let name = operation_name(sample);
+        assert!(ask(&[name.as_str()], sample).is_ok(), "{name}");
     }
     assert!(!needs_explicit_grant(&request(health())));
 }
 
 /// C8 for project placement (PF-2): a clone-destination suggestion is a
-/// plain operation; publishing, cloning and cancelling a clone each need
-/// their own grant (covered by the explicit-grant test above).
+/// plain operation that still needs a grant.
 #[test]
 fn given_a_clone_dir_suggestion_should_be_a_plain_peer_operation() {
     let suggest = request(json!({"type": "suggest_clone_dir", "remote_url": "u"}));
     assert_eq!(classify(&suggest), RequestClass::Operation);
     assert!(!needs_explicit_grant(&suggest));
-    assert!(peer().authorize(&suggest).is_ok());
-    assert_eq!(peer_with(&[]).authorize(&suggest), Err(NotGranted));
+    assert!(ask(&["suggest_clone_dir"], &suggest).is_ok());
+    assert_eq!(ask(&[], &suggest), Err(Denied::NotGranted));
+}
+
+/// MESH-ISSUE.24: the grant's project scope, its expiry, local denies, the
+/// roster serial, the certificate's mesh and expiry, and revocation all
+/// apply per request; unreadable policy fails closed.
+#[test]
+fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
+    let health = request(health());
+    // Project scope: only the named project, and never an unidentified one.
+    let mut scoped = grant(&["health"]);
+    scoped.projects = Some(vec!["p-one".into()]);
+    let grants = grants_with(vec![scoped]);
+    assert!(
+        peer()
+            .authorize(&health, Some(&grants), Some("p-one"))
+            .is_ok()
+    );
+    assert_eq!(
+        peer().authorize(&health, Some(&grants), Some("p-two")),
+        Err(Denied::NotGranted)
+    );
+    assert_eq!(
+        peer().authorize(&health, Some(&grants), None),
+        Err(Denied::NotGranted)
+    );
+    // Expiry.
+    let mut expired = grant(&["health"]);
+    expired.expires_at = Some(1_000);
+    assert_eq!(
+        peer().authorize(&health, Some(&grants_with(vec![expired])), None),
+        Err(Denied::NotGranted)
+    );
+    // A local deny narrows the policy.
+    let mut denied = granted(&["health"]);
+    denied.local.deny.push(pu_core::mesh::policy::Deny {
+        from: Some(PEER.into()),
+        ops: Some(vec!["health".into()]),
+        projects: None,
+    });
+    assert_eq!(
+        peer().authorize(&health, Some(&denied), None),
+        Err(Denied::NotGranted)
+    );
+    // A certificate the roster doesn't hold (another serial), from another
+    // mesh, or expired.
+    let mut stale = cert(PEER);
+    stale.serial = "s-old".into();
+    let as_peer = |cert: MemberCert| Principal::Peer(PeerContext { cert });
+    assert_eq!(
+        as_peer(stale).authorize(&health, Some(&granted(&["health"])), None),
+        Err(Denied::NotGranted)
+    );
+    let mut foreign = cert(PEER);
+    foreign.mesh_id = "x-other".into();
+    assert_eq!(
+        as_peer(foreign).authorize(&health, Some(&granted(&["health"])), None),
+        Err(Denied::NotGranted)
+    );
+    let mut old = cert(PEER);
+    old.expires_at = 1_000;
+    assert_eq!(
+        as_peer(old).authorize(&health, Some(&granted(&["health"])), None),
+        Err(Denied::NotGranted)
+    );
+    // Revoked in the policy: REVOKED.
+    let mut revoked = granted(&["health"]);
+    revoked.policy.revoked.push(pu_core::mesh::policy::Revoked {
+        id: Some(PEER.into()),
+        cert_serial: None,
+        at: 500,
+        reason: "lost".into(),
+    });
+    assert_eq!(
+        peer().authorize(&health, Some(&revoked), None),
+        Err(Denied::Revoked)
+    );
+    // No readable policy: nothing.
+    assert_eq!(
+        peer().authorize(&health, None, None),
+        Err(Denied::PolicyUnavailable)
+    );
+    assert_not_granted(&Denied::PolicyUnavailable.into_response());
 }
 
 #[test]

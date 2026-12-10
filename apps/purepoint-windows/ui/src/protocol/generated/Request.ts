@@ -475,6 +475,8 @@ export type Request =
   | { type: 'mesh_revoke'; member: string; reason?: string | null }
   | { type: 'mesh_admin_import'; root_key_b64: string }
   | { type: 'mesh_recover'; recovery_key: string }
+  | { type: 'mesh_policy_get' }
+  | { type: 'mesh_admin_export' }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }
   | {

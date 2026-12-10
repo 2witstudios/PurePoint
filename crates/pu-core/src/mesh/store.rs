@@ -6,8 +6,9 @@
 //! `audit.log` and never carry a key or a recovery key.
 //!
 //! Every read-modify-write holds [`MeshStore::lock`] (`mesh.lock`, a file
-//! lock shared with the CLI), so two edits never sign the same version and
-//! neither drops the other's change. A new membership is written to
+//! lock, also held while the daemon reads the policy or root for the CLI),
+//! so two edits never sign the same version and neither drops the other's
+//! change. A new membership is written to
 //! `staging/` and moved into place with `root.pem`, the membership marker,
 //! last: a crash part-way leaves no membership, and the command can run again.
 
@@ -100,7 +101,7 @@ impl MeshStore {
     }
 
     /// Wait for and take the mesh state lock. Every mutating operation takes
-    /// it, and so does anything that reads the store outside the daemon.
+    /// it, and so does the daemon when it hands the policy or root to the CLI.
     pub fn lock(&self) -> Result<MeshLock, MeshError> {
         create_private_dir(&self.dir).map_err(io_error)?;
         let file = open_private_file(&self.path("mesh.lock")).map_err(io_error)?;
