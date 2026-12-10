@@ -18,6 +18,9 @@ pub(super) struct Observer {
     expected: Option<String>,
     initial_cursor: Cursor,
     initial_session: Option<String>,
+    /// A resumed launch's cursor still being looked up (MESH-ISSUE.22): settled before the
+    /// first read, so a slow lookup never loses the observer.
+    pending_cursor: Option<tokio::task::JoinHandle<Option<Cursor>>>,
     /// The Codex home the launch's environment names; Windows discovery scans it.
     #[cfg(windows)]
     home: Option<std::path::PathBuf>,
@@ -38,6 +41,34 @@ pub(super) async fn prepare_launch(
     cwd: &str,
     env: &[(String, String)],
 ) -> Option<Prepared> {
+    prepare_launch_within(
+        project,
+        agent,
+        worktree,
+        session,
+        cwd,
+        env,
+        CURSOR_WAIT,
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// How long a resumed launch waits for its history cursor before spawning.
+const CURSOR_WAIT: Duration = Duration::from_millis(500);
+
+/// [`prepare_launch`], with the cursor wait and a lookup delay (tests only) explicit.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_launch_within(
+    project: &str,
+    agent: &str,
+    worktree: Option<String>,
+    session: Option<&str>,
+    cwd: &str,
+    env: &[(String, String)],
+    wait: Duration,
+    lookup_delay: Duration,
+) -> Option<Prepared> {
     let mut prepared = prepare(project, agent, worktree, session)?;
     #[cfg(windows)]
     if let Some(NativeObserver::Codex(observer)) = prepared.observer.as_mut() {
@@ -45,34 +76,36 @@ pub(super) async fn prepare_launch(
     }
     if let Some(session) = session {
         let (session, cwd, env) = (session.to_owned(), cwd.to_owned(), env.to_vec());
-        let cursor = tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::task::spawn_blocking(move || {
-                let binding = crate::read_source::resolve_exact(
-                    pu_core::read::Runtime::Codex,
-                    &session,
-                    &cwd,
-                    &env,
-                )
+        let mut lookup = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(lookup_delay);
+            let binding = crate::read_source::resolve_exact(
+                pu_core::read::Runtime::Codex,
+                &session,
+                &cwd,
+                &env,
+            )
+            .ok()?;
+            // Revalidate a root CLI header before seeding the cursor; ownership
+            // of this same inode is independently proved after native spawn.
+            crate::read_source::select_codex_source(std::slice::from_ref(&binding.path), &cwd)
                 .ok()?;
-                // Revalidate a root CLI header before seeding the cursor; ownership
-                // of this same inode is independently proved after native spawn.
-                crate::read_source::select_codex_source(std::slice::from_ref(&binding.path), &cwd)
-                    .ok()?;
-                Cursor::at_end(&binding.path)
-            }),
-        )
-        .await
-        .ok()?
-        .ok()??;
+            Cursor::at_end(&binding.path)
+        });
         let Some(NativeObserver::Codex(observer)) = prepared.observer.as_mut() else {
             return None;
         };
-        observer.initial_cursor = cursor;
+        match tokio::time::timeout(wait, &mut lookup).await {
+            // A history with no provable boundary would be replayed into the new launch.
+            Ok(found) => observer.initial_cursor = found.ok()??,
+            // Slow (a loaded host): keep the observer; it settles the cursor before its first
+            // read. The lookup started before the spawn, so it measures the old history.
+            Err(_) => observer.pending_cursor = Some(lookup),
+        }
         observer.initial_session = observer.expected.clone();
     }
     Some(prepared)
 }
+
 pub(super) fn prepare(
     project: &str,
     agent: &str,
@@ -109,6 +142,7 @@ pub(super) fn prepare(
             expected: session.map(str::to_owned),
             initial_cursor: Cursor::default(),
             initial_session: None,
+            pending_cursor: None,
             #[cfg(windows)]
             home: None,
         })),
@@ -204,9 +238,25 @@ impl Cursor {
 }
 
 impl Observer {
+    /// Wait for a cursor lookup that outlasted the launch's wait. False when it found no
+    /// boundary: the history cannot be skipped safely, so the transcript is not observed
+    /// (as when the lookup fails in time).
+    async fn settle_cursor(&mut self) -> bool {
+        let Some(lookup) = self.pending_cursor.take() else {
+            return true;
+        };
+        match lookup.await {
+            Ok(Some(cursor)) => {
+                self.initial_cursor = cursor;
+                true
+            }
+            _ => false,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn activate(
-        self,
+        mut self,
         state: Weak<LaunchState>,
         project: String,
         cwd: String,
@@ -231,6 +281,9 @@ impl Observer {
         };
         tokio::spawn(async move {
             let _registration = registration;
+            if !self.settle_cursor().await {
+                return;
+            }
             let mut protocol = Protocol::default();
             let mut history = History {
                 session: self.initial_session,
@@ -958,6 +1011,24 @@ mod tests {
     }
     #[tokio::test]
     async fn given_resumed_history_should_only_accept_records_after_the_owned_launch_boundary() {
+        resumed_history_should_only_accept_new_records(CURSOR_WAIT, Duration::ZERO).await;
+    }
+
+    /// MESH-ISSUE.22: a cursor lookup slower than the wait (a loaded Windows runner) must keep
+    /// the launch's observer, and still never replay the old history into it.
+    #[tokio::test]
+    async fn given_slow_resume_cursor_lookup_should_keep_observer_and_not_replay_history() {
+        resumed_history_should_only_accept_new_records(
+            Duration::from_millis(10),
+            Duration::from_millis(300),
+        )
+        .await;
+    }
+
+    async fn resumed_history_should_only_accept_new_records(
+        wait: Duration,
+        lookup_delay: Duration,
+    ) {
         use std::io::Write;
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().to_str().unwrap();
@@ -973,12 +1044,23 @@ mod tests {
             ("CODEX_HOME".into(), cwd.into()),
             ("HOME".into(), cwd.into()),
         ];
-        let prepared = prepare_launch(cwd, "agent", None, Some("native"), cwd, &env)
-            .await
-            .unwrap();
+        let prepared = prepare_launch_within(
+            cwd,
+            "agent",
+            None,
+            Some("native"),
+            cwd,
+            &env,
+            wait,
+            lookup_delay,
+        )
+        .await
+        .expect("a resumed launch keeps its signal observer");
         let Some(NativeObserver::Codex(mut observer)) = prepared.observer else {
             panic!("missing observer");
         };
+        assert_eq!(observer.pending_cursor.is_some(), !lookup_delay.is_zero());
+        assert!(observer.settle_cursor().await, "the cursor was found");
         assert_eq!(
             observer.initial_cursor.offset,
             std::fs::metadata(&path).unwrap().len()
