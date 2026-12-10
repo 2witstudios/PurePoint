@@ -124,6 +124,11 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_recover", "recovery_key": ""}),
         json!({"type": "mesh_policy_get"}),
         json!({"type": "mesh_admin_export"}),
+        // Explicit peers and relayed calls (MESH-EDGE C23).
+        json!({"type": "mesh_peer_add", "member": "m-x", "address": "10.0.0.2"}),
+        json!({"type": "mesh_peer_remove", "member": "m-x"}),
+        json!({"type": "mesh_peers"}),
+        json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
     .into_iter()
     .map(request)
