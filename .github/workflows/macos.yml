@@ -78,6 +78,7 @@ jobs:
       universal: ${{ steps.paths.outputs.universal }}
       linux_phone: ${{ steps.paths.outputs.linux_phone }}
       runtime_targets: ${{ steps.paths.outputs.runtime_targets }}
+      crates: ${{ steps.paths.outputs.crates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,6 +293,14 @@ jobs:
         run: printf 'CARGO_TARGET_DIR=%s/macos-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # C14: the gating run-lifetime proofs on macOS (the guardian's tree-sweep
+      # with kqueue fork following, and the OpenCode sidecar). The fast
+      # double-fork escape-rate test stays ignored (MESH-ISSUE.12).
+      - name: Run-lifetime proofs
+        if: needs.changes.outputs.crates == 'true'
+        timeout-minutes: 15
+        run: cargo test --locked -p pu-engine --test engine_state -- --nocapture
 
       # Pinned release, checked against its SHA-256 instead of Homebrew's moving formula.
       - name: Install xcbeautify

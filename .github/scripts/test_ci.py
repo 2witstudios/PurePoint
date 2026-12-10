@@ -58,6 +58,17 @@ class RoutingTests(unittest.TestCase):
                 self.assertFalse(flags["universal"])
                 self.assertEqual([t["runner"] for t in flags["runtime_targets"]], ["macos-26"])
 
+    def test_crates_routing_gates_the_macos_lifetime_proofs(self):
+        for paths, expected in (
+            (["crates/pu-engine/src/guardian/sweep.rs"], True),
+            (["Cargo.lock"], True),
+            (["apps/purepoint-macos/x.swift"], False),
+            (["docs/architecture/daemon-engine.md"], False),
+        ):
+            with self.subTest(paths=paths):
+                self.assertIs(components(paths)["crates"], expected)
+        self.assertTrue(components([], full=True)["crates"])
+
     def test_linux_phone_payload_routing(self):
         for paths, expected in (
             (["README.md"], False),
