@@ -111,16 +111,26 @@ fn eventually(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
 
 /// C23 over the real responder: one computer advertises, another browsing
 /// for the same mesh finds it at the advertised port, and one browsing for
-/// another mesh does not. Needs a private-network interface with multicast;
-/// a runner without one says so and stops.
+/// another mesh does not. It needs a private-network interface with
+/// multicast and fails without one, so CI cannot pass it by skipping; a
+/// machine without one sets `PU_TEST_NO_MULTICAST=1` (§11 manual list).
 #[test]
 fn given_an_advertising_member_should_be_found_by_its_mesh_only() {
     let addresses = crate::mesh::edge::interface_addresses()
         .into_iter()
-        .filter(|ip| ip.is_ipv4())
+        .filter(|ip| {
+            ip.is_ipv4()
+                && !matches!(
+                    pu_core::mesh::address::ip_class(*ip),
+                    Some(pu_core::mesh::address::HostClass::Tailnet)
+                )
+        })
         .collect::<Vec<_>>();
     if addresses.is_empty() {
-        eprintln!("no private IPv4 interface: DNS-SD is on the manual list (§11)");
+        assert!(
+            std::env::var_os("PU_TEST_NO_MULTICAST").is_some(),
+            "no private IPv4 interface for DNS-SD; set PU_TEST_NO_MULTICAST=1 to skip"
+        );
         return;
     }
     let member = format!("m-test-{}", std::process::id());

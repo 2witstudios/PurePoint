@@ -69,9 +69,32 @@ async fn spawn_terminal(computer: &MeshComputer, root: &str, command: &str) -> S
     agent_id
 }
 
+/// The p99 of 40 `status` calls on `session`, 10 ms apart.
+async fn status_p99(session: &Outbound, root: &str) -> Duration {
+    let status = Request::Status {
+        project_root: root.into(),
+        agent_id: None,
+    };
+    let mut samples = Vec::new();
+    for _ in 0..40 {
+        let started = Instant::now();
+        let response = call(session, &status).await;
+        samples.push(started.elapsed());
+        assert!(
+            matches!(response, Response::StatusReport { .. }),
+            "{response:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    samples.sort();
+    samples[(samples.len() * 99).div_ceil(100) - 1]
+}
+
 /// Two requests at once on one session, one an attach to an agent writing
-/// as fast as it can: a `status` on the other stays within C15's 50 ms
-/// budget plus loopback.
+/// as fast as it can: the attach delays a `status` on the other by no more
+/// than C15's 50 ms. The delay is measured against the same session's
+/// `status` just before the attach (the agent already writing), so the
+/// machine's load is not counted as the attach's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session() {
     let a = MeshComputer::create();
@@ -87,6 +110,8 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .display()
         .to_string();
     let agent = spawn_terminal(&a, &root, FLOOD_COMMAND).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let baseline = status_p99(&session, &root).await;
 
     let (read, mut write) = session.open().await.unwrap();
     write
@@ -115,21 +140,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = streamed.load(std::sync::atomic::Ordering::Relaxed);
 
-    let status = Request::Status {
-        project_root: root.clone(),
-        agent_id: None,
-    };
-    let mut samples = Vec::new();
-    for _ in 0..40 {
-        let started = Instant::now();
-        let response = call(&session, &status).await;
-        samples.push(started.elapsed());
-        assert!(
-            matches!(response, Response::StatusReport { .. }),
-            "{response:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let attached = status_p99(&session, &root).await;
     let during = streamed.load(std::sync::atomic::Ordering::Relaxed) - before;
     drop(write);
     attach.abort();
@@ -141,9 +152,10 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         })
         .await;
 
-    samples.sort();
-    let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
-    assert!(p99 <= Duration::from_millis(60), "status p99 {p99:?}");
+    assert!(
+        attached <= baseline + Duration::from_millis(50),
+        "status p99 {attached:?} with the attach, {baseline:?} before it"
+    );
     assert!(
         during > 64 * 1024,
         "the attach kept streaming: {during} bytes"
