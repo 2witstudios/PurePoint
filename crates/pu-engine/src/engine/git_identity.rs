@@ -66,9 +66,9 @@ impl GitIdentities {
     /// closer than [`PUSH_INTERVAL`] as clients see them.
     fn push_sent(&self, root: &str) {
         let now = tokio::time::Instant::now();
-        let mut pushed_at = self.pushed_at.lock().unwrap();
-        let last = pushed_at.entry(root.to_owned()).or_insert(now);
-        *last = (*last).max(now);
+        if let Some(last) = self.pushed_at.lock().unwrap().get_mut(root) {
+            *last = (*last).max(now);
+        }
     }
 }
 
@@ -182,7 +182,12 @@ fn read_identity(
                     }
                 }
             }
-            identity.upstream = read_upstream(root, &dirs, &identity);
+            identity.upstream = read_upstream(
+                root,
+                &dirs,
+                &identity,
+                std::time::Instant::now() + UPSTREAM_READ_TIMEOUT,
+            );
         }
     }
     identity.project_id = Some(match &identity.remote_key {
@@ -201,12 +206,14 @@ fn read_identity(
 
 /// The current branch against its upstream (C16), from local refs only: the
 /// daemon never fetches for it. `None` on a detached HEAD, an unborn branch,
-/// a branch with no upstream (or whose upstream ref is gone), or when git
-/// cannot run.
+/// a branch with no upstream (or whose upstream ref is gone), when git
+/// cannot run, or when its two git reads are not done by `deadline`: a slow
+/// upstream read loses only `upstream`, never the identity.
 fn read_upstream(
     root: &Path,
     dirs: &GitDirs,
     identity: &ProjectGitIdentity,
+    deadline: std::time::Instant,
 ) -> Option<UpstreamStatus> {
     identity.current_branch.as_ref()?;
     identity.head.as_ref()?;
@@ -218,10 +225,12 @@ fn read_upstream(
             "@{upstream}",
         ],
         root,
+        deadline,
     )?;
     let counts = crate::git::local_git_blocking(
         &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
         root,
+        deadline,
     )?;
     let (ahead, behind) = counts.split_once(char::is_whitespace)?;
     Some(UpstreamStatus {
@@ -337,6 +346,11 @@ fn is_local_key(key: &str) -> bool {
 /// How long one root's identity read may take before inventory and the
 /// project push report it as unreadable rather than wait.
 const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The upstream status's share of [`IDENTITY_READ_TIMEOUT`] (C16): past it
+/// the identity is reported without `upstream`, well before the whole read
+/// would time out and lose the project ID.
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 /// The identity of a root whose read timed out or panicked: `reason` and no
 /// `project_id` (C1 Rev 2.1.2). A substitute local ID would move a checkout

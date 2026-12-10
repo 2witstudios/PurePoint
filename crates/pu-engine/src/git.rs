@@ -33,19 +33,65 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
 
 /// A read-only git command on the calling thread, for callers already on
 /// a blocking thread (the git identity read). Its trimmed stdout, or `None`
-/// when git is missing or fails. No timeout of its own: the caller bounds it.
-pub(crate) fn local_git_blocking(args: &[&str], cwd: &Path) -> Option<String> {
+/// when git is missing, fails, or is still running at `deadline`. A git
+/// that hangs (a dead network mount, a stuck lock) is killed with every
+/// process it started, and its output reader ends with it: nothing outlives
+/// the call.
+pub(crate) fn local_git_blocking(
+    args: &[&str],
+    cwd: &Path,
+    deadline: std::time::Instant,
+) -> Option<String> {
+    use std::io::Read as _;
     let mut command = noninteractive_git(args, cwd);
-    let output = command
+    let command = command
         .as_std_mut()
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .stderr(std::process::Stdio::null());
+    // Its own process group, so a deadline kill reaches whatever it started
+    // (an alias, a hook) and the stdout pipe closes.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out);
+            out
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => {
+                    kill_tree(&mut child);
+                    break None;
+                }
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        status
+            .filter(std::process::ExitStatus::success)
+            .map(|_| String::from_utf8_lossy(&out).trim().to_owned())
+    })
+}
+
+/// Stops `child` and everything it started, then reaps it.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    #[cfg(windows)]
+    crate::pty_manager::stop_process_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// git that can never stop to prompt: no stdin, no askpass, no terminal
@@ -1992,5 +2038,47 @@ mod tests {
         // No remote configured, so this should fail
         let result = delete_remote_branch(tmp.path(), "pu/no-remote").await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn given_git_answers_local_git_blocking_should_return_its_trimmed_stdout() {
+        let tmp = TempDir::new().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let out = local_git_blocking(&["--version"], tmp.path(), deadline);
+        assert!(out.is_some_and(|v| v.starts_with("git version")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_git_that_hangs_local_git_blocking_should_return_none_at_the_deadline_and_leave_nothing_running()
+     {
+        // Gate review #3: a hung git (here an alias that sleeps, a process
+        // git starts) is killed with everything it started, and the call
+        // returns at its deadline instead of holding a thread.
+        let tmp = TempDir::new().unwrap();
+        let marker = format!("37.{}", std::process::id());
+        let alias = format!("alias.hang=!sleep {marker}");
+        let started = std::time::Instant::now();
+        let deadline = started + std::time::Duration::from_millis(300);
+
+        let out = local_git_blocking(&["-c", &alias, "hang"], tmp.path(), deadline);
+
+        assert_eq!(out, None);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        let pattern = format!("sleep {marker}");
+        let mut left = true;
+        for _ in 0..50 {
+            let found = std::process::Command::new("pgrep")
+                .args(["-f", &pattern])
+                .output()
+                .unwrap();
+            left = found.status.success();
+            if !left {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!left, "the hung git's child is still running");
     }
 }

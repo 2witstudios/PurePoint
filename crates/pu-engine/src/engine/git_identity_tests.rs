@@ -979,6 +979,42 @@ async fn given_no_upstream_a_detached_head_or_an_unborn_branch_should_report_non
     assert_eq!(unborn.upstream, None, "unborn");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_upstream() {
+    // Gate review #2: `rev-list` blocks opening the object alternates (here
+    // a FIFO, as a dead network mount would). The upstream read gives up at
+    // its own deadline; the identity keeps its project ID and no error.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    let alternates = app.join(".git/objects/info/alternates");
+    let status = Command::new("mkfifo").arg(&alternates).status().unwrap();
+    assert!(status.success());
+
+    let started = std::time::Instant::now();
+    let root = register(&engine, &app).await;
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let took = started.elapsed();
+
+    let identity = &project(&report, &root).identity;
+    assert!(identity.project_id.is_some(), "{identity:?}");
+    assert_eq!(identity.git_identity_error, None);
+    assert_eq!(identity.current_branch.as_deref(), Some("main"));
+    assert_eq!(identity.upstream, None, "the slow upstream is dropped");
+    assert!(
+        took < IDENTITY_READ_TIMEOUT + Duration::from_secs(1),
+        "within the upstream deadline: {took:?}"
+    );
+    // Unblocked, the next read (a commit) has its upstream again.
+    std::fs::remove_file(&alternates).unwrap();
+    commit(&app, "local");
+    until_cached(&engine, &root, |i| {
+        upstream(i) == Some(("origin/main".into(), 1, 0))
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn given_a_push_sent_late_the_next_slot_should_be_a_second_after_it_was_sent() {
     // A busy runtime sends a push after its slot; the next push still waits
