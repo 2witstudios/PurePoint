@@ -82,7 +82,7 @@ struct TerminalContainerView: NSViewRepresentable {
         // Already showing the correct agent — just take focus if it just moved here
         if termView.superview === nsView && !termView.isHidden {
             if becameFocused {
-                makeTerminalFirstResponder(termView, in: nsView)
+                Self.makeTerminalFirstResponder(termView, in: nsView)
             }
             return
         }
@@ -103,13 +103,20 @@ struct TerminalContainerView: NSViewRepresentable {
         DispatchQueue.main.async { cache.show(agentId: agentId) }
 
         // Always focus terminal when switching to a new agent
-        makeTerminalFirstResponder(termView, in: nsView)
+        Self.makeTerminalFirstResponder(termView, in: nsView)
     }
 
-    private func makeTerminalFirstResponder(_ paneView: TerminalPaneNSView, in container: NSView) {
+    /// Takes the keyboard on the next turn, once SwiftUI has finished this update. Coming from
+    /// a chat pane, that turn can still find the pane outside the window or the chat's composer
+    /// on its way out; a few more turns let it land instead of leaving the keyboard on the
+    /// sidebar (PERF-NAV-7 saw 2 of 10 switches from a chat to a terminal miss it).
+    static let focusAttempts = 4
+
+    private static func makeTerminalFirstResponder(_ paneView: TerminalPaneNSView, in container: NSView, attempt: Int = 1) {
         DispatchQueue.main.async {
             guard paneView.superview === container, !paneView.isHidden else { return }
-            paneView.focusTerminal()
+            if paneView.focusTerminal() || attempt >= Self.focusAttempts { return }
+            Self.makeTerminalFirstResponder(paneView, in: container, attempt: attempt + 1)
         }
     }
 }

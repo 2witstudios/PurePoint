@@ -27,6 +27,7 @@ import {
   conversationOperations,
   relayConversation,
 } from "./conversations.js";
+import { pushOperation, pushOperations, registerPush, unregisterPush } from "./push.js";
 
 const keys = Object.freeze({
   Esc: "\x1b",
@@ -53,6 +54,7 @@ const ops = new Set([
   "agent.attach",
   ...conversationOperations,
   ...browserOperations,
+  ...pushOperations,
 ]);
 export const terminalOperation = (op) => ops.has(op);
 // Enter emptied an input box the daemon actually saw: the turn was taken.
@@ -346,6 +348,12 @@ export function terminalConnection({
         (signal, check) => browsers.request(r, signal, check),
         browserAllowed,
       );
+    // Push carries previews of agent questions: any device that may view agents (PUSH-4.2).
+    if (pushOperation(r.op))
+      return operation(false, (signal, check) =>
+        r.op === "push.register"
+          ? registerPush(r, { deviceId: identity?.deviceId, daemons, signal, check })
+          : unregisterPush(identity?.deviceId, { daemons, signal, check }));
     if (conversationOperation(r.op)) {
       const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
       return operation(conversationActs(r.op), async (signal, check, trackHome) => {

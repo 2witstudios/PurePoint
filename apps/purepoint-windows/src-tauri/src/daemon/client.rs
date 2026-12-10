@@ -445,6 +445,8 @@ pub(crate) mod tests {
             protocol_version,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
     }

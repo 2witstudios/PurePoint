@@ -23,6 +23,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::engine_state::{EngineState, ProcessIdentity};
+
 /// How long a fresh sidecar may take to print its URL.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a booting location may answer 503 before a call gives up. A
@@ -92,6 +94,9 @@ pub struct Sidecar {
     /// the server, so it lives as long as the sidecar.
     _containment: crate::chat::Containment,
     stopped: watch::Sender<bool>,
+    /// Its record as a daemon-owned process (C14 Rev 2.2.5), dropped when it
+    /// is shut down.
+    owned: StdMutex<Option<(EngineState, String)>>,
 }
 
 impl std::fmt::Debug for Sidecar {
@@ -106,6 +111,11 @@ impl std::fmt::Debug for Sidecar {
 }
 
 fn http_client(timeout: Option<Duration>) -> Result<reqwest::Client, SidecarError> {
+    // reqwest is built without a crypto provider (`rustls-no-provider`): never
+    // depend on another part of the daemon having installed one first.
+    // Installing fails harmlessly when a provider is already in place.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -182,6 +192,7 @@ impl Sidecar {
             child: Mutex::new(Some(child)),
             _containment: containment,
             stopped,
+            owned: StdMutex::new(None),
         }))
     }
 
@@ -327,22 +338,34 @@ impl Sidecar {
     }
 
     /// Close stdin (the server exits on its own), then kill after a grace.
+    /// The process record is dropped only once the server is reaped or
+    /// killed, so a daemon that dies part-way still has it for the next one
+    /// to sweep (P0 gate C4).
     pub async fn shutdown(&self) {
         self.stopped.send_replace(true);
+        let owned = self.owned.lock().unwrap().take();
         drop(self.stdin.lock().unwrap().take());
-        let Some(mut child) = self.child.lock().await.take() else {
-            return;
-        };
-        let exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_ok();
-        // The server leads its own process group (MCP servers, language
-        // servers): end the group, not just the server.
-        match self.pid {
-            Some(pid) if exited => crate::chat::kill_group(pid),
-            Some(pid) => crate::chat::terminate(&mut child, pid).await,
-            None if !exited => {
-                let _ = child.kill().await;
+        let child = self.child.lock().await.take();
+        if let Some(mut child) = child {
+            let exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_ok();
+            // The server leads its own process group (MCP servers, language
+            // servers): end the group, not just the server.
+            match self.pid {
+                Some(pid) if exited => crate::chat::kill_group(pid),
+                Some(pid) => {
+                    crate::chat::terminate(&mut child, pid).await;
+                    let _ = tokio::time::timeout(EXIT_GRACE, child.wait()).await;
+                }
+                None if !exited => {
+                    let _ = child.kill().await;
+                }
+                None => {}
             }
-            None => {}
+        }
+        if let Some((state, key)) = owned
+            && let Err(error) = state.forget_owned_process(&key).await
+        {
+            tracing::warn!(%error, "could not forget the sidecar's process record");
         }
     }
 }
@@ -371,9 +394,35 @@ struct Slot {
 #[derive(Default)]
 pub struct Sidecars {
     slots: StdMutex<HashMap<PathBuf, Slot>>,
+    /// Where each sidecar is recorded as a daemon-owned process, so the
+    /// guardian kills it with the daemon (C14 Rev 2.2.5). Not a run: it
+    /// takes no capacity.
+    owner: std::sync::OnceLock<EngineState>,
 }
 
 impl Sidecars {
+    /// Record every sidecar started from now on in `state`.
+    pub fn record_in(&self, state: EngineState) {
+        let _ = self.owner.set(state);
+    }
+
+    /// Record a started sidecar, once it leads its own session.
+    async fn own(&self, sidecar: &Sidecar) {
+        let (Some(state), Some(pid)) = (self.owner.get(), sidecar.pid) else {
+            return;
+        };
+        let Some(identity) = ProcessIdentity::capture_leader(pid).await else {
+            return;
+        };
+        match state
+            .record_owned_process("opencode_sidecar", &identity)
+            .await
+        {
+            Ok(key) => *sidecar.owned.lock().unwrap() = Some((state.clone(), key)),
+            Err(error) => tracing::warn!(%error, "could not record the sidecar's process"),
+        }
+    }
+
     /// Note one more chat using the worktree's sidecar.
     pub fn retain(&self, directory: &Path) {
         let key = canonical_dir(directory);
@@ -423,6 +472,7 @@ impl Sidecars {
         }
         match Sidecar::start(&key, launch).await {
             Ok(sidecar) => {
+                self.own(&sidecar).await;
                 *last_error.lock().unwrap() = None;
                 *current = Some(Arc::clone(&sidecar));
                 Ok(sidecar)
