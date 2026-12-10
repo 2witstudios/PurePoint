@@ -50,18 +50,22 @@ pub(crate) trait Transport: Send + Sync {
     fn send(&self, push: Push) -> SendFuture<'_>;
 }
 
+/// reqwest is built without a crypto provider (`rustls-no-provider`); use ring for the
+/// whole process. rustls deprecated ring's provider only for lacking post-quantum key
+/// exchange; a push carries a sealed ticket or a provider token and an already sealed
+/// preview. Installing fails harmlessly when a provider is already in place.
+pub(crate) fn install_crypto_provider() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub(crate) struct Relay {
     client: Option<reqwest::Client>,
 }
 
 impl Relay {
     pub fn new() -> Self {
-        // reqwest is built without a crypto provider (`rustls-no-provider`); use ring for the
-        // whole process. rustls deprecated ring's provider only for lacking post-quantum key
-        // exchange; a relay call carries a sealed ticket and an already sealed preview.
-        // Installing fails harmlessly when a provider is already in place.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_crypto_provider();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())

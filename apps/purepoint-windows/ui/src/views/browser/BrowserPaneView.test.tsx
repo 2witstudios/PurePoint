@@ -246,6 +246,20 @@ describe('BrowserPaneView', () => {
     expect(screen.queryByRole('button', { name: 'Sign In in a Window' })).not.toBeInTheDocument();
   });
 
+  it('explains a refused passkey request until dismissed, and again for another site', async () => {
+    const { send } = setup();
+    await send({ type: 'live' });
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ passkey_refused: 'example.com' }) });
+    expect(screen.getByRole('alert')).toHaveTextContent('example.com asked for a passkey');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ passkey_refused: 'other.com' }) });
+    expect(screen.getByRole('alert')).toHaveTextContent('other.com asked for a passkey');
+    await send({ type: 'tab', tab: tab() });
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+  });
+
   it('draws a frame whose decode outlasts the next frame, and acks both', async () => {
     const decodes: (() => void)[] = [];
     // jsdom has no `decode`: stand one in whose completion the test controls.

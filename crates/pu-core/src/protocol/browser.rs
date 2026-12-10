@@ -44,6 +44,11 @@ pub struct BrowserTabInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub sign_in: bool,
+    /// The site whose passkey request the browser refused on this page: headless,
+    /// it has no window for the passkey prompt. Panes say so, and the person picks
+    /// another way to sign in. Cleared when the tab leaves that site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

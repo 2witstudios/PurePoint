@@ -140,6 +140,7 @@ fn tab(id: &str, url: &str) -> BrowserTabInfo {
         height: 800,
         opener: None,
         sign_in: false,
+        passkey_refused: None,
     }
 }
 

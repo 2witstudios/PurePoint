@@ -242,6 +242,96 @@ final class AgentChatTranscriptWindowTests: XCTestCase {
         XCTAssertEqual(window.visible(older).map(\.id), older.suffix(2).map(\.id))
     }
 
+    func testReturningToTheLatestDropsRevealedPagesOnly() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        let all = rows(20)
+        _ = window.visible(all)
+        XCTAssertFalse(window.drawsOlderPages)
+        let generation = window.generation
+        window.returnToNewestPage()
+        XCTAssertEqual(window.generation, generation, "Nothing revealed: no redraw")
+        window.revealOlder()
+        _ = window.visible(all)
+        XCTAssertTrue(window.drawsOlderPages)
+        window.returnToNewestPage()
+        XCTAssertEqual(Array(window.visible(all)), Array(all.suffix(10)))
+        XCTAssertFalse(window.drawsOlderPages)
+    }
+
+    func testRowsStreamedInDoNotCountAsRevealedPages() {
+        let window = AgentChatTranscriptWindow(pageSize: 10)
+        _ = window.visible(rows(20))
+        // The anchored first row now starts more than a page from the end.
+        _ = window.visible(rows(30))
+        XCTAssertTrue(window.drawsOlderPages)
+        window.returnToNewestPage()
+        XCTAssertEqual(window.visible(rows(30)).count, 10)
+    }
+
+    func testFollowingDrawsEveryChange() {
+        let window = AgentChatTranscriptWindow()
+        XCTAssertEqual(window.items([text("a", "one")]).map(\.id), ["a"])
+        XCTAssertEqual(window.items([text("a", "one"), text("b", "two")]).map(\.id), ["a", "b"])
+    }
+
+    func testAwayFromTheLatestChangesWaitForTheNextBatch() {
+        let window = AgentChatTranscriptWindow()
+        let first = [text("a", "one")]
+        let streamed = [text("a", "one two")]
+        let more = [text("a", "one two three")]
+        window.batchChanges(true)
+        XCTAssertEqual(window.items(first), first)
+        let generation = window.generation
+        XCTAssertEqual(window.items(streamed), first, "Held until the next batch")
+        XCTAssertEqual(window.items(more), first)
+        XCTAssertEqual(window.generation, generation, "Holding asks for no draw")
+        window.applyBatch()
+        XCTAssertGreaterThan(window.generation, generation, "A batch asks for a draw")
+        XCTAssertEqual(window.items(more), more)
+        XCTAssertEqual(window.items(streamed), more, "The next chunk waits for the batch after")
+    }
+
+    func testABatchWithNothingNewAsksForNoDraw() {
+        let window = AgentChatTranscriptWindow()
+        window.batchChanges(true)
+        _ = window.items([text("a", "one")])
+        let generation = window.generation
+        window.applyBatch()
+        XCTAssertEqual(window.generation, generation)
+        XCTAssertFalse(window.batchChanges(false), "Nothing held: nothing to follow")
+        XCTAssertEqual(window.generation, generation)
+    }
+
+    func testBackAtTheLatestHeldChangesAreDrawnAtOnce() {
+        let window = AgentChatTranscriptWindow()
+        window.batchChanges(true)
+        _ = window.items([text("a", "one")])
+        _ = window.items([text("a", "one two")])
+        let generation = window.generation
+        XCTAssertTrue(window.batchChanges(false), "Held changes are drawn, and followed")
+        XCTAssertGreaterThan(window.generation, generation)
+        XCTAssertEqual(window.items([text("a", "one two")]).first?.body, text("a", "one two").body)
+    }
+
+    func testPrependedHistoryIsDrawnWithoutWaiting() {
+        let window = AgentChatTranscriptWindow()
+        window.batchChanges(true)
+        let newest = [text("b", "two")]
+        _ = window.items(newest)
+        window.applyBatch(force: true)
+        let withHistory = [text("a", "one")] + newest
+        XCTAssertEqual(window.items(withHistory).map(\.id), ["a", "b"])
+    }
+
+    func testResetStopsBatching() {
+        let window = AgentChatTranscriptWindow()
+        window.batchChanges(true)
+        _ = window.items([text("a", "one")])
+        window.reset()
+        XCTAssertFalse(window.batchesChanges)
+        XCTAssertEqual(window.items([text("a", "one two")]).first?.body, text("a", "one two").body)
+    }
+
     func testAReplacedTranscriptFallsBackToItsNewestPage() {
         let window = AgentChatTranscriptWindow(pageSize: 10)
         _ = window.visible(rows(20))

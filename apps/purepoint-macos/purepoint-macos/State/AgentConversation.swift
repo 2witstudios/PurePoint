@@ -42,6 +42,9 @@ final class AgentConversation {
 
     /// The newest transcript rows drawn; older loaded ones page in near the top (PERF-NAV-7).
     let transcriptWindow = AgentChatTranscriptWindow()
+    /// The transcript's grouping, kept while the chat is off screen so switching back to it
+    /// does not regroup an unchanged conversation.
+    let transcriptCache = AgentChatTranscriptCache()
 
     init(agentId: String) {
         self.agentId = agentId
