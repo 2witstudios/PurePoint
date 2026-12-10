@@ -258,11 +258,18 @@ async fn given_an_ended_home_terminal_should_reopen_it_under_the_same_agent_id()
     .await
     .unwrap()
     .unwrap();
-    let logs = request(&engine, json!({"type":"logs","agent_id":agent_id})).await;
-    assert!(
-        format!("{logs:?}").contains(&*home.canonicalize().unwrap().to_string_lossy()),
-        "{logs:?}"
-    );
+    // The exit is reported when waitpid returns, which can be before the PTY
+    // reader has drained the last output (issue #500), so wait for it here.
+    let expected = home.canonicalize().unwrap().to_string_lossy().into_owned();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let logs = loop {
+        let logs = request(&engine, json!({"type":"logs","agent_id":agent_id})).await;
+        if format!("{logs:?}").contains(&expected) || tokio::time::Instant::now() >= deadline {
+            break logs;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(format!("{logs:?}").contains(&expected), "{logs:?}");
 
     let reopened = request(
         &engine,
