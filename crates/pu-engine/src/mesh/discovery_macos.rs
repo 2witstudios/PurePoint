@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use super::{Advert, SERVICE, Seen};
+use super::{Admit, Advert, MAX_ADDRESSES, MAX_MEMBERS, SERVICE, Seen};
+
+/// Instances (a member on an interface) tracked and resolved at once.
+const MAX_INSTANCES: usize = MAX_MEMBERS;
 
 type DNSServiceRef = *mut c_void;
 type DNSServiceFlags = u32;
@@ -127,12 +130,12 @@ pub struct Responder {
 }
 
 impl Responder {
-    pub fn start(sink: Arc<dyn Fn(Seen) + Send + Sync>) -> std::io::Result<Self> {
+    pub fn start(sink: Arc<dyn Fn(Seen) + Send + Sync>, admit: Admit) -> std::io::Result<Self> {
         let (commands, receiver) = channel();
         let (ready_tx, ready_rx) = channel();
         std::thread::Builder::new()
             .name("pu-mesh-dnssd".into())
-            .spawn(move || run(sink, receiver, ready_tx))?;
+            .spawn(move || run(sink, admit, receiver, ready_tx))?;
         ready_rx
             .recv()
             .map_err(|_| std::io::Error::other("the DNS-SD thread ended"))?
@@ -166,6 +169,8 @@ struct Instance {
 struct State {
     main: DNSServiceRef,
     sink: Arc<dyn Fn(Seen) + Send + Sync>,
+    /// The roster filter, checked before an instance is resolved.
+    admit: Admit,
     /// Keyed by (instance name, interface index).
     instances: HashMap<(String, u32), Box<Instance>>,
     registrations: Vec<DNSServiceRef>,
@@ -257,6 +262,7 @@ impl State {
 
 fn run(
     sink: Arc<dyn Fn(Seen) + Send + Sync>,
+    admit: Admit,
     commands: Receiver<Command>,
     ready: Sender<Result<(), i32>>,
 ) {
@@ -269,6 +275,7 @@ fn run(
     let mut state = Box::new(State {
         main,
         sink,
+        admit,
         instances: HashMap::new(),
         registrations: Vec::new(),
     });
@@ -386,7 +393,12 @@ unsafe extern "C" fn on_browse(
         state.emit(&instance);
         return;
     }
-    if state.instances.contains_key(&key) {
+    // Resolve only this mesh's roster (the instance name is the member
+    // ID), and only so many at once (review #6).
+    if state.instances.contains_key(&key)
+        || !(state.admit)(&key.0)
+        || state.instances.len() >= MAX_INSTANCES
+    {
         return;
     }
     let mut entry = Box::new(Instance {
@@ -483,7 +495,7 @@ unsafe extern "C" fn on_address(
     };
     let socket = SocketAddr::new(ip, entry.port);
     if flags & FLAG_ADD != 0 {
-        if !entry.addresses.contains(&socket) {
+        if !entry.addresses.contains(&socket) && entry.addresses.len() < MAX_ADDRESSES {
             entry.addresses.push(socket);
         }
     } else {

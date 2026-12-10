@@ -228,7 +228,16 @@ impl Engine {
             return None;
         }
         let hash = crate::mesh::discovery::mesh_hash(&identity.trust.mesh_id);
-        match crate::mesh::discovery::Discovery::start(hash) {
+        // Only members of the roster in force are kept (review #6).
+        let store = self.mesh.get()?.clone();
+        let admit: crate::mesh::discovery::Admit = Arc::new(move |member_id: &str| {
+            store
+                .policy()
+                .ok()
+                .flatten()
+                .is_some_and(|policy| policy.member(member_id).is_some())
+        });
+        match crate::mesh::discovery::Discovery::start(hash, admit) {
             Ok(discovery) => {
                 let discovery = Arc::new(discovery);
                 *slot = Some(discovery.clone());
@@ -509,15 +518,20 @@ impl Engine {
                 message: "this mesh certificate is revoked".into(),
             }));
         }
-        let listed = policy
-            .members
-            .iter()
-            .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial);
-        Ok(if listed {
-            Roster::Present
-        } else {
-            Roster::Absent
-        })
+        Ok(listed(&policy, cert))
+    }
+
+    /// Whether the policy in force lists `cert` (A5); absent when it
+    /// cannot be read.
+    pub(crate) fn roster_of(&self, cert: &MemberCert) -> Roster {
+        match self
+            .mesh_store()
+            .ok()
+            .and_then(|store| store.policy().ok().flatten())
+        {
+            Some(policy) => listed(&policy, cert),
+            None => Roster::Absent,
+        }
     }
 
     /// The synchronous half of a revocation: refuse `member_id` from now
@@ -1103,5 +1117,18 @@ fn addressed_path(request: &Request) -> Option<&str> {
         Request::SubscribeFs { root, .. } => Some(root),
         Request::GitExec { cwd, .. } => Some(cwd),
         _ => None,
+    }
+}
+
+/// Whether `policy`'s roster holds `cert` (its member ID with this serial).
+fn listed(policy: &Policy, cert: &MemberCert) -> Roster {
+    let listed = policy
+        .members
+        .iter()
+        .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial);
+    if listed {
+        Roster::Present
+    } else {
+        Roster::Absent
     }
 }

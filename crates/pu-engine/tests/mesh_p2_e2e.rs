@@ -393,6 +393,41 @@ async fn given_two_daemons_should_meet_c27() {
     );
     assert_eq!(occurrences(&a, &agent, "peer-before-grant").await, 0);
 
+    // 8 (A4 load): with 32 peer requests in flight from B (the member's
+    // in-flight limit), A's local status stays within C15's 50 ms p99.
+    let (stop_window, window) = sample_status(a.socket.clone(), root.clone());
+    let until = Instant::now() + Duration::from_secs(3);
+    let status = json!({"type": "status", "project_root": root});
+    let answered: usize = futures_util::future::join_all((0..32).map(|_| {
+        let (b, a_id, status) = (&b, &a_id, status.clone());
+        async move {
+            let mut answered = 0;
+            while Instant::now() < until {
+                let response = b.call(a_id, status.clone()).await;
+                match code(&response) {
+                    None => answered += 1,
+                    // Over the limit for a moment: the next one goes in.
+                    Some("PEER_BUSY") => {}
+                    Some(_) => panic!("{response}"),
+                }
+            }
+            answered
+        }
+    }))
+    .await
+    .into_iter()
+    .sum();
+    stop_window.store(true, Ordering::Relaxed);
+    let mut window = window.await.unwrap();
+    window.sort();
+    assert!(window.len() >= 20, "{} samples", window.len());
+    let p99 = window[(window.len() * 99).div_ceil(100) - 1];
+    assert!(
+        p99 <= Duration::from_millis(50),
+        "A's local status p99 with 32 peer requests in flight: {p99:?}"
+    );
+    assert!(answered >= 32, "{answered} peer requests answered");
+
     // 7. A second session from the same member is over the cap.
     let b_twin = Daemon::start(b.clone_home(), &[]).await;
     let busy = b_twin
@@ -429,6 +464,17 @@ async fn given_two_daemons_should_meet_c27() {
         .expect("the attach stays open after the revocation")
         .unwrap();
     assert!(revoked_at.elapsed() <= Duration::from_secs(1));
+    // The relay ends the attach with the session's code, on a line of its
+    // own after the stream's bytes (review #8).
+    let rest = String::from_utf8_lossy(&rest);
+    let last = rest
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let last: Value =
+        serde_json::from_str(last).unwrap_or_else(|e| panic!("no closing line ({e}): {rest:?}"));
+    assert_eq!(code(&last), Some("REVOKED"), "{last}");
     let local = serde_json::to_value(
         a.send_json(json!({"type": "status", "project_root": root}))
             .await,

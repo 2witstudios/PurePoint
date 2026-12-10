@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -29,7 +30,7 @@ fn given_a_mesh_id_should_hash_to_eight_base32_characters() {
 
 #[test]
 fn given_an_instance_of_this_mesh_should_keep_its_lan_addresses() {
-    let found = Found::default();
+    let found = Found::new(Arc::new(|_: &str| true));
     found.take(
         "aaaaaaaa",
         resolved(
@@ -46,7 +47,7 @@ fn given_an_instance_of_this_mesh_should_keep_its_lan_addresses() {
 
 #[test]
 fn given_another_mesh_or_a_mismatched_name_should_ignore_the_instance() {
-    let found = Found::default();
+    let found = Found::new(Arc::new(|_: &str| true));
     let address = ["192.168.1.20:47950"];
     found.take(
         "aaaaaaaa",
@@ -79,7 +80,7 @@ fn given_another_mesh_or_a_mismatched_name_should_ignore_the_instance() {
 
 #[test]
 fn given_a_removed_instance_should_forget_it() {
-    let found = Found::default();
+    let found = Found::new(Arc::new(|_: &str| true));
     found.take(
         "aaaaaaaa",
         resolved(
@@ -95,6 +96,95 @@ fn given_a_removed_instance_should_forget_it() {
         },
     );
     assert!(found.candidates("m-b").is_empty());
+}
+
+fn ours(instance: &str, addresses: &[&str]) -> Seen {
+    resolved(
+        instance,
+        &[("v", "1"), ("m", instance), ("x", "aaaaaaaa")],
+        addresses,
+    )
+}
+
+/// Review #6: an instance outside the roster in force is not kept, and a
+/// member dropped from the roster is no longer a candidate.
+#[test]
+fn given_the_roster_should_keep_only_its_members() {
+    let roster = Arc::new(std::sync::Mutex::new(vec!["m-b".to_string()]));
+    let found = {
+        let roster = roster.clone();
+        Found::new(Arc::new(move |member: &str| {
+            roster.lock().unwrap().iter().any(|m| m == member)
+        }))
+    };
+    found.take("aaaaaaaa", ours("m-b", &["10.0.0.5:47950"]));
+    found.take("aaaaaaaa", ours("m-stranger", &["10.0.0.6:47950"]));
+
+    assert_eq!(found.candidates("m-b").len(), 1);
+    assert!(found.candidates("m-stranger").is_empty());
+    roster.lock().unwrap().clear();
+    assert!(found.candidates("m-b").is_empty());
+}
+
+/// Review #6: at most MAX_ADDRESSES per member, the most recently seen.
+#[test]
+fn given_more_addresses_than_the_cap_should_keep_the_most_recent() {
+    let found = Found::new(Arc::new(|_: &str| true));
+    let start = Instant::now();
+    for i in 0..(MAX_ADDRESSES + 4) {
+        let address = format!("10.0.1.{}:47950", i + 1);
+        found.take_at(
+            "aaaaaaaa",
+            ours("m-b", &[&address]),
+            start + Duration::from_secs(i as u64),
+        );
+    }
+    let kept = found.candidates_at("m-b", start + Duration::from_secs(20));
+    assert_eq!(kept.len(), MAX_ADDRESSES);
+    assert!(
+        kept.contains(
+            &format!("10.0.1.{}:47950", MAX_ADDRESSES + 4)
+                .parse()
+                .unwrap()
+        )
+    );
+    assert!(!kept.contains(&"10.0.1.1:47950".parse().unwrap()));
+}
+
+/// Review #6: an address not seen again within the TTL is forgotten (a
+/// member gone without a goodbye); seeing it again keeps it.
+#[test]
+fn given_an_address_not_seen_within_the_ttl_should_forget_it() {
+    let found = Found::new(Arc::new(|_: &str| true));
+    let start = Instant::now();
+    found.take_at("aaaaaaaa", ours("m-b", &["10.0.0.5:47950"]), start);
+    found.take_at("aaaaaaaa", ours("m-c", &["10.0.0.6:47950"]), start);
+    let later = start + LAST_SEEN_TTL - Duration::from_secs(1);
+    found.take_at("aaaaaaaa", ours("m-c", &["10.0.0.6:47950"]), later);
+
+    let after = start + LAST_SEEN_TTL + Duration::from_secs(1);
+    assert!(found.candidates_at("m-b", after).is_empty());
+    assert_eq!(found.candidates_at("m-c", after).len(), 1);
+}
+
+/// Review #6: at most MAX_MEMBERS members, expired ones making room.
+#[test]
+fn given_more_members_than_the_cap_should_refuse_new_ones_until_some_expire() {
+    let found = Found::new(Arc::new(|_: &str| true));
+    let start = Instant::now();
+    for i in 0..MAX_MEMBERS {
+        found.take_at(
+            "aaaaaaaa",
+            ours(&format!("m-{i}"), &["10.0.0.5:47950"]),
+            start,
+        );
+    }
+    found.take_at("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]), start);
+    assert!(found.candidates_at("m-late", start).is_empty());
+
+    let after = start + LAST_SEEN_TTL + Duration::from_secs(1);
+    found.take_at("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]), after);
+    assert_eq!(found.candidates_at("m-late", after).len(), 1);
 }
 
 /// Wait until `check` holds, up to `limit`.
@@ -138,15 +228,16 @@ fn given_an_advertising_member_should_be_found_by_its_mesh_only() {
     let ours = mesh_hash(&format!("mesh-ours-{member}"));
     let theirs = mesh_hash(&format!("mesh-theirs-{member}"));
 
-    let advertiser = Discovery::start(ours.clone()).expect("the responder starts");
+    let anyone: Admit = Arc::new(|_: &str| true);
+    let advertiser = Discovery::start(ours.clone(), anyone.clone()).expect("the responder starts");
     advertiser.advertise(Some(Advert {
         member_id: member.clone(),
         mesh_hash: ours.clone(),
         port,
         addresses: addresses.clone(),
     }));
-    let same_mesh = Discovery::start(ours).expect("the responder starts");
-    let other_mesh = Discovery::start(theirs).expect("the responder starts");
+    let same_mesh = Discovery::start(ours, anyone.clone()).expect("the responder starts");
+    let other_mesh = Discovery::start(theirs, anyone).expect("the responder starts");
 
     assert!(
         eventually(Duration::from_secs(15), || !same_mesh
@@ -161,6 +252,15 @@ fn given_an_advertising_member_should_be_found_by_its_mesh_only() {
         "{found:?} names an advertised address of {addresses:?}"
     );
     assert!(other_mesh.candidates(&member).is_empty());
+    // The same mesh, but a roster without the member: never kept.
+    let stranger = member.clone();
+    let without = Discovery::start(
+        mesh_hash(&format!("mesh-ours-{member}")),
+        Arc::new(move |m: &str| m != stranger),
+    )
+    .expect("the responder starts");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(without.candidates(&member).is_empty());
 
     advertiser.advertise(None);
     assert!(

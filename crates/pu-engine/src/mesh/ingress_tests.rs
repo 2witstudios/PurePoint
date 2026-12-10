@@ -746,3 +746,28 @@ async fn given_a_project_deny_should_hold_for_agent_and_path_requests() {
         })
         .await;
 }
+
+/// Review #9: the audit's roster mark is the roster in force at each
+/// request, not at the session's admission.
+#[tokio::test]
+async fn given_a_policy_dropping_the_peer_from_the_roster_should_mark_its_next_request() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+
+    call(&session, &Request::Health).await;
+    let mut dropped = a.store.policy().unwrap().unwrap().next(super::unix_now());
+    dropped.members.retain(|member| member.id != b.member_id);
+    let envelope = dropped.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    a.engine.apply_mesh_policy(&envelope).await.unwrap();
+    call(&session, &Request::Health).await;
+
+    let log = audit_lines(&a, |text| text.matches(" op=health ").count() >= 2).await;
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(" op=health ")).collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(!lines[0].contains("roster=absent"), "{}", lines[0]);
+    assert!(lines[1].ends_with(" roster=absent"), "{}", lines[1]);
+}

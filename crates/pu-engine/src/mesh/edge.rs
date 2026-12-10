@@ -668,21 +668,17 @@ async fn accept_one(
     // Step 4: the policy in force. A revocation or leave landing after this
     // check still wins at the registration (review #4).
     let ticket = engine.mesh_sessions().ticket(&member);
-    let roster = match engine.admit_peer(&cert) {
-        Ok(roster) => roster,
-        Err(refusal) => {
-            let code = match *refusal {
-                pu_core::protocol::Response::Error { code, .. } => code,
-                _ => "refused".into(),
-            };
-            audit("-", &format!("error:{code}"));
-            return;
-        }
-    };
+    if let Err(refusal) = engine.admit_peer(&cert) {
+        let code = match *refusal {
+            pu_core::protocol::Response::Error { code, .. } => code,
+            _ => "refused".into(),
+        };
+        audit("-", &format!("error:{code}"));
+        return;
+    }
     let ours = super::peer::Hello::ours(&identity);
     let peer = super::peer::InboundPeer {
         cert,
-        roster,
         address: address.to_string(),
     };
     let inbound = super::peer::InboundLimits {

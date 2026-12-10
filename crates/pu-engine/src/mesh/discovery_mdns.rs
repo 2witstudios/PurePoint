@@ -1,26 +1,40 @@
 //! DNS-SD on Windows and Linux: the `mdns-sd` responder in process
-//! (ruling 3). One daemon thread answers and browses; a second thread
-//! turns its browse events into [`Seen`].
+//! (ruling 3). One daemon browses on every interface, and a thread turns
+//! its events into [`Seen`]; the advertisement has a daemon of its own,
+//! enabled on the listener's bound interfaces only (review #7).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 
-use super::{Advert, SERVICE, Seen};
+use super::{Admit, Advert, SERVICE, Seen};
 
 fn ty_domain() -> String {
     format!("{SERVICE}.local.")
 }
 
+/// The interfaces an advertisement for `addresses` is sent on: theirs.
+pub(crate) fn advert_interfaces(addresses: &[std::net::IpAddr]) -> Vec<IfKind> {
+    addresses.iter().map(|ip| IfKind::Addr(*ip)).collect()
+}
+
 pub struct Responder {
     daemon: ServiceDaemon,
-    /// The full name of the current advertisement.
-    registered: Mutex<Option<String>>,
+    /// The current advertisement: its daemon and full name.
+    registered: Mutex<Option<(ServiceDaemon, String)>>,
+}
+
+/// Withdraw an advertisement and stop its daemon.
+fn withdraw((daemon, fullname): (ServiceDaemon, String)) {
+    let _ = daemon.unregister(&fullname);
+    let _ = daemon.shutdown();
 }
 
 impl Responder {
-    pub fn start(sink: Arc<dyn Fn(Seen) + Send + Sync>) -> std::io::Result<Self> {
+    /// The roster filter is applied to resolved instances (by [`Seen`]'s
+    /// sink): `mdns-sd` resolves before it reports.
+    pub fn start(sink: Arc<dyn Fn(Seen) + Send + Sync>, _admit: Admit) -> std::io::Result<Self> {
         let daemon = ServiceDaemon::new().map_err(std::io::Error::other)?;
         let events = daemon.browse(&ty_domain()).map_err(std::io::Error::other)?;
         std::thread::Builder::new()
@@ -61,8 +75,8 @@ impl Responder {
 
     pub fn advertise(&self, advert: Option<Advert>) {
         let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(fullname) = registered.take() {
-            let _ = self.daemon.unregister(&fullname);
+        if let Some(current) = registered.take() {
+            withdraw(current);
         }
         let Some(advert) = advert else { return };
         if advert.addresses.is_empty() {
@@ -89,8 +103,14 @@ impl Responder {
             }
         };
         let fullname = info.get_fullname().to_string();
-        match self.daemon.register(info) {
-            Ok(()) => *registered = Some(fullname),
+        let advertised = ServiceDaemon::new().and_then(|daemon| {
+            daemon.disable_interface(IfKind::All)?;
+            daemon.enable_interface(advert_interfaces(&advert.addresses))?;
+            daemon.register(info)?;
+            Ok(daemon)
+        });
+        match advertised {
+            Ok(daemon) => *registered = Some((daemon, fullname)),
             Err(e) => tracing::warn!("mesh discovery: cannot advertise: {e}"),
         }
     }
@@ -98,14 +118,33 @@ impl Responder {
 
 impl Drop for Responder {
     fn drop(&mut self) {
-        if let Some(fullname) = self
+        if let Some(current) = self
             .registered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
-            let _ = self.daemon.unregister(&fullname);
+            withdraw(current);
         }
         let _ = self.daemon.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review #7: an advertisement is sent on the listener's bound
+    /// interfaces, each named by its address, and nowhere else.
+    #[test]
+    fn given_bound_addresses_should_advertise_on_their_interfaces_only() {
+        let bound: Vec<std::net::IpAddr> =
+            vec!["192.168.1.20".parse().unwrap(), "10.0.0.5".parse().unwrap()];
+        let kinds = advert_interfaces(&bound);
+        assert_eq!(kinds.len(), 2);
+        for (kind, ip) in kinds.iter().zip(&bound) {
+            assert!(matches!(kind, IfKind::Addr(a) if a == ip), "{kind:?}");
+        }
+        assert!(advert_interfaces(&[]).is_empty());
     }
 }

@@ -215,7 +215,6 @@ impl Default for InboundLimits {
 /// What an inbound session knows of its peer.
 pub struct InboundPeer {
     pub cert: MemberCert,
-    pub roster: crate::mesh::Roster,
     pub address: String,
 }
 
@@ -243,7 +242,6 @@ pub async fn serve_inbound<S>(
             cert: peer.cert.clone(),
         }),
         guard.as_ref().map_or(0, |guard| guard.id),
-        peer.roster,
     );
     let connect = {
         let hello_done = hello_done.clone();
@@ -448,8 +446,10 @@ pub struct Outbound {
     /// The server's verified certificate, checked again on route reuse.
     pub peer: MemberCert,
     pub agreed: Agreed,
-    /// The code the server closed the session with, once it did.
+    /// The code the session closed with, once it did (by either side).
     closing: Arc<std::sync::Mutex<Option<String>>>,
+    /// Set once the session task has recorded how the session ended.
+    ended: tokio::sync::watch::Receiver<bool>,
     _task: tokio::task::JoinHandle<()>,
 }
 
@@ -503,25 +503,41 @@ impl Outbound {
                 }
             };
         let closing = Arc::new(std::sync::Mutex::new(None));
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
         let task = {
             let mux = mux.clone();
             let closing = closing.clone();
             let expiry = until(peer.expires_at);
             tokio::spawn(async move {
                 let _control_write = control_write;
-                let code = tokio::select! {
-                    line = read_control_line(&mut control_read) => line
-                        .ok()
+                let notice = |line: std::io::Result<String>| {
+                    line.ok()
                         .and_then(|line| serde_json::from_str::<Closing>(line.trim()).ok())
-                        .map(|closing| closing.code),
+                        .map(|closing| closing.code)
+                };
+                let code = tokio::select! {
+                    line = read_control_line(&mut control_read) => notice(line),
                     code = guard.closed() => Some(code),
                     () = tokio::time::sleep(expiry) => Some(CERT_EXPIRED.to_string()),
                     _ = mux.closed() => None,
+                };
+                // The server's notice may have arrived just before its
+                // close: read what the control channel still holds.
+                let code = match code {
+                    Some(code) => Some(code),
+                    None => tokio::time::timeout(
+                        Duration::from_millis(100),
+                        read_control_line(&mut control_read),
+                    )
+                    .await
+                    .ok()
+                    .and_then(notice),
                 };
                 if let Some(code) = code {
                     *closing.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
                 }
                 mux.close();
+                ended_tx.send_replace(true);
                 drop(guard);
             })
         };
@@ -531,6 +547,7 @@ impl Outbound {
             peer,
             agreed,
             closing,
+            ended,
             _task: task,
         })
     }
@@ -546,6 +563,18 @@ impl Outbound {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The code the session ended with, when it has ended: waits up to
+    /// `wait` for the session to record it. `None` while the session is
+    /// open, or when it ended without a code.
+    pub async fn ended_with(&self, wait: Duration) -> Option<String> {
+        if !self.is_closed() {
+            return None;
+        }
+        let mut ended = self.ended.clone();
+        let _ = tokio::time::timeout(wait, ended.wait_for(|ended| *ended)).await;
+        self.closing_code()
     }
 
     /// Open one request channel (C24). A peer over its in-flight limit

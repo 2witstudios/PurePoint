@@ -27,16 +27,14 @@ pub struct Ingress {
     engine: Arc<Engine>,
     principal: Principal,
     session: u64,
-    roster: Roster,
 }
 
 impl Ingress {
-    pub fn new(engine: Arc<Engine>, principal: Principal, session: u64, roster: Roster) -> Self {
+    pub fn new(engine: Arc<Engine>, principal: Principal, session: u64) -> Self {
         Self {
             engine,
             principal,
             session,
-            roster,
         }
     }
 
@@ -87,7 +85,12 @@ impl Ingress {
             policy: self.engine.mesh_policy_version(),
             outcome: &outcome(exchange.response.as_deref()),
             ms,
-            roster: self.roster,
+            // The roster in force now, not at the session's admission
+            // (review #9).
+            roster: match &self.principal {
+                Principal::Peer(peer) => self.engine.roster_of(&peer.cert),
+                Principal::Local => Roster::Present,
+            },
         });
         self.engine.mesh_audit(line);
     }

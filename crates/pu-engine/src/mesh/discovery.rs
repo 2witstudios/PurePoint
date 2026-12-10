@@ -5,14 +5,18 @@
 //!   `x=<first 8 base32 chars of SHA-256(mesh_id)>`: nothing secret, no
 //!   display name. The hash only filters strangers' meshes; the TLS
 //!   identity check decides who answers.
-//! - Browsing keeps `member_id → [address:port]` for this mesh's hash, and
-//!   forgets an instance when it goes away.
+//! - Browsing keeps `member_id → [address:port]` for this mesh's hash and
+//!   the roster in force only (review #6): at most [`MAX_ADDRESSES`] per
+//!   member and [`MAX_MEMBERS`] in all, each address forgotten when its
+//!   instance goes away or [`LAST_SEEN_TTL`] after it was last seen. On
+//!   macOS an instance outside the roster is not even resolved.
 //! - The responder is the system's on macOS (`dns_sd`, mDNSResponder owns
 //!   port 5353 there) and `mdns-sd` on Windows and Linux (ruling 3).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -27,6 +31,16 @@ mod platform;
 pub const SERVICE: &str = "_pu-mesh._tcp";
 /// The TXT format version.
 pub const TXT_VERSION: &str = "1";
+/// Addresses kept per member: the most recently seen.
+pub const MAX_ADDRESSES: usize = 8;
+/// Members kept in all (the roster bounds them first).
+pub const MAX_MEMBERS: usize = 256;
+/// An address not seen again for this long is forgotten (DNS-SD's PTR
+/// TTL, 4500 s): a member that left without a goodbye.
+pub const LAST_SEEN_TTL: Duration = Duration::from_secs(4500);
+
+/// Whether a member ID is in the roster in force (read at each use).
+pub type Admit = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// `x=`: the first 8 base32 characters of SHA-256 over the mesh ID.
 pub fn mesh_hash(mesh_id: &str) -> String {
@@ -67,17 +81,29 @@ pub enum Seen {
     Removed { instance: String },
 }
 
-/// The members a browse has found, by member ID.
-#[derive(Debug, Default)]
+/// The members a browse has found, by member ID, with when each address
+/// was last seen.
 pub struct Found {
-    members: Mutex<HashMap<String, Vec<SocketAddr>>>,
+    members: Mutex<HashMap<String, Vec<(SocketAddr, Instant)>>>,
+    admit: Admit,
 }
 
 impl Found {
+    pub fn new(admit: Admit) -> Self {
+        Self {
+            members: Mutex::default(),
+            admit,
+        }
+    }
+
     /// Take one browse event for the mesh `hash`. An instance of another
-    /// mesh, another TXT version, or whose `m=` is not its name is ignored;
-    /// so are addresses outside the LANP rule.
+    /// mesh, another TXT version, whose `m=` is not its name, or not in
+    /// the roster is ignored; so are addresses outside the LANP rule.
     pub fn take(&self, hash: &str, seen: Seen) {
+        self.take_at(hash, seen, Instant::now());
+    }
+
+    pub(crate) fn take_at(&self, hash: &str, seen: Seen, now: Instant) {
         let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
         match seen {
             Seen::Resolved {
@@ -88,7 +114,7 @@ impl Found {
                 let ours = txt.get("v").map(String::as_str) == Some(TXT_VERSION)
                     && txt.get("x").map(String::as_str) == Some(hash)
                     && txt.get("m") == Some(&instance);
-                if !ours {
+                if !ours || !(self.admit)(&instance) {
                     return;
                 }
                 let mut addresses: Vec<SocketAddr> = addresses
@@ -100,12 +126,25 @@ impl Found {
                 if addresses.is_empty() {
                     return;
                 }
-                let known = members.entry(instance).or_default();
-                for address in addresses {
-                    if !known.contains(&address) {
-                        known.push(address);
+                if !members.contains_key(&instance) && members.len() >= MAX_MEMBERS {
+                    members.retain(|_, known| {
+                        known.retain(|(_, seen)| now.duration_since(*seen) < LAST_SEEN_TTL);
+                        !known.is_empty()
+                    });
+                    if members.len() >= MAX_MEMBERS {
+                        return;
                     }
                 }
+                let known = members.entry(instance).or_default();
+                for address in addresses {
+                    match known.iter_mut().find(|(a, _)| *a == address) {
+                        Some((_, seen)) => *seen = now,
+                        None => known.push((address, now)),
+                    }
+                }
+                // The most recently seen first; the oldest beyond the cap go.
+                known.sort_by(|a, b| b.1.cmp(&a.1));
+                known.truncate(MAX_ADDRESSES);
             }
             Seen::Removed { instance } => {
                 members.remove(&instance);
@@ -113,13 +152,26 @@ impl Found {
         }
     }
 
-    /// The addresses found for `member_id`.
+    /// The addresses found for `member_id`, while it is in the roster.
     pub fn candidates(&self, member_id: &str) -> Vec<SocketAddr> {
+        self.candidates_at(member_id, Instant::now())
+    }
+
+    pub(crate) fn candidates_at(&self, member_id: &str, now: Instant) -> Vec<SocketAddr> {
+        if !(self.admit)(member_id) {
+            return Vec::new();
+        }
         self.members
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(member_id)
-            .cloned()
+            .map(|known| {
+                known
+                    .iter()
+                    .filter(|(_, seen)| now.duration_since(*seen) < LAST_SEEN_TTL)
+                    .map(|(address, _)| *address)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -132,9 +184,10 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Browse for this mesh's members (`mesh_hash`).
-    pub fn start(mesh_hash: String) -> std::io::Result<Self> {
-        let found = Arc::new(Found::default());
+    /// Browse for this mesh's members (`mesh_hash`) that `admit` holds in
+    /// the roster.
+    pub fn start(mesh_hash: String, admit: Admit) -> std::io::Result<Self> {
+        let found = Arc::new(Found::new(admit.clone()));
         let sink = {
             let found = found.clone();
             Arc::new(move |seen: Seen| found.take(&mesh_hash, seen))
@@ -142,7 +195,7 @@ impl Discovery {
         };
         Ok(Self {
             found,
-            responder: platform::Responder::start(sink)?,
+            responder: platform::Responder::start(sink, admit)?,
         })
     }
 

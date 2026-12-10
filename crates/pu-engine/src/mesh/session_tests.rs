@@ -13,7 +13,7 @@ use super::edge::{Limits, ListenConfig, Listener};
 use super::peer::{Hello, InboundLimits, InboundPeer, Outbound, PeerError, serve_inbound};
 use super::route::{DialLimits, dial};
 use super::sessions::{Caps, Direction};
-use super::{Roster, unix_now};
+use super::unix_now;
 use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_VERSION, REVOKED};
 use crate::principal::NOT_GRANTED;
 use crate::test_helpers::MeshComputer;
@@ -49,7 +49,6 @@ async fn over_memory(
         server_io,
         InboundPeer {
             cert: peer,
-            roster: Roster::Present,
             address: "memory".into(),
         },
         Hello::ours(&a_identity),
@@ -238,7 +237,6 @@ async fn given_no_hello_within_the_deadline_should_end_the_session() {
         server_io,
         InboundPeer {
             cert: cert_of(&b),
-            roster: Roster::Present,
             address: "memory".into(),
         },
         hello_of(&a),

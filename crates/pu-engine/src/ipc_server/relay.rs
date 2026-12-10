@@ -15,14 +15,21 @@
 //!   local hang-up would.
 //! - The relay's error codes are the router's (`mesh_route`, the outbound
 //!   router P3's `machine:` addressing reuses) and the member's, unchanged.
+//! - A session that closes under an open call ends it with one last error
+//!   line naming the session's code (`REVOKED`, `CERT_EXPIRED`, …), on a
+//!   line of its own (review #8).
 
 use std::sync::Arc;
 
 use pu_core::protocol::Request;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use super::{IpcReader, IpcWriter, write_response};
 use crate::engine::Engine;
+
+/// How long a relay whose channel ended with its session waits for the
+/// session to record its closing code.
+const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Relay `request` to `member`. The connection ends with the relay.
 pub(super) async fn handle_peer_call(
@@ -63,7 +70,29 @@ pub(super) async fn handle_peer_call(
         std::future::pending::<()>().await;
     };
     let download = async {
-        let _ = tokio::io::copy(&mut remote_read, writer).await;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut last = b'\n';
+        loop {
+            match remote_read.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if writer.write_all(&buffer[..n]).await.is_err() {
+                        return;
+                    }
+                    last = buffer[n - 1];
+                }
+            }
+        }
+        if let Some(code) = route.session.ended_with(SESSION_END_WAIT).await {
+            if last != b'\n' {
+                let _ = writer.write_all(b"\n").await;
+            }
+            let ended = pu_core::protocol::Response::Error {
+                message: format!("the session to {member} closed: {code}"),
+                code,
+            };
+            let _ = write_response(writer, &ended).await;
+        }
         let _ = writer.flush().await;
     };
     tokio::select! {
