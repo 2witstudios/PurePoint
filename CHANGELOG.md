@@ -31,7 +31,7 @@ relaunch. If recovery already ran, you're done.
 ## [Unreleased]
 
 ### Added
-- Sign in to sites the browser pane can't handle, such as Google, passkeys and password managers, in a real browser window. Click the key button in a browser pane on the Mac or Windows, or run `pu browser sign-in <url>`. The project's browser opens as a normal window on this computer with the same profile. Sign in there, then close the window or click **Done**. The pane comes back on the same page, still signed in, and agents use that sign-in too. Agents wait while the window is open. Works only for projects on this computer.
+- Sign in to sites the browser pane can't handle, such as Google, passkeys and password managers, in a real browser window. Click the key button in a browser pane on the Mac or Windows, or run `pu browser sign-in <url>`. The project's browser opens as a normal window on this computer with the same profile. Sign in there, then close the window or click **Done**. The pane comes back on the same page, still signed in, and agents use that sign-in too. Agents wait while the window is open. Works only for projects on this computer. On a Mac the window can use a passkey on your phone (the QR code), not just a security key or one saved in Passwords.
 
 ### Changed
 - On macOS, the project browser now stores its cookies with a key of its own instead of your login keychain, so sign-ins carry between the sign-in window and the pane. Sites you signed in to in the browser pane before this update need one more sign-in.

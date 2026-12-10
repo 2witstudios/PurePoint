@@ -931,7 +931,9 @@ impl BrowserManager {
         })?;
         let args = launch::args(&profile, platform::as_root(), mode);
         let log = base.join("chromium.log");
-        let launched = platform::spawn(&executable, &args, Some(&log))
+        // A window answers for its own Bluetooth permission (phone passkeys) on macOS.
+        let own_permissions = mode == launch::Mode::SignIn;
+        let launched = platform::spawn(&executable, &args, Some(&log), own_permissions)
             .await
             .map_err(|e| {
                 BrowserError::new(
