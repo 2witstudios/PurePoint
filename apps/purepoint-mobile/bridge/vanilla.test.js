@@ -9,6 +9,14 @@ import { cli } from "./setup.js";
 // Loading the Pi package cold on Windows (Defender scans every module) can
 // exceed the 30 s command timeout while the rest of the suite runs in parallel.
 const coldStart = process.platform === "win32" ? 120000 : 30000;
+// The child gets a minimal environment, plus what Pi needs on Windows to find Git Bash in its
+// install folder (ProgramFiles) instead of falling back to `where bash.exe`, whose 5 s
+// timeout a loaded runner can exceed ("No bash shell found"), and to run system tools.
+const windowsShellEnv = Object.fromEntries(
+  ["SystemRoot", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)"]
+    .filter((key) => process.platform === "win32" && process.env[key])
+    .map((key) => [key, process.env[key]]),
+);
 test("published vanilla Pi supports the pinned state/history/queue contract", async () => {
   const folder = await mkdtemp(path.join(os.tmpdir(), "pi-mobile-contract-"));
   const skill = path.join(folder, "pu");
@@ -33,6 +41,7 @@ test("published vanilla Pi supports the pinned state/history/queue contract", as
     ],
     folder,
     {
+      ...windowsShellEnv,
       PATH: process.env.PATH,
       PI_CODING_AGENT_DIR: path.join(folder, "agent"),
       PI_SKIP_VERSION_CHECK: "1",
@@ -121,6 +130,7 @@ test("native session changes, custom messages and shell output project against p
     ],
     folder,
     {
+      ...windowsShellEnv,
       PATH: process.env.PATH,
       PI_CODING_AGENT_DIR: path.join(folder, "agent"),
       PI_SKIP_VERSION_CHECK: "1",
@@ -131,7 +141,8 @@ test("native session changes, custom messages and shell output project against p
   const events = [];
   rpc.on("event", (event) => events.push(event.type));
   try {
-    if (process.platform === "win32") await rpc.call("get_state", {}, coldStart);
+    if (process.platform === "win32")
+      await rpc.call("get_state", {}, coldStart);
     await c.refresh();
     const initialId = c.state.sessionId;
     for (const operation of [
