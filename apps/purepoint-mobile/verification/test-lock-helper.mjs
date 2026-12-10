@@ -24,8 +24,9 @@ function newestMtime(path) {
 
 /**
  * The helper cargo already built, when it is newer than every input it is built from (its
- * crate, the workspace crates it uses, and the workspace manifest and lockfile). Then the
- * build, and with it heavy-build.sh's lock and free-disk floor, is skipped.
+ * crate, the workspace crates it uses, the workspace manifest and lockfile, and the pinned
+ * toolchain). Then the build, and with it heavy-build.sh's lock and free-disk floor, is
+ * skipped.
  */
 function currentHelper(root) {
   const target = process.env.CARGO_TARGET_DIR || join(root, "target");
@@ -43,6 +44,7 @@ function currentHelper(root) {
     "crates/pu-transport",
     "Cargo.toml",
     "Cargo.lock",
+    "rust-toolchain.toml",
   ];
   const newestInput = Math.max(
     ...inputs.map((input) => newestMtime(join(root, input))),
