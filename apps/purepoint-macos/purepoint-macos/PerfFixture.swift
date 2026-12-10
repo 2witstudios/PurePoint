@@ -263,6 +263,7 @@ final class PerfFixtureProbe {
             pane.isHiddenOrHasHiddenAncestor ? "hidden" : "shown",
             pane.terminal == nil ? "noterm" : "term",
             pane.hasPendingFocus ? "pending" : "nopending",
+            "last " + pane.lastFocusOutcome,
         ]
         return pane.agent.id.replacingOccurrences(of: "ag-perf-", with: "") + " " + flags.joined(separator: " ")
     }
