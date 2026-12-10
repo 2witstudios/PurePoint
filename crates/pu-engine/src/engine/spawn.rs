@@ -10,12 +10,28 @@ use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, Worktree
 use pu_core::worktree_layout::WorktreeLayout;
 
 use super::SpawnParams;
-use super::session_repair::inject_initial_prompt;
 use super::worktree_ops::WorktreeBase;
 use crate::git;
-use crate::pty_manager::{NativePtyHost, SpawnConfig};
+use crate::pty_manager::SpawnConfig;
 
 use super::Engine;
+
+/// The commit `base` names in `root`, recorded as a run's source commit so a
+/// restart can tell whether its worktree gained commits.
+async fn resolve_commit(root: &Path, base: &str) -> Option<String> {
+    let output = tokio::process::Command::from(pu_core::process::command("git"))
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{base}^{{commit}}"))
+        .output()
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
 
 pub(super) fn resolve_spawn_mode(
     requested: Option<AgentMode>,
@@ -378,6 +394,7 @@ impl Engine {
             env_remove: vec![],
             cols: 120,
             rows: 40,
+            cgroup_procs: None,
         };
 
         let handle = match self.pty_host.spawn_terminal(spawn_config).await {
@@ -811,6 +828,22 @@ impl Engine {
             None
         };
 
+        // C12 step 1: reserve capacity and record the run before anything is
+        // created. Chats run under their own host and are not runs yet.
+        let run = if mode.is_chat() {
+            None
+        } else {
+            let source_commit = match pinned_commit.clone() {
+                Some(commit) => Some(commit),
+                None if creating_new_worktree => resolve_commit(root_path, &base_branch).await,
+                None => None,
+            };
+            match self.accept_run(&agent_id, "spawn", source_commit).await {
+                Ok(run) => run,
+                Err(error) => return error,
+            }
+        };
+
         // Determine working directory
         let (cwd, worktree_id) = if root || worktree.is_some() {
             // Spawn in project root or existing worktree
@@ -827,6 +860,12 @@ impl Engine {
             let wt_path = WorktreeLayout::for_project(root_path).new_path(&wt_id);
             let branch = format!("pu/{agent_name}");
 
+            // C12 step 2: record the worktree before creating it.
+            if let Some(run) = &run
+                && let Err(error) = run.record_worktree(&wt_path.to_string_lossy()).await
+            {
+                return error;
+            }
             if let Err(e) = self
                 .checkout_worktree(
                     root_path,
@@ -918,6 +957,9 @@ impl Engine {
             &cwd,
         );
         context.set_env(&mut env);
+        if let Some(run) = &run {
+            run.set_env(&mut env);
+        }
         if let Some(index) = prompt_index {
             let flags = context
                 .terminal_args(launch_type, &command, &args[..index], None)
@@ -958,7 +1000,9 @@ impl Engine {
         };
         let read_cwd = cwd.clone();
         let read_type = launch_type.to_owned();
-        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
+        let mut spawn_config =
+            SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
+        spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         // Track whether we created a new worktree (for rollback on failure)
         let created_worktree = !root && worktree.is_none() && worktree_id.is_some();
@@ -968,9 +1012,45 @@ impl Engine {
             None
         };
 
-        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
+        // C12 step 3, then step 4 as soon as the process exists: the prompt
+        // is delivered only after the run is recorded as running.
+        let started = match &run {
+            Some(run) => run.starting().await,
+            None => Ok(()),
+        };
+        let spawned = match started {
+            Ok(()) => self
+                .spawn_pty(spawn_config, launch_type)
+                .await
+                .map_err(|e| Response::Error {
+                    code: "SPAWN_FAILED".into(),
+                    message: format!("failed to spawn process: {e}"),
+                }),
+            Err(error) => Err(error),
+        };
+        let spawned = match (spawned, run) {
+            (Ok(handle), Some(run)) => match run
+                .running(
+                    handle.pid,
+                    handle.exit_rx.clone(),
+                    self.shutdown_killed.clone(),
+                )
+                .await
+            {
+                Ok(()) => Ok(handle),
+                Err(error) => {
+                    self.pty_host
+                        .kill(&handle, Duration::from_secs(2))
+                        .await
+                        .ok();
+                    Err(error)
+                }
+            },
+            (spawned, _) => spawned,
+        };
+        let mut handle = match spawned {
             Ok(h) => h,
-            Err(e) => {
+            Err(error) => {
                 if created_worktree {
                     self.rollback_worktree(
                         root_path,
@@ -979,10 +1059,7 @@ impl Engine {
                     )
                     .await;
                 }
-                return Response::Error {
-                    code: "SPAWN_FAILED".into(),
-                    message: format!("failed to spawn process: {e}"),
-                };
+                return error;
             }
         };
 
@@ -998,17 +1075,18 @@ impl Engine {
                 .await
                 .insert(agent_id.clone(), opening_prompt.as_bytes().to_vec());
         } else if inject_prompt_via_stdin {
-            let prompt_bytes = opening_prompt.as_bytes().to_vec();
             let pending = self.pending_initial_inputs.clone();
             pending
                 .lock()
                 .await
-                .insert(agent_id.clone(), prompt_bytes.clone());
+                .insert(agent_id.clone(), opening_prompt.as_bytes().to_vec());
 
             let output_buffer = handle.output_buffer.clone();
-            let pty = handle.pty();
             let mut exit_rx = handle.exit_rx.clone();
-            let pty_host = NativePtyHost::new();
+            // The prompt is an ordinary durable delivery under the run's
+            // epoch (C13, Rev 2.2.3): recorded, fenced and settled like a send.
+            let deliverer = self.deliverer();
+            let prompt = opening_prompt.clone();
             let aid = agent_id.clone();
 
             tokio::spawn(async move {
@@ -1038,10 +1116,18 @@ impl Engine {
                 }
 
                 // Inject the prompt
-                if inject_initial_prompt(&pty_host, &pty, &aid, &prompt_bytes).await {
-                    tracing::debug!(agent_id = %aid, "prompt injected at spawn time");
-                } else {
-                    tracing::warn!(agent_id = %aid, "failed to inject prompt at spawn time");
+                if prompt.is_empty() {
+                    pending.lock().await.remove(&aid);
+                    return;
+                }
+                match deliverer.deliver(&aid, &prompt).await {
+                    Ok(true) => tracing::debug!(agent_id = %aid, "prompt injected at spawn time"),
+                    Ok(false) => {
+                        tracing::warn!(agent_id = %aid, "agent gone before its prompt was injected")
+                    }
+                    Err(error) => {
+                        tracing::warn!(agent_id = %aid, %error, "failed to inject prompt at spawn time")
+                    }
                 }
                 pending.lock().await.remove(&aid);
             });

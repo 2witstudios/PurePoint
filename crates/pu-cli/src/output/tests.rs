@@ -22,6 +22,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         trigger_unsupported: false,
         trigger_total: None,
         placement: None,
+        run: Default::default(),
     }
 }
 
@@ -91,6 +92,8 @@ fn given_health_report_should_not_panic() {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/test".into()],
         agent_count: 3,
+        machine_id: None,
+        machine_identity_error: None,
     };
     print_response(&resp, false).unwrap();
 }

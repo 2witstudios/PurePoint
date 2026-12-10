@@ -1,6 +1,6 @@
 import XCTest
 
-/// The navigation budgets (PERF-NAV-1, PERF-NAV-2, PERF-NAV-6), measured by the fixture's
+/// The navigation budgets (PERF-NAV-1, PERF-NAV-2, PERF-NAV-6, PERF-NAV-7), measured by the fixture's
 /// in-app script (`PP_PERF_SCRIPT`, see `PerfUITests`): four first opens of live agents, then
 /// ten switches between the terminals they opened. Each step selects its sidebar row through
 /// the selection change a click makes and waits for that agent's own intervals before the
@@ -18,6 +18,10 @@ final class NavPerfUITests: XCTestCase {
     /// After the first opens, ten switches around the open terminals.
     private static let switches = (0..<10).map { liveAgents[($0 + 1) % liveAgents.count] }
     private static let awaits = ["nav.switch", "nav.terminal.content"]
+    /// PERF-NAV-7: project 03's root agent as a chat holding `PerfLongChat.json`.
+    private static let longChat = "ag-perf-03"
+    /// The chat's first open, then ten switches back to it from the restored terminal.
+    private static let longChatSteps = [longChat] + (0..<10).flatMap { _ in [liveAgents[0], longChat] }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -55,15 +59,84 @@ final class NavPerfUITests: XCTestCase {
         Self.report("nav.switch", run.switches("nav.switch"), budgetP95: 50, context: "switch under load (NAV-6), \(context)")
     }
 
+    /// The reference load plus a long chat (400 items scrubbed from a real Claude session, the
+    /// newest window a chat subscribes to): NAV-7 first open and switches back to it.
+    @MainActor
+    func testLongChatPerf() throws {
+        let snapshot = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "PerfLongChat", withExtension: "json"),
+            "PerfLongChat.json is missing from the UI test bundle")
+        let steps = Self.longChatSteps.map { agent in
+            "/workspace:ws-\(agent)|" + (agent == Self.longChat ? "nav.chat.content" : "nav.switch")
+        } + ["@scroll|scroll.done", "@scroll-streaming|scroll.streaming.done"]
+        let run = try runScript(steps: steps, streamingAll: false, environment: ["PP_PERF_LONG_CHAT": snapshot.path])
+        let context = "400-item chat, reference load \(run.load)"
+        let chatSteps = Set(Self.longChatSteps.indices.filter { Self.longChatSteps[$0] == Self.longChat })
+        let samples = Array((run.values["nav.chat.content"] ?? []).suffix(chatSteps.count))
+        XCTAssertEqual(samples.count, chatSteps.count, "One nav.chat.content per chat step")
+
+        Self.report(
+            "nav.chat.content", Array(samples.prefix(1)), budgetP95: 150,
+            context: "click to the transcript of a long chat opened for the first time (NAV-7), \(context)")
+        Self.reportStalls(run.stalls(inSteps: [0]), over: 33, budget: 0, context: "during the long chat's first open (NAV-7)")
+        Self.report(
+            "nav.chat.content", Array(samples.dropFirst()), budgetP95: 100,
+            context: "switch back to a long chat (NAV-7), \(context)")
+        Self.reportStalls(
+            run.stalls(inSteps: chatSteps.subtracting([0])), over: 33, budget: 0,
+            context: "during \(chatSteps.count - 1) switches to the long chat (NAV-7)")
+        Self.reportScroll(run, "scroll", stalls: run.stalls(inSteps: [Self.longChatSteps.count]), context: context)
+        Self.reportScroll(
+            run, "scroll.streaming", stalls: run.stalls(inSteps: [Self.longChatSteps.count + 1]),
+            context: "while the last reply streams, " + context)
+    }
+
+    /// Six quick scroll gestures over the long chat's transcript, driven in the app one scroll
+    /// event per frame (`kind` is `scroll`, or `scroll.streaming` with the last reply growing):
+    /// frame intervals, hitches (a frame over 1.5 refresh intervals) and the hitch time ratio
+    /// (time past each frame's deadline per second of scrolling), then how often each chat view
+    /// body or scroll callback ran per frame, which names what re-evaluates while scrolling.
+    private static func reportScroll(_ run: ScriptRun, _ kind: String, stalls: [Double], context: String) {
+        let frames = run.values[kind + ".frame"] ?? []
+        XCTAssertFalse(frames.isEmpty, "No \(kind).frame samples")
+        let refresh = run.values[kind + ".refresh"]?.first ?? 1000.0 / 60
+        let sorted = frames.sorted()
+        let hitches = frames.filter { $0 > refresh * 1.5 }
+        let late = frames.reduce(0) { $0 + max(0, $1 - refresh) }
+        let seconds = frames.reduce(0, +) / 1000
+        let ratio = seconds > 0 ? late / seconds : 0
+        print(String(
+            format: "PERF chat.%@.frame n=%d p50=%.1fms p95=%.1fms max=%.1fms refresh=%.1fms hitches=%d (NAV-7, %@)",
+            kind, sorted.count, PerfUITests.percentile(sorted, 0.5), PerfUITests.percentile(sorted, 0.95), sorted.last ?? 0,
+            refresh, hitches.count, context))
+        print(String(
+            format: "PERF chat.%@.hitchRatio %.1fms/s budget <=5ms/s: %@ (NAV-7, %d frames)",
+            kind, ratio, verdict(ratio <= 5), frames.count))
+        reportStalls(stalls, over: 33, budget: 0, context: "during 6 \(kind) gestures over the long chat (NAV-7)")
+        let countPrefix = kind + ".count."
+        let counts = run.values.filter { $0.key.hasPrefix(countPrefix) }
+            .map { (String($0.key.dropFirst(countPrefix.count)), $0.value.last ?? 0) }
+            .sorted { $0.1 > $1.1 }
+            .map { String(format: "%@=%.0f (%.2f/frame)", $0.0, $0.1, $0.1 / Double(max(1, frames.count))) }
+        print("PERF chat.\(kind).evaluations " + (counts.isEmpty ? "none" : counts.joined(separator: " ")))
+    }
+
     // MARK: - Script
+
+    @MainActor
+    private func runScript(streamingAll: Bool) throws -> ScriptRun {
+        let steps = (Self.firstOpens + Self.switches).map { "/workspace:ws-\($0)|" + Self.awaits.joined(separator: "+") }
+        return try runScript(steps: steps, streamingAll: streamingAll)
+    }
 
     /// Launches the fixture once to build its repositories, then again with the script, sleeps
     /// through the script without touching the app, and reads what it recorded.
     @MainActor
-    private func runScript(streamingAll: Bool) throws -> ScriptRun {
+    private func runScript(steps: [String], streamingAll: Bool, environment: [String: String] = [:]) throws -> ScriptRun {
         let app = XCUIApplication()
         app.launchEnvironment["PP_PERF_FIXTURE"] = UUID().uuidString
         if streamingAll { app.launchEnvironment["PP_PERF_STREAMING"] = "all" }
+        app.launchEnvironment.merge(environment) { _, new in new }
         addTeardownBlock { app.terminate() }
 
         // Setup, outside the measurement: the first launch builds the fixture's repositories.
@@ -72,16 +145,17 @@ final class NavPerfUITests: XCTestCase {
         waitForCount(app, "launch.firstTerminal", timeout: 120)
         app.terminate()
 
-        let steps = (Self.firstOpens + Self.switches).map { "/workspace:ws-\($0)|" + Self.awaits.joined(separator: "+") }
         app.launchEnvironment["PP_PERF_SCRIPT"] = steps.joined(separator: ",")
         app.launch()
         // Off the app's main thread until the script is likely done, then rarely.
         Thread.sleep(forTimeInterval: 8 + Double(steps.count))
         waitForCount(app, "script.done", timeout: 240)
 
-        let counts = PerfUITests.counts(PerfUITests.text(of: app.staticTexts["perf-probe-counts"]))
+        let label = PerfUITests.text(of: app.staticTexts["perf-probe-counts"])
+        let counts = PerfUITests.counts(label)
         XCTAssertEqual(counts["script.steps"], steps.count)
-        XCTAssertEqual(counts["script.misses"], 0, "A scripted navigation did not land")
+        let missed = label.split(separator: "|").first { $0.hasPrefix("script.missed=") } ?? ""
+        XCTAssertEqual(counts["script.misses"], 0, "A scripted navigation did not land (step:awaited:first responder) \(missed)")
         let report = PerfUITests.text(of: app.staticTexts["perf-probe-report"])
         return ScriptRun(values: PerfUITests.values(report), load: Self.load(report))
     }
@@ -130,10 +204,16 @@ final class NavPerfUITests: XCTestCase {
 
         /// Values of a record noted with its step, for the steps in `range`.
         private func inSteps(_ name: String, _ range: Range<Int>) -> [Double] {
-            let samples = values[name] ?? []
-            let steps = (values[name + ".step"] ?? []).map { Int($0) }
-            return zip(samples, steps).filter { range.contains($0.1) }.map(\.0)
+            inSteps(name, Set(range))
         }
+
+        private func inSteps(_ name: String, _ steps: Set<Int>) -> [Double] {
+            let samples = values[name] ?? []
+            let noted = (values[name + ".step"] ?? []).map { Int($0) }
+            return zip(samples, noted).filter { steps.contains($0.1) }.map(\.0)
+        }
+
+        func stalls(inSteps steps: Set<Int>) -> [Double] { inSteps("main.stall", steps) }
 
         var firstOpenStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps) }
         var switchStalls: [Double] { inSteps("main.stall", Self.firstOpenSteps.upperBound..<Self.stepCount) }

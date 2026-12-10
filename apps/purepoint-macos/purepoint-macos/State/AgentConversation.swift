@@ -40,6 +40,12 @@ final class AgentConversation {
     /// Newest items asked for; older ones are counted in `omittedItems`.
     static let itemLimit = 400
 
+    /// The newest transcript rows drawn; older loaded ones page in near the top (PERF-NAV-7).
+    let transcriptWindow = AgentChatTranscriptWindow()
+    /// The transcript's grouping, kept while the chat is off screen so switching back to it
+    /// does not regroup an unchanged conversation.
+    let transcriptCache = AgentChatTranscriptCache()
+
     init(agentId: String) {
         self.agentId = agentId
     }
@@ -113,6 +119,15 @@ final class AgentConversation {
             Task { await subscription.stop() }
         }
         subscription = nil
+    }
+
+    /// The chat left the screen: draw only the newest rows when it comes back, and let go of
+    /// history loaded while reading back past the subscription's window, so reopening a long
+    /// chat costs what the first open did (PERF-NAV-7).
+    func leaveTranscript() {
+        transcriptWindow.reset()
+        guard var current = snapshot, current.trimHistory(keepingNewest: Self.itemLimit) else { return }
+        snapshot = current
     }
 
     func loadOlder(before cursor: String) async -> Bool {

@@ -243,3 +243,55 @@ async fn given_try_write_should_send_without_waiting() {
     BufReader::new(client).read_line(&mut line).await.unwrap();
     assert_eq!(line, "BUSY\n");
 }
+
+// --- MESH-LOCAL: bind replaces only this user's stale socket -----------------
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_stale_socket_of_ours_should_replace_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    drop(std::os::unix::net::UnixListener::bind(ep.socket_path()).unwrap());
+    assert!(ep.socket_path().exists(), "the stale socket file remains");
+    let _listener = Listener::bind(&ep).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_regular_file_at_the_socket_path_should_refuse_and_keep_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    std::fs::write(ep.socket_path(), b"not a socket").unwrap();
+    let err = Listener::bind(&ep).err().expect("must refuse");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(ep.socket_path()).unwrap(), b"not a socket");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_symlink_at_the_socket_path_should_refuse_and_touch_neither_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let target = dir.path().join("elsewhere");
+    std::fs::write(&target, b"keep me").unwrap();
+    std::os::unix::fs::symlink(&target, ep.socket_path()).unwrap();
+    assert!(Listener::bind(&ep).is_err());
+    assert!(
+        std::fs::symlink_metadata(ep.socket_path())
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_directory_at_the_socket_path_should_refuse_and_keep_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    std::fs::create_dir(ep.socket_path()).unwrap();
+    std::fs::write(ep.socket_path().join("inside"), b"x").unwrap();
+    assert!(Listener::bind(&ep).is_err());
+    assert!(ep.socket_path().join("inside").exists());
+}

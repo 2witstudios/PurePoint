@@ -32,6 +32,28 @@ A managed hook uses `evaluate_hook_gate` with the project root, worktree root, G
 
 ! [IPC-004] Remote connections are authenticated by SSH, not by the daemon. A remote machine's daemon is reached through a system `ssh` Unix-socket forward to its `~/.pu/daemon.sock`; sshd opens that socket as the authenticated SSH user, so SSH authentication plus the remote socket's file permissions are the authorization boundary and the protocol itself carries no credentials (see [MACH-001, MACH-002](../product/machines.md)). Local connections remain authenticated by the socket's file permissions (on Windows, the pipe DACL plus SID checks). A Windows client reaches a remote daemon by running `ssh.exe <host> pu daemon proxy` per connection instead of a Unix-socket forward (WINAPP-013).
 
+! [IPC-006] Every request is dispatched on behalf of a `Principal` (`pu-engine/src/principal.rs`, Hub mesh RF-1). Local IPC is `Principal::Local` and may call every request; behaviour and the wire are unchanged for local clients. `Principal::Peer(PeerContext)` is reserved for mesh ingress and may call only the **operation** surface; an **admin** request answers `Error { code: "not_granted" }` before it is prepared, dispatched, streamed or acted on (a peer `shutdown` does not stop the daemon). A peer also needs a grant for each operation: `PeerContext.grants` holds MESH-OPS operation names (the wire tag, such as `status`), and an empty set denies every operation. The grant `*` covers every operation except those that need an explicit grant (`fs_write`, `fs_delete`, `git_exec`; the `explicit_grant` list in `principal.rs`), which only a grant naming them covers. Grants narrow the operation surface; they never widen it. The classification is one list per class in `principal.rs`, expanded into an exhaustive `match` with no wildcard arm, so a new `Request` variant does not compile until it is classified, and a test checks the lists against every variant declared in `pu-core`. A nested request (`nested_worktree`) is checked as well as its wrapper. Classify a new variant here and in `principal.rs` together.
+
+- **Admin (local only)** — daemon-wide or machine-wide state:
+  - Daemon lifecycle: `shutdown`.
+  - Project registry edits: `add_project`, `init`, `reopen_project`, `remove_project`, `reorder_projects`.
+  - Configuration: `get_global_agent_settings`, `update_global_agent_settings`, `update_agent_config`.
+  - Saved definitions, which persist and can run later: `save_template`, `delete_template`, `save_agent_def`, `delete_agent_def`, `save_swarm_def`, `delete_swarm_def`, `save_schedule`, `delete_schedule`, `enable_schedule`, `disable_schedule`, `save_trigger`, `delete_trigger`.
+  - Machine management: `push_register`, `push_unregister`, `push_devices`, `push_test`, `open_machine_home`, `spawn_machine_home`, `spawn_shell` (a shell at any path, bound to no project).
+  - Local integrations with their own credentials or local paths: `point_guard_conversation` (bridge credential), `evaluate_hook_gate` (managed Git hooks).
+- **Operation (the peer allowlist)** — project, worktree and agent operations:
+  - Discovery: `health`, `inventory`, `resolve_agent`, `subscribe_projects`.
+  - Agents and worktrees: `spawn`, `status`, `kill`, `suspend`, `resume`, `rename`, `assign_trigger`, `logs`, `read`, `agent_health`, `create_worktree`, `nested_worktree`, `delete_worktree`, `delete_worktree_local`, `diff`, `pulse`, `evaluate_gate`, `run_swarm`.
+  - Terminals: `attach`, `claim_size`, `input`, `resize`.
+  - Workspaces and status: `subscribe_workspace`, `subscribe_status`, `workspace`, `answer_workspace`.
+  - Browser: `browser`, `browser_attach`.
+  - Channels: `channel_read`, `channel_send`, `channel_edit`, `channel_react`.
+  - Conversations: every `conversation_*` request.
+  - Read-only configuration and definitions: `get_config`, `list_templates`, `get_template`, `list_agent_defs`, `get_agent_def`, `list_swarm_defs`, `get_swarm_def`, `list_schedules`, `get_schedule`, `list_triggers`, `get_trigger`.
+  - Files and git, confined to registered projects (MACH-007): `fs_list`, `fs_stat`, `fs_read`, `fs_write`, `fs_delete`, `subscribe_fs`, `attach_file`, `git_exec`. These carry the most risk on the operation surface; mesh grants must name them explicitly.
+
+! [IPC-007] New failure modes are new `Error` code strings, not a protocol bump (Hub mesh C15): `CAPACITY` (a launch beyond `max_runs` live runs), `OP_CONFLICT` (an operation ID reused with a different request), `OP_WINDOW_CLOSED` (a write in a closed or unknown operation window), and, for the per-agent command boundary and mesh control, `STALE_EPOCH`, `STALE_RUN`, `STALE_WRITER`, `STALE_REVISION`, `SEQ_GAP`, `SEQ_CONFLICT` and `GUARDIAN_DOWN`. The strings live in `pu-engine/src/engine_state` (`codes`). `RecoverRun { agent_id, mark_interrupted }` (answered by `RecoverRunResult`) is likewise additive and on the local admin surface only; an older daemon answers `PARSE_ERROR`, which `pu recover` reports as a daemon too old. `AgentStatusReport` gains the optional, flattened `run_id`, `control_epoch`, `session_revision`, `lifecycle` and `lifetime_mechanism` (DAEMON-010), omitted when the daemon keeps no run for the agent.
+
 ## Open Questions
 
 ? [IPC-003] Should the API be split into tiers or kept as one service?

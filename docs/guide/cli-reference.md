@@ -18,6 +18,7 @@
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
+| [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
 | [`pu daemon`](#daemon) | Start, stop or supervise the daemon |
 | [`pu pulse`](#pulse) | Workspace overview at a glance |
 | [`pu diff`](#diff) | Show git diffs across worktrees |
@@ -34,6 +35,7 @@
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
+| [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project; or a machine for settings that drop connections |
 
 ## init
@@ -125,6 +127,10 @@ Show workspace status.
 ```sh
 pu status [--agent <id>] [--json]
 ```
+
+Without `--agent`, status also names the computer: its machine ID (`machine_id` in JSON) and, on this computer, where its key is kept (`machine_key_backend`: `secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment reports `machine_identity_error` instead.
+
+In JSON, each agent also carries its current run, when the daemon keeps one: `run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`, `interrupted` or `unknown`), `control_epoch`, `session_revision` and `lifetime_mechanism` (how the run is kept from outliving the daemon: `job` on Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise `tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted daemon could not confirm had stopped; it keeps its place against the run limit.
 
 ## bench
 
@@ -223,6 +229,14 @@ Check daemon health.
 
 ```sh
 pu health [--json]
+```
+
+## recover
+
+Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.
+
+```sh
+pu recover <agent-id> [--mark-interrupted] [--json]
 ```
 
 ## daemon
@@ -366,6 +380,7 @@ pu browser console [--clear]
 pu browser eval <expression>
 pu browser wait [--text <text>] [--timeout <ms>]
 pu browser control human|agent
+pu browser sign-in [<url>] [--done]
 ```
 
 Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. Bare addresses get a scheme: `localhost:3000` and other local hosts become `http://`, anything else `https://`.
@@ -373,6 +388,8 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 `snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
 
 `open` loads a page off screen, for your own checks. `show` puts a page in front of the person in your workspace: it brings the page forward if it is already shown, else adds a tab to a pane that already shows your pages, else opens a new pane to the right of your chat, else adds a tab beside your chat. It never moves the person's focus. Without an address, `show` shows the `--tab` page (default: the last). With an address, both reuse a page you already have open at that address (reloading it) instead of opening another. A local file (`./index.html`, `~/designs/x/index.html`) opens as a `file://` URL.
+
+`sign-in` reopens the project's browser as a visible window on this computer, on the same profile, for sites the headless browser can't sign in to: Google, passkeys and password managers. The person signs in there and closes the window, or you run `sign-in --done`. The headless browser then has the same sign-ins. While the window is open, page actions fail with `BROWSER_SIGNING_IN`. On a machine without a display it fails with `BROWSER_NO_WINDOW`. Agents: ask the person to sign in this way when a site refuses the headless browser.
 
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 
@@ -450,7 +467,7 @@ Work with PurePoint daemons on other computers you can reach over SSH. Machines 
 pu machine list [--json]
 pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
-pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable
+pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
 pu machine start <name>                     # runs `pu health` on the machine over ssh
 ```
 
@@ -468,6 +485,18 @@ pu --machine studio attach ag-xxx
 - `init`, `channel` and `gate` work on local files and cannot be used with `--machine`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
 - Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
+
+## push
+
+The iPhones and iPads this machine's daemon sends [push notifications](push-notifications.md) to. Apps register themselves; these commands list, test and remove them. Needs daemon protocol 22 or later.
+
+```sh
+pu push devices [--json]              # devices, the events each wants, previews, last result
+pu push test <device-id> [--json]     # one test push now, no retries: sent, gone, retry or failed
+pu push remove <device-id> [--json]   # stop pushing to a device
+```
+
+To send with your own APNs key instead of the relay, see [Send with your own APNs key](push-notifications.md#send-with-your-own-apns-key).
 
 ## doctor
 

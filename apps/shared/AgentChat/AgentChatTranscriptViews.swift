@@ -39,9 +39,15 @@ nonisolated struct AgentChatTranscriptContext {
 /// Every item of the conversation as the transcript draws it.
 struct AgentChatTranscriptItems: View {
     let items: [ConversationItem]
+    /// Draw only the newest rows of a long conversation (PERF-NAV-7); nil draws every row. Pass
+    /// the same window to `AgentChatTranscript` so older rows page in near the top.
+    var window: AgentChatTranscriptWindow? = nil
+    /// The grouping, kept by the conversation so a chat drawn again does not regroup its items;
+    /// nil keeps it in this view.
+    var cache: AgentChatTranscriptCache? = nil
     let context: AgentChatTranscriptContext
     /// Not observed: refilling it during `body` does not invalidate the view.
-    @State private var cache = AgentChatTranscriptCache()
+    @State private var ownCache = AgentChatTranscriptCache()
     /// The latest context, for the rewind and fork actions of rows SwiftUI skipped: their closures
     /// were made by an earlier body. Not observed, like the cache.
     @State private var live = AgentChatTranscriptLiveContext()
@@ -54,13 +60,17 @@ struct AgentChatTranscriptItems: View {
     }
 
     private var rows: some View {
+        // Batched while the reader is away from the latest (PERF-NAV-7).
+        let items = window?.items(self.items) ?? self.items
         var context = self.context
         context.runningReviewId = AgentChatReviewResult.runningReviewId(items: items, turn: context.turn)
         live.context = context
         let live = self.live
         let undo = $undo
+        let rows = (cache ?? ownCache).rows(for: items, projectRoot: context.projectRoot)
+        let drawn = window?.visible(rows) ?? rows[...]
         return Group {
-            ForEach(cache.rows(for: items, projectRoot: context.projectRoot)) { row in
+            ForEach(drawn) { row in
                 AgentChatTranscriptRowView(
                     row: row, delivery: delivery(for: row.entry), context: context,
                     menus: Self.menus(for: row.entry, items: items, context: context),
@@ -272,6 +282,9 @@ struct AgentChatTranscript<Content: View>: View {
     var followKey: Int
     var historyCursor: String? = nil
     var loadOlder: ((String) async -> Bool)? = nil
+    /// The window `AgentChatTranscriptItems` draws: near the top its hidden rows are drawn
+    /// first, before `loadOlder` asks for older history.
+    var window: AgentChatTranscriptWindow? = nil
     @ViewBuilder var content: () -> Content
     @State private var follow = AgentChatFollowState()
     @State private var scroller = AgentChatScrollRequester()
@@ -325,7 +338,30 @@ struct AgentChatTranscript<Content: View>: View {
                 historyTask = nil
                 historyPaging = AgentChatHistoryPaging()
             }
+            .task(id: follow) {
+                // Away from the latest, streamed changes are drawn about once a second, and not
+                // mid-gesture: a batch landing under a reader flinging to the bottom would leave
+                // them short of it. Back at the latest, held changes are drawn at once, and
+                // followed.
+                guard let window else { return }
+                let following = follow.shouldFollowNewOutput
+                if window.batchChanges(!following), following {
+                    scroller.outputChanged()
+                    requestScroll(proxy)
+                }
+                guard !following, !follow.isUserScrolling else { return }
+                while !Task.isCancelled {
+                    window.applyBatch()
+                    try? await Task.sleep(for: AgentChatTranscriptWindow.batchInterval)
+                }
+            }
+            .onChange(of: follow.isFollowing) { _, following in
+                // Back at the latest: older pages revealed while reading back stop being drawn.
+                if following { window?.returnToNewestPage() }
+            }
             .onChange(of: followKey) { _, _ in
+                // Following new output: rows it adds do not widen the window either.
+                if follow.shouldFollowNewOutput { window?.returnToNewestPage() }
                 scroller.outputChanged()
                 requestScroll(proxy)
             }
@@ -354,17 +390,35 @@ struct AgentChatTranscript<Content: View>: View {
     }
 
     private func loadHistory(atTop: Bool) {
-        guard visible, let loadOlder,
-            let cursor = historyPaging.request(atTop: atTop, cursor: historyCursor)
+        let revealing = window?.hasHiddenRows == true
+        guard visible, revealing || loadOlder != nil,
+            let cursor = historyPaging.request(atTop: atTop, cursor: revealing ? Self.windowCursor : historyCursor)
         else { return }
+        if revealing {
+            // Rows already loaded: draw the next page now, keeping the reader's place.
+            if !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+            window?.revealOlder()
+            historyPaging.finish()
+            return
+        }
+        guard let loadOlder else { return historyPaging.finish() }
         historyTask = Task {
             let prepended = await loadOlder(cursor)
             guard !Task.isCancelled else { return }
-            if prepended && !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+            if prepended {
+                if !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+                // The page just loaded sits above the first drawn row: draw it, with any
+                // streamed changes held until now.
+                window?.applyBatch(force: true)
+                window?.revealOlder(force: true)
+            }
             historyPaging.finish()
             historyTask = nil
         }
     }
+
+    /// The paging request for rows already loaded but not drawn.
+    private static var windowCursor: String { "agent-chat-window" }
 
     private func requestScroll(_ proxy: ScrollViewProxy) {
         guard visible, follow.shouldFollowNewOutput else { return }
@@ -444,11 +498,13 @@ private struct AgentChatModernScrollTracking: ViewModifier {
                     contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
                     offsetY: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
             } action: { old, geometry in
+                ChatPerf.event("scroll.geometry")
                 if let offset = tracking.geometryChanged(from: old, to: geometry) {
                     position.scrollTo(y: offset)
                 }
             }
             .onScrollPhaseChange { oldPhase, phase, context in
+                ChatPerf.event("scroll.phase")
                 if phase == .tracking || phase == .interacting {
                     tracking.scrollBegan()
                 }
@@ -880,6 +936,7 @@ private struct AgentChatMessageActions: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
+        let _ = ChatPerf.event("row.messageActions.body")
         // A user message's Copy button sits below its bubble (`AgentChatUserBubble`).
         VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
             content

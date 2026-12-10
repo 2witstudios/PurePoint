@@ -19,6 +19,7 @@ import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
+import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
@@ -63,6 +64,16 @@ export type Response =
       protocol_version: number;
       projects: Array<string>;
       agent_count: number;
+      /**
+       * This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+       * daemons without an identity, and from older daemons.
+       */
+      machine_id?: string | null;
+      /**
+       * Why this daemon has no machine identity (for example a lost key that
+       * needs re-enrolment).
+       */
+      machine_identity_error?: string | null;
     }
   | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }
@@ -362,4 +373,5 @@ export type Response =
   | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
+  | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

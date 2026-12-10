@@ -25,15 +25,15 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
     var head: String?
     /// Why the identity could not be read; the checkout stays available.
     var gitIdentityError: String?
-    /// The branch against its upstream (C16); nil with no upstream or from an older daemon.
-    var upstream: UpstreamStatus?
     /// The repository's name in its original case, from the remote's path (C1 Rev 2.1.2).
     var repoName: String?
+    /// The branch against its upstream (C16); nil with no upstream or from an older daemon.
+    var upstream: UpstreamStatus?
 
     init(
         projectId: String? = nil, remoteKey: String? = nil, remoteURL: String? = nil, defaultBranch: String? = nil,
-        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
-        upstream: UpstreamStatus? = nil, repoName: String? = nil
+        currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil, repoName: String? = nil,
+        upstream: UpstreamStatus? = nil
     ) {
         self.projectId = projectId
         self.remoteKey = remoteKey
@@ -42,8 +42,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.currentBranch = currentBranch
         self.head = head
         self.gitIdentityError = gitIdentityError
-        self.upstream = upstream
         self.repoName = repoName
+        self.upstream = upstream
     }
 
     enum CodingKeys: String, CodingKey {
@@ -69,9 +69,8 @@ nonisolated struct ProjectIdentity: Equatable, Sendable, Codable {
         self.init(
             projectId: field(.projectId), remoteKey: field(.remoteKey), remoteURL: field(.remoteURL),
             defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
-            gitIdentityError: field(.gitIdentityError),
-            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil,
-            repoName: field(.repoName))
+            gitIdentityError: field(.gitIdentityError), repoName: field(.repoName),
+            upstream: (try? c.decodeIfPresent(UpstreamStatus.self, forKey: .upstream)) ?? nil)
     }
 
     /// A repository the daemon identified that has no identifying remote yet: it can be
@@ -419,7 +418,7 @@ final class ProjectGroupOrderStore {
     /// project takes the next slot a shown project held, so the keys of projects not on screen
     /// now (a computer that is offline) keep their places. Shown projects `saved` never held
     /// go after it, in their new order.
-    nonisolated static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
+    static func merged(_ shown: [String], into saved: [String], groups: [ProjectGroup]) -> [String] {
         var owner: [String: String] = [:]
         for group in groups {
             for key in [group.id] + group.legacyKeys { owner[key] = group.id }

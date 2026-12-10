@@ -20,6 +20,7 @@ const FIRST_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 const OPEN_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 use crate::engine::Engine;
+use crate::principal::Principal;
 use pu_core::protocol::{Request, Response};
 
 type IpcReader = BufReader<pu_transport::ReadHalf>;
@@ -28,6 +29,8 @@ type IpcWriter = pu_transport::WriteHalf;
 mod signals;
 mod streams;
 
+#[cfg(test)]
+mod principal_tests;
 #[cfg(test)]
 mod tests;
 
@@ -269,6 +272,9 @@ impl IpcServer {
 
     /// Handles a single parsed request line. Returns `true` to continue the
     /// connection loop, `false` to break.
+    ///
+    /// The socket admits only the daemon's own user, so every caller here is
+    /// [`Principal::Local`].
     async fn dispatch_request(
         line: &str,
         reader: &mut IpcReader,
@@ -276,6 +282,28 @@ impl IpcServer {
         writer: &mut IpcWriter,
         engine: &Arc<Engine>,
         shutdown: &Notify,
+    ) -> bool {
+        Self::dispatch_request_as(
+            line,
+            reader,
+            pending,
+            writer,
+            engine,
+            shutdown,
+            &Principal::Local,
+        )
+        .await
+    }
+
+    /// [`Self::dispatch_request`] on behalf of `principal`.
+    async fn dispatch_request_as(
+        line: &str,
+        reader: &mut IpcReader,
+        pending: &mut Vec<u8>,
+        writer: &mut IpcWriter,
+        engine: &Arc<Engine>,
+        shutdown: &Notify,
+        principal: &Principal,
     ) -> bool {
         let mut request: Request = match serde_json::from_str(line.trim()) {
             Ok(r) => r,
@@ -288,6 +316,13 @@ impl IpcServer {
             }
         };
 
+        // Before anything else looks at the request: an admin request a principal may
+        // not call must neither shut the daemon down nor open a stream.
+        if let Err(denied) = principal.authorize(&request) {
+            return write_response(writer, &denied.into_response())
+                .await
+                .is_ok();
+        }
         if let Err(response) = engine.prepare_request(&mut request).await {
             return write_response(writer, &response).await.is_ok();
         }
@@ -328,10 +363,10 @@ impl IpcServer {
             tokio::select! {
                 biased;
                 _ = reader.read_u8() => return false,
-                response = engine.handle_prepared_request(request) => response,
+                response = engine.handle_prepared_request_as(principal, request) => response,
             }
         } else {
-            engine.handle_prepared_request(request).await
+            engine.handle_prepared_request_as(principal, request).await
         };
         // Listen before acknowledging, so a command sent right after the ack reaches this app.
         let workspace_rx = match (&stream_mode, &response) {

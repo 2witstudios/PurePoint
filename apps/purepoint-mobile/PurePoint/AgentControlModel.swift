@@ -58,6 +58,10 @@ import UserNotifications
     private var pendingOpen: AgentPendingOpen?
     // Legacy bridge agents may lack a registered project association.
     private var resumeScope: AgentScope?
+    /// An agent a tapped push asked for, opened once its computer's inventory shows it (PUSH-4.2).
+    private var pushScope: AgentScope?
+    /// Bumped whenever a tapped push opens its agent, so the screen shows it.
+    @Published private(set) var pushOpenRevision = 0
     private var workspaceSelection: WorkspaceAgentDestination?
     private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
@@ -704,7 +708,24 @@ import UserNotifications
         }
     }
 
+    /// A tapped push: open its agent now, or once the computer's inventory lists it.
+    func openFromPush(host: String, machine: String, agent: String) {
+        pushScope = AgentScope(host: host, machine: machine, agent: agent)
+        openPushScopeIfListed()
+    }
+
+    private func openPushScopeIfListed() {
+        guard let scope = pushScope, scope.host == host, connected, permission != .off,
+            let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
+            let agent = machine.agents.first(where: { $0.id == scope.agent })
+        else { return }
+        pushScope = nil
+        open(machine: machine, agent: agent, context: generation)
+        if selected == scope { pushOpenRevision += 1 }
+    }
+
     private func resumeAfterReconnect(in inventory: AgentInventory) {
+        if pushScope != nil { openPushScopeIfListed(); if pushScope == nil { return } }
         guard selected == nil else { return }
         if let destination = workspaceSelection {
             guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,

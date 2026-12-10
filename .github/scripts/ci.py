@@ -30,6 +30,7 @@ def components(paths, full=False):
             "macos": True, "mobile": True, "mobile_swift": True,
             "packaging": True, "release_archive": True, "universal": True,
             "linux_phone": True, "runtime_targets": RUNTIME_TARGETS,
+            "crates": True,
         }
     shared = any(
         path in {".github/workflows/macos.yml", ".github/workflows/release-proof.yml", ".github/workflows/release.yml"} or path.startswith((".github/scripts/", "apps/shared/"))
@@ -91,6 +92,9 @@ def components(paths, full=False):
         "universal": False,
         "linux_phone": linux_phone,
         "runtime_targets": RUNTIME_TARGETS[:1],
+        # A step, not a job: the macOS job's run-lifetime proofs (C14) run
+        # only when the Rust crates change.
+        "crates": packaged_rust,
     }
 
 

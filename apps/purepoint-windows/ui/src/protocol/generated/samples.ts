@@ -1184,6 +1184,7 @@ export const responseOutputs: Response[] = [
       width: 1280,
       height: 800,
       opener: 'ag-1',
+      passkey_refused: 'example.com',
     },
     reused: true,
   },

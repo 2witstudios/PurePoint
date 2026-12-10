@@ -357,6 +357,8 @@ async fn given_incompatible_daemon_should_not_post_channel_message() {
             protocol_version: 6,
             projects: vec![],
             agent_count: 1,
+            machine_id: None,
+            machine_identity_error: None,
         };
         write
             .write_all((serde_json::to_string(&response).unwrap() + "\n").as_bytes())

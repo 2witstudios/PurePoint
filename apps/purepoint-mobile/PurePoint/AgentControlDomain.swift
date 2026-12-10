@@ -880,6 +880,25 @@ enum PhoneBrowserDriver {
     static let updateNeeded = "Update PurePoint on that computer to view its browser from iPhone."
 }
 
+/// Pasting into a page the phone drives: there is no edit menu on the canvas, so passwords
+/// and codes copied from another app arrive through the driving bar's Paste button.
+enum PhoneBrowserPaste {
+    /// The bridge's limit on one text input (UTF-8 bytes).
+    static let maxBytes = 64 * 1024
+
+    /// What to type for pasted text: the first string, without the line break a copied
+    /// password or code often ends with (it could submit a form), or nil when there is
+    /// nothing to type or it is over the bridge's limit.
+    static func text(from strings: [String]) -> String? {
+        guard var text = strings.first else { return nil }
+        while let last = text.last, last.isNewline { text.removeLast() }
+        guard !text.isEmpty, text.utf8.count <= maxBytes else { return nil }
+        return text
+    }
+
+    static let tooLong = "That's too much text to paste into the page."
+}
+
 /// One `browser.*` event from the bridge, for the browser stream it names.
 struct PhoneBrowserEvent: Sendable {
     enum Kind: Sendable {

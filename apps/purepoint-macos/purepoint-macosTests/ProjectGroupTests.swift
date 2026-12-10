@@ -423,7 +423,8 @@ struct ProjectGroupTests {
         app.machines = [alpha, zeta]
 
         let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
-        let selection = try #require(SidebarTree.selection(for: try #require(nodes.first)))
+        let first = try #require(nodes.first)
+        let selection = try #require(SidebarTree.selection(for: first))
         #expect(selection == .projectGroup(repo.projectId!, checkout: alphaCheckout.projectId))
         app.updateActiveProject(for: selection)
         #expect(app.activeProjectRoot == alphaCheckout.projectId)
@@ -450,7 +451,12 @@ struct ProjectGroupTests {
 
     @Test func givenTheLocalDaemonLostMidSessionShouldGreyTheLocalCheckoutsAndRecover() throws {
         let app = AppState(service: GroupTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
-        let local = checkout("/Users/me/pp")
+        // applyLocalProjects opens only a folder that exists, so the checkout is a real one.
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("pp-local-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: made, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: made) }
+        let root = AppState.canonicalPath(made)
+        let local = checkout(root)
         func localRow() throws -> SidebarRowPresentation {
             let nodes = SidebarTree.build(
                 projects: [local], machines: [], workspacesByProject: [:], localName: "Mac",

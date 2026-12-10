@@ -33,18 +33,21 @@ export interface ProjectIdentity {
   /** Why the identity could not be read; the checkout stays available. */
   readonly gitIdentityError: string | null;
   /**
-   * The branch against its upstream (C16). Absent with no upstream or from an older daemon; only
-   * set when reported, so an identity without it compares equal to one from before C16.
-   */
-  readonly upstream?: UpstreamStatus;
-  /**
    * The repository's name in its original case, from the remote's path (C1 Rev 2.1.2). Only set
    * when reported, so an identity without it compares equal to one from an older daemon.
    */
   readonly repoName?: string;
+  /**
+   * The branch against its upstream (C16). Absent with no upstream or from an older daemon; only
+   * set when reported, so an identity without it compares equal to one from before C16.
+   */
+  readonly upstream?: UpstreamStatus;
 }
 
-/** The identity fields as a report carries them: the generated `ProjectGitIdentity`. */
+/**
+ * The identity fields as a report carries them: the generated `ProjectGitIdentity`, `repo_name`
+ * (C1 Rev 2.1.2) and `upstream` (C16, read leniently by `upstreamFromWire`) included.
+ */
 export type ProjectIdentityReport = ProjectGitIdentity;
 
 function text(value: unknown): string | null {
@@ -66,12 +69,12 @@ export function identityFromWire(entry: ProjectIdentityReport): ProjectIdentity 
     gitIdentityError: text(entry.git_identity_error),
   };
   if (!Object.values(identity).some((value) => value !== null)) return null;
-  const upstream = upstreamFromWire(entry.upstream);
   const repoName = text(entry.repo_name);
+  const upstream = upstreamFromWire(entry.upstream);
   return {
     ...identity,
-    ...(upstream === null ? {} : { upstream }),
     ...(repoName === null ? {} : { repoName }),
+    ...(upstream === null ? {} : { upstream }),
   };
 }
 

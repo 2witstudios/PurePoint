@@ -59,6 +59,8 @@ nonisolated enum BrowserJSONValue: Decodable, Sendable {
 /// The browser ops a pane sends. A `nil` tab id means the stream's tab.
 nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
     case open(url: String?)
+    /// Restart the project's browser in a visible window to sign in; `done` closes it.
+    case signIn(url: String?, done: Bool)
     case close(tabId: String?)
     case navigate(tabId: String?, url: String)
     /// `back`, `forward` or `reload`.
@@ -77,6 +79,10 @@ nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
         case .open(let url):
             try c.encode("open", forKey: .key("action"))
             try c.encodeIfPresent(url, forKey: .key("url"))
+        case .signIn(let url, let done):
+            try c.encode("sign_in", forKey: .key("action"))
+            try c.encodeIfPresent(url, forKey: .key("url"))
+            if done { try c.encode(true, forKey: .key("done")) }
         case .close(let tabId):
             try c.encode("close", forKey: .key("action"))
             try tab(tabId)

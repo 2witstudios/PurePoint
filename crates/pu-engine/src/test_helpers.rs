@@ -66,10 +66,17 @@ pub(crate) const ECHO_COMMAND: &str = "/bin/cat";
 pub(crate) const ECHO_COMMAND: &str = "findstr.exe x*";
 
 /// Type `marker` and Enter into an [`ECHO_COMMAND`] session and wait until
-/// the terminal echoes it: the terminal's startup paint (a ConPTY clears the
-/// screen first) is in the buffer by then. (conhost may still retitle the
-/// window afterwards, which draws nothing.)
+/// the session is quiet again, so the caller's next step (an attach replay or
+/// a baseline) sees no late output from it as a stray Output frame.
+///
+/// On a tty the marker shows up twice: the terminal echoes the typed line,
+/// then `cat` prints its own copy. `findstr` prints nothing until its input
+/// ends, so a ConPTY shows only the console's echo, and conhost then still
+/// writes a window title and a cursor show. Each platform's copies are awaited,
+/// then a quiet spell covers whatever the terminal draws after them.
 pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]) {
+    const COPIES: usize = if cfg!(windows) { 1 } else { 2 };
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(250);
     let mut line = marker.to_vec();
     // The console's line editing ends a line on Enter (`\r`); a tty on `\n`.
     line.push(if cfg!(windows) { b'\r' } else { b'\n' });
@@ -85,20 +92,26 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
         Response::Ok
     ));
     let buffer = engine.get_attach_handles(agent_id).await.unwrap().0;
+    let copies = |data: &[u8]| data.windows(marker.len()).filter(|w| *w == marker).count();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while !buffer
-            .read_from(0)
-            .0
-            .windows(marker.len())
-            .any(|w| w == marker)
-        {
+        while copies(&buffer.read_from(0).0) < COPIES {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut seen = buffer.read_from(0).0.len();
+        let mut quiet_since = tokio::time::Instant::now();
+        while quiet_since.elapsed() < QUIET {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let now = buffer.read_from(0).0.len();
+            if now != seen {
+                seen = now;
+                quiet_since = tokio::time::Instant::now();
+            }
         }
     })
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "echo session never echoed its marker: {:?}",
+            "echo session never echoed its marker {COPIES} time(s) and went quiet: {:?}",
             String::from_utf8_lossy(&buffer.read_from(0).0)
         )
     });

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub(super) use unix as platform;
 #[cfg(windows)]
 pub(super) use windows as platform;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 pub(super) mod windows;
 
@@ -142,13 +144,42 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// The command-line flags for a headless, pipe-driven browser on `profile`. As
+/// How the browser runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Headless, shown in panes: the usual browser.
+    Headless,
+    /// A visible window on this machine, for signing in to sites that refuse a
+    /// headless or automated browser (Google), or that need the browser's own UI
+    /// (passkeys, password managers).
+    SignIn,
+}
+
+/// Whether `executable` can open a window: `chrome-headless-shell` cannot.
+pub fn can_sign_in(executable: &Path) -> bool {
+    !executable
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().contains("headless-shell"))
+}
+
+/// Whether a window can be shown here. Linux needs an X or Wayland display; macOS
+/// and Windows daemons run in the person's session.
+pub fn has_display() -> bool {
+    if cfg!(target_os = "linux") {
+        ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    } else {
+        true
+    }
+}
+
+/// The command-line flags for a pipe-driven browser on `profile`. As
 /// `OsString`s, so a profile path that is not UTF-8 reaches Chromium unchanged.
-pub fn args(profile: &Path, as_root: bool) -> Vec<std::ffi::OsString> {
+pub fn args(profile: &Path, as_root: bool, mode: Mode) -> Vec<std::ffi::OsString> {
     let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
     user_data_dir.push(profile.as_os_str());
     let mut args: Vec<std::ffi::OsString> = vec![
-        "--headless=new".into(),
         "--remote-debugging-pipe".into(),
         user_data_dir,
         "--no-first-run".into(),
@@ -157,11 +188,28 @@ pub fn args(profile: &Path, as_root: bool) -> Vec<std::ffi::OsString> {
         "--disable-features=Translate,MediaRouter,OptimizationHints".into(),
         "--mute-audio".into(),
         format!("--window-size={DEFAULT_WIDTH},{DEFAULT_HEIGHT}").into(),
-        // Screencast frames are captured at the browser's own scale, not the emulated one, so
-        // without this a Retina pane gets 1x frames. Each viewer's frames are still capped at
-        // its own width x scale, so a 1x pane gets 1x frames.
-        format!("--force-device-scale-factor={CAPTURE_SCALE}").into(),
     ];
+    // Both modes encrypt cookies with the same key, so a sign-in made in the window
+    // is readable by the headless browser after it (macOS: headless and windowed
+    // Chrome otherwise pick different keys). This never touches the login keychain.
+    if cfg!(target_os = "macos") {
+        args.push("--use-mock-keychain".into());
+    }
+    match mode {
+        Mode::Headless => {
+            args.insert(0, "--headless=new".into());
+            // Screencast frames are captured at the browser's own scale, not the emulated
+            // one, so without this a Retina pane gets 1x frames. Each viewer's frames are
+            // still capped at its own width x scale, so a 1x pane gets 1x frames.
+            args.push(format!("--force-device-scale-factor={CAPTURE_SCALE}").into());
+        }
+        Mode::SignIn => {
+            // The DevTools pipe sets navigator.webdriver even in a window, and Google
+            // refuses to sign in a browser that reports it. A windowed browser already
+            // sends its real user agent (no "HeadlessChrome").
+            args.push("--disable-blink-features=AutomationControlled".into());
+        }
+    }
     if as_root {
         // Chromium refuses to run its sandbox as root (containers, some servers).
         args.push("--no-sandbox".into());
@@ -243,6 +291,7 @@ pub(super) mod unix {
         executable: &Path,
         args: &[std::ffi::OsString],
         log: Option<&Path>,
+        own_permissions: bool,
     ) -> std::io::Result<Launched> {
         // Browser reads `to_browser_read` (fd 3), writes `from_browser_write` (fd 4).
         let (to_browser_read, to_browser_write) = cloexec_pipe()?;
@@ -256,6 +305,30 @@ pub(super) mod unix {
         let reader = pipe::Receiver::from_owned_fd(from_browser_read)?;
         let writer = pipe::Sender::from_owned_fd(to_browser_write)?;
 
+        let log = log.and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
+        #[cfg(target_os = "macos")]
+        if own_permissions {
+            let pid = super::macos::spawn(executable, args, child_in, child_out, log.as_ref())?;
+            drop(to_browser_read);
+            drop(from_browser_write);
+            return Ok(Launched {
+                child: Child {
+                    pid: u32::try_from(pid).ok(),
+                    process: Process::Spawned(super::macos::Spawned::new(pid)),
+                },
+                reader,
+                writer,
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = own_permissions;
+
         let mut command = tokio::process::Command::new(executable);
         command
             .args(args)
@@ -264,13 +337,7 @@ pub(super) mod unix {
             .kill_on_drop(true)
             // Its own group, so stopping it also stops its renderer processes.
             .process_group(0);
-        match log.and_then(|p| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
-        }) {
+        match log {
             Some(file) => command.stderr(file),
             None => command.stderr(std::process::Stdio::null()),
         };
@@ -297,7 +364,7 @@ pub(super) mod unix {
         Ok(Launched {
             child: Child {
                 pid: child.id(),
-                process: child,
+                process: Process::Tokio(child),
             },
             reader,
             writer,
@@ -306,7 +373,14 @@ pub(super) mod unix {
 
     pub struct Child {
         pid: Option<u32>,
-        process: tokio::process::Child,
+        process: Process,
+    }
+
+    enum Process {
+        Tokio(tokio::process::Child),
+        /// Started with posix_spawn so it owns its own permissions (macOS sign-in).
+        #[cfg(target_os = "macos")]
+        Spawned(super::macos::Spawned),
     }
 
     impl Child {
@@ -323,11 +397,23 @@ pub(super) mod unix {
 
         pub fn stop(&mut self) {
             self.stop_tree();
-            let _ = self.process.start_kill();
+            match &mut self.process {
+                Process::Tokio(child) => {
+                    let _ = child.start_kill();
+                }
+                #[cfg(target_os = "macos")]
+                Process::Spawned(child) => child.kill(),
+            }
         }
 
         pub async fn wait(&mut self) -> std::io::Result<()> {
-            self.process.wait().await?;
+            match &mut self.process {
+                Process::Tokio(child) => {
+                    child.wait().await?;
+                }
+                #[cfg(target_os = "macos")]
+                Process::Spawned(child) => child.wait().await?,
+            }
             self.pid = None;
             Ok(())
         }
@@ -386,7 +472,7 @@ mod tests {
     fn given_root_should_disable_the_sandbox_and_always_use_the_pipe() {
         let profile = Path::new("/p");
         let has = |args: &[std::ffi::OsString], flag: &str| args.iter().any(|a| a == flag);
-        let as_user = args(profile, false);
+        let as_user = args(profile, false, Mode::Headless);
         assert!(has(&as_user, "--remote-debugging-pipe"));
         assert!(has(&as_user, "--user-data-dir=/p"));
         assert!(has(&as_user, "--force-device-scale-factor=2"));
@@ -396,7 +482,40 @@ mod tests {
                 .any(|a| a.to_string_lossy().starts_with("--remote-debugging-port"))
         );
         assert!(!has(&as_user, "--no-sandbox"));
-        assert!(has(&args(profile, true), "--no-sandbox"));
+        assert!(has(&args(profile, true, Mode::Headless), "--no-sandbox"));
+        assert!(has(&as_user, "--headless=new"));
+        assert!(!has(
+            &as_user,
+            "--disable-blink-features=AutomationControlled"
+        ));
+    }
+
+    #[test]
+    fn given_sign_in_should_open_a_window_that_does_not_report_automation() {
+        let has = |args: &[std::ffi::OsString], flag: &str| args.iter().any(|a| a == flag);
+        let window = args(Path::new("/p"), false, Mode::SignIn);
+        assert!(!has(&window, "--headless=new"));
+        assert!(has(&window, "--remote-debugging-pipe"));
+        assert!(has(
+            &window,
+            "--disable-blink-features=AutomationControlled"
+        ));
+        assert!(!window.iter().any(|a| {
+            a.to_string_lossy()
+                .starts_with("--force-device-scale-factor")
+        }));
+        // Same cookie key in both modes, or the window's sign-ins are unreadable headless.
+        assert_eq!(
+            has(&window, "--use-mock-keychain"),
+            has(
+                &args(Path::new("/p"), false, Mode::Headless),
+                "--use-mock-keychain"
+            )
+        );
+        assert!(can_sign_in(Path::new(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        )));
+        assert!(!can_sign_in(Path::new("/opt/chrome-headless-shell")));
     }
 
     #[test]

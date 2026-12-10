@@ -9,6 +9,8 @@
 pub mod cdp;
 pub mod keys;
 pub mod launch;
+pub mod passkeys;
+pub mod session_cookies;
 pub mod snapshot;
 pub mod tab;
 
@@ -45,6 +47,14 @@ const MAX_WAIT: Duration = Duration::from_secs(120);
 const IDLE_STOP: Duration = Duration::from_secs(30 * 60);
 /// How long a stopped browser may take to exit before its profile is reused.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a browser asked to close (`Browser.close`) may take to write its
+/// cookies and storage and exit before it is killed. Chromium writes cookies to
+/// disk only every ~30 s, so a kill loses a sign-in made just before the stop.
+/// How long a profile lock that reads as held is retried before the open fails:
+/// long enough for a forked process's copy of a just-released lock to close.
+const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(2);
+const PROFILE_LOCK_RETRY: Duration = Duration::from_millis(50);
+const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
@@ -110,6 +120,13 @@ pub struct Instance {
     last_used: std::sync::Mutex<tokio::time::Instant>,
     /// Opens creating a tab right now: the browser is not retired while any runs.
     pending_opens: std::sync::atomic::AtomicUsize,
+    /// Set once the browser has been asked to close: its tabs go before its pipe
+    /// does, and no op may land on a browser that is exiting.
+    closing: std::sync::atomic::AtomicBool,
+    /// The browser's profile directory, where its session cookies are kept between runs.
+    profile: PathBuf,
+    /// A visible sign-in window (`launch::Mode::SignIn`) rather than the headless browser.
+    sign_in: bool,
 }
 
 impl Drop for Instance {
@@ -121,12 +138,14 @@ impl Drop for Instance {
 }
 
 impl Instance {
-    /// Stops the browser's process tree and waits (up to 5 s) for it to exit.
+    /// Closes the browser (killing it if it does not close) and waits for it to exit.
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match stop_child(child, wait).await {
+        match close_child(&self.cdp, &self.profile, child, wait).await {
             Ok(()) => true,
             Err(child) => {
                 *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -157,13 +176,19 @@ impl Instance {
         Ok(())
     }
 
+    /// Running and not asked to close.
+    fn is_usable(&self) -> bool {
+        self.cdp.is_alive() && !self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn touch(&self) {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
     }
 
-    /// Unused for `idle` with nobody watching any of its tabs.
+    /// Unused for `idle` with nobody watching any of its tabs and no open underway.
     fn is_idle(&self, idle: Duration) -> bool {
-        if self.tab_list().iter().any(|t| t.has_viewers()) {
+        let opening = self.pending_opens.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        if opening || self.tab_list().iter().any(|t| t.has_viewers()) {
             self.touch();
             return false;
         }
@@ -318,6 +343,12 @@ impl Instance {
         ] {
             self.cdp.call(session, domain, json!({})).await?;
         }
+        if self.sign_in {
+            // The window sets the page's size; the pane only watches it.
+            tab.mark_sign_in();
+            return Ok(());
+        }
+        refuse_passkeys(&self.cdp, session).await;
         apply_viewport(&self.cdp, tab, tab.viewport()).await
     }
 
@@ -426,6 +457,76 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
         .and_then(Value::as_array)
         .map_or(0, |e| e.len() as i64);
     tab.set_history_for(revision, index > 0, index + 1 < count);
+}
+
+/// Installs the passkey script (see `passkeys`) in the tab's current and later
+/// documents. Best effort: a browser that refuses it still gets a working tab,
+/// only without the passkey notice.
+async fn refuse_passkeys(cdp: &Cdp, session: Option<&str>) {
+    let installed = async {
+        cdp.call(
+            session,
+            "Runtime.addBinding",
+            json!({ "name": passkeys::BINDING }),
+        )
+        .await?;
+        cdp.call(
+            session,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": passkeys::SCRIPT, "runImmediately": true }),
+        )
+        .await
+    };
+    if let Err(error) = installed.await {
+        tracing::debug!("could not install the passkey script: {error:?}");
+    }
+}
+
+/// Saves its session cookies (see `session_cookies`), then asks the browser to
+/// close (`Browser.close`), so it writes its cookies and storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
+/// browser that does not is stopped as `stop_child` does. One whose pipe has
+/// already closed is usually exiting, so it gets the same time before a kill.
+/// A zero `wait` skips all this, as `stop_child` never confirms an exit then.
+async fn close_child(
+    cdp: &Cdp,
+    profile: &Path,
+    child: Option<platform::Child>,
+    wait: Duration,
+) -> std::result::Result<(), platform::Child> {
+    let Some(mut child) = child else {
+        return Ok(()); // already reaped
+    };
+    if !wait.is_zero() && track_exit(&child) {
+        if cdp.is_alive() {
+            session_cookies::save(cdp, profile).await;
+            // The browser may exit before it answers; either way it has the request.
+            let _ = cdp
+                .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                .await;
+        }
+        if let Ok(Ok(())) = tokio::time::timeout(GRACEFUL_EXIT, child.wait()).await {
+            return Ok(());
+        }
+        tracing::debug!(
+            pid = child.id(),
+            "browser did not close in time; stopping it"
+        );
+    }
+    stop_child(Some(child), wait).await
+}
+
+/// Before a browser exits on its own, Windows needs its processes tracked so the
+/// exit can be confirmed once the job's count reaches zero. False if they cannot
+/// be, and the browser is stopped instead.
+fn track_exit(child: &platform::Child) -> bool {
+    #[cfg(windows)]
+    if let Err(error) = child.remember_processes() {
+        tracing::debug!(%error, "could not track browser shutdown; stopping it instead");
+        return false;
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+    true
 }
 
 /// Stops a browser's process tree and waits (up to `wait`) for it to exit.
@@ -629,7 +730,7 @@ impl BrowserManager {
             .lock()
             .await
             .get(root)
-            .filter(|instance| instance.cdp.is_alive())
+            .filter(|instance| instance.is_usable())
             .cloned()
     }
 
@@ -658,7 +759,7 @@ impl BrowserManager {
         let dead = {
             let mut instances = self.instances.lock().await;
             match instances.get(root) {
-                Some(instance) if instance.cdp.is_alive() => {
+                Some(instance) if instance.is_usable() => {
                     // Counted while the map is held, so a Close cannot retire it in between.
                     instance
                         .pending_opens
@@ -679,7 +780,7 @@ impl BrowserManager {
                 "the project's previous browser has not exited yet; try again shortly",
             ));
         }
-        let instance = self.launch(root).await?;
+        let instance = self.launch(root, launch::Mode::Headless).await?;
         // Shutdown began while this browser started: it never becomes reachable.
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             // Not confirmed gone: kept, so shutdown (waiting on this startup lock)
@@ -742,6 +843,64 @@ impl BrowserManager {
         }
     }
 
+    /// Replaces the project's headless browser with a visible window on the same
+    /// profile (closed gracefully first, so nothing signed in is lost). A sign-in
+    /// window already open is kept. When the person closes the window, it is closed
+    /// in turn, and the next op starts the headless browser on what they signed in to.
+    async fn begin_sign_in(&self, root: &str) -> Result<()> {
+        let startup = self
+            .startups
+            .lock()
+            .await
+            .entry(root.to_string())
+            .or_default()
+            .clone();
+        let _starting = startup.lock().await;
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Self::closing_error());
+        }
+        if self
+            .instances
+            .lock()
+            .await
+            .get(root)
+            .is_some_and(|i| i.sign_in && i.is_usable())
+        {
+            return Ok(());
+        }
+        let executable = self.executable.clone().or_else(Self::executable);
+        if executable
+            .as_deref()
+            .is_some_and(|e| !launch::can_sign_in(e))
+            || !launch::has_display()
+        {
+            return Err(BrowserError::new(
+                "BROWSER_NO_WINDOW",
+                "this machine's browser cannot open a window (no display, or only chrome-headless-shell); sign in on a machine with Chrome and a screen",
+            ));
+        }
+        let current = self.instances.lock().await.remove(root);
+        if let Some(current) = current
+            && !current.stop_and_wait(self.exit_wait).await
+        {
+            self.instances
+                .lock()
+                .await
+                .insert(root.to_string(), current);
+            return Err(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the project's browser has not exited yet; try again shortly",
+            ));
+        }
+        let instance = self.launch(root, launch::Mode::SignIn).await?;
+        self.instances
+            .lock()
+            .await
+            .insert(root.to_string(), instance.clone());
+        tokio::spawn(watch_sign_in(Arc::downgrade(&instance)));
+        Ok(())
+    }
+
     fn executable() -> Option<PathBuf> {
         let path = std::env::var_os("PATH");
         let configured = std::env::var_os(launch::BROWSER_ENV);
@@ -752,7 +911,7 @@ impl BrowserManager {
         self.base_dir.is_some() && (self.executable.is_some() || Self::executable().is_some())
     }
 
-    async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
+    async fn launch(&self, root: &str, mode: launch::Mode) -> Result<Arc<Instance>> {
         let executable = self
             .executable
             .clone()
@@ -792,16 +951,18 @@ impl BrowserManager {
             ));
         }
         // Only the profile's owner may prepare Chromium's singleton files.
-        self.own_profile(root, &profile)?;
+        self.own_profile(root, &profile).await?;
         platform::prepare_profile(&profile).await.map_err(|e| {
             BrowserError::new(
                 "BROWSER_PROFILE_IN_USE",
                 format!("{}: {e}", profile.display()),
             )
         })?;
-        let args = launch::args(&profile, platform::as_root());
+        let args = launch::args(&profile, platform::as_root(), mode);
         let log = base.join("chromium.log");
-        let launched = platform::spawn(&executable, &args, Some(&log))
+        // A window answers for its own Bluetooth permission (phone passkeys) on macOS.
+        let own_permissions = mode == launch::Mode::SignIn;
+        let launched = platform::spawn(&executable, &args, Some(&log), own_permissions)
             .await
             .map_err(|e| {
                 BrowserError::new(
@@ -851,6 +1012,8 @@ impl BrowserManager {
                 return Err(error);
             }
         };
+        // Before any tab opens, so the first page already has them.
+        session_cookies::restore(&cdp, &profile).await;
         tracing::info!(project_root = root, pid, browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
@@ -861,6 +1024,9 @@ impl BrowserManager {
             screenshots,
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
+            closing: std::sync::atomic::AtomicBool::new(false),
+            profile,
+            sign_in: mode == launch::Mode::SignIn,
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
@@ -870,7 +1036,25 @@ impl BrowserManager {
     /// Takes (once per daemon) an exclusive lock on the project's profile, held until
     /// shutdown. Refused while another process holds it; a lock left by a process that
     /// died is released by the kernel, so a stale profile is still reclaimed.
-    fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
+    async fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
+        // A process forked in this daemon (another project's browser, an agent)
+        // holds a copy of every descriptor, this lock's included, until it execs, so
+        // a lock just released here can still read as held for a moment.
+        let deadline = tokio::time::Instant::now() + PROFILE_LOCK_WAIT;
+        loop {
+            match self.try_own_profile(root, profile) {
+                Err(error)
+                    if error.code == "BROWSER_PROFILE_IN_USE"
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(PROFILE_LOCK_RETRY).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn try_own_profile(&self, root: &str, profile: &Path) -> Result<()> {
         let mut locks = self.profile_locks.lock().unwrap_or_else(|e| e.into_inner());
         if locks.contains_key(root) {
             return Ok(());
@@ -950,7 +1134,32 @@ impl BrowserManager {
                 };
                 return Ok(Response::BrowserTabs { tabs });
             }
+            BrowserOp::SignIn { url, done } => {
+                if done {
+                    if let Some(instance) = self.existing(root).await.filter(|i| i.sign_in) {
+                        instance.stop_and_wait(self.exit_wait).await;
+                    }
+                    return Ok(Response::Ok);
+                }
+                self.begin_sign_in(root).await?;
+                let opened =
+                    Box::pin(self.run(root, BrowserOp::Open { url, opener: None }, caller, None))
+                        .await?;
+                if let Response::BrowserTab { tab, .. } = &opened
+                    && let Some(instance) = self.existing(root).await
+                    && let Ok(tab) = instance.resolve(Some(&tab.tab_id))
+                {
+                    let _ = instance
+                        .cdp
+                        .call(Some(&tab.session_id), "Page.bringToFront", json!({}))
+                        .await;
+                }
+                return Ok(opened);
+            }
             BrowserOp::Open { url, opener } => {
+                if opener.is_some() && self.existing(root).await.is_some_and(|i| i.sign_in) {
+                    return Err(signing_in_error());
+                }
                 let url = url.filter(|u| !u.trim().is_empty());
                 // Counted as a pending open from inside `get_or_launch`.
                 let instance = self.get_or_launch(root).await?;
@@ -1031,6 +1240,9 @@ impl BrowserManager {
         let instance = self.running(root).await?;
         instance.touch();
         let tab = instance.resolve(op.tab_id())?;
+        if op.acts_on_page() && caller == Caller::Agent && instance.sign_in {
+            return Err(signing_in_error());
+        }
         if op.acts_on_page() && caller == Caller::Agent && tab.driver() == BrowserDriver::Human {
             return Err(BrowserError::new(
                 "BROWSER_HUMAN_DRIVING",
@@ -1040,7 +1252,10 @@ impl BrowserManager {
         let cdp = &instance.cdp;
         let session = Some(tab.session_id.as_str());
         match op {
-            BrowserOp::Open { .. } | BrowserOp::List | BrowserOp::Close { .. } => unreachable!(),
+            BrowserOp::Open { .. }
+            | BrowserOp::List
+            | BrowserOp::Close { .. }
+            | BrowserOp::SignIn { .. } => unreachable!(),
             BrowserOp::Navigate { url, .. } => {
                 navigate(cdp, &tab, &url).await?;
                 Ok(Response::BrowserTab {
@@ -1195,6 +1410,10 @@ impl BrowserManager {
                 scale,
                 ..
             } => {
+                if instance.sign_in {
+                    // The window sets the page's size; panes only watch it.
+                    return Ok(Response::Ok);
+                }
                 let viewport = Viewport {
                     width: width.clamp(200, 4000),
                     height: height.clamp(150, 4000),
@@ -1236,8 +1455,56 @@ impl BrowserManager {
     }
 }
 
-/// Stops the browser once it has gone unused, by ending its process tree: the
-/// pump then closes its tabs, and the next op starts a fresh browser.
+fn signing_in_error() -> BrowserError {
+    BrowserError::new(
+        "BROWSER_SIGNING_IN",
+        "a person is signing in, in the browser window; wait until they close it",
+    )
+}
+
+/// How often an open sign-in window's session cookies are saved, so they survive
+/// the person quitting the browser outright rather than closing its window.
+const SIGN_IN_SAVE: Duration = Duration::from_secs(5);
+
+/// Closes the sign-in window's browser once the person has closed its last tab,
+/// saving its session cookies as it goes.
+async fn watch_sign_in(instance: Weak<Instance>) {
+    let mut had_tab = false;
+    let mut since_save = Duration::ZERO;
+    let tick = Duration::from_millis(500);
+    loop {
+        tokio::time::sleep(tick).await;
+        let Some(instance) = instance.upgrade() else {
+            return;
+        };
+        if !instance.is_usable() {
+            return;
+        }
+        let opening = instance
+            .pending_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0;
+        if !instance.is_empty() {
+            had_tab = true;
+        } else if had_tab && !opening {
+            tracing::info!(
+                pid = instance.pid,
+                "sign-in window closed; back to headless"
+            );
+            instance.stop_and_wait(EXIT_WAIT).await;
+            return;
+        }
+        since_save += tick;
+        if since_save >= SIGN_IN_SAVE {
+            since_save = Duration::ZERO;
+            session_cookies::save(&instance.cdp, &instance.profile).await;
+        }
+    }
+}
+
+/// Stops the browser once it has gone unused, by closing it (or ending its process
+/// tree if it does not close): the pump then closes its tabs, and the next op
+/// starts a fresh browser.
 async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
     loop {
         tokio::time::sleep(IDLE_CHECK.min(idle)).await;
@@ -1249,11 +1516,31 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");
-            if let Some(child) = instance
+            // Closed, not killed, so the profile keeps what was signed in lately.
+            // The child stays with the instance: the next open reaps it.
+            let tracked = instance
                 .child
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
+                .is_some_and(track_exit);
+            if tracked {
+                instance
+                    .closing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                session_cookies::save(&instance.cdp, &instance.profile).await;
+                let _ = instance
+                    .cdp
+                    .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                    .await;
+                let _ = tokio::time::timeout(GRACEFUL_EXIT, instance.cdp.closed()).await;
+            }
+            if instance.cdp.is_alive()
+                && let Some(child) = instance
+                    .child
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
             {
                 child.stop_tree();
             }
@@ -1337,12 +1624,19 @@ pub fn normalize_url(url: &str) -> String {
 
 /// Waits for the tab's main frame to finish loading, given a subscription
 /// taken before the navigation started.
+/// Waits until the navigation that `loader` started has loaded. Load events
+/// count only after the main frame has navigated to that loader: the page the
+/// tab showed before (a new tab's `about:blank`) can still be finishing, and
+/// its late load event must not pass for the new page's. `None` (no loader
+/// known) takes the first load event, as for a reload or history step.
 async fn wait_for_load(
     events: &mut tokio::sync::broadcast::Receiver<Arc<CdpEvent>>,
     tab: &Tab,
+    loader: Option<&str>,
     timeout: Duration,
 ) {
     let deadline = tokio::time::Instant::now() + timeout;
+    let mut navigated = loader.is_none();
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Err(_) => return, // a slow page is still usable; report what it shows now
@@ -1350,6 +1644,19 @@ async fn wait_for_load(
             Ok(Err(_)) => return,
             Ok(Ok(event)) => {
                 if event.session_id.as_deref() != Some(tab.session_id.as_str()) {
+                    continue;
+                }
+                if event.method == "Page.frameNavigated" {
+                    let frame = &event.params["frame"];
+                    // The main frame has no parent; its id is the target's.
+                    if frame.get("parentId").is_none()
+                        && frame.get("loaderId").and_then(Value::as_str) == loader
+                    {
+                        navigated = true;
+                    }
+                    continue;
+                }
+                if !navigated {
                     continue;
                 }
                 let main = event.params.get("frameId").and_then(Value::as_str)
@@ -1402,8 +1709,8 @@ async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
         ));
     }
     // A same-document navigation (a #fragment) has no loader and no load event.
-    if result.get("loaderId").is_some() {
-        wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    if let Some(loader) = result.get("loaderId").and_then(Value::as_str) {
+        wait_for_load(&mut events, tab, Some(loader), LOAD_TIMEOUT).await;
     }
     tab.set_page_for(revision, Some(&url), None);
     refresh_history(cdp, tab).await;
@@ -1463,7 +1770,7 @@ async fn history(cdp: &Cdp, tab: &Tab, direction: BrowserHistory) -> Result<()> 
             .await?;
         }
     }
-    wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    wait_for_load(&mut events, tab, None, LOAD_TIMEOUT).await;
     refresh_history(cdp, tab).await;
     Ok(())
 }
@@ -1889,6 +2196,136 @@ fn dispatch_input(cdp: &Cdp, tab: &Tab, event: BrowserInputEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cdp_event(method: &str, params: Value) -> Arc<CdpEvent> {
+        Arc::new(CdpEvent {
+            method: method.into(),
+            params,
+            session_id: Some("S1".into()),
+        })
+    }
+
+    // A process forked while the daemon holds a profile lock keeps a copy of it
+    // until it execs (agents, other projects' browsers, a sibling test's Chrome).
+    // A lock released in that window must not refuse the next open.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_released_profile_lock_still_held_by_a_forked_child_should_wait_for_it() {
+        use std::os::unix::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let first = BrowserManager::new(None);
+        first.own_profile("/p", &profile).await.unwrap();
+        // Forked from another thread, as a sibling's launch is: spawn returns only
+        // once the child has exec'd.
+        let forked = std::thread::spawn(|| {
+            let mut child = std::process::Command::new("/usr/bin/true");
+            // SAFETY: nanosleep is async-signal-safe.
+            unsafe {
+                child.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(())
+                });
+            }
+            child.status().unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(first);
+        let second = BrowserManager::new(None);
+        assert_eq!(
+            second.try_own_profile("/p", &profile).map_err(|e| e.code),
+            Err("BROWSER_PROFILE_IN_USE"),
+            "the forked child still holds the lock"
+        );
+        second.own_profile("/p", &profile).await.unwrap();
+        assert!(forked.join().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn given_a_profile_another_daemon_keeps_should_still_refuse_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let other = BrowserManager::new(None);
+        other.own_profile("/p", &profile).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let refused = BrowserManager::new(None).own_profile("/p", &profile).await;
+        assert_eq!(refused.map_err(|e| e.code), Err("BROWSER_PROFILE_IN_USE"));
+        assert!(started.elapsed() >= PROFILE_LOCK_WAIT);
+        drop(other);
+    }
+
+    #[tokio::test]
+    async fn given_the_previous_page_loading_late_should_wait_for_the_new_pages_load() {
+        let tab = Tab::new(
+            "T1".into(),
+            "S1".into(),
+            Viewport {
+                width: 800,
+                height: 600,
+                scale: 1.0,
+            },
+        );
+        let (events, mut receiver) = tokio::sync::broadcast::channel(16);
+        // A new tab's about:blank finishes loading after the navigation began.
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 1.0 }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.frameStoppedLoading",
+                json!({ "frameId": "T1" }),
+            ))
+            .unwrap();
+        let waiting = tokio::spawn(async move {
+            wait_for_load(&mut receiver, &tab, Some("L2"), Duration::from_secs(5)).await;
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "returned on the previous page's load"
+        );
+
+        // An iframe navigating does not count as the page navigating.
+        events
+            .send(cdp_event(
+                "Page.frameNavigated",
+                json!({ "frame": { "id": "F2", "parentId": "T1", "loaderId": "L2" } }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 1.5 }),
+            ))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "returned before the main frame navigated"
+        );
+
+        events
+            .send(cdp_event(
+                "Page.frameNavigated",
+                json!({ "frame": { "id": "T1", "loaderId": "L2", "url": "data:," } }),
+            ))
+            .unwrap();
+        events
+            .send(cdp_event(
+                "Page.loadEventFired",
+                json!({ "timestamp": 2.0 }),
+            ))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("the new page's load ends the wait")
+            .unwrap();
+    }
 
     #[test]
     fn given_bare_addresses_should_pick_a_scheme() {

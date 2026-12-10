@@ -6,6 +6,10 @@
 //! can read it, and hands the push to the relay that issued the device's
 //! ticket. A push never resolves, reads or answers anything; the signal state
 //! stays the truth and a tap re-reads it.
+//!
+//! The relay sends by default; `~/.pu/push/sender.yaml` can switch the daemon
+//! to sending straight to Apple with the owner's own key (see [`apns`]).
+pub(crate) mod apns;
 pub(crate) mod events;
 pub(crate) mod registry;
 pub(crate) mod seal;
@@ -39,9 +43,13 @@ pub(crate) struct PushService {
 
 impl PushService {
     pub fn new(dir: Option<PathBuf>) -> Self {
+        let home = pu_core::paths::home_dir().ok();
+        let transport = apns::transport_for(dir.as_deref(), home.as_deref(), || {
+            Arc::new(transport::Relay::new())
+        });
         Self::with_transport(
             dir,
-            Arc::new(transport::Relay::new()),
+            transport,
             vec![
                 Duration::from_secs(5),
                 Duration::from_secs(30),

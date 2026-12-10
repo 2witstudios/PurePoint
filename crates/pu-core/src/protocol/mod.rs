@@ -814,6 +814,17 @@ pub enum Request {
         input: crate::git_hook::GitHookInput,
     },
     Shutdown,
+    /// Settle an agent's `unknown` runs (C12, Rev 2.2.3; local admin only):
+    /// sweep each one again; a run the sweep confirms gone is marked
+    /// `interrupted` and frees its capacity. With `mark_interrupted` every
+    /// one is marked `interrupted` whatever the sweep found. Additive: an
+    /// older daemon answers `PARSE_ERROR`.
+    RecoverRun {
+        agent_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mark_interrupted: bool,
+    },
     Diff {
         project_root: String,
         #[serde(default)]
@@ -948,6 +959,14 @@ pub enum Response {
         protocol_version: u32,
         projects: Vec<String>,
         agent_count: usize,
+        /// This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+        /// daemons without an identity, and from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_id: Option<String>,
+        /// Why this daemon has no machine identity (for example a lost key that
+        /// needs re-enrolment).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_identity_error: Option<String>,
     },
     MachineHome {
         scope: String,
@@ -1350,6 +1369,11 @@ pub enum Response {
     },
     Ok,
     ShuttingDown,
+    /// What [`Request::RecoverRun`] did to each of the agent's `unknown` runs.
+    RecoverRunResult {
+        agent_id: String,
+        runs: Vec<RecoveredRun>,
+    },
     Error {
         code: String,
         message: String,
