@@ -24,6 +24,14 @@ dunce = "1"
 tracing = "0.1"
 # The machine identity's file key and signature checks (already built for rustls).
 ring = "0.17"
+# The mesh root's certificates (MESH-ROOT, C17): rcgen signs with ring, and
+# x509-parser reads members' certificates and public keys.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
+x509-parser = "0.18"
+time = "0.3"
+pem = "3"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
+pki-types = { package = "rustls-pki-types", version = "1" }
 # TypeScript bindings for the Windows app (WIN-5.2); off by default.
 # `no-serde-warnings`: the serde attributes ts-rs cannot read (`other`, `deserialize_with`)
 # are covered by `#[ts(...)]` overrides; without it every build prints a pseudo-warning.

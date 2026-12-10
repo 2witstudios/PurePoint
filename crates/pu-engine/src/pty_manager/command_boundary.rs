@@ -89,8 +89,9 @@ pub struct ChunkFence {
     pub writer_id: String,
 }
 
-/// A fenced write refused because control moved on (`STALE_EPOCH`) or the
-/// run changed (`STALE_RUN`); `written` bytes of it went out before.
+/// A fenced write refused because control moved on (`STALE_EPOCH`), the
+/// run changed (`STALE_RUN`) or the sender was revoked (`REVOKED`); `written`
+/// bytes of it went out before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaleChunk {
     pub code: &'static str,
@@ -422,6 +423,68 @@ impl PtyHandle for FencedPty {
     }
 }
 
+/// A delivery's view of an agent terminal that stops at its next write once
+/// its sender is revoked (C20): the write is refused with [`StaleChunk`]
+/// (`REVOKED`) carrying the bytes already written, so the delivery is
+/// recorded as `partial{written_bytes}`, what was actually typed.
+pub struct RevocablePty {
+    inner: Pty,
+    revoked: Arc<dyn Fn() -> bool + Send + Sync>,
+    written: std::sync::atomic::AtomicUsize,
+}
+
+impl RevocablePty {
+    pub fn wrap(inner: Pty, revoked: Arc<dyn Fn() -> bool + Send + Sync>) -> Pty {
+        Arc::new(Self {
+            inner,
+            revoked,
+            written: Default::default(),
+        })
+    }
+}
+
+impl PtyHandle for RevocablePty {
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        if (self.revoked)() {
+            return Err(io::Error::other(StaleChunk {
+                code: crate::engine_state::codes::REVOKED,
+                written: self.written.load(Ordering::Acquire),
+            }));
+        }
+        self.inner.write(data)?;
+        self.written.fetch_add(data.len(), Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn write_fenced(&self, data: &[u8], _fence: &ChunkFence) -> io::Result<()> {
+        self.write(data)
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        self.inner.resize(cols, rows)
+    }
+
+    fn size(&self) -> Option<(u16, u16)> {
+        self.inner.size()
+    }
+
+    fn reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+        self.inner.reader()
+    }
+
+    fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+
+    fn barrier(&self) -> bool {
+        self.inner.barrier()
+    }
+
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        self.inner.fence(run_id, control_epoch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -637,5 +700,25 @@ mod tests {
             assert!(Instant::now() < deadline, "boundary never stopped");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// C20 / P1 gate C5: a delivery whose sender is revoked mid-way stops at
+    /// its next write and reports the bytes it already typed.
+    #[test]
+    fn given_a_revocation_mid_delivery_should_refuse_the_next_write_with_what_was_typed() {
+        let recorder = Arc::new(Recorder::default());
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = revoked.clone();
+        let pty = RevocablePty::wrap(
+            recorder.clone(),
+            Arc::new(move || flag.load(Ordering::SeqCst)),
+        );
+        pty.write(b"abc").unwrap();
+        revoked.store(true, Ordering::SeqCst);
+        let error = pty.write(b"def").unwrap_err();
+        let refused = stale(&error).copied().unwrap();
+        assert_eq!(refused.code, crate::engine_state::codes::REVOKED);
+        assert_eq!(refused.written, 3);
+        assert_eq!(*recorder.writes.lock().unwrap(), vec![b"abc".to_vec()]);
     }
 }

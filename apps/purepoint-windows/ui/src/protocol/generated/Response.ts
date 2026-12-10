@@ -12,9 +12,13 @@ import type { ChannelMessage } from './ChannelMessage';
 import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
+import type { Envelope } from './Envelope';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
+import type { JoinBundle } from './JoinBundle';
+import type { MeshSummary } from './MeshSummary';
+import type { Policy } from './Policy';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
 import type { PushDeviceSummary } from './PushDeviceSummary';
@@ -24,6 +28,7 @@ import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
+import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -373,5 +378,9 @@ export type Response =
   | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
+  | { type: 'mesh_result'; mesh: MeshSummary | null; recovery_key?: string; policy?: Policy }
+  | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
+  | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
+  | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

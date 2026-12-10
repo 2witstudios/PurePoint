@@ -1006,7 +1006,7 @@ fn terminal_columns() -> Option<usize> {
 
 /// Read one line without echo when stdin is a console.
 #[cfg(windows)]
-fn read_secret(prompt: &str) -> Result<String, CliError> {
+pub(crate) fn read_secret(prompt: &str) -> Result<String, CliError> {
     use windows_sys::Win32::System::Console::{
         ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
     };
@@ -1033,7 +1033,7 @@ fn read_secret(prompt: &str) -> Result<String, CliError> {
 
 /// Read one line without echo when stdin is a terminal.
 #[cfg(unix)]
-fn read_secret(prompt: &str) -> Result<String, CliError> {
+pub(crate) fn read_secret(prompt: &str) -> Result<String, CliError> {
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let stdin = std::io::stdin();

@@ -554,7 +554,7 @@ fn boxed<K: MachineIdentity + 'static>(key: K) -> Box<dyn MachineIdentity> {
 /// The bytes go to a temp file in the same (0700) directory, which is synced
 /// and then linked into place, so `path` never exists half-written (P0 gate
 /// A10). The link fails if `path` exists, like a rename that never replaces.
-fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -579,7 +579,7 @@ fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// Reads a private key-material file, checking its owner and mode; `None` if
 /// it does not exist.
-fn read_private(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_private(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut file = match crate::private_fs::open_private_no_follow(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

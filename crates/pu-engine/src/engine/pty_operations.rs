@@ -353,6 +353,7 @@ impl Engine {
             sessions: self.sessions.clone(),
             delivery_locks: self.delivery_locks.clone(),
             other_input: self.other_input.clone(),
+            revocations: self.revocations.clone(),
         }
     }
 
@@ -609,6 +610,7 @@ pub(super) struct Deliverer {
     sessions: Arc<tokio::sync::Mutex<HashMap<String, crate::pty_manager::AgentHandle>>>,
     delivery_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     other_input: OtherInputs,
+    revocations: super::mesh::Revocations,
 }
 
 impl Deliverer {
@@ -624,7 +626,9 @@ impl Deliverer {
     /// [`Self::deliver`] on behalf of `principal` (its key: `local`, or
     /// `peer:<member>`). A delivery is recorded before it is attempted; if
     /// the record cannot be written, a local delivery goes ahead (logged)
-    /// and any other principal's is refused (P0 gate A4).
+    /// and any other principal's is refused (P0 gate A4). A revoked
+    /// principal's delivery that has not started when its revocation lands
+    /// is refused (`REVOKED`, C20).
     pub(crate) async fn deliver_as(
         &self,
         principal: &str,
@@ -647,7 +651,9 @@ impl Deliverer {
             },
             None => None,
         };
-        let delivered = self.deliver_unrecorded(agent_id, text).await;
+        let delivered = self
+            .deliver_unrecorded(principal, receipt.as_deref(), agent_id, text)
+            .await;
         if let (Some(state), Some(op_id)) = (&self.state, receipt) {
             let (outcome, result) = delivery_outcome(&delivered);
             if let Err(error) = state
@@ -660,7 +666,13 @@ impl Deliverer {
         delivered
     }
 
-    async fn deliver_unrecorded(&self, agent_id: &str, text: &str) -> Result<bool, DeliveryError> {
+    async fn deliver_unrecorded(
+        &self,
+        principal: &str,
+        receipt: Option<&str>,
+        agent_id: &str,
+        text: &str,
+    ) -> Result<bool, DeliveryError> {
         let _perf = crate::perf::span("deliver_text");
         // Serialize per agent so two senders can't interleave keystrokes.
         let lock = {
@@ -668,6 +680,24 @@ impl Deliverer {
             locks.entry(agent_id.to_string()).or_default().clone()
         };
         let _guard = lock.lock().await;
+        // Accepted but not started: a revocation that landed meanwhile fences
+        // it (C20).
+        if super::mesh::is_revoked(&self.revocations, principal) {
+            return Err(DeliveryError::Revoked);
+        }
+        // From here it is writing: a revocation no longer fails it unwritten
+        // (that would misreport text already typed); its next chunk is
+        // refused instead, and it ends partial with what was typed.
+        if let (Some(state), Some(op_id)) = (&self.state, receipt) {
+            match state.start_delivery(principal, op_id).await {
+                Ok(true) => {}
+                Ok(false) => return Err(DeliveryError::Revoked),
+                Err(error) if principal == "local" => {
+                    tracing::warn!(agent_id, %error, "could not mark the delivery started");
+                }
+                Err(error) => return Err(DeliveryError::NotRecorded(error.to_string())),
+            }
+        }
 
         let (pty, output, screen_aware) = {
             let sessions = self.sessions.lock().await;
@@ -696,6 +726,16 @@ impl Deliverer {
                 },
             ),
             None => pty,
+        };
+        let pty = if principal == "local" {
+            pty
+        } else {
+            let revocations = self.revocations.clone();
+            let key = principal.to_string();
+            crate::pty_manager::RevocablePty::wrap(
+                pty,
+                std::sync::Arc::new(move || super::mesh::is_revoked(&revocations, &key)),
+            )
         };
         let pty_host = crate::pty_manager::NativePtyHost::new();
         if screen_aware {
@@ -730,6 +770,13 @@ fn delivery_outcome(
         Ok(false) => (
             OpState::Failed,
             serde_json::json!({ "outcome": "not_delivered", "reason": "no session" }),
+        ),
+        Err(DeliveryError::Revoked) => (
+            OpState::Failed,
+            serde_json::json!({
+                "outcome": "not_delivered",
+                "code": crate::engine_state::codes::REVOKED,
+            }),
         ),
         Err(DeliveryError::Io(error))
             if error

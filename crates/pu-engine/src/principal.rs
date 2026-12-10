@@ -24,12 +24,34 @@ pub enum Principal {
     Peer(PeerContext),
 }
 
+impl Principal {
+    /// The principal as operation records and the revocation fence name it:
+    /// `local`, or `peer:<member ID>`.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Local => "local".into(),
+            Self::Peer(peer) => peer_key(&peer.machine_id),
+        }
+    }
+}
+
+/// The principal key of mesh member `member_id`.
+pub fn peer_key(member_id: &str) -> String {
+    format!("peer:{member_id}")
+}
+
 /// What the engine knows about a remote caller: the calling machine and the
 /// operations its grants cover (C19), by MESH-OPS operation name (the request's
 /// wire tag, such as `status`). An empty set denies every operation (P0 gate
 /// A6). [`ALL_PLAIN_OPERATIONS`] covers every operation except those that need
 /// an explicit grant ([`EXPLICIT_GRANT_OPERATIONS`]), which are covered only by
 /// their own name.
+///
+/// MESH-ISSUE.24 (before MESH-INGRESS constructs any `Principal::Peer`): carry
+/// the verified `MemberCert` here instead, and authorize each request with
+/// `pu_core::mesh::policy::authorize` against the signed policy (project
+/// scope, expiry, local deny, roster serial; fail closed when unreadable),
+/// deleting or mapping the `*` wildcard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub machine_id: String,
@@ -125,6 +147,17 @@ request_classes! {
         Shutdown,
         // Releasing runs a dead daemon left (C12): local only.
         RecoverRun,
+        // The mesh root, membership and policy (MESH-ROOT C17–C20).
+        MeshCreate,
+        MeshStatus,
+        MeshSign,
+        MeshJoin,
+        MeshLeave,
+        MeshPolicyApply,
+        MeshGrant,
+        MeshRevoke,
+        MeshAdminImport,
+        MeshRecover,
         // Project registry edits.
         AddProject,
         Init,
@@ -252,10 +285,9 @@ request_classes! {
         FsWrite,
         FsDelete,
         GitExec,
-        // Project placement (PF-2, C4/C5). MESH-ISSUE.18: even with its
-        // grant, cancel_clone must stop only clones the same principal (or
-        // the owner) started; the clone handle does not record its starter
-        // yet (C5 Rev 2.1.2, a P1 exit criterion).
+        // Project placement (PF-2, C4/C5). Even with its grant, cancel_clone
+        // stops only clones the same principal (or the owner) started: the
+        // clone handle records its starter (C5 Rev 2.1.2, MESH-ISSUE.18).
         PublishProject,
         CloneProject,
         CancelClone,

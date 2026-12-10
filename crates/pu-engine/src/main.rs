@@ -151,6 +151,8 @@ async fn daemon_main() {
             Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
             Err(error) => engine.machine_identity_failed(&error),
         }
+        // This computer's mesh membership and the revocations in force.
+        engine.init_mesh(state_dir);
     }
     // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
     // trampoline chats and sidecars start through when they do.
@@ -175,6 +177,8 @@ async fn daemon_main() {
             }
         }
     }
+    // Revocations in force finish their side effects before any request.
+    engine.replay_mesh_revocations().await;
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

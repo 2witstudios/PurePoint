@@ -1,0 +1,326 @@
+use std::time::Duration;
+
+use pu_core::identity::p256_spki;
+use pu_core::mesh::join::{MeshJoinRequest, SignedJoinRequest};
+use pu_core::mesh::root::MemberKind;
+use pu_core::mesh::store::MeshStore;
+use pu_core::protocol::{Request, Response};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+use tempfile::TempDir;
+
+use super::*;
+use crate::delivery::DeliveryError;
+use crate::engine_state::{Limits, OpState};
+use crate::principal::PeerContext;
+
+fn now() -> i64 {
+    super::now()
+}
+
+struct Key {
+    pair: EcdsaKeyPair,
+    spki: Vec<u8>,
+}
+
+fn key() -> Key {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let spki = p256_spki(pair.public_key().as_ref()).unwrap();
+    Key { pair, spki }
+}
+
+impl Key {
+    fn request(&self, name: &str) -> SignedJoinRequest {
+        MeshJoinRequest::new(MemberKind::Computer, name, &self.spki, now())
+            .unwrap()
+            .sign(|bytes| {
+                self.pair
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            })
+            .unwrap()
+    }
+}
+
+/// C20 (P1, no sessions yet): an engine-level peer principal with an
+/// accepted, unstarted command and a held controller. Applying the revoking
+/// policy rejects the command, advances the epoch, leaves the controller
+/// `none`, and keeps the agent running; later requests get `REVOKED`.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_keeps_running() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let root = project.to_string_lossy().to_string();
+
+    // The mesh: an admin, this computer and the peer, all joined.
+    let admin = MeshStore::new(&tmp.path().join("admin"));
+    let admin_key = key();
+    admin.create(&admin_key.spki, "admin", None, now()).unwrap();
+    let this = key();
+    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    MeshStore::new(&home)
+        .join(&bundle, &this.spki, now())
+        .unwrap();
+    let peer = key();
+    let (_, peer_entry) = admin.sign_join(&peer.request("peer"), now()).unwrap();
+    let peer_id = peer_entry.id;
+    let peer_key = crate::principal::peer_key(&peer_id);
+
+    let engine = Engine::new();
+    engine
+        .init_engine_state_with(&home, Limits::default())
+        .await
+        .unwrap();
+    engine.init_mesh(&home);
+    let current = admin.envelope().unwrap().unwrap();
+    engine.apply_mesh_policy(&current).await.unwrap();
+
+    engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let spawned = engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "agent": "terminal",
+                "prompt": "", "root": true, "command": crate::test_helpers::ECHO_COMMAND,
+            }))
+            .unwrap(),
+        )
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    let state = engine.engine_state().unwrap().clone();
+
+    // The peer holds the controller.
+    let held = engine
+        .take_control(&agent_id, "host", Some(&peer_id))
+        .await
+        .unwrap();
+
+    // The peer's command is accepted but not started: an earlier delivery
+    // holds the agent's delivery lock.
+    let lock = engine
+        .delivery_locks
+        .lock()
+        .await
+        .entry(agent_id.clone())
+        .or_default()
+        .clone();
+    let guard = lock.lock().await;
+    let deliverer = engine.deliverer();
+    let (target, principal) = (agent_id.clone(), peer_key.clone());
+    let command = tokio::spawn(async move {
+        deliverer
+            .deliver_as(&principal, &target, "echo revoked-marker")
+            .await
+    });
+    let op_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ops = state.operations_of(&peer_key).await.unwrap();
+            if let Some(op) = ops.first() {
+                assert_eq!(op.state, OpState::Accepted);
+                return op.op_id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the peer's command was never accepted");
+
+    // Revoke the peer and apply the policy here.
+    let (revoking, _) = admin.revoke(&peer_id, "lost", now()).unwrap();
+    let applied = engine.apply_mesh_policy(&revoking).await.unwrap();
+    let Response::MeshPolicyResult { revoked, .. } = applied else {
+        panic!("{applied:?}")
+    };
+    assert_eq!(revoked, vec![peer_id.clone()]);
+
+    // The command is rejected, and never reaches the agent.
+    drop(guard);
+    let outcome = command.await.unwrap();
+    assert!(
+        matches!(outcome, Err(DeliveryError::Revoked)),
+        "{outcome:?}"
+    );
+    let op = state.operation(&peer_key, &op_id).await.unwrap().unwrap();
+    assert_eq!(op.state, OpState::Failed);
+    assert_eq!(op.result.unwrap()["code"], "REVOKED");
+
+    // The epoch advanced and the controller is none.
+    let control = state.agent_control(&agent_id).await.unwrap().unwrap();
+    assert!(control.control_epoch > held.control_epoch, "{control:?}");
+    assert_eq!(control.controller_kind, "none");
+    assert_eq!(control.controller_id, None);
+
+    // The agent keeps running, and the text never reached it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (buffer, ..) = engine.get_attach_handles(&agent_id).await.unwrap();
+    let screen = String::from_utf8_lossy(&buffer.read_from(0).0).into_owned();
+    assert!(!screen.contains("revoked-marker"), "{screen}");
+    assert_eq!(
+        engine.run_state(&agent_id).lifecycle.as_deref(),
+        Some("running")
+    );
+    assert!(
+        engine
+            .sessions
+            .lock()
+            .await
+            .get(&agent_id)
+            .is_some_and(|handle| handle.exit_rx.borrow().is_none())
+    );
+
+    // Every later request from the peer is refused.
+    let later = engine
+        .handle_request_as(
+            &Principal::Peer(PeerContext {
+                machine_id: peer_id.clone(),
+                grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
+            }),
+            Request::Status {
+                project_root: root.clone(),
+                agent_id: Some(agent_id.clone()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(&later, Response::Error { code, .. } if code == REVOKED),
+        "{later:?}"
+    );
+    // A local request is unaffected.
+    assert!(matches!(
+        engine
+            .handle_request(Request::Status {
+                project_root: root,
+                agent_id: Some(agent_id),
+            })
+            .await,
+        Response::AgentStatus(_)
+    ));
+}
+
+/// A revocation already in the policy is in force when the daemon starts.
+#[tokio::test]
+async fn given_a_policy_with_a_revocation_should_refuse_the_member_after_a_restart() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let admin = MeshStore::new(&tmp.path().join("admin"));
+    let admin_key = key();
+    admin.create(&admin_key.spki, "admin", None, now()).unwrap();
+    let this = key();
+    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let store = MeshStore::new(&home);
+    store.join(&bundle, &this.spki, now()).unwrap();
+    let peer = key();
+    let (_, entry) = admin.sign_join(&peer.request("peer"), now()).unwrap();
+    let (revoking, _) = admin.revoke(&entry.id, "lost", now()).unwrap();
+    store.apply(&revoking).unwrap();
+
+    let engine = Engine::new();
+    engine.init_mesh(&home);
+    let peer = Principal::Peer(PeerContext {
+        machine_id: entry.id,
+        grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
+    });
+    assert!(engine.refuse_revoked(&peer).is_err());
+    assert!(engine.refuse_revoked(&Principal::Local).is_ok());
+}
+
+/// P1 gate A6: a daemon that stopped after writing a revoking policy and
+/// before fencing finishes at its next start: the member's accepted
+/// operation fails `REVOKED` and its agent's controller becomes none.
+#[tokio::test]
+async fn given_a_revocation_written_before_a_crash_should_fence_at_the_next_start() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let admin = MeshStore::new(&tmp.path().join("admin"));
+    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let this = key();
+    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let store = MeshStore::new(&home);
+    store.join(&bundle, &this.spki, now()).unwrap();
+    let (_, entry) = admin.sign_join(&key().request("peer"), now()).unwrap();
+    let peer = crate::principal::peer_key(&entry.id);
+
+    // Before the crash: the peer controls an agent and has an accepted
+    // delivery; the revoking policy is written, nothing fenced.
+    {
+        let state =
+            crate::engine_state::EngineState::open(&home, "tree", None, Limits::default()).unwrap();
+        state
+            .take_control("ag-1", "host", Some(&entry.id))
+            .await
+            .unwrap();
+        state.begin_delivery(&peer, "ag-1", "text").await.unwrap();
+    }
+    let (revoking, _) = admin.revoke(&entry.id, "lost", now()).unwrap();
+    store.apply(&revoking).unwrap();
+
+    let engine = Engine::new();
+    engine
+        .init_engine_state_with(&home, Limits::default())
+        .await
+        .unwrap();
+    engine.init_mesh(&home);
+    engine.replay_mesh_revocations().await;
+    let state = engine.engine_state().unwrap();
+    let ops = state.operations_of(&peer).await.unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].state, OpState::Failed);
+    let control = state.agent_control("ag-1").await.unwrap().unwrap();
+    assert_eq!(control.controller_kind, "none");
+}
+
+/// P1 gate N2: a revocation that names only a certificate serial revokes
+/// the member holding it.
+#[tokio::test]
+async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let admin = MeshStore::new(&tmp.path().join("admin"));
+    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let this = key();
+    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    MeshStore::new(&home)
+        .join(&bundle, &this.spki, now())
+        .unwrap();
+    let (_, entry) = admin.sign_join(&key().request("peer"), now()).unwrap();
+    let engine = Engine::new();
+    engine.init_mesh(&home);
+    engine
+        .apply_mesh_policy(&admin.envelope().unwrap().unwrap())
+        .await
+        .unwrap();
+
+    let root = admin.root().unwrap().unwrap();
+    let mut policy = admin.policy().unwrap().unwrap().next(now());
+    policy.members.retain(|m| m.id != entry.id);
+    policy.revoked.push(pu_core::mesh::policy::Revoked {
+        id: None,
+        cert_serial: Some(entry.cert_serial.clone()),
+        at: now(),
+        reason: "lost".into(),
+    });
+    let applied = engine
+        .apply_mesh_policy(&policy.sign(&root).unwrap())
+        .await
+        .unwrap();
+    let Response::MeshPolicyResult { revoked, .. } = applied else {
+        panic!("{applied:?}")
+    };
+    assert_eq!(revoked, vec![entry.id.clone()]);
+    let peer = Principal::Peer(PeerContext {
+        machine_id: entry.id,
+        grants: Default::default(),
+    });
+    assert!(engine.refuse_revoked(&peer).is_err());
+}

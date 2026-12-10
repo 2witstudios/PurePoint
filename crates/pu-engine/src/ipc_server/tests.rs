@@ -792,6 +792,7 @@ async fn attachment_pair(
             &mut Vec::new(),
             &mut write,
             &engine,
+            &crate::principal::Principal::Local,
             &agent_id,
             replay,
             client_id,
