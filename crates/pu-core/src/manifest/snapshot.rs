@@ -123,10 +123,15 @@ pub(super) fn lookup(path: &Path) -> Option<Manifest> {
 }
 
 /// Remembers a manifest this process just parsed from the file at `stamp`,
-/// unless that file is too fresh to trust. A racy read leaves the entry
-/// alone: it may belong to a newer write that landed while this read ran.
+/// unless that file is too fresh to trust or has been replaced since. Such a
+/// read leaves the entry alone: it may belong to a newer write that landed
+/// while this read ran.
 pub(super) fn remember_read(path: &Path, stamp: Stamp, manifest: &Manifest) {
-    if !stamp.is_racy() {
+    // Only while the file is still the version read: a read that finishes
+    // after a write (this process's or another's) must not replace the newer
+    // snapshot with one no lookup can match. Its age alone cannot tell: a
+    // slow read outlives RACY_WINDOW.
+    if !stamp.is_racy() && Stamp::at(path) == Some(stamp) {
         remember(path, stamp, manifest.clone());
     }
 }
@@ -395,6 +400,32 @@ mod tests {
         // ...this process writes meanwhile, and the read finishes last.
         write_manifest(tmp.path(), &manifest_named(tmp.path(), "beta")).unwrap();
         super::remember_read(&path, racy, &stale);
+
+        blank_in_place_keeping_stamp(&path);
+
+        assert_eq!(
+            read_manifest(tmp.path()).unwrap().agents["ag-1"].name,
+            "beta"
+        );
+    }
+
+    #[test]
+    fn given_a_slow_read_finishing_after_a_write_should_keep_the_written_snapshot() {
+        // As the racy case, but the read took longer than RACY_WINDOW (a
+        // loaded machine, a slow disk), so its file is no longer racy: the
+        // finished read must still not replace the newer write's snapshot.
+        let tmp = project();
+        let path = paths::manifest_path(tmp.path());
+        std::fs::write(
+            &path,
+            serde_json::to_string(&manifest_named(tmp.path(), "alpha")).unwrap(),
+        )
+        .unwrap();
+        set_modified(&path, SystemTime::now() - Duration::from_secs(10));
+        let slow = super::Stamp::at(&path).unwrap();
+        let stale = read_manifest(tmp.path()).unwrap();
+        write_manifest(tmp.path(), &manifest_named(tmp.path(), "beta")).unwrap();
+        super::remember_read(&path, slow, &stale);
 
         blank_in_place_keeping_stamp(&path);
 
