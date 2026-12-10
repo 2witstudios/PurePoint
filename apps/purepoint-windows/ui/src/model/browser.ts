@@ -89,6 +89,20 @@ export function isHumanDriving(tab: BrowserTabInfo | null): boolean {
 }
 
 /**
+ * The banner for a passkey request the headless browser refused (`passkey_refused`), or
+ * `null` when there is none or the person dismissed it for that site (Swift
+ * `BrowserTabInfo.passkeyNotice`).
+ */
+export function passkeyNotice(
+  tab: BrowserTabInfo | null,
+  dismissedSite: string | null,
+): string | null {
+  const site = tab?.passkey_refused ?? null;
+  if (site === null || site === '' || site === dismissedSite) return null;
+  return `${site} asked for a passkey, which this browser can't use yet. Choose another way to sign in, such as a password or a code.`;
+}
+
+/**
  * Text an `eval` result carries for Copy: only a non-empty string (Swift `BrowserJSONValue`).
  */
 export function evalText(value: unknown): string | null {

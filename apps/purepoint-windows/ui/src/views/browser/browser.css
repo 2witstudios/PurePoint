@@ -156,6 +156,38 @@
   pointer-events: none;
 }
 
+.browser-passkey {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--pane-separator);
+  background: var(--pp-app-background, #ffffff);
+  color: var(--pp-app-text);
+  font-size: 12px;
+}
+
+.browser-passkey-text {
+  flex: 1;
+}
+
+.browser-passkey-dismiss {
+  display: flex;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.browser-passkey-dismiss:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+
 @keyframes browser-spin {
   to {
     transform: rotate(360deg);

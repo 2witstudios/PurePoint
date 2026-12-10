@@ -14,6 +14,8 @@ struct BrowserPaneView: View {
     @State private var session: BrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
+    /// The site whose passkey banner the person closed; it returns for another site.
+    @State private var dismissedPasskeySite: String?
     private let startsBlank: Bool
 
     init(
@@ -49,6 +51,9 @@ struct BrowserPaneView: View {
                 )
                 .background(Color.white)
                 overlay
+                if let tab = session.tab, let text = tab.passkeyNotice(dismissedSite: dismissedPasskeySite) {
+                    passkeyBanner(text) { dismissedPasskeySite = tab.passkeyRefused }
+                }
                 if let notice = session.notice {
                     Text(notice)
                         .font(.callout)
@@ -144,6 +149,27 @@ struct BrowserPaneView: View {
         default:
             EmptyView()
         }
+    }
+
+    /// Why a passkey sign-in did nothing: the browser is headless, with no window for the prompt.
+    private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "key")
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
     }
 
     private func message(_ text: String, action: String, perform: @escaping () -> Void) -> some View {

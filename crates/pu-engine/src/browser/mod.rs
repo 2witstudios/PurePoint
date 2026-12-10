@@ -9,6 +9,7 @@
 pub mod cdp;
 pub mod keys;
 pub mod launch;
+pub mod passkeys;
 pub mod session_cookies;
 pub mod snapshot;
 pub mod tab;
@@ -336,6 +337,7 @@ impl Instance {
         ] {
             self.cdp.call(session, domain, json!({})).await?;
         }
+        refuse_passkeys(&self.cdp, session).await;
         apply_viewport(&self.cdp, tab, tab.viewport()).await
     }
 
@@ -444,6 +446,29 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
         .and_then(Value::as_array)
         .map_or(0, |e| e.len() as i64);
     tab.set_history_for(revision, index > 0, index + 1 < count);
+}
+
+/// Installs the passkey script (see `passkeys`) in the tab's current and later
+/// documents. Best effort: a browser that refuses it still gets a working tab,
+/// only without the passkey notice.
+async fn refuse_passkeys(cdp: &Cdp, session: Option<&str>) {
+    let installed = async {
+        cdp.call(
+            session,
+            "Runtime.addBinding",
+            json!({ "name": passkeys::BINDING }),
+        )
+        .await?;
+        cdp.call(
+            session,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": passkeys::SCRIPT, "runImmediately": true }),
+        )
+        .await
+    };
+    if let Err(error) = installed.await {
+        tracing::debug!("could not install the passkey script: {error:?}");
+    }
 }
 
 /// Saves its session cookies (see `session_cookies`), then asks the browser to

@@ -1708,3 +1708,88 @@ async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
     );
     restarted.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_passkey_request_should_refuse_it_at_once_and_tell_the_panes() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    open(&manager, &url).await;
+    let eval = |expression: &str| {
+        manager.handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: expression.into(),
+            },
+            Caller::Agent,
+        )
+    };
+    let value = |reply: Response| match reply {
+        Response::BrowserEvalResult { value, .. } => value,
+        other => panic!("eval: {other:?}"),
+    };
+    // Headless, a real request would wait out its timeout (here a minute) with
+    // nowhere to show its prompt.
+    let outcome = value(
+        eval(
+            "Promise.race([
+              navigator.credentials.create({ publicKey: {
+                challenge: new Uint8Array(32), rp: { name: 'Fixture' },
+                user: { id: new Uint8Array(16), name: 'u', displayName: 'u' },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000 } })
+                .then(() => 'created', (e) => e.name),
+              new Promise((r) => setTimeout(() => r('still pending'), 5000)),
+            ])",
+        )
+        .await,
+    );
+    assert_eq!(outcome, "NotAllowedError");
+    assert_eq!(
+        value(eval("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()").await),
+        false
+    );
+    let refused = || async {
+        match manager.handle("/p", BrowserOp::List, Caller::Agent).await {
+            Response::BrowserTabs { tabs } => tabs[0].passkey_refused.clone(),
+            other => panic!("list: {other:?}"),
+        }
+    };
+    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    let console = manager
+        .handle(
+            "/p",
+            BrowserOp::Console {
+                tab_id: None,
+                clear: false,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&console, Response::BrowserConsole { entries, .. }
+            if entries.iter().any(|e| e.text.contains("asked to create a passkey"))),
+        "console: {console:?}"
+    );
+    // Another page of the same site keeps the notice; another site ends it.
+    let navigate = |to: String| {
+        manager.handle(
+            "/p",
+            BrowserOp::Navigate {
+                tab_id: None,
+                url: to,
+            },
+            Caller::Agent,
+        )
+    };
+    navigate(format!("http://{url}/second")).await;
+    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    navigate(format!("http://{}", url.replace("localhost", "127.0.0.1"))).await;
+    assert_eq!(refused().await, None);
+    manager.shutdown().await;
+}
