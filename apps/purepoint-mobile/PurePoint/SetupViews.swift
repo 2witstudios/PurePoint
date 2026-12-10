@@ -129,6 +129,7 @@ struct ConnectionView: View {
                             }
                         }
                     }.listRowBackground(Theme.surface)
+                    PhonePushSection()
                 }
                 Section {
                     Button { Task { await openScanner() } } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
