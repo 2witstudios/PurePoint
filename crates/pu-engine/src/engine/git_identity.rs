@@ -60,6 +60,16 @@ impl GitIdentities {
         pushed_at.insert(root.to_owned(), at);
         at
     }
+
+    /// Records that `root`'s push went out now. A send that ran late (a
+    /// busy runtime) moves the next slot with it, so two pushes are never
+    /// closer than [`PUSH_INTERVAL`] as clients see them.
+    fn push_sent(&self, root: &str) {
+        let now = tokio::time::Instant::now();
+        let mut pushed_at = self.pushed_at.lock().unwrap();
+        let last = pushed_at.entry(root.to_owned()).or_insert(now);
+        *last = (*last).max(now);
+    }
 }
 
 struct Cached {
@@ -918,6 +928,9 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
                 tokio::time::sleep_until(at).await;
                 tracing::debug!(root, "git identity changed");
                 let _ = context.changed.send(());
+                if let Some(identities) = context.identities.upgrade() {
+                    identities.push_sent(&root);
+                }
             }
             if rearm {
                 break;

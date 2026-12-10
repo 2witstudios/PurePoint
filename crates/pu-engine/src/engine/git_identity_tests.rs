@@ -979,7 +979,25 @@ async fn given_no_upstream_a_detached_head_or_an_unborn_branch_should_report_non
     assert_eq!(unborn.upstream, None, "unborn");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+async fn given_a_push_sent_late_the_next_slot_should_be_a_second_after_it_was_sent() {
+    // A busy runtime sends a push after its slot; the next push still waits
+    // a whole PUSH_INTERVAL after the late send (seen on Windows CI: 727 ms).
+    let identities = GitIdentities::default();
+    let first = identities.next_push_at("/r");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    identities.push_sent("/r");
+    let second = identities.next_push_at("/r");
+    assert_eq!(second - first, PUSH_INTERVAL + Duration::from_millis(300));
+    // On time, the slot is unchanged.
+    tokio::time::sleep_until(second).await;
+    identities.push_sent("/r");
+    assert_eq!(identities.next_push_at("/r") - second, PUSH_INTERVAL);
+}
+
+// Multi-threaded: the test thread blocks in `git commit` (slow on Windows),
+// and the recorder must stamp each push as it arrives meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_upstream_changes_in_a_burst_should_push_at_most_once_a_second() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
