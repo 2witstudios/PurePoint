@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { pipeNameForSocket } from "./pipe-name.js";
 
 /** Host differences live here; the rest of the bridge is platform-neutral. */
@@ -103,12 +104,21 @@ export function ownerPipeName(stateDirectory) {
 /**
  * The PATH for Pi and the tools it runs, as a [key, value] pair. `pu`'s folder always comes
  * first. On macOS and Linux the rest is the fixed system folders, as before. Windows has no
- * such folders, so the inherited PATH is kept there; without it Pi
- * could not find Git Bash installed outside Program Files, nor `where` to look for it
- * (MESH-ISSUE.28). Windows keys are case-insensitive, so the inherited key's own spelling
- * (often `Path`) is reused rather than adding a second one.
+ * such folders, so the inherited PATH is kept there; without it Pi could not find Git Bash
+ * installed outside Program Files, nor `where` to look for it (MESH-ISSUE.28).
+ *
+ * Git's installer puts only `<Git>\cmd` on PATH, not `<Git>\bin`, where bash.exe is. With
+ * WSL installed, the first bash.exe on PATH is then WSL's launcher in System32, so Pi would
+ * run commands through WSL. The Git Bash folder of the first `git.exe` on PATH therefore
+ * goes ahead of the inherited PATH. Windows keys are case-insensitive, so the inherited
+ * key's own spelling (often `Path`) is reused rather than adding a second one.
  */
-export function piChildPath(env, pu, platform = process.platform) {
+export function piChildPath(
+  env,
+  pu,
+  platform = process.platform,
+  exists = existsSync,
+) {
   if (platform !== "win32")
     return [
       "PATH",
@@ -117,5 +127,29 @@ export function piChildPath(env, pu, platform = process.platform) {
   const key =
     Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
   const inherited = (env[key] ?? "").split(";").filter(Boolean);
-  return [key, [path.win32.dirname(pu), ...inherited].join(";")];
+  const gitBash = gitBashFolder(inherited, exists);
+  return [
+    key,
+    [path.win32.dirname(pu), ...(gitBash ? [gitBash] : []), ...inherited].join(
+      ";",
+    ),
+  ];
+}
+
+/** The `bin` folder holding Git Bash for the first `git.exe` on `folders`, if any. */
+function gitBashFolder(folders, exists) {
+  for (const folder of folders) {
+    if (!exists(path.win32.join(folder, "git.exe"))) continue;
+    // git.exe lives in <Git>\cmd (the installer's PATH entry), <Git>\bin or
+    // <Git>\mingw64\bin; bash.exe in <Git>\bin.
+    for (const root of [
+      path.win32.dirname(folder),
+      path.win32.dirname(path.win32.dirname(folder)),
+    ]) {
+      const bin = path.win32.join(root, "bin");
+      if (exists(path.win32.join(bin, "bash.exe"))) return bin;
+    }
+    return undefined;
+  }
+  return undefined;
 }
