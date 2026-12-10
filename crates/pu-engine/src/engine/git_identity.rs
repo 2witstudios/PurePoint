@@ -555,7 +555,6 @@ impl Engine {
     }
 
     /// The cached identity of `root`, if it has been read.
-    #[cfg(test)]
     pub(super) fn cached_git_identity(&self, root: &str) -> Option<ProjectGitIdentity> {
         self.git_identities
             .entries
@@ -841,6 +840,24 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
 struct Armed {
     watcher: Box<dyn notify::Watcher + Send>,
     kick: tokio::sync::mpsc::Sender<()>,
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Pin `root`'s project ID, as a registered project's read would.
+    pub(crate) fn set_project_id_for_test(&self, root: &str, project_id: &str) {
+        self.git_identities.entries.lock().unwrap().insert(
+            root.to_string(),
+            Cached {
+                identity: ProjectGitIdentity {
+                    project_id: Some(project_id.to_string()),
+                    ..ProjectGitIdentity::default()
+                },
+                read: 0,
+                _watcher: None,
+            },
+        );
+    }
 }
 
 #[cfg(test)]

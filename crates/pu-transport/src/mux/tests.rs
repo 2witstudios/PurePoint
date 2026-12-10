@@ -378,6 +378,73 @@ async fn given_no_daemon_open_should_fail_with_no_daemon_and_keep_session() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn given_a_connect_refusal_should_fail_the_open_with_its_reason_and_keep_session() {
+    // given: a relay whose connect refuses every channel as over a limit
+    let connect = || async {
+        Err::<DuplexStream, _>(io::Error::other(OpenRefusal {
+            reason: frame::REASON_TOO_MANY_CHANNELS,
+            message: "32 requests in flight".into(),
+        }))
+    };
+    let (client, _serve) = session(connect, ServerConfig::default(), ClientConfig::default()).await;
+
+    // when
+    let opened = client.open().await;
+
+    // then
+    assert!(
+        matches!(opened, Err(OpenError::TooManyChannels(ref m)) if m == "32 requests in flight"),
+        "{:?}",
+        opened.err()
+    );
+    assert!(!client.is_closed());
+}
+
+/// A daemon that answers, then stops reading while the client is still
+/// sending (a refused oversized line): the answer still reaches the client
+/// before the channel closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_daemon_answers_then_stops_reading_should_still_deliver_the_answer() {
+    // given: each channel's daemon side writes its answer, then drops both
+    // halves without reading what the client sends
+    let connect = || async {
+        let (ours, theirs) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let (mut read, mut write) = tokio::io::split(ours);
+            let mut first = vec![0u8; 4096];
+            read.read_exact(&mut first).await.unwrap();
+            drop(read);
+            // The upload goes on meanwhile and meets the dropped reader.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            write.write_all(b"too large\n").await.unwrap();
+            write.shutdown().await.unwrap();
+        });
+        Ok::<_, io::Error>(theirs)
+    };
+    let (client, _serve) = session(connect, ServerConfig::default(), ClientConfig::default()).await;
+
+    for _ in 0..10 {
+        let (mut reader, mut writer) = client.open().await.unwrap();
+        // when: the client keeps uploading while it reads
+        let upload = tokio::spawn(async move {
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..32 {
+                if writer.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut answer = Vec::new();
+        let read = reader.read_to_end(&mut answer).await;
+        upload.abort();
+
+        // then
+        assert!(read.is_ok(), "{read:?}");
+        assert_eq!(answer, b"too large\n");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn given_daemon_closes_should_give_reader_eof_and_leave_others_unaffected() {
     // given
     let dir = tempfile::tempdir().unwrap();

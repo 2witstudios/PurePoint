@@ -879,3 +879,40 @@ async fn given_a_remote_should_report_the_repository_name_in_its_original_case()
     );
     assert_eq!(project(&report, &local_root).identity.repo_name, None);
 }
+
+/// MESH-ISSUE.24: a project-scoped grant covers a peer's request on that
+/// project, identified by its C1 project ID, and nothing on another project
+/// or a root this computer has not registered.
+#[tokio::test]
+async fn given_a_project_scoped_grant_should_cover_only_that_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let scoped = repo(&tmp.path().join("scoped"));
+    set_origin(&scoped, "git@github.com:owner/scoped.git");
+    let other = repo(&tmp.path().join("other"));
+    set_origin(&other, "git@github.com:owner/other.git");
+    let (scoped, other) = (
+        register(&engine, &scoped).await,
+        register(&engine, &other).await,
+    );
+    let report = inventory(&engine, InventoryKind::Projects).await;
+    let project_id = project(&report, &scoped)
+        .identity
+        .project_id
+        .clone()
+        .unwrap();
+
+    let mesh = crate::test_helpers::TestMesh::new();
+    mesh.install(&engine);
+    let peer = mesh.peer("peer", &[]);
+    mesh.grant(&peer, &["list_templates"], Some(vec![project_id]));
+    let list = |root: String| Request::ListTemplates { project_root: root };
+    let granted = |response: &Response| !matches!(response, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED);
+    let on_scoped = engine.handle_request_as(&peer, list(scoped)).await;
+    assert!(granted(&on_scoped), "{on_scoped:?}");
+    let on_other = engine.handle_request_as(&peer, list(other)).await;
+    assert!(!granted(&on_other), "{on_other:?}");
+    let unregistered = tmp.path().join("nowhere").to_string_lossy().into_owned();
+    let on_unregistered = engine.handle_request_as(&peer, list(unregistered)).await;
+    assert!(!granted(&on_unregistered), "{on_unregistered:?}");
+}

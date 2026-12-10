@@ -1,0 +1,172 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use super::*;
+
+fn resolved(instance: &str, txt: &[(&str, &str)], addresses: &[&str]) -> Seen {
+    Seen::Resolved {
+        instance: instance.into(),
+        txt: txt
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<HashMap<_, _>>(),
+        addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+    }
+}
+
+#[test]
+fn given_a_mesh_id_should_hash_to_eight_base32_characters() {
+    let hash = mesh_hash("mesh-one");
+    assert_eq!(hash.len(), 8);
+    assert!(
+        hash.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    );
+    assert_eq!(hash, mesh_hash("mesh-one"));
+    assert_ne!(hash, mesh_hash("mesh-two"));
+}
+
+#[test]
+fn given_an_instance_of_this_mesh_should_keep_its_lan_addresses() {
+    let found = Found::default();
+    found.take(
+        "aaaaaaaa",
+        resolved(
+            "m-b",
+            &[("v", "1"), ("m", "m-b"), ("x", "aaaaaaaa")],
+            &["192.168.1.20:47950", "8.8.8.8:47950", "[fe80::1]:47950"],
+        ),
+    );
+    assert_eq!(
+        found.candidates("m-b"),
+        vec!["192.168.1.20:47950".parse::<SocketAddr>().unwrap()]
+    );
+}
+
+#[test]
+fn given_another_mesh_or_a_mismatched_name_should_ignore_the_instance() {
+    let found = Found::default();
+    let address = ["192.168.1.20:47950"];
+    found.take(
+        "aaaaaaaa",
+        resolved(
+            "m-b",
+            &[("v", "1"), ("m", "m-b"), ("x", "bbbbbbbb")],
+            &address,
+        ),
+    );
+    found.take(
+        "aaaaaaaa",
+        resolved(
+            "m-c",
+            &[("v", "1"), ("m", "m-x"), ("x", "aaaaaaaa")],
+            &address,
+        ),
+    );
+    found.take(
+        "aaaaaaaa",
+        resolved(
+            "m-d",
+            &[("v", "2"), ("m", "m-d"), ("x", "aaaaaaaa")],
+            &address,
+        ),
+    );
+    for member in ["m-b", "m-c", "m-d", "m-x"] {
+        assert!(found.candidates(member).is_empty(), "{member}");
+    }
+}
+
+#[test]
+fn given_a_removed_instance_should_forget_it() {
+    let found = Found::default();
+    found.take(
+        "aaaaaaaa",
+        resolved(
+            "m-b",
+            &[("v", "1"), ("m", "m-b"), ("x", "aaaaaaaa")],
+            &["10.0.0.5:47950"],
+        ),
+    );
+    found.take(
+        "aaaaaaaa",
+        Seen::Removed {
+            instance: "m-b".into(),
+        },
+    );
+    assert!(found.candidates("m-b").is_empty());
+}
+
+/// Wait until `check` holds, up to `limit`.
+fn eventually(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    check()
+}
+
+/// C23 over the real responder: one computer advertises, another browsing
+/// for the same mesh finds it at the advertised port, and one browsing for
+/// another mesh does not. It needs a private-network interface with
+/// multicast and fails without one, so CI cannot pass it by skipping; a
+/// machine without one sets `PU_TEST_NO_MULTICAST=1` (§11 manual list).
+#[test]
+fn given_an_advertising_member_should_be_found_by_its_mesh_only() {
+    let addresses = crate::mesh::edge::interface_addresses()
+        .into_iter()
+        .filter(|ip| {
+            ip.is_ipv4()
+                && !matches!(
+                    pu_core::mesh::address::ip_class(*ip),
+                    Some(pu_core::mesh::address::HostClass::Tailnet)
+                )
+        })
+        .collect::<Vec<_>>();
+    if addresses.is_empty() {
+        assert!(
+            std::env::var_os("PU_TEST_NO_MULTICAST").is_some(),
+            "no private IPv4 interface for DNS-SD; set PU_TEST_NO_MULTICAST=1 to skip"
+        );
+        return;
+    }
+    let member = format!("m-test-{}", std::process::id());
+    let port = 47_000 + (std::process::id() % 900) as u16;
+    let ours = mesh_hash(&format!("mesh-ours-{member}"));
+    let theirs = mesh_hash(&format!("mesh-theirs-{member}"));
+
+    let advertiser = Discovery::start(ours.clone()).expect("the responder starts");
+    advertiser.advertise(Some(Advert {
+        member_id: member.clone(),
+        mesh_hash: ours.clone(),
+        port,
+        addresses: addresses.clone(),
+    }));
+    let same_mesh = Discovery::start(ours).expect("the responder starts");
+    let other_mesh = Discovery::start(theirs).expect("the responder starts");
+
+    assert!(
+        eventually(Duration::from_secs(15), || !same_mesh
+            .candidates(&member)
+            .is_empty()),
+        "the same mesh finds the member"
+    );
+    let found = same_mesh.candidates(&member);
+    assert!(found.iter().all(|a| a.port() == port), "{found:?}");
+    assert!(
+        found.iter().any(|a| addresses.contains(&a.ip())),
+        "{found:?} names an advertised address of {addresses:?}"
+    );
+    assert!(other_mesh.candidates(&member).is_empty());
+
+    advertiser.advertise(None);
+    assert!(
+        eventually(Duration::from_secs(15), || same_mesh
+            .candidates(&member)
+            .is_empty()),
+        "a withdrawn advertisement is forgotten"
+    );
+}

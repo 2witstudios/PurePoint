@@ -294,19 +294,7 @@ fn source_repo(tmp: &Path) -> (PathBuf, String) {
     (bare, url)
 }
 
-/// A git daemon stand-in that accepts connections and never answers, so a
-/// clone from it waits until it is cancelled.
-async fn silent_git_server() -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = listener.accept().await {
-            held.push(stream);
-        }
-    });
-    (format!("git://127.0.0.1:{port}/repo.git"), handle)
-}
+use crate::test_helpers::silent_git_server;
 
 fn clone_request(id: &str, url: &str, dest: &Path) -> Request {
     Request::CloneProject {
@@ -549,13 +537,6 @@ async fn given_a_request_id_already_running_a_second_clone_is_refused() {
     server.abort();
 }
 
-fn peer(member: &str) -> Principal {
-    Principal::Peer(crate::principal::PeerContext {
-        machine_id: member.into(),
-        grants: ["cancel_clone".to_string(), "clone_project".to_string()].into(),
-    })
-}
-
 /// MESH-ISSUE.18 (C5 Rev 2.1.2): a clone in flight is cancelled only by the
 /// principal that started it or by this computer's owner. Another peer,
 /// even with the cancel_clone grant, gets `not_granted` and the clone keeps
@@ -564,6 +545,17 @@ fn peer(member: &str) -> Principal {
 async fn given_a_clone_started_by_one_peer_should_be_cancelled_only_by_it_or_the_owner() {
     let tmp = tempfile::TempDir::new().unwrap();
     let engine = std::sync::Arc::new(Engine::new());
+    // Two peers, each granted cancel_clone by the signed policy.
+    let mesh = crate::test_helpers::TestMesh::new();
+    mesh.install(&engine);
+    let (peer_a, peer_b) = (
+        mesh.peer("a", &["cancel_clone", "clone_project"]),
+        mesh.peer("b", &["cancel_clone", "clone_project"]),
+    );
+    let peer = |member: &str| match member {
+        "m-a" => peer_a.clone(),
+        _ => peer_b.clone(),
+    };
     let (url, server) = silent_git_server().await;
     let start = |id: &'static str, by: Principal| {
         let (sink, updates) = tokio::sync::mpsc::unbounded_channel();

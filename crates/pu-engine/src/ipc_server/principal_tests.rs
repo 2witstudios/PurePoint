@@ -2,28 +2,26 @@
 
 use super::tests::pair;
 use super::*;
-use crate::principal::{NOT_GRANTED, PeerContext};
+use crate::ipc_server::conn::IntoConn as _;
+use crate::principal::NOT_GRANTED;
 
 fn peer() -> Principal {
-    Principal::Peer(PeerContext {
-        machine_id: "m-peer".into(),
-        grants: [crate::principal::ALL_PLAIN_OPERATIONS.to_string()].into(),
-    })
+    crate::test_helpers::unchecked_peer("m-peer")
 }
 
 async fn dispatch_as(principal: Principal, request: &Request) -> (bool, Response, bool) {
     dispatch_on(Arc::new(Engine::new()), principal, request).await
 }
 
-async fn dispatch_on(
+pub(super) async fn dispatch_on(
     engine: Arc<Engine>,
     principal: Principal,
     request: &Request,
 ) -> (bool, Response, bool) {
     let shutdown = Arc::new(Notify::new());
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
-    let (client_read, _client_write) = client.into_split();
+    let (read, mut write) = server.into_conn();
+    let (client_read, _client_write) = client.into_conn();
     let line = serde_json::to_string(request).unwrap();
     let keep_open = IpcServer::dispatch_request_as(
         &line,
@@ -69,7 +67,11 @@ async fn given_a_local_shutdown_should_still_shut_down() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_operation_should_be_dispatched() {
-    let (keep_open, response, shut_down) = dispatch_as(peer(), &Request::Health).await;
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let granted = mesh.peer("peer", &["health"]);
+    let (keep_open, response, shut_down) = dispatch_on(engine, granted, &Request::Health).await;
     assert!(
         matches!(response, Response::HealthReport { .. }),
         "{response:?}"
@@ -86,14 +88,7 @@ async fn given_a_revoked_peer_should_answer_revoked_and_clone_nothing() {
     engine.revoke_for_test("m-peer").await;
     let tmp = tempfile::TempDir::new().unwrap();
     let dest = tmp.path().join("clone");
-    let granted = Principal::Peer(PeerContext {
-        machine_id: "m-peer".into(),
-        grants: [
-            crate::principal::ALL_PLAIN_OPERATIONS.to_string(),
-            "clone_project".to_string(),
-        ]
-        .into(),
-    });
+    let granted = peer();
     let clone = Request::CloneProject {
         request_id: "r1".into(),
         remote_url: "https://example.invalid/repo.git".into(),
@@ -108,10 +103,7 @@ async fn given_a_revoked_peer_should_answer_revoked_and_clone_nothing() {
 
     // REVOKED wins over not_granted: an operation outside its grants, and an
     // admin request, answer REVOKED too.
-    let ungranted = Principal::Peer(PeerContext {
-        machine_id: "m-peer".into(),
-        grants: Default::default(),
-    });
+    let ungranted = peer();
     for request in [Request::Health, Request::Shutdown] {
         let (_, response, shut_down) =
             dispatch_on(engine.clone(), ungranted.clone(), &request).await;

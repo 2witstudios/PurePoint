@@ -878,6 +878,34 @@ pub enum Request {
     MeshRecover {
         recovery_key: String,
     },
+    /// The signed policy in force here, as an envelope to distribute
+    /// (answered by `MeshPolicyResult`).
+    MeshPolicyGet,
+    /// On an admin: the mesh root (PKCS#8, base64) for `pu mesh admin add`
+    /// to hand a member over SSH (answered by `MeshRootKey`).
+    MeshAdminExport,
+    /// Keep an address for a member (its ID or roster name) to dial:
+    /// `host` or `host:port` (default port 47950). A local hint, never a
+    /// trust anchor (C23). Answered by `MeshPeersResult`.
+    MeshPeerAdd {
+        member: String,
+        address: String,
+    },
+    /// Forget the addresses kept for a member. Answered by `MeshPeersResult`.
+    MeshPeerRemove {
+        member: String,
+    },
+    /// The addresses kept for members (`MeshPeersResult`).
+    MeshPeers,
+    /// Send `request` to `member` over this computer's session to it, and
+    /// relay its response lines (and stream, if it opens one) back on this
+    /// connection. Errors before the relay starts are this daemon's own:
+    /// `NOT_IN_MESH`, `PEER_UNREACHABLE`, `PEER_IDENTITY`, `PEER_VERSION`,
+    /// `PEER_BUSY`, `CERT_EXPIRED`, `REVOKED`.
+    MeshPeerCall {
+        member: String,
+        request: Box<Request>,
+    },
     Diff {
         project_root: String,
         #[serde(default)]
@@ -976,6 +1004,19 @@ fn default_tail() -> usize {
 
 fn default_enabled() -> bool {
     true
+}
+
+/// One live mesh session, as `pu mesh status` lists it (C22).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshSession {
+    pub member_id: String,
+    /// `inbound` (the member dialled this computer) or `outbound`.
+    pub direction: String,
+    /// The member's `address:port`.
+    pub address: String,
+    /// Unix seconds.
+    pub opened_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1432,6 +1473,19 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         policy: Option<crate::mesh::policy::Policy>,
+        /// The live mesh sessions (`MeshStatus` only, C22).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        sessions: Option<Vec<MeshSession>>,
+        /// The addresses the mesh listener is bound to, `address:port`
+        /// (`MeshStatus` only, C21).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        listening: Option<Vec<String>>,
+    },
+    /// The addresses kept for members (C23).
+    MeshPeersResult {
+        peers: Vec<crate::mesh::store::PeerHint>,
     },
     /// This computer's join request, signed by its machine key.
     MeshJoinRequestResult {
@@ -1442,6 +1496,10 @@ pub enum Response {
         bundle: crate::mesh::join::JoinBundle,
         member_id: String,
         name: String,
+    },
+    /// The mesh root, for a second admin (never logged).
+    MeshRootKey {
+        root_key_b64: String,
     },
     /// The policy now in force here, and the members it newly revoked.
     MeshPolicyResult {

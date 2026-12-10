@@ -6,8 +6,9 @@
 //! `audit.log` and never carry a key or a recovery key.
 //!
 //! Every read-modify-write holds [`MeshStore::lock`] (`mesh.lock`, a file
-//! lock shared with the CLI), so two edits never sign the same version and
-//! neither drops the other's change. A new membership is written to
+//! lock, also held while the daemon reads the policy or root for the CLI),
+//! so two edits never sign the same version and neither drops the other's
+//! change. A new membership is written to
 //! `staging/` and moved into place with `root.pem`, the membership marker,
 //! last: a crash part-way leaves no membership, and the command can run again.
 
@@ -27,6 +28,74 @@ use crate::identity::read_private;
 use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
 };
+
+/// Addresses kept for one member (`peers.json`, C23): where to dial it.
+/// Unsigned and local, a hint never a trust anchor: the TLS identity check
+/// decides who answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PeerHint {
+    pub member_id: String,
+    /// `host:port`, in the order they were added.
+    pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PeersFile {
+    #[serde(default)]
+    peers: Vec<PeerHint>,
+}
+
+/// The mesh port a peer address without one uses (C21).
+pub const DEFAULT_MESH_PORT: u16 = 47950;
+
+/// `host` or `host:port` (IPv6 in brackets) as `host:port`, refused unless
+/// the host passes the LANP address rule (C23, A1).
+pub fn peer_address(text: &str) -> Result<String, MeshError> {
+    let text = text.trim();
+    let bad = |why: &str| MeshError::Peer(format!("{text:?}: {why}"));
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| bad("an IPv6 address needs its closing bracket"))?;
+        match after.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if after.is_empty() => (host, None),
+            None => return Err(bad("expected host or host:port")),
+        }
+    } else if text.matches(':').count() > 1 {
+        // A bare IPv6 address, without a port.
+        (text, None)
+    } else {
+        match text.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (text, None),
+        }
+    };
+    let port = match port {
+        Some(port) => port
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| bad("the port must be 1 to 65535"))?,
+        None => DEFAULT_MESH_PORT,
+    };
+    if super::address::host_class(host).is_none() {
+        return Err(bad(
+            "outside the LANP address rule (loopback, RFC 1918, fc00::/7, the tailnet or a .local name)",
+        ));
+    }
+    Ok(if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    })
+}
+
+/// `audit.log` rotates once it reaches this size (10 MiB, A3).
+pub const AUDIT_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+/// How many rotated audit files are kept (`audit.log.1` to `.3`, A3).
+pub const AUDIT_KEEP: usize = 3;
 
 pub fn mesh_dir(pu_dir: &Path) -> PathBuf {
     pu_dir.join("mesh")
@@ -100,7 +169,7 @@ impl MeshStore {
     }
 
     /// Wait for and take the mesh state lock. Every mutating operation takes
-    /// it, and so does anything that reads the store outside the daemon.
+    /// it, and so does the daemon when it hands the policy or root to the CLI.
     pub fn lock(&self) -> Result<MeshLock, MeshError> {
         create_private_dir(&self.dir).map_err(io_error)?;
         let file = open_private_file(&self.path("mesh.lock")).map_err(io_error)?;
@@ -141,19 +210,37 @@ impl MeshStore {
     }
 
     /// One audit line (never a key, an invitation or a recovery key).
+    ///
+    /// `audit.log` is 0600 and rotates at [`AUDIT_ROTATE_BYTES`], keeping
+    /// [`AUDIT_KEEP`] older files (`audit.log.1` newest). A failed write is
+    /// logged and dropped: the audit never fails or blocks a request (C26
+    /// Rev 2.5 A3).
     pub fn audit(&self, now: i64, line: &str) {
-        use std::io::Write;
-        if create_private_dir(&self.dir).is_err() {
-            return;
+        if let Err(error) = self.append_audit(now, line) {
+            tracing::warn!(%error, "could not write the mesh audit log");
         }
+    }
+
+    fn append_audit(&self, now: i64, line: &str) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        // One writer at a time in this process, so a rotation never races
+        // an append.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        create_private_dir(&self.dir)?;
         let path = self.path("audit.log");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path);
-        if let Ok(mut file) = file {
-            let _ = writeln!(file, "{now} {line}");
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= AUDIT_ROTATE_BYTES) {
+            for n in (1..AUDIT_KEEP).rev() {
+                let from = self.path(&format!("audit.log.{n}"));
+                if from.exists() {
+                    std::fs::rename(&from, self.path(&format!("audit.log.{}", n + 1)))?;
+                }
+            }
+            std::fs::rename(&path, self.path("audit.log.1"))?;
         }
+        let mut file = open_private_file(&path)?;
+        file.seek(SeekFrom::End(0))?;
+        writeln!(file, "{now} {line}")
     }
 
     /// The pinned root certificate (DER), if this computer is in a mesh.
@@ -447,6 +534,7 @@ impl MeshStore {
             "member.pem",
             "policy.json",
             "local.json",
+            "peers.json",
             "root.pem",
         ] {
             self.remove(name)?;
@@ -508,25 +596,7 @@ impl MeshStore {
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
-        let entry = match policy.member(member) {
-            Some(entry) => entry.clone(),
-            None => {
-                let named: Vec<&RosterEntry> =
-                    policy.members.iter().filter(|m| m.name == member).collect();
-                match named.as_slice() {
-                    [] => return Err(MeshError::Policy(format!("no member {member}"))),
-                    [entry] => (*entry).clone(),
-                    several => {
-                        let ids: Vec<&str> = several.iter().map(|m| m.id.as_str()).collect();
-                        return Err(MeshError::Policy(format!(
-                            "{} members are named {member:?}: revoke one by ID ({})",
-                            ids.len(),
-                            ids.join(", ")
-                        )));
-                    }
-                }
-            }
-        };
+        let entry = policy.resolve_member(member, "revoke")?.clone();
         if entry.admin {
             return Err(MeshError::Policy(format!(
                 "{} is an admin, and an admin holds the root key: rotate the mesh root \
@@ -607,6 +677,54 @@ impl MeshStore {
         self.audit(now, "recover");
         let member_id = super::root::member_id_from_spki(MemberKind::Computer, member_spki);
         self.mark_admin_locked(&member_id, now)
+    }
+
+    /// The addresses kept for members (`peers.json`).
+    pub fn peers(&self) -> Result<Vec<PeerHint>, MeshError> {
+        Ok(self.peers_file()?.peers)
+    }
+
+    fn peers_file(&self) -> Result<PeersFile, MeshError> {
+        match self.read("peers.json")? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| MeshError::Peer(format!("peers.json: {e}"))),
+            None => Ok(PeersFile::default()),
+        }
+    }
+
+    /// Keep `address` for `member_id` (after any it already has).
+    pub fn add_peer(&self, member_id: &str, address: &str) -> Result<Vec<PeerHint>, MeshError> {
+        let address = peer_address(address)?;
+        let _lock = self.lock()?;
+        let mut file = self.peers_file()?;
+        match file
+            .peers
+            .iter_mut()
+            .find(|peer| peer.member_id == member_id)
+        {
+            Some(peer) if peer.addresses.contains(&address) => {}
+            Some(peer) => peer.addresses.push(address),
+            None => file.peers.push(PeerHint {
+                member_id: member_id.to_string(),
+                addresses: vec![address],
+            }),
+        }
+        self.write_peers(&file)?;
+        Ok(file.peers)
+    }
+
+    /// Forget every address kept for `member_id`.
+    pub fn remove_peer(&self, member_id: &str) -> Result<Vec<PeerHint>, MeshError> {
+        let _lock = self.lock()?;
+        let mut file = self.peers_file()?;
+        file.peers.retain(|peer| peer.member_id != member_id);
+        self.write_peers(&file)?;
+        Ok(file.peers)
+    }
+
+    fn write_peers(&self, file: &PeersFile) -> Result<(), MeshError> {
+        let bytes = serde_json::to_vec_pretty(file).map_err(|e| MeshError::Peer(e.to_string()))?;
+        self.write("peers.json", &bytes)
     }
 
     /// This computer's own certificate, checked against the pin.

@@ -28,6 +28,39 @@ pub struct GlobalAgentSettings {
     /// The daemon's capacity limits (C15 Rev 2.2.7), read when it starts.
     #[serde(default, skip_serializing_if = "DaemonLimits::is_unset")]
     pub daemon_limits: DaemonLimits,
+    /// The mesh listener's TCP port (C21 Rev 2.5; default 47950, 0 for
+    /// an ephemeral port).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_port: Option<u16>,
+    /// The mesh ingress limits (C25 Rev 2.5), read when the daemon starts.
+    #[serde(default, skip_serializing_if = "MeshLimits::is_unset")]
+    pub mesh_limits: MeshLimits,
+}
+
+/// The mesh ingress limits (C25 Rev 2.5). An unset or zero value keeps the
+/// daemon's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshLimits {
+    /// Inbound sessions in all (default 64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u32>,
+    /// Inbound sessions per member (default 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_sessions: Option<u32>,
+    /// Requests in flight per member across its sessions (default 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_in_flight: Option<u32>,
+    /// New sessions per minute from one source address, and then from one
+    /// member (default 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sessions_per_minute: Option<u32>,
+}
+
+impl MeshLimits {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The daemon's capacity limits (C15 Rev 2.2.7). An unset or zero value keeps
@@ -99,6 +132,8 @@ impl Default for GlobalAgentSettings {
             launch_args: indexmap::IndexMap::new(),
             macos_responsibility: MacosResponsibility::default(),
             daemon_limits: DaemonLimits::default(),
+            mesh_port: None,
+            mesh_limits: MeshLimits::default(),
         }
     }
 }

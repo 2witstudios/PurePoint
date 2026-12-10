@@ -1,0 +1,700 @@
+//! The mesh edge (C21, Rev 2.5): the TLS profile and the listener.
+//!
+//! - TLS 1.3 only, ECDSA P-256 SHA-256 only (certificates and handshake
+//!   signatures), key exchange X25519 or secp256r1.
+//! - Both sides present a member certificate checked against the pinned
+//!   root by [`super::verify`].
+//! - A client dials an expected member ID: it sends SNI
+//!   `<member-id>.mesh.pu` and accepts only that member, so no route can
+//!   swap who answers. A server answers only its own name.
+//! - No resumption and no 0-RTT: every session is a full mutual handshake,
+//!   so a revocation always meets a fresh certificate check.
+//! - The machine key signs through [`MachineKey`]: it never leaves its
+//!   backend (Secure Enclave, TPM or file).
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pu_core::mesh::address::{HostClass, bindable, ip_class};
+
+use pu_core::identity::MachineIdentity;
+use rustls::client::{ResolvesClientCert, Resumption};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::CertificateDer;
+use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
+use rustls::sign::{CertifiedKey, Signer, SigningKey};
+use rustls::time_provider::{DefaultTimeProvider, TimeProvider};
+use rustls::{Error, SignatureAlgorithm, SignatureScheme};
+
+use super::verify::{ClientVerifier, SCHEME, ServerVerifier, Trust};
+
+/// This computer's member certificate and its machine key.
+#[derive(Clone)]
+pub struct Credentials {
+    pub cert_der: Vec<u8>,
+    pub member_id: String,
+    pub key: Arc<dyn MachineIdentity>,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("member_id", &self.member_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Credentials {
+    fn certified_key(&self) -> Arc<CertifiedKey> {
+        Arc::new(CertifiedKey::new(
+            vec![CertificateDer::from(self.cert_der.clone())],
+            Arc::new(MachineKey(self.key.clone())),
+        ))
+    }
+}
+
+/// The machine key as a rustls signing key: every signature is made by the
+/// key's backend (C21). A failure aborts the handshake and names the
+/// backend's error, never the key.
+#[derive(Clone)]
+pub struct MachineKey(pub Arc<dyn MachineIdentity>);
+
+impl fmt::Debug for MachineKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MachineKey")
+    }
+}
+
+impl SigningKey for MachineKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered
+            .contains(&SCHEME)
+            .then(|| Box::new(self.clone()) as Box<dyn Signer>)
+    }
+
+    fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+        Some(self.0.public_key_spki().into())
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
+impl Signer for MachineKey {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        self.0.sign(message).map_err(|error| {
+            tracing::warn!(%error, "the machine key could not sign a mesh handshake");
+            Error::General(format!("machine key: {error}"))
+        })
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SCHEME
+    }
+}
+
+/// Answers only this member's own name.
+#[derive(Debug)]
+struct OwnName {
+    name: String,
+    key: Arc<CertifiedKey>,
+}
+
+impl ResolvesServerCert for OwnName {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        (hello.server_name() == Some(self.name.as_str())).then(|| self.key.clone())
+    }
+}
+
+#[derive(Debug)]
+struct OwnCert(Arc<CertifiedKey>);
+
+impl ResolvesClientCert for OwnCert {
+    fn resolve(&self, _hints: &[&[u8]], schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        schemes.contains(&SCHEME).then(|| self.0.clone())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// The ring provider narrowed to the mesh profile: TLS 1.3 suites and the
+/// X25519 and secp256r1 key exchanges. (ring has no post-quantum hybrid,
+/// which is what its provider's deprecation notes; the key exchanges are
+/// named here anyway.)
+#[allow(deprecated)]
+fn provider() -> Arc<CryptoProvider> {
+    use rustls::crypto::ring as r;
+    Arc::new(CryptoProvider {
+        cipher_suites: vec![
+            r::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            r::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            r::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        ],
+        kx_groups: vec![r::kx_group::X25519, r::kx_group::SECP256R1],
+        ..r::default_provider()
+    })
+}
+
+/// Key logging (`PU_MESH_KEYLOG=1`) exists only in debug builds (Rev 2.5
+/// A7); a release build ignores the variable and says so once.
+fn key_log() -> Option<Arc<dyn rustls::KeyLog>> {
+    let asked = std::env::var_os("PU_MESH_KEYLOG").is_some_and(|v| v == "1");
+    #[cfg(debug_assertions)]
+    if asked {
+        return Some(Arc::new(rustls::KeyLogFile::new()));
+    }
+    #[cfg(not(debug_assertions))]
+    if asked {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| tracing::warn!("PU_MESH_KEYLOG is ignored in a release build"));
+    }
+    None
+}
+
+/// The system clock, which every session's certificate checks read.
+pub fn system_clock() -> Arc<dyn TimeProvider> {
+    Arc::new(DefaultTimeProvider)
+}
+
+/// The listener's TLS configuration (C21), checking certificates at
+/// `clock`'s time.
+pub fn server_config(
+    trust: &Trust,
+    me: &Credentials,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<rustls::ServerConfig, Error> {
+    let mut config = rustls::ServerConfig::builder_with_details(provider(), clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(Arc::new(ClientVerifier {
+            trust: trust.clone(),
+        }))
+        .with_cert_resolver(Arc::new(OwnName {
+            name: super::server_name(&me.member_id),
+            key: me.certified_key(),
+        }));
+    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    config.send_tls13_tickets = 0;
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.max_early_data_size = 0;
+    config.enable_secret_extraction = false;
+    if let Some(log) = key_log() {
+        config.key_log = log;
+    }
+    Ok(config)
+}
+
+/// A dialler's TLS configuration for `expected` (C21).
+pub fn client_config(
+    trust: &Trust,
+    me: &Credentials,
+    expected: &str,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<rustls::ClientConfig, Error> {
+    let mut config = rustls::ClientConfig::builder_with_details(provider(), clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(ServerVerifier {
+            trust: trust.clone(),
+            expected: expected.to_string(),
+        }))
+        .with_client_cert_resolver(Arc::new(OwnCert(me.certified_key())));
+    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    config.resumption = Resumption::disabled();
+    config.enable_early_data = false;
+    config.enable_secret_extraction = false;
+    if let Some(log) = key_log() {
+        config.key_log = log;
+    }
+    Ok(config)
+}
+
+// ---- The listener (C21, C22 accept order, C25 limits) ----
+
+/// The mesh port when nothing is configured (C21 Rev 2.5 ruling 1).
+pub const DEFAULT_PORT: u16 = 47950;
+
+/// The ingress limits (C25 Rev 2.5; starting values MESH-ACCEPT confirms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// From accept to the TLS `Finished` (5 s).
+    pub handshake: Duration,
+    /// For the peer hello after TLS (5 s).
+    pub hello: Duration,
+    /// Inbound sessions in all (64).
+    pub sessions: usize,
+    /// Inbound sessions per member (4).
+    pub member_sessions: usize,
+    /// Requests in flight per member across its sessions (32).
+    pub member_in_flight: usize,
+    /// New sessions per minute per source address, then per member (20).
+    pub new_per_minute: usize,
+    /// An inbound session with nothing received for this long ends (60 s).
+    pub idle: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(5),
+            hello: Duration::from_secs(5),
+            sessions: 64,
+            member_sessions: 4,
+            member_in_flight: 32,
+            new_per_minute: 20,
+            idle: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Limits {
+    /// `settings` over the defaults; an unset or zero value keeps the default.
+    pub fn from_settings(settings: &pu_core::config::MeshLimits) -> Self {
+        let defaults = Self::default();
+        let count = |value: Option<u32>, default: usize| {
+            value.filter(|&n| n > 0).map_or(default, |n| n as usize)
+        };
+        Self {
+            sessions: count(settings.sessions, defaults.sessions),
+            member_sessions: count(settings.member_sessions, defaults.member_sessions),
+            member_in_flight: count(settings.member_in_flight, defaults.member_in_flight),
+            new_per_minute: count(settings.new_sessions_per_minute, defaults.new_per_minute),
+            ..defaults
+        }
+    }
+}
+
+/// How the listener runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenConfig {
+    /// `meshPort`, [`DEFAULT_PORT`] unless set; 0 is an ephemeral port.
+    pub port: u16,
+    /// `PU_MESH_HOSTS`: exactly these addresses. Unset: every private IPv4
+    /// and tailnet address of this computer's interfaces.
+    pub hosts: Option<Vec<IpAddr>>,
+    pub limits: Limits,
+    /// How often interfaces are read again and rebound (10 s).
+    pub rescan: Duration,
+}
+
+impl ListenConfig {
+    /// From the daemon config and the environment. `Ok(None)` when
+    /// `PU_MESH_LISTEN=off`; an error names a `PU_MESH_HOSTS` entry the
+    /// address rule refuses (A1).
+    pub fn configured() -> Result<Option<Self>, String> {
+        if std::env::var("PU_MESH_LISTEN").is_ok_and(|v| v.trim() == "off") {
+            return Ok(None);
+        }
+        let settings = pu_core::config::load_global_agent_settings().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the mesh settings; using the defaults");
+            Default::default()
+        });
+        let hosts = match std::env::var("PU_MESH_HOSTS") {
+            Ok(text) if !text.trim().is_empty() => Some(parse_hosts(&text)?),
+            _ => None,
+        };
+        Ok(Some(Self {
+            port: settings.mesh_port.unwrap_or(DEFAULT_PORT),
+            hosts,
+            limits: Limits::from_settings(&settings.mesh_limits),
+            rescan: Duration::from_secs(10),
+        }))
+    }
+}
+
+/// `PU_MESH_HOSTS` (comma-separated IP addresses). It narrows the
+/// listener to these addresses and never widens the LANP address rule: a
+/// public, link-local, wildcard or named host is refused (A1).
+pub fn parse_hosts(text: &str) -> Result<Vec<IpAddr>, String> {
+    let mut hosts = Vec::new();
+    for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let ip: IpAddr = entry.parse().map_err(|_| {
+            format!("PU_MESH_HOSTS: {entry:?} is not an IP address (the mesh listener binds addresses, never names)")
+        })?;
+        if !bindable(ip) {
+            return Err(format!(
+                "PU_MESH_HOSTS: {ip} is outside the LANP address rule (loopback, RFC 1918, fc00::/7 or the tailnet); public, link-local and wildcard addresses are refused"
+            ));
+        }
+        if !hosts.contains(&ip) {
+            hosts.push(ip);
+        }
+    }
+    Ok(hosts)
+}
+
+/// This computer's addresses the listener binds by default: private IPv4
+/// and the tailnet, as the bridge does (C21 P2).
+pub fn interface_addresses() -> Vec<IpAddr> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut addresses: Vec<IpAddr> = interfaces
+        .into_iter()
+        .map(|interface| interface.ip())
+        .filter(|&ip| default_bindable(ip))
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+fn default_bindable(ip: IpAddr) -> bool {
+    match ip_class(ip) {
+        Some(HostClass::Tailnet) => true,
+        Some(HostClass::Private) => ip.is_ipv4(),
+        _ => false,
+    }
+}
+
+/// At most `per_minute` events per key in any sliding minute.
+pub(crate) struct RateLimit {
+    per_minute: usize,
+    seen: std::sync::Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl RateLimit {
+    pub(crate) fn new(per_minute: usize) -> Self {
+        Self {
+            per_minute,
+            seen: Default::default(),
+        }
+    }
+
+    pub(crate) fn allow(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        // Forget keys whose minute has passed, so a scan can't grow this.
+        if seen.len() > 4096 {
+            seen.retain(|_, times| times.back().is_some_and(|t| now - *t < MINUTE));
+        }
+        let times = seen.entry(key.to_string()).or_default();
+        while times.front().is_some_and(|t| now - *t >= MINUTE) {
+            times.pop_front();
+        }
+        if times.len() >= self.per_minute {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The running listener: one accept loop per bound address, rebound as
+/// interfaces change. Dropping it stops listening.
+pub struct Listener {
+    listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    task: tokio::task::JoinHandle<()>,
+    advertising: Option<Advertising>,
+}
+
+/// What the listener advertises over DNS-SD (C23): its member ID and mesh
+/// hash, on the private-network addresses it is bound to.
+#[derive(Clone)]
+pub struct Advertising {
+    pub discovery: Arc<super::discovery::Discovery>,
+    pub member_id: String,
+    pub mesh_hash: String,
+}
+
+impl Advertising {
+    fn update(&self, bound: &[SocketAddr]) {
+        let addresses: Vec<IpAddr> = bound
+            .iter()
+            .map(SocketAddr::ip)
+            .filter(|&ip| ip_class(ip) == Some(HostClass::Private))
+            .collect();
+        let advert = bound
+            .first()
+            .filter(|_| !addresses.is_empty())
+            .map(|first| super::discovery::Advert {
+                member_id: self.member_id.clone(),
+                mesh_hash: self.mesh_hash.clone(),
+                port: first.port(),
+                addresses,
+            });
+        self.discovery.advertise(advert);
+    }
+}
+
+impl Listener {
+    /// Start listening for `engine`'s mesh, advertising over DNS-SD when
+    /// `advertising` is given. The caller checks membership.
+    pub fn start(
+        engine: Arc<crate::engine::Engine>,
+        config: ListenConfig,
+        advertising: Option<Advertising>,
+    ) -> Self {
+        let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let task = tokio::spawn(rebind_loop(
+            engine,
+            config,
+            listening.clone(),
+            advertising.clone(),
+        ));
+        Self {
+            listening,
+            task,
+            advertising,
+        }
+    }
+
+    /// The addresses being listened on now.
+    pub fn listening(&self) -> Vec<SocketAddr> {
+        self.listening
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Wait until at least one address is bound (tests).
+    pub async fn bound(&self) -> Vec<SocketAddr> {
+        loop {
+            let listening = self.listening();
+            if !listening.is_empty() {
+                return listening;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let Some(advertising) = &self.advertising {
+            advertising.discovery.advertise(None);
+        }
+    }
+}
+
+/// Aborts its accept loop when dropped.
+struct Bound {
+    address: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn rebind_loop(
+    engine: Arc<crate::engine::Engine>,
+    config: ListenConfig,
+    listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    advertising: Option<Advertising>,
+) {
+    let shared = Arc::new(Accepting {
+        engine,
+        limits: config.limits,
+        per_ip: RateLimit::new(config.limits.new_per_minute),
+        per_member: RateLimit::new(config.limits.new_per_minute),
+        refusal_lines: RateLimit::new(1),
+    });
+    let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
+    loop {
+        let wanted = config.hosts.clone().unwrap_or_else(interface_addresses);
+        bound.retain(|ip, _| wanted.contains(ip));
+        for ip in wanted {
+            if bound.contains_key(&ip) {
+                continue;
+            }
+            match tokio::net::TcpListener::bind((ip, config.port)).await {
+                Ok(listener) => {
+                    let address = listener
+                        .local_addr()
+                        .unwrap_or(SocketAddr::new(ip, config.port));
+                    tracing::info!(%address, "mesh listener bound");
+                    let task = tokio::spawn(accept_loop(listener, shared.clone()));
+                    bound.insert(ip, Bound { address, task });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => tracing::error!(
+                    %ip,
+                    port = config.port,
+                    "the mesh port is in use; set meshPort in the daemon config to another port"
+                ),
+                Err(error) => {
+                    tracing::warn!(%ip, %error, "could not bind the mesh listener; retrying")
+                }
+            }
+        }
+        let mut addresses: Vec<SocketAddr> = bound.values().map(|b| b.address).collect();
+        addresses.sort();
+        let changed = {
+            let mut current = listening.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *current != addresses;
+            *current = addresses.clone();
+            changed
+        };
+        if changed && let Some(advertising) = &advertising {
+            advertising.update(&addresses);
+        }
+        tokio::time::sleep(config.rescan).await;
+    }
+}
+
+struct Accepting {
+    engine: Arc<crate::engine::Engine>,
+    limits: Limits,
+    per_ip: RateLimit,
+    per_member: RateLimit,
+    /// Refusals before TLS are audited at most once per source a minute (A3).
+    refusal_lines: RateLimit,
+}
+
+impl Accepting {
+    fn refused_before_tls(&self, address: SocketAddr, why: &str) {
+        if self.refusal_lines.allow(&address.ip().to_string()) {
+            self.engine.mesh_audit(format!(
+                "session=- event=refuse peer=- address={address} alpn=- outcome={why}"
+            ));
+        }
+    }
+}
+
+async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) {
+    loop {
+        let (tcp, address) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::warn!(%error, "mesh accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        // C22 step 1, and the source rate (C25): closed with nothing sent.
+        if shared.engine.mesh_sessions().inbound() >= shared.limits.sessions {
+            shared.refused_before_tls(address, "error:PEER_BUSY:sessions");
+            continue;
+        }
+        if !shared.per_ip.allow(&address.ip().to_string()) {
+            shared.refused_before_tls(address, "error:PEER_BUSY:rate");
+            continue;
+        }
+        tokio::spawn(accept_one(tcp, address, shared.clone()));
+    }
+}
+
+/// C22 steps 2–6 for one connection.
+async fn accept_one(tcp: tokio::net::TcpStream, address: SocketAddr, shared: Arc<Accepting>) {
+    let _ = tcp.set_nodelay(true);
+    let engine = &shared.engine;
+    let Ok(identity) = engine.mesh_identity() else {
+        return;
+    };
+    let config = match server_config(&identity.trust, &identity.me, system_clock()) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "the mesh TLS configuration failed");
+            return;
+        }
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    // Steps 2 and 3: the handshake, with the chain and binding checked by
+    // the verifier, within the deadline.
+    let tls = match tokio::time::timeout(shared.limits.handshake, acceptor.accept(tcp)).await {
+        Ok(Ok(tls)) => tls,
+        Ok(Err(error)) => {
+            shared.refused_before_tls(address, &format!("error:handshake:{error}"));
+            return;
+        }
+        Err(_) => {
+            shared.refused_before_tls(address, "error:handshake_deadline");
+            return;
+        }
+    };
+    let cert = match super::verify::peer_member(
+        &identity.trust,
+        tls.get_ref().1.peer_certificates(),
+        super::unix_now(),
+    ) {
+        Ok(cert) => cert,
+        Err(error) => {
+            shared.refused_before_tls(address, &format!("error:certificate:{error}"));
+            return;
+        }
+    };
+    let member = cert.member_id.clone();
+    let audit = |session: &str, outcome: &str| {
+        engine.mesh_audit(format!(
+            "session={session} event=open peer={member} address={address} alpn=pu-peer/1 outcome={}",
+            outcome.replace(char::is_whitespace, "_")
+        ));
+    };
+    // Step 4: the policy in force.
+    let roster = match engine.admit_peer(&cert) {
+        Ok(roster) => roster,
+        Err(refusal) => {
+            let code = match *refusal {
+                pu_core::protocol::Response::Error { code, .. } => code,
+                _ => "refused".into(),
+            };
+            audit("-", &format!("error:{code}"));
+            return;
+        }
+    };
+    let ours = super::peer::Hello::ours(&identity);
+    let peer = super::peer::InboundPeer {
+        cert,
+        roster,
+        address: address.to_string(),
+    };
+    let inbound = super::peer::InboundLimits {
+        hello: shared.limits.hello,
+        in_flight: shared.limits.member_in_flight,
+        idle: shared.limits.idle,
+    };
+    // Step 5: the per-member caps; over them, the peer is told PEER_BUSY.
+    let caps = super::sessions::Caps {
+        global: Some(shared.limits.sessions),
+        per_member: Some(shared.limits.member_sessions),
+    };
+    let registered = if shared.per_member.allow(&member) {
+        engine.mesh_sessions().register(
+            &member,
+            super::sessions::Direction::Inbound,
+            &address.to_string(),
+            super::unix_now(),
+            caps,
+        )
+    } else {
+        Err(super::sessions::Full::Member {
+            limit: shared.limits.member_sessions,
+        })
+    };
+    match registered {
+        Ok(guard) => {
+            audit(&guard.id.to_string(), "ok");
+            // Step 6, the hello, runs inside the session.
+            super::peer::serve_inbound(engine.clone(), tls, peer, ours, Some(guard), inbound, None)
+                .await;
+        }
+        Err(super::sessions::Full::Member { .. }) => {
+            audit("-", "error:PEER_BUSY");
+            super::peer::serve_inbound(
+                engine.clone(),
+                tls,
+                peer,
+                ours,
+                None,
+                inbound,
+                Some(crate::engine_state::codes::PEER_BUSY.to_string()),
+            )
+            .await;
+        }
+        Err(super::sessions::Full::Global { .. }) => audit("-", "error:PEER_BUSY:sessions"),
+    }
+}
+
+#[cfg(test)]
+#[path = "edge_tests.rs"]
+mod tests;

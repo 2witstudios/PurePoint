@@ -18,13 +18,14 @@ use std::sync::{Arc, RwLock};
 
 use base64::Engine as _;
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
-use pu_core::mesh::root::MeshError;
+use pu_core::mesh::root::{MemberCert, MeshError};
 use pu_core::mesh::store::MeshStore;
 use pu_core::protocol::{Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
-use crate::principal::{Principal, peer_key};
+use crate::mesh::Roster;
+use crate::principal::{Grants, Principal, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
 pub(crate) type Refusal = Box<Response>;
@@ -46,6 +47,10 @@ fn now() -> i64 {
         .unwrap_or_default()
 }
 
+fn mesh_error_box(error: MeshError) -> Refusal {
+    Box::new(mesh_error(error))
+}
+
 fn mesh_error(error: MeshError) -> Response {
     Response::Error {
         code: "MESH".into(),
@@ -53,8 +58,14 @@ fn mesh_error(error: MeshError) -> Response {
     }
 }
 
-/// This computer's name for the roster.
+/// This computer's name for the roster: `PU_COMPUTER_NAME` when set (two
+/// computers with the same host name), else the host name.
 fn computer_name() -> String {
+    if let Ok(name) = std::env::var("PU_COMPUTER_NAME")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_string();
+    }
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -142,10 +153,375 @@ impl Engine {
         }
     }
 
+    /// One line in the mesh audit log, off the request path (A3).
+    pub(crate) fn mesh_audit(&self, line: String) {
+        let Some(store) = self.mesh.get().cloned() else {
+            return;
+        };
+        let now = now();
+        tokio::task::spawn_blocking(move || store.audit(now, &line));
+    }
+
+    /// The version of the policy in force, as the audit names it (`-` when
+    /// it cannot be read; the request itself was checked against the
+    /// verified policy).
+    pub(crate) fn mesh_policy_version(&self) -> Option<u64> {
+        let envelope = self.mesh.get()?.envelope().ok()??;
+        envelope.policy.get("version")?.as_u64()
+    }
+
+    /// Start the mesh listener if this computer is in a mesh (daemon start;
+    /// create and join start it too, leave stops it).
+    pub fn start_mesh_edge(self: &Arc<Self>) {
+        let _ = self.mesh_self.set(Arc::downgrade(self));
+        self.refresh_mesh_edge();
+    }
+
+    fn refresh_mesh_edge(&self) {
+        let Some(engine) = self.mesh_self.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let mut listener = self
+            .mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if listener.is_some() {
+            return;
+        }
+        let Ok(identity) = self.mesh_identity() else {
+            return;
+        };
+        let discovery = self.start_mesh_discovery(&identity);
+        match crate::mesh::edge::ListenConfig::configured() {
+            Ok(Some(config)) => {
+                *listener = Some(crate::mesh::edge::Listener::start(
+                    engine,
+                    config,
+                    discovery.map(|discovery| crate::mesh::edge::Advertising {
+                        discovery,
+                        member_id: identity.me.member_id.clone(),
+                        mesh_hash: crate::mesh::discovery::mesh_hash(&identity.trust.mesh_id),
+                    }),
+                ));
+            }
+            Ok(None) => tracing::info!("the mesh listener is off (PU_MESH_LISTEN=off)"),
+            Err(error) => tracing::error!(%error, "the mesh listener cannot start"),
+        }
+    }
+
+    /// Browse for this mesh's members (C23), unless `PU_MESH_DISCOVERY=off`
+    /// or the system responder is unavailable (explicit peers still work).
+    fn start_mesh_discovery(
+        &self,
+        identity: &crate::mesh::Identity,
+    ) -> Option<Arc<crate::mesh::discovery::Discovery>> {
+        let mut slot = self
+            .mesh_discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(discovery) = slot.as_ref() {
+            return Some(discovery.clone());
+        }
+        if std::env::var("PU_MESH_DISCOVERY").is_ok_and(|value| value == "off") {
+            tracing::info!("mesh discovery is off (PU_MESH_DISCOVERY=off)");
+            return None;
+        }
+        let hash = crate::mesh::discovery::mesh_hash(&identity.trust.mesh_id);
+        match crate::mesh::discovery::Discovery::start(hash) {
+            Ok(discovery) => {
+                let discovery = Arc::new(discovery);
+                *slot = Some(discovery.clone());
+                Some(discovery)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "mesh discovery cannot start; explicit peers still work");
+                None
+            }
+        }
+    }
+
+    /// Stop listening and close every session (`pu mesh leave`).
+    fn stop_mesh_edge(&self) {
+        self.mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.mesh_discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.mesh_sessions
+            .close_all(crate::engine_state::codes::NOT_IN_MESH);
+        self.mesh_routes.close_all();
+    }
+
+    fn mesh_session_list(&self) -> Vec<pu_core::protocol::MeshSession> {
+        self.mesh_sessions
+            .list()
+            .into_iter()
+            .map(|info| pu_core::protocol::MeshSession {
+                member_id: info.member_id,
+                direction: match info.direction {
+                    crate::mesh::sessions::Direction::Inbound => "inbound".into(),
+                    crate::mesh::sessions::Direction::Outbound => "outbound".into(),
+                },
+                address: info.address,
+                opened_at: info.opened_at,
+            })
+            .collect()
+    }
+
+    fn mesh_listening(&self) -> Vec<String> {
+        self.mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|listener| {
+                listener
+                    .listening()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The member ID `member` names in the roster in force (an ID, or a
+    /// name one member alone has).
+    pub(crate) fn resolve_member(&self, member: &str) -> Result<String, Refusal> {
+        let policy = self
+            .mesh_store()?
+            .policy()
+            .map_err(mesh_error_box)?
+            .ok_or_else(|| {
+                Box::new(Response::Error {
+                    code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                    message: "this computer is not in a mesh".into(),
+                })
+            })?;
+        policy
+            .resolve_member(member, "name")
+            .map(|entry| entry.id.clone())
+            .map_err(mesh_error_box)
+    }
+
+    /// The addresses to dial `member_id` at (C23): the kept ones first, each
+    /// resolved and held to the address rule, then those DNS-SD found for
+    /// this mesh.
+    pub(crate) async fn mesh_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
+        let hints = self
+            .mesh
+            .get()
+            .and_then(|store| store.peers().ok())
+            .unwrap_or_default();
+        let mut candidates = Vec::new();
+        for address in hints
+            .into_iter()
+            .filter(|hint| hint.member_id == member_id)
+            .flat_map(|hint| hint.addresses)
+        {
+            match tokio::net::lookup_host(address.as_str()).await {
+                Ok(resolved) => {
+                    candidates.extend(resolved.filter(|resolved| {
+                        pu_core::mesh::address::ip_class(resolved.ip()).is_some()
+                    }))
+                }
+                Err(error) => {
+                    tracing::debug!(%address, %error, "a mesh peer address does not resolve")
+                }
+            }
+        }
+        let discovered = self
+            .mesh_discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|discovery| discovery.candidates(member_id))
+            .unwrap_or_default();
+        for address in discovered {
+            if !candidates.contains(&address) {
+                candidates.push(address);
+            }
+        }
+        candidates.dedup();
+        candidates
+    }
+
+    /// The session to `member` (an ID or roster name), dialled over its
+    /// kept addresses if none is open (C22, C23).
+    pub(crate) async fn mesh_route(
+        self: &Arc<Self>,
+        member: &str,
+    ) -> Result<Arc<crate::mesh::route::Route>, crate::mesh::peer::PeerError> {
+        let member_id = self
+            .resolve_member(member)
+            .map_err(|refusal| match *refusal {
+                Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
+                other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
+            })?;
+        let candidates = self.mesh_candidates(&member_id).await;
+        if candidates.is_empty() {
+            return Err(crate::mesh::peer::PeerError::new(
+                crate::engine_state::codes::PEER_UNREACHABLE,
+                format!(
+                    "no address is known for {member_id}: it is not seen on this network; add one with `pu mesh peer add`"
+                ),
+            ));
+        }
+        self.mesh_routes
+            .route(self, &member_id, &candidates, Default::default())
+            .await
+    }
+
+    /// The outbound mesh sessions (C22).
+    pub(crate) fn mesh_routes(&self) -> &crate::mesh::route::Routes {
+        &self.mesh_routes
+    }
+
+    /// Use `key` as this computer's machine key (tests).
+    #[cfg(test)]
+    pub(crate) fn set_machine_identity_for_test(
+        &self,
+        key: Arc<dyn pu_core::identity::MachineIdentity>,
+    ) {
+        let _ = self.machine_identity.set(Ok(key));
+    }
+
+    /// The live mesh sessions (C22).
+    pub(crate) fn mesh_sessions(&self) -> &Arc<crate::mesh::sessions::Sessions> {
+        &self.mesh_sessions
+    }
+
+    /// What this computer presents and trusts in a mesh session, read now
+    /// from the mesh state: `NOT_IN_MESH` without a membership.
+    pub(crate) fn mesh_identity(&self) -> Result<crate::mesh::Identity, Refusal> {
+        let store = self.mesh_store()?;
+        let not_in_mesh = || {
+            Box::new(Response::Error {
+                code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                message: "this computer is not in a mesh".into(),
+            })
+        };
+        let (Some(root_der), Some(cert_der), Some(policy)) = (
+            store.pinned_root().map_err(mesh_error_box)?,
+            store.member_cert().map_err(mesh_error_box)?,
+            store.policy().map_err(mesh_error_box)?,
+        ) else {
+            return Err(not_in_mesh());
+        };
+        let me = store
+            .own_member(now())
+            .map_err(mesh_error_box)?
+            .ok_or_else(not_in_mesh)?;
+        Ok(crate::mesh::Identity {
+            trust: crate::mesh::verify::Trust {
+                root_der,
+                mesh_id: policy.mesh_id.clone(),
+            },
+            me: crate::mesh::edge::Credentials {
+                cert_der,
+                member_id: me.member_id,
+                key: self.member_key()?,
+            },
+            policy_version: policy.version,
+        })
+    }
+
+    /// Whether a peer whose certificate verified may hold a session (C22
+    /// step 4): never a revoked member or certificate; a member the roster
+    /// lists with this certificate is [`Roster::Present`], any other
+    /// (a stale roster here) is admitted with default reads only and
+    /// marked [`Roster::Absent`] (A5). Unreadable mesh state refuses.
+    pub(crate) fn admit_peer(&self, cert: &MemberCert) -> Result<Roster, Refusal> {
+        let principal = Principal::Peer(crate::principal::PeerContext { cert: cert.clone() });
+        self.refuse_revoked(&principal)?;
+        let policy = self
+            .mesh_store()?
+            .policy()
+            .map_err(mesh_error_box)?
+            .ok_or_else(|| {
+                Box::new(Response::Error {
+                    code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                    message: "this computer is not in a mesh".into(),
+                })
+            })?;
+        if policy
+            .revoked
+            .iter()
+            .any(|entry| entry.cert_serial.as_deref() == Some(cert.serial.as_str()))
+        {
+            return Err(Box::new(Response::Error {
+                code: REVOKED.into(),
+                message: "this mesh certificate is revoked".into(),
+            }));
+        }
+        let listed = policy
+            .members
+            .iter()
+            .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial);
+        Ok(if listed {
+            Roster::Present
+        } else {
+            Roster::Absent
+        })
+    }
+
     /// Revoke `member_id` here as an applied policy would (tests).
     #[cfg(test)]
     pub(crate) async fn revoke_for_test(&self, member_id: &str) {
         self.revoke_member(member_id).await;
+    }
+
+    /// Whether `principal` may call `request` now: `REVOKED` first (C20),
+    /// then, for a peer, the signed policy in force, read fresh for this
+    /// request with this computer's member ID and the request's project
+    /// (MESH-ISSUE.24). Unreadable mesh state refuses a peer (fail closed).
+    pub(crate) fn authorize_request(
+        &self,
+        principal: &Principal,
+        request: &Request,
+    ) -> Result<(), Refusal> {
+        self.refuse_revoked(principal)?;
+        let Principal::Peer(_) = principal else {
+            return Ok(());
+        };
+        let grants = self.peer_grants();
+        let project = self.project_of(request);
+        principal
+            .authorize(request, grants.as_ref(), project.as_deref())
+            .map_err(|denied| Box::new(denied.into_response()))
+    }
+
+    /// The signed policy, local denies and this computer's member ID, or
+    /// `None` when any of them cannot be read or verified.
+    fn peer_grants(&self) -> Option<Grants> {
+        let store = self.mesh.get()?;
+        let now = now();
+        let read = || -> Result<Option<Grants>, MeshError> {
+            let (Some(policy), Some(me)) = (store.policy()?, store.own_member(now)?) else {
+                return Ok(None);
+            };
+            Ok(Some(Grants {
+                policy,
+                local: store.local()?,
+                me: me.member_id,
+                now,
+            }))
+        };
+        read().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the mesh policy cannot be read: refusing peers");
+            None
+        })
+    }
+
+    /// The project ID of the registered project `request` names, from the
+    /// identity cache (no I/O). A request with no project, or one this
+    /// computer has not read, has none: a project-scoped grant does not
+    /// cover it.
+    pub(crate) fn project_of(&self, request: &Request) -> Option<String> {
+        let mut request = request.clone();
+        let root = request.project_root_mut()?.clone();
+        self.cached_git_identity(&root)?.project_id
     }
 
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
@@ -174,7 +550,11 @@ impl Engine {
         // Every mesh request but a status or a join request changes the
         // state: one at a time (A2).
         let _edit = match request {
-            Request::MeshStatus | Request::MeshJoin { bundle: None } => None,
+            Request::MeshStatus
+            | Request::MeshJoin { bundle: None }
+            | Request::MeshPolicyGet
+            | Request::MeshAdminExport
+            | Request::MeshPeers => None,
             _ => Some(self.mesh_edits.lock().await),
         };
         let now = now();
@@ -192,10 +572,13 @@ impl Engine {
                         now,
                     )
                     .map_err(mesh_error)?;
+                self.refresh_mesh_edge();
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: Some(recovery_key),
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshStatus => {
@@ -207,6 +590,8 @@ impl Engine {
                     mesh,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: Some(self.mesh_session_list()),
+                    listening: Some(self.mesh_listening()),
                 }
             }
             Request::MeshSign { request } => {
@@ -241,14 +626,18 @@ impl Engine {
                 if let Ok(Some(policy)) = store.policy() {
                     self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
                 }
+                self.refresh_mesh_edge();
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
                 store.leave(forget_root, now).map_err(mesh_error)?;
+                self.stop_mesh_edge();
                 self.revocations
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -257,6 +646,8 @@ impl Engine {
                     mesh: None,
                     recovery_key: None,
                     policy: None,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -297,6 +688,8 @@ impl Engine {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshRecover { recovery_key } => {
@@ -308,8 +701,53 @@ impl Engine {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
+            // The CLI reads the mesh store only through these, so it never
+            // reads a file the daemon is changing (MESH-ISSUE.24).
+            Request::MeshPolicyGet => {
+                let envelope = {
+                    let _lock = store.lock().map_err(mesh_error)?;
+                    store.envelope().map_err(mesh_error)?
+                };
+                let envelope = envelope.ok_or_else(|| {
+                    Box::new(mesh_error(MeshError::Policy(
+                        "this computer has no mesh policy".into(),
+                    )))
+                })?;
+                policy_result(envelope, Vec::new())?
+            }
+            Request::MeshAdminExport => {
+                let root = {
+                    let _lock = store.lock().map_err(mesh_error)?;
+                    store.root().map_err(mesh_error)?
+                };
+                let root = root.ok_or_else(|| {
+                    Box::new(mesh_error(MeshError::Key(
+                        "this computer is not a mesh admin (no root key)".into(),
+                    )))
+                })?;
+                store.audit(now, "admin export");
+                Response::MeshRootKey {
+                    root_key_b64: base64::engine::general_purpose::STANDARD.encode(root.pkcs8()),
+                }
+            }
+            Request::MeshPeerAdd { member, address } => {
+                let member_id = self.resolve_member(&member)?;
+                let peers = store.add_peer(&member_id, &address).map_err(mesh_error)?;
+                Response::MeshPeersResult { peers }
+            }
+            Request::MeshPeerRemove { member } => {
+                // A member no longer in the roster can still be forgotten.
+                let member_id = self.resolve_member(&member).unwrap_or(member);
+                let peers = store.remove_peer(&member_id).map_err(mesh_error)?;
+                Response::MeshPeersResult { peers }
+            }
+            Request::MeshPeers => Response::MeshPeersResult {
+                peers: store.peers().map_err(mesh_error)?,
+            },
             other => {
                 return Err(Box::new(Response::Error {
                     code: "INVALID_ARGUMENT".into(),
@@ -350,7 +788,10 @@ impl Engine {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(principal.clone());
-        close_member_sessions(member_id);
+        let closed = self.mesh_sessions.close_member(member_id, REVOKED);
+        if closed > 0 {
+            tracing::info!(member_id, closed, "closed a revoked member's mesh sessions");
+        }
         let Some(state) = self.engine_state() else {
             return;
         };
@@ -402,12 +843,6 @@ impl Engine {
         }
         tracing::info!(member_id, "mesh member revoked");
     }
-}
-
-/// Close a revoked member's sessions. No mesh sessions exist before
-/// MESH-EDGE; this is where it closes them.
-fn close_member_sessions(member_id: &str) {
-    tracing::debug!(member_id, "no mesh sessions to close");
 }
 
 /// The member IDs `revoked` names: its ID, or else the member holding its

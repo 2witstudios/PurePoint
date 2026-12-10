@@ -1,0 +1,216 @@
+//! C24: peer framing over one session, between two engines on loopback.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::{Duration, Instant};
+
+use pu_core::protocol::{Request, Response};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+use super::edge::{Limits, ListenConfig, Listener};
+use super::peer::Outbound;
+use super::route::{DialLimits, dial};
+use crate::test_helpers::MeshComputer;
+
+/// A terminal command that writes output as fast as it can.
+#[cfg(unix)]
+const FLOOD_COMMAND: &str = "/usr/bin/yes";
+#[cfg(windows)]
+const FLOOD_COMMAND: &str = "pwsh -NoProfile -NoLogo -Command while($true){'y'*200}";
+
+async fn listen(computer: &MeshComputer) -> (Listener, SocketAddr) {
+    let listener = Listener::start(
+        computer.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    (listener, address)
+}
+
+fn line(request: &Request) -> Vec<u8> {
+    let mut line = serde_json::to_vec(request).unwrap();
+    line.push(b'\n');
+    line
+}
+
+async fn call(session: &Outbound, request: &Request) -> Response {
+    let (read, mut write) = session.open().await.unwrap();
+    write.write_all(&line(request)).await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    serde_json::from_str(&reply).unwrap()
+}
+
+async fn spawn_terminal(computer: &MeshComputer, root: &str, command: &str) -> String {
+    computer
+        .engine
+        .handle_request(Request::Init {
+            project_root: root.into(),
+        })
+        .await;
+    let spawned = computer
+        .engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "agent": "terminal",
+                "prompt": "", "root": true, "command": command,
+            }))
+            .unwrap(),
+        )
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    agent_id
+}
+
+/// The p99 of 40 `status` calls on `session`, 10 ms apart.
+async fn status_p99(session: &Outbound, root: &str) -> Duration {
+    let status = Request::Status {
+        project_root: root.into(),
+        agent_id: None,
+    };
+    let mut samples = Vec::new();
+    for _ in 0..40 {
+        let started = Instant::now();
+        let response = call(session, &status).await;
+        samples.push(started.elapsed());
+        assert!(
+            matches!(response, Response::StatusReport { .. }),
+            "{response:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    samples.sort();
+    samples[(samples.len() * 99).div_ceil(100) - 1]
+}
+
+/// Two requests at once on one session, one an attach to an agent writing
+/// as fast as it can: the attach delays a `status` on the other by no more
+/// than C15's 50 ms. The delay is measured against the same session's
+/// `status` just before the attach (the agent already writing), so the
+/// machine's load is not counted as the attach's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["attach", "status"]);
+    let (_listener, address) = listen(&a).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path())
+        .unwrap()
+        .display()
+        .to_string();
+    let agent = spawn_terminal(&a, &root, FLOOD_COMMAND).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let baseline = status_p99(&session, &root).await;
+
+    let (read, mut write) = session.open().await.unwrap();
+    write
+        .write_all(&line(&Request::Attach {
+            agent_id: agent.clone(),
+            replay: None,
+            client_id: None,
+        }))
+        .await
+        .unwrap();
+    let mut read = BufReader::new(read);
+    let mut ready = String::new();
+    read.read_line(&mut ready).await.unwrap();
+    assert!(ready.contains("attach_ready"), "{ready}");
+    let streamed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attach = tokio::spawn({
+        let streamed = streamed.clone();
+        async move {
+            let mut buffer = vec![0u8; 64 * 1024];
+            while let Ok(n @ 1..) = read.read(&mut buffer).await {
+                streamed.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    // The stream is flowing before the measurement starts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = streamed.load(std::sync::atomic::Ordering::Relaxed);
+
+    let attached = status_p99(&session, &root).await;
+    let during = streamed.load(std::sync::atomic::Ordering::Relaxed) - before;
+    drop(write);
+    attach.abort();
+    a.engine
+        .handle_request(Request::Kill {
+            project_root: root.clone(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: Vec::new(),
+        })
+        .await;
+
+    assert!(
+        attached <= baseline + Duration::from_millis(50),
+        "status p99 {attached:?} with the attach, {baseline:?} before it"
+    );
+    assert!(
+        during > 64 * 1024,
+        "the attach kept streaming: {during} bytes"
+    );
+}
+
+/// Closing a request channel mid-clone cancels the clone, as a local
+/// hang-up does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_closed_channel_mid_clone_should_cancel_the_clone() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["clone_project"]);
+    let (_listener, address) = listen(&a).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let (url, server) = crate::test_helpers::silent_git_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("slow").join("repo");
+
+    let (read, mut write) = session.open().await.unwrap();
+    write
+        .write_all(&line(&Request::CloneProject {
+            request_id: "peer-clone".into(),
+            remote_url: url,
+            dest_dir: dest.display().to_string(),
+        }))
+        .await
+        .unwrap();
+    let mut read = BufReader::new(read);
+    let mut progress = String::new();
+    read.read_line(&mut progress).await.unwrap();
+    assert!(!progress.contains("\"error\""), "{progress}");
+    // The clone is running: it made its folders and waits on the server.
+    let made = dir.path().join("slow");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !made.exists() {
+        assert!(Instant::now() < deadline, "the clone never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(made.exists(), "the clone is still waiting");
+
+    drop(read);
+    drop(write);
+
+    // A cancelled clone removes the folders it made.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while made.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the clone was not cancelled by the closed channel"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    server.abort();
+}
