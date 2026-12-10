@@ -895,6 +895,7 @@ async fn browser_stream_loop(
 /// A client that hangs up cancels the clone, as `CancelClone` would. The
 /// connection is the clone's alone: a request sent on it before the final
 /// reply is not served, and the connection closes after that reply.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_clone_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
