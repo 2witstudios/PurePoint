@@ -99,3 +99,23 @@ export function ownerPipeName(stateDirectory) {
     "pointguard-owner",
   );
 }
+
+/**
+ * The PATH for Pi and the tools it runs, as a [key, value] pair. `pu`'s folder always comes
+ * first. On macOS and Linux the rest is the fixed system folders, as before. Windows has no
+ * such folders, so the inherited PATH is kept there; without it Pi
+ * could not find Git Bash installed outside Program Files, nor `where` to look for it
+ * (MESH-ISSUE.28). Windows keys are case-insensitive, so the inherited key's own spelling
+ * (often `Path`) is reused rather than adding a second one.
+ */
+export function piChildPath(env, pu, platform = process.platform) {
+  if (platform !== "win32")
+    return [
+      "PATH",
+      [path.dirname(pu), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+    ];
+  const key =
+    Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const inherited = (env[key] ?? "").split(";").filter(Boolean);
+  return [key, [path.win32.dirname(pu), ...inherited].join(";")];
+}

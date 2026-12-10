@@ -28,6 +28,7 @@ import {
   hostLabel,
   hostCopy,
   ownerPipeName,
+  piChildPath,
 } from "./platform.js";
 import { startRemote } from "./remote.js";
 import { LockError } from "./lock-helper.js";
@@ -341,11 +342,10 @@ export async function runManaged(env = process.env, platform = platformDefaults(
     trust.on("lockLost", onOwnershipLoss);
     checkCanceled();
     stage = "pi";
+    const [pathKey, pathValue] = piChildPath(env, pu);
     const childEnv = {
       ...env,
-      PATH: [path.dirname(pu), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(
-        path.delimiter,
-      ),
+      [pathKey]: pathValue,
       POINT_GUARD_PU_PATH: pu,
       POINT_GUARD_MANAGED: "1",
       POINT_GUARD_PERSONAL_DIR: path.join(directory, "personal"),
