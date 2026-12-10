@@ -246,7 +246,25 @@ final class PerfFixtureProbe {
     func noteMiss(step: Int, awaiting name: String) {
         scriptMisses += 1
         let responder = NSApp.keyWindow?.firstResponder ?? NSApp.windows.first?.firstResponder
-        missed.append("\(step):\(name):\(responder.map { String(describing: type(of: $0)) } ?? "none")")
+        let panes = NSApp.windows.flatMap { window in window.contentView.map(Self.terminalPanes(in:)) ?? [] }
+            .map(Self.describe).joined(separator: ",")
+        missed.append("\(step):\(name):\(responder.map { String(describing: type(of: $0)) } ?? "none"):[\(panes)]")
+    }
+
+    /// Each terminal pane in the window, for a miss: which agent, whether it is in the window,
+    /// shown, has its terminal, and still waits to take the keyboard.
+    private static func terminalPanes(in view: NSView) -> [TerminalPaneNSView] {
+        if let pane = view as? TerminalPaneNSView { return [pane] }
+        return view.subviews.flatMap(terminalPanes(in:))
+    }
+
+    private static func describe(_ pane: TerminalPaneNSView) -> String {
+        let flags = [
+            pane.isHiddenOrHasHiddenAncestor ? "hidden" : "shown",
+            pane.terminal == nil ? "noterm" : "term",
+            pane.hasPendingFocus ? "pending" : "nopending",
+        ]
+        return pane.agent.id.replacingOccurrences(of: "ag-perf-", with: "") + " " + flags.joined(separator: " ")
     }
 
     /// `|name=count|…|`, so a test can wait for a count, plus the script's progress.
