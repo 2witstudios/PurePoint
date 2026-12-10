@@ -100,7 +100,12 @@ async fn given_a_local_only_project_publishing_with_push_should_add_origin_push_
         git(Path::new(&root), &["config", "branch.main.remote"]),
         "origin"
     );
-    assert!(changed.try_recv().is_ok(), "the project list is pushed");
+    // Pushed, within the daemon's one-a-second coalescing (MESH-ISSUE.25):
+    // setup's registration push was moments ago.
+    tokio::time::timeout(std::time::Duration::from_secs(2), changed.recv())
+        .await
+        .expect("the project list is pushed")
+        .unwrap();
     // The cache now holds the published identity, as clients will read it.
     assert_eq!(engine.git_identity(&root).await, identity);
 }

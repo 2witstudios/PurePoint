@@ -2,6 +2,7 @@
 //! set repositories up; the engine itself only reads `.git`.
 
 use super::*;
+use crate::engine::projects_push::PUSH_INTERVAL;
 use pu_core::protocol::{InventoryKind, InventoryReport, Request, Response};
 use std::process::Command;
 
@@ -475,6 +476,8 @@ async fn given_an_identity_change_should_push_identities_but_not_for_a_new_commi
             .starts_with("l-")
     );
 
+    // Let the registrations' coalesced push (MESH-ISSUE.25) go out first.
+    tokio::time::sleep(PUSH_INTERVAL + Duration::from_millis(100)).await;
     let mut pushes = engine.subscribe_projects();
     // A new commit on the same branch: kept in the cache, not pushed.
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
@@ -1011,22 +1014,6 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn given_a_push_sent_late_the_next_slot_should_be_a_second_after_it_was_sent() {
-    // A busy runtime sends a push after its slot; the next push still waits
-    // a whole PUSH_INTERVAL after the late send (seen on Windows CI: 727 ms).
-    let identities = GitIdentities::default();
-    let first = identities.next_push_at("/r");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    identities.push_sent("/r");
-    let second = identities.next_push_at("/r");
-    assert_eq!(second - first, PUSH_INTERVAL + Duration::from_millis(300));
-    // On time, the slot is unchanged.
-    tokio::time::sleep_until(second).await;
-    identities.push_sent("/r");
-    assert_eq!(identities.next_push_at("/r") - second, PUSH_INTERVAL);
-}
-
 // Multi-threaded: the test thread blocks in `git commit` (slow on Windows),
 // and the recorder must stamp each push as it arrives meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1035,6 +1022,8 @@ async fn given_upstream_changes_in_a_burst_should_push_at_most_once_a_second() {
     let engine = Engine::new();
     let (app, _) = tracked_clone(tmp.path());
     let root = register(&engine, &app).await;
+    // Past the registration's push, so the first change leads (MESH-ISSUE.25).
+    tokio::time::sleep(PUSH_INTERVAL + Duration::from_millis(100)).await;
     // Timestamped as they arrive, not when the test gets round to them.
     let mut pushes = engine.subscribe_projects();
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -1270,13 +1259,66 @@ async fn given_the_same_head_and_upstream_the_counts_should_be_reused_without_re
     std::fs::remove_file(&alternates).unwrap();
 }
 
+// Multi-threaded: the test thread blocks in `git commit` (slow on Windows),
+// and the recorder must stamp each push as it arrives meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_changes_in_several_roots_at_once_the_daemon_should_push_at_most_once_a_second() {
+    // MESH-ISSUE.25: the limit is per daemon, not per root, so N checkouts
+    // changing together cost one push a second, not N.
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let mut roots = Vec::new();
+    for n in 0..3 {
+        let dir = tmp.path().join(format!("c{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (app, _) = tracked_clone(&dir);
+        roots.push((app.clone(), register(&engine, &app).await));
+    }
+    let mut pushes = engine.subscribe_projects();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sent = sent.clone();
+        tokio::spawn(async move {
+            while pushes.recv().await.is_ok() {
+                sent.lock().unwrap().push(tokio::time::Instant::now());
+            }
+        })
+    };
+
+    for (app, _) in &roots {
+        commit(app, "local");
+    }
+    for (_, root) in &roots {
+        until_cached(&engine, root, |i| {
+            upstream(i).is_some_and(|(_, ahead, _)| ahead == 1)
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    recorder.abort();
+    let sent = sent.lock().unwrap().clone();
+    assert!(!sent.is_empty(), "the changes are pushed");
+    assert!(sent.len() <= 3, "{}", sent.len());
+    for pair in sent.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= Duration::from_millis(950),
+            "pushes {:?} apart",
+            pair[1] - pair[0]
+        );
+    }
+}
+
 #[tokio::test]
 async fn given_a_registration_push_right_after_a_watch_push_they_should_be_a_second_apart() {
-    // C16 Rev 2.3.1: registration pushes through the watch's limiter.
+    // C16 Rev 2.3.1: registration pushes through the watch's limiter, now
+    // the daemon's coalesced push (MESH-ISSUE.25).
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::new();
     let (app, _) = tracked_clone(tmp.path());
     let root = register(&engine, &app).await;
+    // Past the registration's own push: the first change goes out at once
+    // (leading edge), the second a second later.
+    tokio::time::sleep(PUSH_INTERVAL + Duration::from_millis(100)).await;
     let mut pushes = engine.subscribe_projects();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let recorder = {

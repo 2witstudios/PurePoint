@@ -27,10 +27,6 @@ use super::Engine;
 /// the identity is read again.
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// The fewest milliseconds between two identity pushes for one root (C16:
-/// ahead and behind move with every commit and fetch).
-const PUSH_INTERVAL: Duration = Duration::from_secs(1);
-
 /// Symbolic refs followed before giving up (a loop or a broken chain).
 const MAX_SYMREF_DEPTH: usize = 5;
 
@@ -43,33 +39,6 @@ pub(super) struct GitIdentities {
     reading: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Counts reads; a [`Cached`] records the one it came from.
     generation: std::sync::atomic::AtomicU64,
-    /// When each root's latest watch push was (or is due to be) sent, so a
-    /// root pushes at most once per [`PUSH_INTERVAL`].
-    pushed_at: Mutex<HashMap<String, tokio::time::Instant>>,
-}
-
-impl GitIdentities {
-    /// Reserves `root`'s next push slot: now, or [`PUSH_INTERVAL`] after the
-    /// one before it. The caller sends at that instant.
-    fn next_push_at(&self, root: &str) -> tokio::time::Instant {
-        let now = tokio::time::Instant::now();
-        let mut pushed_at = self.pushed_at.lock().unwrap();
-        let at = pushed_at
-            .get(root)
-            .map_or(now, |last| (*last + PUSH_INTERVAL).max(now));
-        pushed_at.insert(root.to_owned(), at);
-        at
-    }
-
-    /// Records that `root`'s push went out now. A send that ran late (a
-    /// busy runtime) moves the next slot with it, so two pushes are never
-    /// closer than [`PUSH_INTERVAL`] as clients see them.
-    fn push_sent(&self, root: &str) {
-        let now = tokio::time::Instant::now();
-        if let Some(last) = self.pushed_at.lock().unwrap().get_mut(root) {
-            *last = (*last).max(now);
-        }
-    }
 }
 
 struct Cached {
@@ -789,26 +758,11 @@ impl Engine {
         }
     }
 
-    /// Pushes `root`'s identity change at its next slot (at most once per
-    /// root per [`PUSH_INTERVAL`], shared with the watch): now when the slot
-    /// is free, else from a task, so the caller never waits for it.
+    /// Pushes an identity change of `root` (a registration that changed
+    /// it), through the daemon's coalesced push like every other change.
     pub(super) fn push_identity_change(&self, root: &str) {
-        let at = self.git_identities.next_push_at(root);
-        if at <= tokio::time::Instant::now() {
-            let _ = self.projects_changed.send(());
-            self.git_identities.push_sent(root);
-            return;
-        }
-        let identities = Arc::downgrade(&self.git_identities);
-        let changed = self.projects_changed.clone();
-        let root = root.to_owned();
-        tokio::spawn(async move {
-            tokio::time::sleep_until(at).await;
-            let _ = changed.send(());
-            if let Some(identities) = identities.upgrade() {
-                identities.push_sent(&root);
-            }
-        });
+        tracing::debug!(root, "git identity changed on registration");
+        self.projects_changed.notify();
     }
 
     /// The generation to pass to [`Self::refresh_git_identity_since`] for
@@ -891,11 +845,6 @@ impl Engine {
             .lock()
             .unwrap()
             .retain(|root, _| registered.contains(root));
-        self.git_identities
-            .pushed_at
-            .lock()
-            .unwrap()
-            .retain(|root, _| registered.contains(root));
     }
 
     /// Drops the cached identities (and watches) of `roots`.
@@ -909,10 +858,8 @@ impl Engine {
         };
         drop(dropped);
         let mut reading = self.git_identities.reading.lock().unwrap();
-        let mut pushed_at = self.git_identities.pushed_at.lock().unwrap();
         for root in roots {
             reading.remove(root);
-            pushed_at.remove(root);
         }
     }
 
@@ -930,7 +877,7 @@ impl Engine {
 #[derive(Clone)]
 struct WatchContext {
     identities: std::sync::Weak<GitIdentities>,
-    changed: tokio::sync::broadcast::Sender<()>,
+    changed: super::projects_push::ProjectsPush,
     install_id: String,
     home: Option<PathBuf>,
 }
@@ -1050,17 +997,12 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
             // Dropped outside the lock; dropping this task's own watcher
             // ends this loop, and the new watch carries on.
             drop(old_watcher);
+            drop(identities);
             if pushed {
-                // At most one push per root per second (C16); changes made
-                // meanwhile queue on this watch and are read after it.
-                let at = identities.next_push_at(&root);
-                drop(identities);
-                tokio::time::sleep_until(at).await;
+                // Coalesced per daemon (MESH-ISSUE.25): at most one push a
+                // second across every root, so at most one per root too (C16).
                 tracing::debug!(root, "git identity changed");
-                let _ = context.changed.send(());
-                if let Some(identities) = context.identities.upgrade() {
-                    identities.push_sent(&root);
-                }
+                context.changed.notify();
             }
             if rearm {
                 break;
