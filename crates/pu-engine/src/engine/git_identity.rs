@@ -441,7 +441,7 @@ const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The upstream count's own deadline (C16 Rev 2.3.1): past it the identity
 /// is reported without `upstream`, well before the whole read would time out
 /// and lose the project ID.
-const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_millis(500);
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The identity of a root whose read timed out or panicked: `reason` and no
 /// `project_id` (C1 Rev 2.1.2). A substitute local ID would move a checkout
