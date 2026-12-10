@@ -198,6 +198,9 @@ async fn daemon_main() {
         .engine()
         .register_action_route("opencode", std::sync::Arc::new(opencode));
 
+    // The mesh listener, when this computer is in a mesh (C21).
+    server.engine().start_mesh_edge();
+
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
     server.engine().start_push_dispatcher();

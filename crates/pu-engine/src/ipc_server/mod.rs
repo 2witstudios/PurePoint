@@ -27,11 +27,14 @@ type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
 pub(crate) mod conn;
+mod relay;
 mod signals;
 mod streams;
 
 #[cfg(test)]
 mod principal_tests;
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod tests;
 
@@ -393,6 +396,13 @@ impl IpcServer {
         }
         if let Err(response) = engine.prepare_request(&mut request).await {
             return write_response(writer, &response).await.is_ok();
+        }
+        if let Request::MeshPeerCall {
+            member,
+            request: call,
+        } = &request
+        {
+            return relay::handle_peer_call(reader, pending, writer, engine, member, call).await;
         }
         if let Request::CloneProject {
             request_id,

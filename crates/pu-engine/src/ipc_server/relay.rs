@@ -1,0 +1,60 @@
+//! `MeshPeerCall`: one request relayed to a mesh member over this
+//! computer's session to it (P2, beyond C26: the local side of a remote
+//! call). The request goes out on its own request channel (C24); every
+//! line and stream byte the member answers with comes back on this
+//! connection, and bytes the local client sends after the call (an attach
+//! stream's input) go on to the member.
+
+use std::sync::Arc;
+
+use pu_core::protocol::Request;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+use super::{IpcReader, IpcWriter, write_response};
+use crate::engine::Engine;
+
+/// Relay `request` to `member`. The connection ends with the relay.
+pub(super) async fn handle_peer_call(
+    reader: &mut IpcReader,
+    pending: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+    member: &str,
+    request: &Request,
+) -> bool {
+    let route = match engine.mesh_route(member).await {
+        Ok(route) => route,
+        Err(error) => return write_response(writer, &error.into_response()).await.is_ok(),
+    };
+    let (mut remote_read, mut remote_write, _in_use) = match route.open().await {
+        Ok(channel) => channel,
+        Err(error) => return write_response(writer, &error.into_response()).await.is_ok(),
+    };
+    let Ok(mut line) = serde_json::to_vec(request) else {
+        return false;
+    };
+    line.push(b'\n');
+    // The call line, then whatever the client already sent after it.
+    line.append(pending);
+    line.extend_from_slice(reader.buffer());
+    let buffered = reader.buffer().len();
+    reader.consume(buffered);
+    if remote_write.write_all(&line).await.is_err() {
+        return false;
+    }
+    let upload = async {
+        let _ = tokio::io::copy(reader, &mut remote_write).await;
+        let _ = remote_write.shutdown().await;
+        // The client is done sending; the answer may still be coming.
+        std::future::pending::<()>().await;
+    };
+    let download = async {
+        let _ = tokio::io::copy(&mut remote_read, writer).await;
+        let _ = writer.flush().await;
+    };
+    tokio::select! {
+        () = download => {}
+        () = upload => {}
+    }
+    false
+}

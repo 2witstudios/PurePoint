@@ -164,6 +164,147 @@ impl Engine {
         envelope.policy.get("version")?.as_u64()
     }
 
+    /// Start the mesh listener if this computer is in a mesh (daemon start;
+    /// create and join start it too, leave stops it).
+    pub fn start_mesh_edge(self: &Arc<Self>) {
+        let _ = self.mesh_self.set(Arc::downgrade(self));
+        self.refresh_mesh_edge();
+    }
+
+    fn refresh_mesh_edge(&self) {
+        let Some(engine) = self.mesh_self.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let mut listener = self
+            .mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if listener.is_some() || self.mesh_identity().is_err() {
+            return;
+        }
+        match crate::mesh::edge::ListenConfig::configured() {
+            Ok(Some(config)) => {
+                *listener = Some(crate::mesh::edge::Listener::start(engine, config));
+            }
+            Ok(None) => tracing::info!("the mesh listener is off (PU_MESH_LISTEN=off)"),
+            Err(error) => tracing::error!(%error, "the mesh listener cannot start"),
+        }
+    }
+
+    /// Stop listening and close every session (`pu mesh leave`).
+    fn stop_mesh_edge(&self) {
+        self.mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.mesh_sessions
+            .close_all(crate::engine_state::codes::NOT_IN_MESH);
+        self.mesh_routes.close_all();
+    }
+
+    fn mesh_session_list(&self) -> Vec<pu_core::protocol::MeshSession> {
+        self.mesh_sessions
+            .list()
+            .into_iter()
+            .map(|info| pu_core::protocol::MeshSession {
+                member_id: info.member_id,
+                direction: match info.direction {
+                    crate::mesh::sessions::Direction::Inbound => "inbound".into(),
+                    crate::mesh::sessions::Direction::Outbound => "outbound".into(),
+                },
+                address: info.address,
+                opened_at: info.opened_at,
+            })
+            .collect()
+    }
+
+    fn mesh_listening(&self) -> Vec<String> {
+        self.mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|listener| {
+                listener
+                    .listening()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The member ID `member` names in the roster in force (an ID, or a
+    /// name one member alone has).
+    pub(crate) fn resolve_member(&self, member: &str) -> Result<String, Refusal> {
+        let policy = self
+            .mesh_store()?
+            .policy()
+            .map_err(mesh_error_box)?
+            .ok_or_else(|| {
+                Box::new(Response::Error {
+                    code: crate::engine_state::codes::NOT_IN_MESH.into(),
+                    message: "this computer is not in a mesh".into(),
+                })
+            })?;
+        policy
+            .resolve_member(member, "name")
+            .map(|entry| entry.id.clone())
+            .map_err(mesh_error_box)
+    }
+
+    /// The addresses to dial `member_id` at: the kept ones (C23), each
+    /// resolved and held to the address rule.
+    pub(crate) async fn mesh_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
+        let hints = self
+            .mesh
+            .get()
+            .and_then(|store| store.peers().ok())
+            .unwrap_or_default();
+        let mut candidates = Vec::new();
+        for address in hints
+            .into_iter()
+            .filter(|hint| hint.member_id == member_id)
+            .flat_map(|hint| hint.addresses)
+        {
+            match tokio::net::lookup_host(address.as_str()).await {
+                Ok(resolved) => {
+                    candidates.extend(resolved.filter(|resolved| {
+                        pu_core::mesh::address::ip_class(resolved.ip()).is_some()
+                    }))
+                }
+                Err(error) => {
+                    tracing::debug!(%address, %error, "a mesh peer address does not resolve")
+                }
+            }
+        }
+        candidates.dedup();
+        candidates
+    }
+
+    /// The session to `member` (an ID or roster name), dialled over its
+    /// kept addresses if none is open (C22, C23).
+    pub(crate) async fn mesh_route(
+        self: &Arc<Self>,
+        member: &str,
+    ) -> Result<Arc<crate::mesh::route::Route>, crate::mesh::peer::PeerError> {
+        let member_id = self
+            .resolve_member(member)
+            .map_err(|refusal| match *refusal {
+                Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
+                other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
+            })?;
+        let candidates = self.mesh_candidates(&member_id).await;
+        if candidates.is_empty() {
+            return Err(crate::mesh::peer::PeerError::new(
+                crate::engine_state::codes::PEER_UNREACHABLE,
+                format!("no address is known for {member_id}: add one with `pu mesh peer add`"),
+            ));
+        }
+        self.mesh_routes
+            .route(self, &member_id, &candidates, Default::default())
+            .await
+    }
+
     /// The outbound mesh sessions (C22).
     pub(crate) fn mesh_routes(&self) -> &crate::mesh::route::Routes {
         &self.mesh_routes
@@ -344,7 +485,8 @@ impl Engine {
             Request::MeshStatus
             | Request::MeshJoin { bundle: None }
             | Request::MeshPolicyGet
-            | Request::MeshAdminExport => None,
+            | Request::MeshAdminExport
+            | Request::MeshPeers => None,
             _ => Some(self.mesh_edits.lock().await),
         };
         let now = now();
@@ -362,10 +504,13 @@ impl Engine {
                         now,
                     )
                     .map_err(mesh_error)?;
+                self.refresh_mesh_edge();
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: Some(recovery_key),
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshStatus => {
@@ -377,6 +522,8 @@ impl Engine {
                     mesh,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: Some(self.mesh_session_list()),
+                    listening: Some(self.mesh_listening()),
                 }
             }
             Request::MeshSign { request } => {
@@ -411,14 +558,18 @@ impl Engine {
                 if let Ok(Some(policy)) = store.policy() {
                     self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
                 }
+                self.refresh_mesh_edge();
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
                 store.leave(forget_root, now).map_err(mesh_error)?;
+                self.stop_mesh_edge();
                 self.revocations
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -427,6 +578,8 @@ impl Engine {
                     mesh: None,
                     recovery_key: None,
                     policy: None,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -467,6 +620,8 @@ impl Engine {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             Request::MeshRecover { recovery_key } => {
@@ -478,6 +633,8 @@ impl Engine {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
                     policy: store.policy().map_err(mesh_error)?,
+                    sessions: None,
+                    listening: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -509,6 +666,20 @@ impl Engine {
                     root_key_b64: base64::engine::general_purpose::STANDARD.encode(root.pkcs8()),
                 }
             }
+            Request::MeshPeerAdd { member, address } => {
+                let member_id = self.resolve_member(&member)?;
+                let peers = store.add_peer(&member_id, &address).map_err(mesh_error)?;
+                Response::MeshPeersResult { peers }
+            }
+            Request::MeshPeerRemove { member } => {
+                // A member no longer in the roster can still be forgotten.
+                let member_id = self.resolve_member(&member).unwrap_or(member);
+                let peers = store.remove_peer(&member_id).map_err(mesh_error)?;
+                Response::MeshPeersResult { peers }
+            }
+            Request::MeshPeers => Response::MeshPeersResult {
+                peers: store.peers().map_err(mesh_error)?,
+            },
             other => {
                 return Err(Box::new(Response::Error {
                     code: "INVALID_ARGUMENT".into(),

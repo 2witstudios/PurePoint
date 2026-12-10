@@ -152,6 +152,27 @@ impl Policy {
         self.members.iter().find(|member| member.id == id)
     }
 
+    /// The roster entry `member` names: its ID, or else its name when one
+    /// member alone has it. `verb` words the error ("revoke one by ID").
+    pub fn resolve_member(&self, member: &str, verb: &str) -> Result<&RosterEntry, MeshError> {
+        if let Some(entry) = self.member(member) {
+            return Ok(entry);
+        }
+        let named: Vec<&RosterEntry> = self.members.iter().filter(|m| m.name == member).collect();
+        match named.as_slice() {
+            [] => Err(MeshError::Policy(format!("no member {member}"))),
+            [entry] => Ok(entry),
+            several => {
+                let ids: Vec<&str> = several.iter().map(|m| m.id.as_str()).collect();
+                Err(MeshError::Policy(format!(
+                    "{} members are named {member:?}: {verb} one by ID ({})",
+                    ids.len(),
+                    ids.join(", ")
+                )))
+            }
+        }
+    }
+
     /// Whether the certificate is revoked, by member ID or serial.
     pub fn is_revoked(&self, member_id: &str, serial: &str) -> bool {
         self.revoked.iter().any(|entry| {

@@ -131,6 +131,10 @@ pub struct Engine {
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
     /// Outbound mesh sessions, one per member (C22).
     mesh_routes: crate::mesh::route::Routes,
+    /// The mesh listener while this computer is in a mesh (C21).
+    mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// This engine, for the listener started by a create or join.
+    mesh_self: std::sync::OnceLock<std::sync::Weak<Engine>>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -349,6 +353,8 @@ impl Engine {
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_routes: Default::default(),
+            mesh_listener: std::sync::Mutex::new(None),
+            mesh_self: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
@@ -889,7 +895,15 @@ impl Engine {
             | Request::MeshAdminImport { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
-            | Request::MeshAdminExport) => self.handle_mesh(request).await,
+            | Request::MeshAdminExport
+            | Request::MeshPeerAdd { .. }
+            | Request::MeshPeerRemove { .. }
+            | Request::MeshPeers) => self.handle_mesh(request).await,
+            // Relayed by the connection that sent it (ipc_server).
+            Request::MeshPeerCall { .. } => Response::Error {
+                code: "INVALID_ARGUMENT".into(),
+                message: "MeshPeerCall is relayed over a daemon connection".into(),
+            },
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

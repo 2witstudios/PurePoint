@@ -13,7 +13,7 @@ async fn dispatch_as(principal: Principal, request: &Request) -> (bool, Response
     dispatch_on(Arc::new(Engine::new()), principal, request).await
 }
 
-async fn dispatch_on(
+pub(super) async fn dispatch_on(
     engine: Arc<Engine>,
     principal: Principal,
     request: &Request,

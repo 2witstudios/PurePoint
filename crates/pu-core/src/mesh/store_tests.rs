@@ -369,3 +369,66 @@ fn given_an_unwritable_audit_log_should_drop_the_line_without_failing() {
     std::fs::create_dir_all(mesh_dir(home.path()).join("audit.log")).unwrap();
     store.audit(1, "dropped");
 }
+
+#[test]
+fn given_peer_addresses_should_keep_them_in_order_once_and_forget_them_on_remove() {
+    let home = tempfile::TempDir::new().unwrap();
+    let store = MeshStore::new(home.path());
+
+    store.add_peer("m-a", "192.168.1.20").unwrap();
+    store.add_peer("m-a", "100.94.14.74:4000").unwrap();
+    store.add_peer("m-a", "192.168.1.20:47950").unwrap();
+    let peers = store.add_peer("m-b", "[fd7a:115c:a1e0::1]:5").unwrap();
+
+    assert_eq!(
+        peers,
+        vec![
+            PeerHint {
+                member_id: "m-a".into(),
+                addresses: vec!["192.168.1.20:47950".into(), "100.94.14.74:4000".into()],
+            },
+            PeerHint {
+                member_id: "m-b".into(),
+                addresses: vec!["[fd7a:115c:a1e0::1]:5".into()],
+            },
+        ]
+    );
+    assert_eq!(store.remove_peer("m-a").unwrap().len(), 1);
+    assert_eq!(store.peers().unwrap()[0].member_id, "m-b");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = mesh_dir(home.path()).join("peers.json");
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn given_an_address_outside_the_lanp_rule_should_refuse_it() {
+    for bad in [
+        "8.8.8.8",
+        "169.254.1.2",
+        "0.0.0.0",
+        "example.com",
+        "192.168.1.2:0",
+        "192.168.1.2:99999",
+        "[fe80::1]:47950",
+    ] {
+        let error = peer_address(bad).unwrap_err();
+        assert!(matches!(error, MeshError::Peer(_)), "{bad}: {error}");
+    }
+    assert_eq!(peer_address("127.0.0.1").unwrap(), "127.0.0.1:47950");
+    assert_eq!(peer_address("fd00::2").unwrap(), "[fd00::2]:47950");
+}
+
+#[test]
+fn given_leave_should_forget_the_peer_addresses() {
+    let me = computer();
+    me.store.create(&me.spki, "me", None, now()).unwrap();
+    me.store.add_peer("m-x", "10.0.0.2").unwrap();
+
+    me.store.leave(true, now()).unwrap();
+
+    assert!(me.store.peers().unwrap().is_empty());
+}

@@ -38,6 +38,8 @@ pub enum MeshError {
     Request(String),
     #[error("policy: {0}")]
     Policy(String),
+    #[error("mesh peer: {0}")]
+    Peer(String),
 }
 
 /// A computer (`m-…`) or a device (`d-…`).

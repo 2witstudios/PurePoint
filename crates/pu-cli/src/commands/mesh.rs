@@ -109,6 +109,44 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
+    /// Addresses to dial members at: a local hint; the member's TLS
+    /// identity decides who answers
+    Peer {
+        #[command(subcommand)]
+        action: PeerAction,
+    },
+    /// Send one request (IPC JSON) to a member over the mesh and print each
+    /// line it answers with, until it ends (plumbing)
+    #[command(hide = true)]
+    Call {
+        /// A member ID or roster name
+        member: String,
+        /// The request, as one IPC JSON object
+        request: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PeerAction {
+    /// Keep an address for a member: host or host:port (default port 47950)
+    Add {
+        /// A member ID or roster name
+        member: String,
+        address: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The addresses kept for members
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget the addresses kept for a member
+    Remove {
+        member: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -175,6 +213,8 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 Response::MeshResult {
                     mesh: Some(mesh),
                     policy,
+                    sessions,
+                    listening,
                     ..
                 } => {
                     print_summary(mesh);
@@ -188,6 +228,18 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                                 if member.admin { "  admin" } else { "" }
                             );
                         }
+                    }
+                    match listening.as_deref() {
+                        Some([]) | None => println!("  listening         no"),
+                        Some(addresses) => {
+                            println!("  listening         {}", addresses.join(", "))
+                        }
+                    }
+                    for session in sessions.as_deref().unwrap_or_default() {
+                        println!(
+                            "  session  {}  {}  {}",
+                            session.member_id, session.direction, session.address
+                        );
                     }
                 }
                 _ => println!("Not in a mesh"),
@@ -382,6 +434,31 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 Ok(())
             }
         },
+        MeshAction::Peer { action } => {
+            let (request, json) = match action {
+                PeerAction::Add {
+                    member,
+                    address,
+                    json,
+                } => (Request::MeshPeerAdd { member, address }, json),
+                PeerAction::List { json } => (Request::MeshPeers, json),
+                PeerAction::Remove { member, json } => (Request::MeshPeerRemove { member }, json),
+            };
+            let reply = send(socket, request, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            if let Response::MeshPeersResult { peers } = &reply {
+                if peers.is_empty() {
+                    println!("No peer addresses");
+                }
+                for peer in peers {
+                    println!("{}  {}", peer.member_id, peer.addresses.join(", "));
+                }
+            }
+            Ok(())
+        }
+        MeshAction::Call { member, request } => call(socket, member, &request).await,
         MeshAction::Recover { json } => {
             // One line, not echoed on a terminal.
             let key = super::phone::read_secret("Enter the recovery key: ")?;
@@ -405,6 +482,36 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             Ok(())
         }
+    }
+}
+
+/// `pu mesh call`: relay one request to `member` and print every line the
+/// daemon writes back until the connection ends.
+async fn call(socket: &Path, member: String, request: &str) -> Result<(), CliError> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let request: Request = serde_json::from_str(request)?;
+    let call = Request::MeshPeerCall {
+        member,
+        request: Box::new(request),
+    };
+    let stream = client::connect(socket).await.map_err(CliError::Io)?;
+    let (read, mut write) = stream.into_split();
+    let mut line = serde_json::to_vec(&call)?;
+    line.push(b'\n');
+    write.write_all(&line).await.map_err(CliError::Io)?;
+    let mut lines = BufReader::new(read).lines();
+    let mut failed = None;
+    while let Some(line) = lines.next_line().await.map_err(CliError::Io)? {
+        println!("{line}");
+        if failed.is_none()
+            && let Ok(Response::Error { code, message }) = serde_json::from_str(&line)
+        {
+            failed = Some((code, message));
+        }
+    }
+    match failed {
+        Some((code, message)) => Err(CliError::DaemonError { code, message }),
+        None => Ok(()),
     }
 }
 

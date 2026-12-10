@@ -356,3 +356,104 @@ async fn given_policy_get_and_admin_export_should_answer_from_the_store() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn given_peer_addresses_should_keep_them_by_roster_name_and_status_should_list_sessions() {
+    use crate::mesh::sessions::{Caps, Direction};
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+
+    let added = b
+        .engine
+        .handle_request(Request::MeshPeerAdd {
+            member: "a".into(),
+            address: "192.168.1.20".into(),
+        })
+        .await;
+    let refused = b
+        .engine
+        .handle_request(Request::MeshPeerAdd {
+            member: "a".into(),
+            address: "8.8.8.8".into(),
+        })
+        .await;
+    let unknown = b
+        .engine
+        .handle_request(Request::MeshPeerAdd {
+            member: "nobody".into(),
+            address: "10.0.0.1".into(),
+        })
+        .await;
+
+    let Response::MeshPeersResult { peers } = &added else {
+        panic!("{added:?}")
+    };
+    assert_eq!(peers[0].member_id, a.member_id);
+    assert_eq!(peers[0].addresses, vec!["192.168.1.20:47950".to_string()]);
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    assert!(matches!(unknown, Response::Error { .. }), "{unknown:?}");
+    let listed = b.engine.handle_request(Request::MeshPeers).await;
+    assert!(matches!(&listed, Response::MeshPeersResult { peers } if peers.len() == 1));
+
+    let _session = b
+        .engine
+        .mesh_sessions()
+        .register(
+            &a.member_id,
+            Direction::Outbound,
+            "192.168.1.20:47950",
+            7,
+            Caps::default(),
+        )
+        .unwrap();
+    let status = b.engine.handle_request(Request::MeshStatus).await;
+    let Response::MeshResult {
+        sessions: Some(sessions),
+        listening: Some(listening),
+        ..
+    } = &status
+    else {
+        panic!("{status:?}")
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].member_id, a.member_id);
+    assert_eq!(sessions[0].direction, "outbound");
+    assert_eq!(sessions[0].opened_at, 7);
+    assert!(listening.is_empty(), "no listener was started");
+
+    let removed = b
+        .engine
+        .handle_request(Request::MeshPeerRemove { member: "a".into() })
+        .await;
+    assert!(matches!(&removed, Response::MeshPeersResult { peers } if peers.is_empty()));
+}
+
+#[tokio::test]
+async fn given_leave_should_close_every_session_and_stop_listening() {
+    use crate::mesh::sessions::{Caps, Direction};
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut session = b
+        .engine
+        .mesh_sessions()
+        .register(&a.member_id, Direction::Outbound, "x", 1, Caps::default())
+        .unwrap();
+
+    let left = b
+        .engine
+        .handle_request(Request::MeshLeave { forget_root: false })
+        .await;
+
+    assert!(
+        matches!(left, Response::MeshResult { mesh: None, .. }),
+        "{left:?}"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), session.closed())
+            .await
+            .unwrap(),
+        crate::engine_state::codes::NOT_IN_MESH
+    );
+}

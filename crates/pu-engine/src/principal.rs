@@ -161,6 +161,11 @@ request_classes! {
         MeshRecover,
         MeshPolicyGet,
         MeshAdminExport,
+        // Explicit peer addresses and relayed calls (C23, P2).
+        MeshPeerAdd,
+        MeshPeerRemove,
+        MeshPeers,
+        MeshPeerCall,
         // Project registry edits.
         AddProject,
         Init,
