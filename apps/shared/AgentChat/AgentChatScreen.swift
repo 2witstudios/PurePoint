@@ -272,7 +272,27 @@ struct AgentChatScreenContent<Transcript: View>: View {
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
     }
 
-    @State private var size: CGSize = .zero
+    /// Coarse pane geometry buckets so mounting with a typical window size does not trigger a
+    /// full second screen layout pass when `.onGeometryChange` reports the initial frame.
+    private nonisolated struct ScreenGeometryMetrics: Equatable, Sendable {
+        var showsPlanBeside = false
+        var composerMaxHeight: CGFloat = 256
+        var queueMaxHeight: CGFloat = 188
+
+        init() {}
+
+        init(size: CGSize, hasPlan: Bool, hasQueue: Bool, phoneLayout: Bool, isCompact: Bool) {
+            showsPlanBeside = hasPlan && !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width)
+            let rawComposer = max(20, size.height / 3)
+            // Quantize to 64pt bands so small height shifts do not re-evaluate the whole screen.
+            composerMaxHeight = max(64, (rawComposer / 64).rounded() * 64)
+            queueMaxHeight = hasQueue ? max(52, min(188, (size.height / 4 / 32).rounded() * 32)) : 188
+        }
+    }
+
+    @State private var geometryMetrics = ScreenGeometryMetrics()
+    /// Memoized plan progress, recomputed only when `snapshot.items` changes.
+    @State private var planMemo = AgentChatMemo<[ConversationItem], AgentChatPlanProgress?>()
     // The welcome and transcript layouts each create a composer view.
     @State private var composerDraft = AgentChatComposerDraft()
     @State private var controller = ChatComposerController()
@@ -289,8 +309,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private var isEmpty: Bool {
         AgentChatTranscriptBuilder.isWelcome(snapshot?.items ?? [], requestCount: snapshot?.requests.count ?? 0)
     }
-    private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
-    private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
+    private var plan: AgentChatPlanProgress? {
+        guard let items = snapshot?.items else { return nil }
+        return planMemo.value(for: items) { AgentChatPlanProgress(items: $0) }
+    }
+    private var showsPlanBeside: Bool { geometryMetrics.showsPlanBeside }
 
     var body: some View {
         ChatPerf.measure("AgentChatScreenContent.body") { screen }
@@ -299,6 +322,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @ViewBuilder
     private var screen: some View {
         let plan = self.plan
+        let hasPlan = plan != nil
+        let hasQueue = (snapshot?.queueCount ?? 0) > 0
+        let isPhone = phoneLayout
+        let compact = isCompact
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
             if showsHeader {
@@ -344,7 +371,13 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+        .onGeometryChange(for: ScreenGeometryMetrics.self, of: { proxy in
+            ScreenGeometryMetrics(
+                size: proxy.size, hasPlan: hasPlan, hasQueue: hasQueue,
+                phoneLayout: isPhone, isCompact: compact)
+        }) { updated in
+            if geometryMetrics != updated { geometryMetrics = updated }
+        }
         .onDisappear(perform: cancelDrop)
         .onChange(of: snapshot?.agentId) { _, _ in cancelDrop() }
         .onChange(of: snapshot?.thread.nativeSessionId) { _, _ in cancelDrop() }
@@ -372,7 +405,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 AgentChatQueue(
                     messages: snapshot.queued,
                     total: snapshot.queueCount,
-                    maxHeight: max(52, min(188, size.height / 4)),
+                    maxHeight: geometryMetrics.queueMaxHeight,
                     steeringByMessage: snapshot.deliveries.values.reduce(into: [:]) { byMessage, delivery in
                         if let label = delivery.steeringLabel { byMessage[delivery.messageId] = label }
                     },
@@ -387,7 +420,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     snapshot: snapshot, draftHandle: draft, agentName: agentName, actions: actions,
                     composerDraft: composerDraft, controller: controller, add: addImages,
                     onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
-                    isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
+                    isFocused: isFocused, maxTextHeight: geometryMetrics.composerMaxHeight)
             }
         }
     }

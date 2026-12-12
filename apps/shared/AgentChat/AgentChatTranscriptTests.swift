@@ -1857,12 +1857,22 @@ final class AgentChatTranscriptRowViewTests: XCTestCase {
         let delivery = try JSONDecoder().decode(ConversationDelivery.self, from: Data(
             #"{"request_id":"r","message_id":"u","state":"failed"}"#.utf8))
         let turn = try JSONDecoder().decode(ConversationTurn.self, from: Data(#"{"id":"t","status":"running"}"#.utf8))
+        let subagentRow = AgentChatTranscriptRow(
+            entry: .agent(id: "a1", blocks: [.subagent(item("s1", .subagent(title: "Explore", agent: "explore")), children: [], reply: nil, nested: [])]),
+            revision: 1)
+        let refRow = AgentChatTranscriptRow(
+            entry: .agent(id: "a2", blocks: [.text(item("m1", .assistantMessage(text: "Check with ag-abcd1234")))]),
+            revision: 1)
 
         XCTAssertNotEqual(view(), view(row: AgentChatTranscriptRow(entry: row.entry, revision: 2)))
         XCTAssertNotEqual(view(), view(delivery: delivery))
-        XCTAssertNotEqual(view(), view(turn: turn))
-        XCTAssertNotEqual(view(), view(agentNames: ["ag-1": "builder"]))
+        XCTAssertNotEqual(view(row: subagentRow), view(row: subagentRow, turn: turn))
+        XCTAssertNotEqual(view(row: refRow), view(row: refRow, agentNames: ["ag-abcd1234": "builder"]))
         XCTAssertNotEqual(view(), view(openFile: false))
+
+        // Settled rows that do not draw turn or unrelated agent names must skip those changes.
+        XCTAssertEqual(view(row: refRow), view(row: refRow, turn: turn))
+        XCTAssertEqual(view(row: refRow), view(row: refRow, agentNames: ["ag-zzzz9999": "other"]))
     }
 
     func testGivenNewRewindOrForkMenusOrARunningReviewShouldRedrawTheRow() throws {
@@ -1872,8 +1882,105 @@ final class AgentChatTranscriptRowViewTests: XCTestCase {
         let fork = try XCTUnwrap(AgentChatForkFromHere(item: item("u", .userMessage(text: "hi")), items: [], snapshot: snapshot))
         let plain = view()
         XCTAssertNotEqual(plain, AgentChatTranscriptRowView(row: row, delivery: nil, context: plain.context, menus: .init(fork: fork)))
-        var reviewing = plain.context
+        let reviewItem = item("rev-1", .userMessage(text: "review"))
+        let reviewRow = AgentChatTranscriptRow(
+            entry: .agent(id: "r1", blocks: [.reviewStart(reviewItem, request: "rev-1")]), revision: 1)
+        let reviewPlain = view(row: reviewRow)
+        var reviewing = reviewPlain.context
         reviewing.runningReviewId = "rev-1"
-        XCTAssertNotEqual(plain, AgentChatTranscriptRowView(row: row, delivery: nil, context: reviewing))
+        XCTAssertNotEqual(reviewPlain, AgentChatTranscriptRowView(row: reviewRow, delivery: nil, context: reviewing))
+        // Non-review rows must skip runningReviewId changes.
+        XCTAssertEqual(plain, AgentChatTranscriptRowView(row: row, delivery: nil, context: reviewing))
+    }
+}
+
+final class AgentChatNoticeGroupTests: XCTestCase {
+    private func noticeItem(_ id: String, turn: String, level: String = "error", text: String, at ms: Int64) -> ConversationItem {
+        ConversationItem(
+            id: id, turnId: turn, status: .completed, startedAtMs: ms, endedAtMs: ms + 10,
+            body: .notice(level: level, text: text))
+    }
+
+    func testGivenSingleNoticeShouldRemainIndividualNotice() {
+        let entries = AgentChatTranscriptBuilder.entries([
+            noticeItem("n1", turn: "t1", text: "Rate limit", at: 1_700_000_000_000)
+        ])
+        XCTAssertEqual(entries.count, 1)
+        guard case .agent(_, let blocks) = entries[0], blocks.count == 1, case .notice(let only) = blocks[0] else {
+            return XCTFail("Expected single .notice, got \(entries)")
+        }
+        XCTAssertEqual(only.id, "n1")
+    }
+
+    func testGivenConsecutiveEquivalentNoticesAcrossTurnsShouldCollapsePreservingOrderAndTimes() {
+        let items = [
+            noticeItem("n1", turn: "t1", text: "Weekly limit reached", at: 1_700_000_000_000),
+            noticeItem("n2", turn: "t2", text: "Weekly limit reached", at: 1_700_000_720_000),
+            noticeItem("n3", turn: "t3", text: "Weekly limit reached", at: 1_700_001_440_000),
+        ]
+        let entries = AgentChatTranscriptBuilder.entries(items)
+        XCTAssertEqual(entries.count, 1)
+        guard case .agent(_, let blocks) = entries[0], blocks.count == 1,
+            case .noticeGroup(let id, let level, let text, let grouped) = blocks[0]
+        else {
+            return XCTFail("Expected single .noticeGroup, got \(entries)")
+        }
+        XCTAssertEqual(id, "n1")
+        XCTAssertEqual(level, "error")
+        XCTAssertEqual(text, "Weekly limit reached")
+        XCTAssertEqual(grouped.map(\.id), ["n1", "n2", "n3"])
+        let model = AgentChatNoticeGroup(id: id, level: level, text: text, items: grouped)
+        XCTAssertEqual(model.count, 3)
+        XCTAssertEqual(model.firstTimestampMs, 1_700_000_000_000)
+        XCTAssertEqual(model.latestTimestampMs, 1_700_001_440_010)
+        XCTAssertEqual(model.summaryLine, "Weekly limit reached · 3 occurrences")
+    }
+
+    func testGivenDifferentNoticesOrUserMessageBetweenShouldNotMergeAcrossThem() {
+        let items = [
+            noticeItem("n1", turn: "t1", text: "Limit A", at: 1_700_000_000_000),
+            noticeItem("n2", turn: "t2", text: "Limit A", at: 1_700_000_100_000),
+            ConversationItem(id: "u1", turnId: "t3", status: .completed, body: .userMessage(text: "retry")),
+            noticeItem("n3", turn: "t3", text: "Limit A", at: 1_700_000_200_000),
+            noticeItem("n4", turn: "t4", level: "info", text: "Limit A", at: 1_700_000_300_000),
+        ]
+        let entries = AgentChatTranscriptBuilder.entries(items)
+        XCTAssertEqual(entries.count, 4)
+        if case .agent(_, let b0) = entries[0], case .noticeGroup(_, _, _, let g0) = b0.first {
+            XCTAssertEqual(g0.map(\.id), ["n1", "n2"])
+        } else {
+            XCTFail("Expected collapsed group before user message")
+        }
+        if case .user(let u) = entries[1] { XCTAssertEqual(u.id, "u1") } else { XCTFail("Expected user bubble") }
+        if case .agent(_, let b2) = entries[2], case .notice(let n) = b2.first {
+            XCTAssertEqual(n.id, "n3")
+        } else {
+            XCTFail("Expected standalone error notice after user message")
+        }
+        if case .agent(_, let b3) = entries[3], case .notice(let n) = b3.first {
+            XCTAssertEqual(n.id, "n4")
+        } else {
+            XCTFail("Expected standalone info notice")
+        }
+    }
+
+    func testGivenDiffChangeCountsWithoutAllocatingLinesShouldMatchFullLineParse() {
+        let unified = ConversationFileChange(
+            path: "a.swift", kind: "modify",
+            diff: "--- a/a.swift\n+++ b/a.swift\n@@ -1,3 +1,4 @@\n context\n-old\n+new1\n+new2\n\\ No newline at end of file\n")
+        let fastUnified = AgentChatDiff.counts(of: unified)
+        let fullUnified = AgentChatDiff.counts(AgentChatDiff.lines(unified))
+        XCTAssertEqual(fastUnified.added, fullUnified.added)
+        XCTAssertEqual(fastUnified.removed, fullUnified.removed)
+        XCTAssertEqual(fastUnified.added, 2)
+        XCTAssertEqual(fastUnified.removed, 1)
+
+        let hunked = ConversationFileChange(
+            path: "b.swift", kind: "modify", diff: "",
+            hunks: [ConversationHunk(oldStart: 1, oldLines: 2, newStart: 1, newLines: 3, lines: [" ctx", "-del", "+add1", "+add2", "\\ No newline"])])
+        let fastHunked = AgentChatDiff.counts(of: hunked)
+        let fullHunked = AgentChatDiff.counts(AgentChatDiff.lines(hunked))
+        XCTAssertEqual(fastHunked.added, fullHunked.added)
+        XCTAssertEqual(fastHunked.removed, fullHunked.removed)
     }
 }

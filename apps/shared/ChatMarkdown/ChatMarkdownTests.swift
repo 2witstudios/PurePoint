@@ -234,13 +234,26 @@ extension ChatMarkdownTests {
 
 /// PERF-NAV-7 follow-up: a reply drawn again reuses its parse.
 final class ChatMarkdownDocumentCacheTests: XCTestCase {
-    func testGivenAStoredDocumentShouldReturnItForTheSameSourceAndRoster() {
+    func testGivenAStoredDocumentShouldHitForUnrelatedRosterChangesAndMissForReferencedAgents() {
         let cache = ChatMarkdownDocumentCache()
-        let document = ChatMarkdown.document("**bold** and `code`")
-        XCTAssertNil(cache.document(for: "**bold** and `code`"))
-        cache.store(document, for: "**bold** and `code`")
-        XCTAssertEqual(cache.document(for: "**bold** and `code`")?.blocks, document.blocks)
-        XCTAssertNil(cache.document(for: "**bold** and `code`", agentNames: ["ag-abcdefgh": "Builder"]))
+        let plain = "**bold** and `code`"
+        let plainDoc = ChatMarkdown.document(plain)
+        XCTAssertNil(cache.document(for: plain))
+        cache.store(plainDoc, for: plain)
+        XCTAssertEqual(cache.document(for: plain)?.blocks, plainDoc.blocks)
+        // Unrelated agent in the roster must not bust the cache for a message without agent refs.
+        XCTAssertEqual(cache.document(for: plain, agentNames: ["ag-abcdefgh": "Builder"])?.blocks, plainDoc.blocks)
+
+        let referencing = "Ask ag-abcdefgh to review [docs](https://purepoint.dev)."
+        let refDoc = ChatMarkdown.document(referencing, agentNames: ["ag-abcdefgh": "Builder"])
+        XCTAssertEqual(refDoc.dependencies.agentIDs, ["ag-abcdefgh"])
+        XCTAssertEqual(refDoc.dependencies.linkTargets, ["https://purepoint.dev"])
+        cache.store(refDoc, for: referencing, agentNames: ["ag-abcdefgh": "Builder"])
+        // Adding an unrelated agent still hits.
+        XCTAssertNotNil(cache.document(
+            for: referencing, agentNames: ["ag-abcdefgh": "Builder", "ag-zzzz9999": "Other"]))
+        // Renaming the referenced agent misses.
+        XCTAssertNil(cache.document(for: referencing, agentNames: ["ag-abcdefgh": "Reviewer"]))
     }
 
     func testGivenTheCostLimitShouldDropTheLeastRecentlyUsedFirst() {

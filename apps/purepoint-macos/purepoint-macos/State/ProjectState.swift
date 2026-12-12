@@ -62,8 +62,8 @@ final class ProjectState: Identifiable {
 
     let channel: ChannelState
 
-    var rootAgents: [AgentModel] = [] { didSet { agentIndex.update(allAgents) } }
-    var worktrees: [WorktreeModel] = [] { didSet { agentIndex.update(allAgents) } }
+    var rootAgents: [AgentModel] = [] { didSet { agentIndex.update(rootAgents: rootAgents, worktrees: worktrees) } }
+    var worktrees: [WorktreeModel] = [] { didSet { agentIndex.update(rootAgents: rootAgents, worktrees: worktrees) } }
     /// This project's agents by id, each observable on its own (PERF-NAV-1).
     @ObservationIgnored let agentIndex = AgentIndex()
 

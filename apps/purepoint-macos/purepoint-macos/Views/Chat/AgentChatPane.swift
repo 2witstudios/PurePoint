@@ -69,7 +69,7 @@ struct AgentChatPane: View {
         }
         .task(id: HealthCheck(scope: healthScope, focused: isFocused, phase: scenePhase)) {
             let scope = healthScope
-            guard scenePhase == .active, let project = appState.projectState(forAgentId: agent.id),
+            guard scenePhase == .active, let project = appState.observedProject(forAgentId: agent.id),
                 let client = appState.client(forAgentId: agent.id),
                 let response = try? await client.send(.agentHealth(projectRoot: project.projectRoot)),
                 case .agentHealthReport(let agents) = response, !Task.isCancelled
@@ -96,22 +96,23 @@ struct AgentChatPane: View {
         return HealthScope(socket: clientSocket, agentId: agent.id, failedTurnId: failedTurnId)
     }
 
-    /// The agent's project, its branch (in a worktree) and where it works.
+    /// The agent's project, its branch (in a worktree) and where it works, resolved through
+    /// `AgentIndex` so unrelated agent status/signal ticks do not invalidate this pane.
     private var place: (project: String?, branch: String?, workspace: AgentChatWorkspace?) {
-        guard let project = appState.projectState(forAgentId: agent.id) else { return (nil, nil, nil) }
-        let worktree = project.worktrees.first { $0.agents.contains { $0.id == agent.id } }
+        guard let project = appState.observedProject(forAgentId: agent.id) else { return (nil, nil, nil) }
+        let location = project.agentIndex.slot(for: agent.id)?.location
         let workspace = AgentChatWorkspace(
-            root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
-            client: project.client, baseBranch: worktree?.baseBranch)
-        return (project.projectName, worktree?.branch, workspace)
+            root: location?.worktreePath ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
+            client: project.client, baseBranch: location?.baseBranch)
+        return (project.projectName, location?.branch, workspace)
     }
 
     private var agentNames: [String: String] {
         guard let workspaceProjectId,
               let project = appState.projectState(forId: workspaceProjectId),
-              project === appState.projectState(forAgentId: agent.id),
+              project === appState.observedProject(forAgentId: agent.id),
               !project.isUnavailable else { return [:] }
-        return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return project.agentIndex.roster.names
     }
 
     /// A sidebar click on this chat's workspace lands once the frame drawing its transcript is
@@ -145,7 +146,7 @@ struct AgentChatPane: View {
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
         if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
-            && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items)
+            && !conversation.transcriptCache.derived(for: conversation.items, projectRoot: root).showsLiveActivity
         {
             AgentChatWorkingIndicator(agentName: agentLabel)
         }
@@ -161,7 +162,7 @@ struct AgentChatPane: View {
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.
     private var signIn: (() -> Void)? {
         guard let command = AgentChatBanner.loginCommand(agentType: agent.agentType),
-            let project = appState.projectState(forAgentId: agent.id)
+            let project = appState.observedProject(forAgentId: agent.id)
         else { return nil }
         return { project.createAgent(agent: agent.agentType, prompt: "", selection: nil, command: command) }
     }
