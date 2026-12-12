@@ -196,15 +196,17 @@ extension ChatComposerTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = context.coordinator.textView, let container = textView.textContainer,
-            let layout = textView.layoutManager
-        else { return nil }
-        let width = proposal.width ?? 320
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let lineHeight = layout.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: Self.fontSize))
-        let height = max(lineHeight, layout.usedRect(for: container).height)
-        return CGSize(width: width, height: min(ceil(height), maxHeight))
+        ChatPerf.measure("composer.sizeThatFits") {
+            guard let textView = context.coordinator.textView, let container = textView.textContainer,
+                let layout = textView.layoutManager
+            else { return nil }
+            let width = proposal.width ?? 320
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            let lineHeight = layout.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: Self.fontSize))
+            let height = max(lineHeight, layout.usedRect(for: container).height)
+            return CGSize(width: width, height: min(ceil(height), maxHeight))
+        }
     }
 
     @MainActor
@@ -318,6 +320,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         /// Draws the chosen mentions as chips; skipped while an input method is composing.
         func highlightMentions() {
             guard let textView, let storage = textView.textStorage, !textView.hasMarkedText() else { return }
+            ChatPerf.event("composer.highlightMentions")
             let whole = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
             storage.removeAttribute(.backgroundColor, range: whole)

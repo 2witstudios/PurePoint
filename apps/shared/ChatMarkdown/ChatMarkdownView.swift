@@ -32,8 +32,10 @@ struct ChatMarkdownView: View, Equatable {
         let input = Input(text: text, agentNames: agentNames)
         if cached.input == input { return cached.document }
         guard let prepared = ChatMarkdownDocumentCache.shared.document(for: text, agentNames: agentNames) else { return nil }
-        let styled = Document(
-            blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline), agentNames: agentNames)
+        let styled = ChatPerf.measure("markdown.styleInline") {
+            Document(
+                blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline), agentNames: agentNames)
+        }
         cached.input = input
         cached.document = styled
         return styled
@@ -390,7 +392,10 @@ struct ChatMarkdownCodeView: View {
         .task(id: input) {
             let input = self.input
             let highlight = (highlighter ?? environmentHighlighter).highlight
-            highlighted = highlight(code, language).map { (input, $0) }
+            ChatPerf.event("highlight.cacheMiss")
+            highlighted = ChatPerf.measure("highlight.run") {
+                highlight(code, language).map { (input, $0) }
+            }
         }
     }
 

@@ -24,7 +24,14 @@ struct PerfFixture {
     /// `PerfLongChat.json`, 400 items scrubbed from a real Claude session), project 03's root
     /// agent is a live chat showing it (PERF-NAV-7: open and switch to a long chat).
     static let longChatAgent = "ag-perf-03"
+    /// With `PP_PERF_SPLIT_LONG_CHAT=1`, project 03's workspace splits right to show a second
+    /// long chat beside `ag-perf-03` (matching a split workspace with two long idle chats).
+    static let splitLongChatAgent = "ag-perf-03-split"
     static let longChatPath = ProcessInfo.processInfo.environment["PP_PERF_LONG_CHAT"].flatMap { $0.isEmpty ? nil : $0 }
+    static let splitsLongChat = ProcessInfo.processInfo.environment["PP_PERF_SPLIT_LONG_CHAT"] == "1"
+    /// Retained weakly so sustained-churn perf steps can mutate unrelated agents' signals.
+    private(set) static weak var activeAppState: AppState?
+    private static var churnTick = 0
 
     let root: URL
     var defaults: UserDefaults { UserDefaults(suiteName: root.lastPathComponent) ?? .standard }
@@ -69,16 +76,35 @@ struct PerfFixture {
                     branch: "perf/\(id)", status: "active", agents: agents, baseBranch: "main")
             }
             project.appState = appState
-            project.rootAgents = [agent("ag-perf-\(name)", worktree: nil)]
+            var roots = [agent("ag-perf-\(name)", worktree: nil)]
+            if index == 3, Self.splitsLongChat, Self.longChatPath != nil {
+                roots.append(agent(Self.splitLongChatAgent, worktree: nil))
+            }
+            project.rootAgents = roots
             project.worktrees = worktrees
             project.markWorktreesLoadedForTesting()
             projects.append(project)
         }
         appState.projects = projects
+        Self.activeAppState = appState
         appState.activeProjectRoot = projects.first?.projectRoot
         Self.installLongChat()
         for project in projects {
             registry.reconcile(projectRoot: project.projectRoot, rootAgents: project.rootAgents, worktrees: project.worktrees)
+        }
+        if Self.splitsLongChat, Self.longChatPath != nil,
+            let workspaceId = registry.workspaceId(forAgent: Self.longChatAgent),
+            let workspace = registry.workspace(id: workspaceId),
+            let leafId = workspace.root.allLeafIds.first
+        {
+            registry.split(workspaceId: workspaceId, leafId: leafId, axis: .vertical)
+            if let splitWorkspace = registry.workspace(id: workspaceId),
+                let secondLeaf = splitWorkspace.root.allLeafIds.first(where: { $0 != leafId }),
+                let secondSurface = splitWorkspace.panes[secondLeaf]?.activeTab?.id
+            {
+                registry.setAgent(Self.splitLongChatAgent, workspaceId: workspaceId, surfaceId: secondSurface)
+                registry.setFocus(workspaceId: workspaceId, leafId: leafId)
+            }
         }
         // Launch restores the first live workspace, like a relaunch restores the last one.
         let workspaceId = registry.workspaceId(forAgent: Self.liveAgents[0])
@@ -86,7 +112,7 @@ struct PerfFixture {
     }
 
     private func agent(_ id: String, worktree: String?) -> AgentModel {
-        let chat = id == Self.longChatAgent && Self.longChatPath != nil
+        let chat = (id == Self.longChatAgent || id == Self.splitLongChatAgent) && Self.longChatPath != nil
         let live = Self.liveAgents.contains(id) || chat
         var agent = AgentModel(
             id: id, name: "Perf " + id.replacingOccurrences(of: "ag-perf-", with: ""), agentType: "claude",
@@ -107,6 +133,25 @@ struct PerfFixture {
             return
         }
         AgentConversationStore.shared.conversation(for: longChatAgent).installFixtureSnapshot(snapshot)
+        if splitsLongChat {
+            AgentConversationStore.shared.conversation(for: splitLongChatAgent).installFixtureSnapshot(snapshot)
+        }
+    }
+
+    /// Mutates an unrelated agent's signal on both project 01 and project 03's sibling worktree,
+    /// simulating background multi-agent status updates while the user types/scrolls in `ag-perf-03`.
+    static func churnUnrelatedAgents() {
+        guard let appState = activeAppState else { return }
+        churnTick += 1
+        let activity = churnTick.isMultiple(of: 2) ? "working" : "idle"
+        for project in appState.projects where project.projectName == "project-01" || project.projectName == "project-03" {
+            var worktrees = project.worktrees
+            guard !worktrees.isEmpty, !worktrees[0].agents.isEmpty else { continue }
+            var target = worktrees[0].agents[0]
+            target.signal = Self.signal(agentId: target.id, worktreeId: worktrees[0].id, activity: activity, generation: churnTick)
+            worktrees[0].agents[0] = target
+            project.worktrees = worktrees
+        }
     }
 
     /// One streamed chunk: the long chat's last reply grows by a few words, in a new revision.
@@ -122,14 +167,20 @@ struct PerfFixture {
     }
 
     private static func workingSignal(agentId: String, worktreeId: String?) -> AgentSignalSnapshot? {
+        signal(agentId: agentId, worktreeId: worktreeId, activity: "working", generation: 1)
+    }
+
+    private static func signal(
+        agentId: String, worktreeId: String?, activity: String, generation: Int
+    ) -> AgentSignalSnapshot? {
         let snapshot: [String: Any] = [
             "schema_version": 1,
             "identity": [
                 "agent_id": agentId, "worktree_id": worktreeId.map { $0 as Any } ?? NSNull(), "launch_id": "perf-fixture",
-                "generation": 1,
+                "generation": generation,
                 "native_session_id": "perf-\(agentId)",
             ],
-            "activity": "working", "pending_attention": [] as [Any],
+            "activity": activity, "pending_attention": [] as [Any],
             "observation": ["state": "live"],
         ]
         guard JSONSerialization.isValidJSONObject(snapshot),
@@ -336,6 +387,12 @@ enum PerfScript {
                     let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(60))
                     if !arrived { probe.noteMiss(step: index, awaiting: name) }
                 }
+            } else if let typing = PerfTypingDriver.Kind(rawValue: step.rowSuffix) {
+                if !PerfTypingDriver.start(typing) { probe.noteMiss(step: index, awaiting: "composer text view") }
+                for (name, count) in targets {
+                    let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(60))
+                    if !arrived { probe.noteMiss(step: index, awaiting: name) }
+                }
             } else if select(rowEndingWith: step.rowSuffix) {
                 for (name, count) in targets {
                     let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(15))
@@ -438,11 +495,17 @@ final class PerfScrollDriver: NSObject {
         link = nil
         stream?.invalidate()
         stream = nil
-        for (name, count) in ChatPerf.stopCounting() {
+        let metrics = ChatPerf.stopMetrics()
+        for (name, count) in metrics.counts {
             // The probe's report separates a name from its values with `=`.
             let safe = name.replacingOccurrences(of: "==", with: ".equal")
             PerfFixtureProbe.shared.record(kind.prefix + ".count." + safe, Double(count))
         }
+        for (name, ms) in metrics.totalMs where ms > 0 {
+            let safe = name.replacingOccurrences(of: "==", with: ".equal")
+            PerfFixtureProbe.shared.record(kind.prefix + ".ms." + safe, ms)
+        }
+        PerfRuntimeMetrics.record(prefix: kind.prefix, window: scrollView.window)
         PerfFixtureProbe.shared.record(kind.prefix + ".done", 0)
         Self.running = nil
     }
@@ -474,7 +537,7 @@ final class PerfScrollDriver: NSObject {
     }
 
     /// The scroll view with the tallest content: the transcript, not the sidebar or a code block.
-    private static func largestScrollView(in view: NSView) -> NSScrollView? {
+    static func largestScrollView(in view: NSView) -> NSScrollView? {
         var best: NSScrollView?
         var stack = [view]
         while let next = stack.popLast() {
@@ -486,6 +549,214 @@ final class PerfScrollDriver: NSObject {
             stack.append(contentsOf: next.subviews)
         }
         return best
+    }
+}
+
+/// Captures runtime resource counters for a perf step: mounted AppKit text views, virtual
+/// transcript table row views, and resident memory in megabytes.
+@MainActor
+enum PerfRuntimeMetrics {
+    static func record(prefix: String, window: NSWindow?) {
+        let probe = PerfFixtureProbe.shared
+        if let contentView = window?.contentView {
+            var textViews = 0
+            var transcriptCells = 0
+            var stack = [contentView]
+            while let view = stack.popLast() {
+                if view is NSTextView { textViews += 1 }
+                if let table = view as? NSTableView, !(table is NSOutlineView) {
+                    transcriptCells += table.subviews.filter { $0 is NSTableRowView }.count
+                }
+                stack.append(contentsOf: view.subviews)
+            }
+            probe.record(prefix + ".mountedTextViews", Double(textViews))
+            probe.record(prefix + ".mountedCells", Double(transcriptCells))
+        }
+        if let rss = residentMemoryMB() {
+            probe.record(prefix + ".rssMB", rss)
+        }
+    }
+
+    static func residentMemoryMB() -> Double? {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Double(info.resident_size) / (1024 * 1024)
+    }
+}
+
+/// Drives rapid typing inside the visible chat composer (`ImageAcceptingTextView`) without
+/// XCUITest accessibility overhead, measuring keystroke latency to frame commit, synchronous
+/// main-thread time, `ChatPerf` counts/durations, mounted views, and RSS.
+@MainActor
+final class PerfTypingDriver: NSObject {
+    enum Kind: String {
+        case idle = "@type-idle"
+        case longDraft = "@type-long"
+        case mentions = "@type-mentions"
+        case scrolled = "@type-scrolled"
+        case sustainedChurn = "@sustained-churn"
+
+        var prefix: String {
+            switch self {
+            case .idle: "type.idle"
+            case .longDraft: "type.long"
+            case .mentions: "type.mentions"
+            case .scrolled: "type.scrolled"
+            case .sustainedChurn: "churn"
+            }
+        }
+    }
+
+    private static var running: PerfTypingDriver?
+    private static let sampleText = Array("Checking long chat typing smoothness.")
+
+    private let kind: Kind
+    private weak var textView: ImageAcceptingTextView?
+    private weak var scrollView: NSScrollView?
+    private var preScrollEvents: [CGEvent] = []
+    private var characters: [Character]
+    private var link: CADisplayLink?
+    private var churnTimer: Timer?
+    private var waitingCommit = false
+
+    private init(kind: Kind, textView: ImageAcceptingTextView, scrollView: NSScrollView?, preScrollEvents: [CGEvent]) {
+        self.kind = kind
+        self.textView = textView
+        self.scrollView = scrollView
+        self.preScrollEvents = preScrollEvents
+        self.characters = Self.sampleText
+    }
+
+    static func start(_ kind: Kind) -> Bool {
+        guard running == nil,
+            let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+            let contentView = window.contentView,
+            let textView = firstComposerTextView(in: contentView)
+        else { return false }
+
+        window.makeFirstResponder(textView)
+        seedDraft(for: kind, textView: textView)
+        let scrollView = PerfScrollDriver.largestScrollView(in: contentView)
+        let preScroll = (kind == .scrolled || kind == .sustainedChurn) ? scrollUpEvents(count: 2) : []
+        let driver = PerfTypingDriver(kind: kind, textView: textView, scrollView: scrollView, preScrollEvents: preScroll)
+        running = driver
+        ChatPerf.startCounting()
+        if kind == .sustainedChurn {
+            driver.churnTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+                MainActor.assumeIsolated { PerfFixture.churnUnrelatedAgents() }
+            }
+        }
+        let link = textView.displayLink(target: driver, selector: #selector(frame(_:)))
+        link.add(to: .main, forMode: .common)
+        driver.link = link
+        return true
+    }
+
+    private static func seedDraft(for kind: Kind, textView: ImageAcceptingTextView) {
+        let seed: String
+        switch kind {
+        case .idle, .scrolled:
+            seed = ""
+        case .longDraft:
+            seed = String(repeating: "This is a realistic multi-paragraph draft describing a fix. ", count: 25)
+        case .mentions:
+            seed = (1...8).map { "@src/File\($0).swift" }.joined(separator: " ") + " please inspect "
+        case .sustainedChurn:
+            seed = "Reviewing older messages while agents tick: "
+        }
+        let whole = NSRange(location: 0, length: (textView.string as NSString).length)
+        if textView.shouldChangeText(in: whole, replacementString: seed) {
+            textView.replaceCharacters(in: whole, with: seed)
+            textView.didChangeText()
+        }
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+    }
+
+    @objc private func frame(_ link: CADisplayLink) {
+        guard !waitingCommit else { return }
+        if !preScrollEvents.isEmpty {
+            if let event = NSEvent(cgEvent: preScrollEvents.removeFirst()) {
+                scrollView?.scrollWheel(with: event)
+            }
+            return
+        }
+        guard !characters.isEmpty, let textView else { return finish() }
+        let char = String(characters.removeFirst())
+        waitingCommit = true
+        let started = DispatchTime.now().uptimeNanoseconds
+        let token = AppPerf.begin(.chatKeystroke)
+        textView.insertText(char, replacementRange: textView.selectedRange())
+        let cpuMs = Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000
+        PerfFixtureProbe.shared.record(kind.prefix + ".keystroke.cpu", cpuMs)
+        let prefix = kind.prefix
+        let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
+        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, false, 2_000_001) { [weak self] _, _ in
+            let commitMs = Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000
+            AppPerf.end(token)
+            MainActor.assumeIsolated {
+                PerfFixtureProbe.shared.record(prefix + ".keystroke", commitMs)
+                self?.waitingCommit = false
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    private func finish() {
+        link?.invalidate()
+        link = nil
+        churnTimer?.invalidate()
+        churnTimer = nil
+        let metrics = ChatPerf.stopMetrics()
+        for (name, count) in metrics.counts {
+            let safe = name.replacingOccurrences(of: "==", with: ".equal")
+            PerfFixtureProbe.shared.record(kind.prefix + ".count." + safe, Double(count))
+        }
+        for (name, ms) in metrics.totalMs where ms > 0 {
+            let safe = name.replacingOccurrences(of: "==", with: ".equal")
+            PerfFixtureProbe.shared.record(kind.prefix + ".ms." + safe, ms)
+        }
+        PerfRuntimeMetrics.record(prefix: kind.prefix, window: textView?.window)
+        PerfFixtureProbe.shared.record(kind.prefix + ".done", 0)
+        Self.running = nil
+    }
+
+    private static func firstComposerTextView(in view: NSView) -> ImageAcceptingTextView? {
+        if let tv = view as? ImageAcceptingTextView, !tv.isHiddenOrHasHiddenAncestor { return tv }
+        for subview in view.subviews {
+            if let found = firstComposerTextView(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func scrollUpEvents(count: Int) -> [CGEvent] {
+        var result: [CGEvent] = []
+        for _ in 0..<count {
+            if let began = wheel(0, phase: 1) { result.append(began) }
+            for step in 0..<30 {
+                if let move = wheel(70 * sin(Double(step + 1) / 31 * .pi), phase: 2) { result.append(move) }
+            }
+            if let end = wheel(0, phase: 4) { result.append(end) }
+        }
+        return result
+    }
+
+    private static func wheel(_ deltaY: Double, phase: Int64) -> CGEvent? {
+        let pixels = Int32(deltaY.rounded())
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: pixels, wheel2: 0, wheel3: 0)
+        else { return nil }
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(pixels))
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: deltaY)
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
+        return event
     }
 }
 

@@ -91,6 +91,77 @@ final class NavPerfUITests: XCTestCase {
             context: "while the last reply streams, " + context)
     }
 
+    /// Distributional typing, split-workspace switch, and sustained concurrent multi-agent churn
+    /// benchmarks on a 400-item chat (idle bottom, long draft, mentions, scrolled up, and live
+    /// unrelated-agent status churn).
+    @MainActor
+    func testLongChatTypingAndChurnPerf() throws {
+        let snapshot = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "PerfLongChat", withExtension: "json"),
+            "PerfLongChat.json is missing from the UI test bundle")
+        let steps = [
+            "/workspace:ws-\(Self.longChat)|nav.chat.content",
+            "@type-idle|type.idle.done",
+            "@type-long|type.long.done",
+            "@type-mentions|type.mentions.done",
+            "@type-scrolled|type.scrolled.done",
+            "@sustained-churn|churn.done",
+            "/workspace:ws-\(Self.liveAgents[0])|nav.switch",
+            "/workspace:ws-\(Self.longChat)|nav.chat.content",
+        ]
+        let run = try runScript(
+            steps: steps, streamingAll: false,
+            environment: ["PP_PERF_LONG_CHAT": snapshot.path, "PP_PERF_SPLIT_LONG_CHAT": "1"])
+        let context = "split 2x400-item chat, reference load \(run.load)"
+        let opens = run.values["nav.chat.content"] ?? []
+        if let first = opens.first {
+            Self.report("nav.chat.split.firstOpen", [first], budgetP95: 200, context: context)
+        }
+        if opens.count >= 2 {
+            Self.report("nav.chat.split.reopen", Array(opens.dropFirst()), budgetP95: 120, context: context)
+        }
+        Self.reportTyping(run, "type.idle", stalls: run.stalls(inSteps: [1]), context: context)
+        Self.reportTyping(run, "type.long", stalls: run.stalls(inSteps: [2]), context: context)
+        Self.reportTyping(run, "type.mentions", stalls: run.stalls(inSteps: [3]), context: context)
+        Self.reportTyping(run, "type.scrolled", stalls: run.stalls(inSteps: [4]), context: context)
+        Self.reportTyping(run, "churn", stalls: run.stalls(inSteps: [5]), context: "concurrent agent updates + " + context)
+    }
+
+    private static func reportTyping(_ run: ScriptRun, _ kind: String, stalls: [Double], context: String) {
+        let commits = (run.values[kind + ".keystroke"] ?? []).sorted()
+        let cpus = (run.values[kind + ".keystroke.cpu"] ?? []).sorted()
+        XCTAssertFalse(commits.isEmpty, "No \(kind).keystroke samples")
+        print(String(
+            format: "PERF chat.%@.commit n=%d p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms (%@)",
+            kind, commits.count,
+            PerfUITests.percentile(commits, 0.50), PerfUITests.percentile(commits, 0.95),
+            PerfUITests.percentile(commits, 0.99), commits.last ?? 0, context))
+        if !cpus.isEmpty {
+            print(String(
+                format: "PERF chat.%@.cpu n=%d p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms",
+                kind, cpus.count,
+                PerfUITests.percentile(cpus, 0.50), PerfUITests.percentile(cpus, 0.95),
+                PerfUITests.percentile(cpus, 0.99), cpus.last ?? 0))
+        }
+        let textViews = Int(run.values[kind + ".mountedTextViews"]?.last ?? 0)
+        let cells = Int(run.values[kind + ".mountedCells"]?.last ?? 0)
+        let rss = run.values[kind + ".rssMB"]?.last ?? 0
+        print(String(
+            format: "PERF chat.%@.runtime mountedTextViews=%d mountedCells=%d rssMB=%.1f",
+            kind, textViews, cells, rss))
+        reportStalls(stalls, over: 16, budget: nil, context: "during \(kind)")
+        let countPrefix = kind + ".count."
+        let counts = run.values.filter { $0.key.hasPrefix(countPrefix) }
+            .map { (String($0.key.dropFirst(countPrefix.count)), $0.value.last ?? 0) }
+            .sorted { $0.1 > $1.1 }
+            .map { name, value in
+                let ms = run.values[kind + ".ms." + name]?.last
+                if let ms { return String(format: "%@=%.0f (%.1fms)", name, value, ms) }
+                return String(format: "%@=%.0f", name, value)
+            }
+        print("PERF chat.\(kind).evaluations " + (counts.isEmpty ? "none" : counts.joined(separator: " ")))
+    }
+
     /// Six quick scroll gestures over the long chat's transcript, driven in the app one scroll
     /// event per frame (`kind` is `scroll`, or `scroll.streaming` with the last reply growing):
     /// frame intervals, hitches (a frame over 1.5 refresh intervals) and the hitch time ratio

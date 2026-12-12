@@ -216,6 +216,7 @@ struct AgentChatComposerBox: View {
 
     @ViewBuilder
     private var chips: some View {
+        let _ = ChatPerf.event("composer.chips.body")
         if gating.modeChip, actions.setMode != nil, let session = snapshot?.session {
             let label = modeLabel(session)
             optionMenu(
