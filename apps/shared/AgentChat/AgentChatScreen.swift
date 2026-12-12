@@ -159,7 +159,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var body: some View {
         AgentChatScreenContent(
             snapshot: controls.snapshot,
-            draft: Binding(get: { controls.draft }, set: { controls.draft = $0 }),
+            draftHandle: AgentChatDraftHandle(get: { controls.draft }, set: { controls.draft = $0 }),
             error: controls.error,
             steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
@@ -177,10 +177,26 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     }
 }
 
-/// The host's draft, carried through views that must not depend on it. Not a `DynamicProperty`,
-/// so SwiftUI does not refresh it when the view holding it updates.
-struct AgentChatDraftHandle {
-    let binding: Binding<String>
+/// The host's draft, carried through views that must not depend on it. Stores closures rather than
+/// a `Binding<String>` field so neither constructing the handle in `AgentChatScreen.body` nor
+/// SwiftUI's `DynamicProperty` reflection registers an observation dependency on the draft.
+nonisolated struct AgentChatDraftHandle: Sendable {
+    let get: @MainActor @Sendable () -> String
+    let set: @MainActor @Sendable (String) -> Void
+
+    init(get: @escaping @MainActor @Sendable () -> String, set: @escaping @MainActor @Sendable (String) -> Void) {
+        self.get = get
+        self.set = set
+    }
+
+    init(binding: Binding<String>) {
+        self.get = { binding.wrappedValue }
+        self.set = { binding.wrappedValue = $0 }
+    }
+
+    @MainActor var binding: Binding<String> {
+        Binding(get: get, set: set)
+    }
 }
 
 /// The chat screen from values and actions, for hosts that hold the conversation another way.
@@ -210,7 +226,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @ViewBuilder var transcript: () -> Transcript
 
     init(
-        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        snapshot: ConversationSnapshot?, draftHandle: AgentChatDraftHandle, error: String? = nil,
         steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
         actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
         codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
@@ -219,7 +235,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         @ViewBuilder transcript: @escaping () -> Transcript
     ) {
         self.snapshot = snapshot
-        self.draft = AgentChatDraftHandle(binding: draft)
+        self.draft = draftHandle
         self.error = error
         self.steeringFeedback = steeringFeedback
         self.answering = answering
@@ -237,6 +253,23 @@ struct AgentChatScreenContent<Transcript: View>: View {
         self.onSignIn = onSignIn
         self.dropHost = dropHost
         self.transcript = transcript
+    }
+
+    init(
+        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
+        actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
+        codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
+        showsHeader: Bool = true, fallbackTitle: String? = nil, welcomeBanner: AgentChatBanner? = nil,
+        onSignIn: (() -> Void)? = nil, dropHost: String? = nil,
+        @ViewBuilder transcript: @escaping () -> Transcript
+    ) {
+        self.init(
+            snapshot: snapshot, draftHandle: AgentChatDraftHandle(binding: draft), error: error,
+            steeringFeedback: steeringFeedback, answering: answering, canAct: canAct, actions: actions,
+            agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
+            isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
+            welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
     }
 
     @State private var size: CGSize = .zero
@@ -351,7 +384,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             if canAct {
                 AgentChatComposerBox(
-                    snapshot: snapshot, draft: draft.binding, agentName: agentName, actions: actions,
+                    snapshot: snapshot, draftHandle: draft, agentName: agentName, actions: actions,
                     composerDraft: composerDraft, controller: controller, add: addImages,
                     onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
                     isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
@@ -375,7 +408,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         guard acceptsFileDrop, let upload = actions.upload else { return }
         composerDraft.isImportingDrop = true
         dropErrors = []
-        let original = draft.binding.wrappedValue
+        let original = draft.get()
         let acceptsImages = snapshot?.capabilities.attachments == true
         dropTask = Task {
             defer {
@@ -405,10 +438,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             guard !Task.isCancelled, !paths.isEmpty else { return }
             let insertion = ChatComposerFileDrop.insertion(paths)
-            if inComposer && draft.binding.wrappedValue == original && controller.insert(insertion) {
+            if inComposer && draft.get() == original && controller.insert(insertion) {
                 controller.focus()
             } else {
-                draft.binding.wrappedValue += insertion
+                draft.set(draft.get() + insertion)
             }
         }
     }

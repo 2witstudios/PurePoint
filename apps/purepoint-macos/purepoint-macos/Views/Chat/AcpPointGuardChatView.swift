@@ -61,7 +61,7 @@ struct AcpPointGuardChatView: View {
                 }
                 AgentChatScreenContent(
                     snapshot: conversation.snapshot,
-                    draft: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
+                    draftHandle: AgentChatDraftHandle(get: { conversation.draft }, set: { conversation.draft = $0 }),
                     error: conversation.error ?? conversation.snapshot?.turn?.error,
                     answering: conversation.answering,
                     canAct: canAct, actions: conversation.actions,

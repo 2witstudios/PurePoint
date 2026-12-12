@@ -53,7 +53,7 @@ struct BenchChatView: View {
             if host.shown, let snapshot = host.snapshot {
                 AgentChatScreenContent(
                     snapshot: snapshot,
-                    draft: Binding(get: { host.draft }, set: { host.draft = $0 }),
+                    draftHandle: AgentChatDraftHandle(get: { host.draft }, set: { host.draft = $0 }),
                     actions: AgentChatActions(
                         send: { _, _, _ in true },
                         interrupt: {},

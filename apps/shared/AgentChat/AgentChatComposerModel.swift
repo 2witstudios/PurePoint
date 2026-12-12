@@ -136,6 +136,7 @@ nonisolated enum AgentChatMentions {
     }
 
     private static func matches(in text: String, chosen: [String]) -> [(path: String, range: NSRange)] {
+        guard !chosen.isEmpty, !text.isEmpty else { return [] }
         let string = text as NSString
         var result: [(path: String, range: NSRange)] = []
         for path in Set(chosen) {
@@ -178,6 +179,78 @@ nonisolated enum AgentChatMentions {
     private static func isSpace(_ unit: UInt16) -> Bool {
         guard let scalar = Unicode.Scalar(unit) else { return false }
         return CharacterSet.whitespacesAndNewlines.contains(scalar)
+    }
+}
+
+/// Minimal attribute updates needed to keep mention chip styling accurate in `NSTextStorage`
+/// without rewriting the entire document on every keystroke.
+nonisolated struct ChatComposerMentionStyleDiff: Equatable, Sendable {
+    let clear: [NSRange]
+    let apply: [NSRange]
+
+    var isEmpty: Bool { clear.isEmpty && apply.isEmpty }
+
+    /// Computes which ranges need mention styling removed vs applied.
+    /// When neither `previous` nor `current` has mentions (the common typing path), returns empty
+    /// so the text storage is never mutated. When typing away from existing mentions in a long
+    /// draft, returns empty as well.
+    static func compute(
+        previous: [NSRange], current: [NSRange], textLength: Int, editedRange: NSRange? = nil
+    ) -> ChatComposerMentionStyleDiff {
+        guard textLength >= 0 else { return ChatComposerMentionStyleDiff(clear: [], apply: []) }
+        let clampedCurrent = current.compactMap { clamp($0, length: textLength) }
+        if previous.isEmpty && clampedCurrent.isEmpty {
+            return ChatComposerMentionStyleDiff(clear: [], apply: [])
+        }
+        let clampedPrevious = previous.compactMap { clamp($0, length: textLength) }
+        let clampedEdit = editedRange.flatMap { clamp($0, length: textLength) }
+
+        if clampedPrevious == clampedCurrent {
+            // Mentions did not move; only clear newly inserted text if it touched a previous
+            // mention boundary (where NSTextStorage can inherit mention attributes).
+            if let edit = clampedEdit,
+                clampedPrevious.contains(where: { touches($0, edit) })
+            {
+                let needsClear = !clampedCurrent.contains(where: { contains($0, edit) })
+                return ChatComposerMentionStyleDiff(clear: needsClear ? [edit] : [], apply: [])
+            }
+            return ChatComposerMentionStyleDiff(clear: [], apply: [])
+        }
+
+        let currentSet = Set(clampedCurrent)
+        let previousSet = Set(clampedPrevious)
+
+        var clear = clampedPrevious.filter { !currentSet.contains($0) }
+        if let edit = clampedEdit,
+            previous.contains(where: { touches($0, edit) })
+                || clampedCurrent.contains(where: { touches($0, edit) })
+        {
+            clear.append(edit)
+        }
+        // Any current range overlapping a cleared range must be re-applied after clearing.
+        let apply = clampedCurrent.filter { range in
+            !previousSet.contains(range) || clear.contains(where: { overlaps($0, range) })
+        }
+        return ChatComposerMentionStyleDiff(clear: clear, apply: apply)
+    }
+
+    private static func clamp(_ range: NSRange, length: Int) -> NSRange? {
+        guard range.location >= 0, range.location < length, range.length > 0 else { return nil }
+        let end = min(length, range.location + range.length)
+        guard end > range.location else { return nil }
+        return NSRange(location: range.location, length: end - range.location)
+    }
+
+    private static func touches(_ a: NSRange, _ b: NSRange) -> Bool {
+        a.location <= b.location + b.length && b.location <= a.location + a.length
+    }
+
+    private static func overlaps(_ a: NSRange, _ b: NSRange) -> Bool {
+        a.location < b.location + b.length && b.location < a.location + a.length
+    }
+
+    private static func contains(_ outer: NSRange, _ inner: NSRange) -> Bool {
+        inner.location >= outer.location && (inner.location + inner.length) <= (outer.location + outer.length)
     }
 }
 

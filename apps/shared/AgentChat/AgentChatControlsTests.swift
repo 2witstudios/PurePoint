@@ -1798,4 +1798,105 @@ final class AgentChatScreenDraftIsolationTests: XCTestCase {
         XCTAssertEqual(draft?.label, "draft")
         XCTAssertFalse(draft?.value is any DynamicProperty)
     }
+
+    func testGivenDraftHandleFromClosuresShouldNotInvokeGetterDuringScreenConstruction() {
+        var reads = 0
+        let handle = AgentChatDraftHandle(
+            get: {
+                reads += 1
+                return "hello"
+            },
+            set: { _ in }
+        )
+        _ = AgentChatScreenContent(
+            snapshot: nil, draftHandle: handle,
+            actions: AgentChatActions(send: { _, _, _ in true }, interrupt: {}, respond: { _, _ in }),
+            agentName: "Agent"
+        ) { EmptyView() }
+
+        XCTAssertEqual(reads, 0, "constructing AgentChatScreenContent must not read the observable draft")
+    }
+}
+
+final class ChatComposerMentionStyleDiffTests: XCTestCase {
+    func testGivenNoMentionsBeforeOrAfterShouldProduceNoStorageMutations() {
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: [], current: [], textLength: 500, editedRange: NSRange(location: 499, length: 1))
+        XCTAssertTrue(diff.isEmpty)
+    }
+
+    func testGivenTypingFarFromExistingMentionsShouldProduceNoStorageMutations() {
+        let mentions = [NSRange(location: 0, length: 12), NSRange(location: 14, length: 10)]
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: mentions, current: mentions, textLength: 1500, editedRange: NSRange(location: 1499, length: 1))
+        XCTAssertTrue(diff.isEmpty)
+    }
+
+    func testGivenTypingDirectlyAfterAMentionShouldClearOnlyThatMentionAndTheNewChar() {
+        let old = [NSRange(location: 0, length: 12)]
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: old, current: [], textLength: 13, editedRange: NSRange(location: 12, length: 1))
+        XCTAssertEqual(diff.clear, [NSRange(location: 0, length: 12), NSRange(location: 12, length: 1)])
+        XCTAssertTrue(diff.apply.isEmpty)
+    }
+
+    func testGivenInsertionBeforeAMentionShouldUpdateOnlyTheMovedMentionRanges() {
+        let old = [NSRange(location: 5, length: 12)]
+        let moved = [NSRange(location: 6, length: 12)]
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: old, current: moved, textLength: 1500, editedRange: NSRange(location: 0, length: 1))
+        XCTAssertEqual(diff.clear, [NSRange(location: 5, length: 12)])
+        XCTAssertEqual(diff.apply, [NSRange(location: 6, length: 12)])
+    }
+
+    func testGivenNewlyAddedMentionShouldApplyOnlyTheNewRange() {
+        let first = NSRange(location: 0, length: 8)
+        let second = NSRange(location: 20, length: 10)
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: [first], current: [first, second], textLength: 50, editedRange: second)
+        XCTAssertEqual(diff.apply, [second])
+    }
+}
+
+final class AgentChatComposerChipsStateTests: XCTestCase {
+    func testGivenUnrelatedSessionCommandOrUsageChangesShouldKeepChipsEqual() throws {
+        var caps = ConversationCapabilities()
+        caps.setModel = true
+        caps.setMode = true
+        caps.setEffort = true
+        var sessionA = ConversationSessionInfo()
+        sessionA.models = [ConversationOption(id: "opus", label: "Opus", description: nil)]
+        sessionA.currentModel = "opus"
+        sessionA.modes = [ConversationOption(id: "plan", label: "Plan", description: nil)]
+        sessionA.currentMode = "plan"
+        sessionA.efforts = [ConversationOption(id: "high", label: "High", description: nil)]
+        sessionA.currentEffort = "high"
+
+        var sessionB = sessionA
+        let cmdJSON = #"{"name":"foo","description":"bar","kind":"command"}"#
+        sessionB.commands = [try JSONDecoder().decode(ConversationCommand.self, from: Data(cmdJSON.utf8))]
+        sessionB.title = "Different Title"
+
+        let thread = ConversationThread(driver: "claude", nativeSessionId: nil, model: "opus", agentVersion: nil)
+        var gating = AgentChatComposerGating(snapshot: nil)
+        gating.modeChip = true
+        gating.modelChip = true
+        gating.effortChip = true
+
+        let stateA = AgentChatComposerChips.State(
+            gating: gating, session: sessionA, thread: thread,
+            modeFlash: false, modeShake: 0, hasSetMode: true, hasSetModel: true, hasSetEffort: true, hasSetSetting: true)
+        let stateB = AgentChatComposerChips.State(
+            gating: gating, session: sessionB, thread: thread,
+            modeFlash: false, modeShake: 0, hasSetMode: true, hasSetModel: true, hasSetEffort: true, hasSetSetting: true)
+
+        XCTAssertEqual(stateA, stateB)
+
+        var sessionC = sessionA
+        sessionC.currentEffort = "low"
+        let stateC = AgentChatComposerChips.State(
+            gating: gating, session: sessionC, thread: thread,
+            modeFlash: false, modeShake: 0, hasSetMode: true, hasSetModel: true, hasSetEffort: true, hasSetSetting: true)
+        XCTAssertNotEqual(stateA, stateC)
+    }
 }
