@@ -127,6 +127,47 @@ final class NavPerfUITests: XCTestCase {
         Self.reportTyping(run, "churn", stalls: run.stalls(inSteps: [5]), context: "concurrent agent updates + " + context)
     }
 
+    /// Runs the split 2x400-item open, reopen, scroll, typing, and sustained multi-agent churn
+    /// workload with the macOS `NSTableView` virtualized transcript flag (`PU_VIRTUAL_TRANSCRIPT=1`).
+    @MainActor
+    func testLongChatVirtualTranscriptPerf() throws {
+        let snapshot = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "PerfLongChat", withExtension: "json"),
+            "PerfLongChat.json is missing from the UI test bundle")
+        let steps = [
+            "/workspace:ws-\(Self.longChat)|nav.chat.content",
+            "@type-idle|type.idle.done",
+            "@type-long|type.long.done",
+            "@type-mentions|type.mentions.done",
+            "@type-scrolled|type.scrolled.done",
+            "@sustained-churn|churn.done",
+            "@scroll|scroll.done",
+            "/workspace:ws-\(Self.liveAgents[0])|nav.switch",
+            "/workspace:ws-\(Self.longChat)|nav.chat.content",
+        ]
+        let run = try runScript(
+            steps: steps, streamingAll: false,
+            environment: [
+                "PP_PERF_LONG_CHAT": snapshot.path,
+                "PP_PERF_SPLIT_LONG_CHAT": "1",
+                "PU_VIRTUAL_TRANSCRIPT": "1",
+            ])
+        let context = "virtualized split 2x400-item chat, reference load \(run.load)"
+        let opens = run.values["nav.chat.content"] ?? []
+        if let first = opens.first {
+            Self.report("nav.chat.virtual.firstOpen", [first], budgetP95: 150, context: context)
+        }
+        if opens.count >= 2 {
+            Self.report("nav.chat.virtual.reopen", Array(opens.dropFirst()), budgetP95: 80, context: context)
+        }
+        Self.reportTyping(run, "type.idle", stalls: run.stalls(inSteps: [1]), context: context)
+        Self.reportTyping(run, "type.long", stalls: run.stalls(inSteps: [2]), context: context)
+        Self.reportTyping(run, "type.mentions", stalls: run.stalls(inSteps: [3]), context: context)
+        Self.reportTyping(run, "type.scrolled", stalls: run.stalls(inSteps: [4]), context: context)
+        Self.reportTyping(run, "churn", stalls: run.stalls(inSteps: [5]), context: "concurrent agent updates + " + context)
+        Self.reportScroll(run, "scroll", stalls: run.stalls(inSteps: [6]), context: context)
+    }
+
     private static func reportTyping(_ run: ScriptRun, _ kind: String, stalls: [Double], context: String) {
         let commits = (run.values[kind + ".keystroke"] ?? []).sorted()
         let cpus = (run.values[kind + ".keystroke.cpu"] ?? []).sorted()

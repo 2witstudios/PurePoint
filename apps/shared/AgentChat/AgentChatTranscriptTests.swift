@@ -1984,3 +1984,117 @@ final class AgentChatNoticeGroupTests: XCTestCase {
         XCTAssertEqual(fastHunked.removed, fullHunked.removed)
     }
 }
+
+final class AgentChatVirtualTranscriptModelTests: XCTestCase {
+    func testGivenLargeMultiBlockTurnShouldFlattenToOneDisplayItemPerBlock() {
+        var items: [ConversationItem] = [
+            ConversationItem(id: "u1", turnId: "t1", status: .completed, body: .userMessage(text: "run")),
+        ]
+        for i in 0..<20 {
+            items.append(ConversationItem(
+                id: "cmd-\(i)", turnId: "t1", status: .completed,
+                body: .command(command: "echo \(i)", output: "ok", exitCode: 0)))
+            items.append(ConversationItem(
+                id: "msg-\(i)", turnId: "t1", status: .completed,
+                body: .assistantMessage(text: "Step \(i) complete.")))
+        }
+        let cache = AgentChatTranscriptCache()
+        let rows = cache.rows(for: items)
+        XCTAssertEqual(rows.count, 2, "one user row and one 40-block agent turn row")
+
+        let display = AgentChatDisplayItemBuilder.build(rows: rows)
+        XCTAssertEqual(display.count, 41, "user bubble + 40 individual block display items")
+        XCTAssertEqual(display.first?.topSpacing, AgentChatTheme.space32)
+        XCTAssertEqual(display.last?.bottomSpacing, AgentChatTheme.space16)
+    }
+
+    func testGivenHugeMarkdownReplyAndOversizedTableShouldSegmentIntoBoundedChunks() {
+        var tableLines = ["| Col A | Col B |", "|---|---|"]
+        for r in 1...65 { tableLines.append("| Row \(r) | Value \(r) |") }
+        let hugeMarkdown = "# Summary\n\n"
+            + String(repeating: "Detailed explanation paragraph with realistic text content.\n\n", count: 60)
+            + tableLines.joined(separator: "\n")
+            + "\n\nFinal conclusion paragraph."
+
+        let row = AgentChatTranscriptRow(
+            entry: .agent(id: "s1", blocks: [.text(ConversationItem(
+                id: "m1", turnId: "t1", status: .completed, body: .assistantMessage(text: hugeMarkdown)))]),
+            revision: 1)
+        let display = AgentChatDisplayItemBuilder.build(rows: [row])
+
+        XCTAssertGreaterThan(display.count, 4, "huge reply + 65-row table must split into multiple virtual cells")
+        var copyFooters = 0
+        var tableSlices = 0
+        for item in display {
+            guard case .markdownChunk(_, _, _, let segs, _, let showCopy) = item.kind else {
+                return XCTFail("Expected markdownChunk")
+            }
+            if showCopy { copyFooters += 1 }
+            for seg in segs {
+                if case .standalone(.table(let headers, _, let rows)) = seg {
+                    tableSlices += 1
+                    XCTAssertEqual(headers, ["Col A", "Col B"], "each sliced table chunk keeps headers")
+                    XCTAssertLessThanOrEqual(rows.count, AgentChatDisplayItemBuilder.maxTableRowsPerChunk)
+                }
+            }
+        }
+        XCTAssertEqual(copyFooters, 1, "only the final chunk shows the copy footer")
+        XCTAssertEqual(tableSlices, 4, "65 rows / 20 per chunk = 4 table chunks")
+    }
+
+    func testGivenHeightCacheShouldKeyOnEveryGeometryInputAndCompensateScrollAboveViewport() {
+        let cache = AgentChatTranscriptHeightCache()
+        let item = AgentChatDisplayItem(
+            id: "b:1", disclosureScopeId: "s1", revision: 1, topSpacing: 0, bottomSpacing: 0,
+            kind: .compaction(ConversationItem(id: "c1", turnId: nil, status: .completed, body: .compaction(summary: nil))))
+
+        let baseKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 0, columnWidth: 700, fontScale: 1.0, isDark: true, renderStage: 0)
+        let widerKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 0, columnWidth: 500, fontScale: 1.0, isDark: true, renderStage: 0)
+        let disclosedKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 1, columnWidth: 700, fontScale: 1.0, isDark: true, renderStage: 0)
+        let scaledKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 0, columnWidth: 700, fontScale: 1.25, isDark: true, renderStage: 0)
+        let lightKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 0, columnWidth: 700, fontScale: 1.0, isDark: false, renderStage: 0)
+        let parsedKey = AgentChatRowGeometryKey(
+            itemId: item.id, itemRevision: 1, disclosureRevision: 0, columnWidth: 700, fontScale: 1.0, isDark: true, renderStage: 1)
+
+        XCTAssertEqual(Set([baseKey, widerKey, disclosedKey, scaledKey, lightKey, parsedKey]).count, 6)
+
+        let delta1 = cache.record(measuredHeight: 120, for: item, key: baseKey, columnWidth: 700)
+        XCTAssertNotNil(delta1)
+        XCTAssertEqual(cache.exactHeight(for: baseKey), 120)
+        XCTAssertNil(cache.record(measuredHeight: 120, for: item, key: baseKey, columnWidth: 700), "unchanged height produces nil delta")
+        XCTAssertNil(cache.exactHeight(for: disclosedKey), "different disclosure revision misses exact cache")
+
+        // Scroll compensation: above viewport while scrolled up shifts originY by delta; following or below viewport returns nil.
+        XCTAssertEqual(
+            AgentChatTranscriptHeightCache.compensatedOriginY(
+                currentOriginY: 1000, resizedRowMaxY: 600, delta: 120, isFollowing: false),
+            1120)
+        XCTAssertNil(
+            AgentChatTranscriptHeightCache.compensatedOriginY(
+                currentOriginY: 1000, resizedRowMaxY: 1200, delta: 120, isFollowing: false))
+        XCTAssertNil(
+            AgentChatTranscriptHeightCache.compensatedOriginY(
+                currentOriginY: 1000, resizedRowMaxY: 600, delta: 120, isFollowing: true))
+    }
+
+    @MainActor
+    func testGivenDisclosureStoreShouldTrackPerScopeRevisionsAndNotifyOnlyToggledScope() {
+        let store = AgentChatDisclosureStore()
+        var notified: [String] = []
+        store.onScopeChanged = { notified.append($0) }
+
+        XCTAssertEqual(store.revision(for: "s1"), 0)
+        XCTAssertEqual(store.revision(for: "s2"), 0)
+        store.toggle("item:tool1", scopeId: "s1")
+
+        XCTAssertTrue(store.snapshot.isOpen("item:tool1"))
+        XCTAssertEqual(store.revision(for: "s1"), 1)
+        XCTAssertEqual(store.revision(for: "s2"), 0)
+        XCTAssertEqual(notified, ["s1"])
+    }
+}

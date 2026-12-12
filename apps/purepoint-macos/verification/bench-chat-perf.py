@@ -42,6 +42,9 @@ final class BenchHostState {
     ]
     let window = AgentChatTranscriptWindow()
     let cache = AgentChatTranscriptCache()
+    let displayCache = AgentChatDisplayItemCache()
+    let disclosureStore = AgentChatDisclosureStore()
+    let heightCache = AgentChatTranscriptHeightCache()
     var transcriptModeRevision = 0
 }
 
@@ -69,22 +72,35 @@ struct BenchChatView: View {
                     codeHighlighter: .regex,
                     isFocused: true
                 ) {
-                    AgentChatTranscript(
-                        followKey: snapshot.revision,
-                        window: host.window
-                    ) {
-                        AgentChatTranscriptItems(
+                    let ctx = AgentChatTranscriptContext(
+                        agentName: "Claude",
+                        projectRoot: "/Users/jono/production/purepoint",
+                        turn: snapshot.turn,
+                        deliveriesByMessage: AgentChatTranscriptBuilder.deliveriesByMessage(snapshot.deliveries),
+                        agentNames: host.agentNames
+                    )
+                    if AgentChatVirtualTranscriptPreference.isEnabled {
+                        AgentChatVirtualTranscript(
                             items: snapshot.items,
-                            window: host.window,
+                            context: ctx,
+                            followKey: snapshot.revision,
                             cache: host.cache,
-                            context: AgentChatTranscriptContext(
-                                agentName: "Claude",
-                                projectRoot: "/Users/jono/production/purepoint",
-                                turn: snapshot.turn,
-                                deliveriesByMessage: AgentChatTranscriptBuilder.deliveriesByMessage(snapshot.deliveries),
-                                agentNames: host.agentNames
-                            )
+                            displayCache: host.displayCache,
+                            disclosureStore: host.disclosureStore,
+                            heightCache: host.heightCache
                         )
+                    } else {
+                        AgentChatTranscript(
+                            followKey: snapshot.revision,
+                            window: host.window
+                        ) {
+                            AgentChatTranscriptItems(
+                                items: snapshot.items,
+                                window: host.window,
+                                cache: host.cache,
+                                context: ctx
+                            )
+                        }
                     }
                 }
                 .id("chat-\(host.transcriptModeRevision)")
@@ -323,6 +339,28 @@ enum BenchRunner {
             host.transcriptModeRevision += 1
         }
         measureTyping(label: "type.huge.1750", seed: "", mentions: [], host: host, window: window)
+
+        // 8. 5,000-item stress test (virtual mode verifies O(visible viewport) scaling)
+        if AgentChatVirtualTranscriptPreference.isEnabled {
+            var massive = snapshot
+            var all5000: [ConversationItem] = []
+            for r in 0..<12 {
+                for item in snapshot.items {
+                    all5000.append(ConversationItem(
+                        id: "\(item.id)-m\(r)", turnId: item.turnId.map { "\($0)-m\(r)" },
+                        status: item.status, parentItemId: item.parentItemId.map { "\($0)-m\(r)" },
+                        startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, body: item.body,
+                        attachments: item.attachments, mentions: item.mentions, sender: item.sender))
+                }
+            }
+            massive.items = all5000
+            massive.revision += 1
+            measureSwitch(label: "open.massive.4800", host: host, window: window) {
+                host.snapshot = massive
+                host.transcriptModeRevision += 1
+            }
+            measureTyping(label: "type.massive.4800", seed: "", mentions: [], host: host, window: window)
+        }
     }
 }
 
