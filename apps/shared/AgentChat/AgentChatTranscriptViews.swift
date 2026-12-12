@@ -1084,7 +1084,7 @@ private struct AgentChatCopyBelow: ViewModifier {
 
 /// A message's Copy button, shown while `revealed` (the message is hovered), focused, or for the
 /// two seconds its check mark shows. On the Mac it keeps its space while hidden.
-private struct AgentChatCopyButton: View {
+struct AgentChatCopyButton: View {
     let text: String
     var revealed: Bool
     @State private var hovering = false
@@ -1451,7 +1451,7 @@ private struct AgentChatToolDisclosureKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    fileprivate var agentChatToolDisclosure: Binding<AgentChatToolDisclosure> {
+    var agentChatToolDisclosure: Binding<AgentChatToolDisclosure> {
         get { self[AgentChatToolDisclosureKey.self] }
         set { self[AgentChatToolDisclosureKey.self] = newValue }
     }

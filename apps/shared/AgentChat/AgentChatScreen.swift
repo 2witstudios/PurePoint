@@ -199,6 +199,26 @@ nonisolated struct AgentChatDraftHandle: Sendable {
     }
 }
 
+/// Coarse pane geometry buckets so mounting with a typical window size does not trigger a
+/// full second screen layout pass when `.onGeometryChange` reports the initial frame.
+/// File-scoped (not nested in generic `AgentChatScreenContent<Transcript>`) so `@Sendable`
+/// geometry closures never capture a non-`Sendable` `Transcript.Type` metatype.
+private nonisolated struct AgentChatScreenGeometryMetrics: Equatable, Sendable {
+    var showsPlanBeside = false
+    var composerMaxHeight: CGFloat = 256
+    var queueMaxHeight: CGFloat = 188
+
+    init() {}
+
+    init(size: CGSize, hasPlan: Bool, hasQueue: Bool, phoneLayout: Bool, isCompact: Bool) {
+        showsPlanBeside = hasPlan && !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width)
+        let rawComposer = max(20, size.height / 3)
+        // Quantize to 64pt bands so small height shifts do not re-evaluate the whole screen.
+        composerMaxHeight = max(64, (rawComposer / 64).rounded() * 64)
+        queueMaxHeight = hasQueue ? max(52, min(188, (size.height / 4 / 32).rounded() * 32)) : 188
+    }
+}
+
 /// The chat screen from values and actions, for hosts that hold the conversation another way.
 struct AgentChatScreenContent<Transcript: View>: View {
     let snapshot: ConversationSnapshot?
@@ -272,25 +292,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
     }
 
-    /// Coarse pane geometry buckets so mounting with a typical window size does not trigger a
-    /// full second screen layout pass when `.onGeometryChange` reports the initial frame.
-    private nonisolated struct ScreenGeometryMetrics: Equatable, Sendable {
-        var showsPlanBeside = false
-        var composerMaxHeight: CGFloat = 256
-        var queueMaxHeight: CGFloat = 188
-
-        init() {}
-
-        init(size: CGSize, hasPlan: Bool, hasQueue: Bool, phoneLayout: Bool, isCompact: Bool) {
-            showsPlanBeside = hasPlan && !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width)
-            let rawComposer = max(20, size.height / 3)
-            // Quantize to 64pt bands so small height shifts do not re-evaluate the whole screen.
-            composerMaxHeight = max(64, (rawComposer / 64).rounded() * 64)
-            queueMaxHeight = hasQueue ? max(52, min(188, (size.height / 4 / 32).rounded() * 32)) : 188
-        }
-    }
-
-    @State private var geometryMetrics = ScreenGeometryMetrics()
+    @State private var geometryMetrics = AgentChatScreenGeometryMetrics()
     /// Memoized plan progress, recomputed only when `snapshot.items` changes.
     @State private var planMemo = AgentChatMemo<[ConversationItem], AgentChatPlanProgress?>()
     // The welcome and transcript layouts each create a composer view.
@@ -371,8 +373,8 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .onGeometryChange(for: ScreenGeometryMetrics.self, of: { proxy in
-            ScreenGeometryMetrics(
+        .onGeometryChange(for: AgentChatScreenGeometryMetrics.self, of: { proxy in
+            AgentChatScreenGeometryMetrics(
                 size: proxy.size, hasPlan: hasPlan, hasQueue: hasQueue,
                 phoneLayout: isPhone, isCompact: compact)
         }) { updated in

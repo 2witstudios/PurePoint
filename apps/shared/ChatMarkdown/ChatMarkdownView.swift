@@ -570,3 +570,201 @@ struct ChatMarkdownCodeView: View {
 
     private struct HighlightInput: Equatable { let code: String; let language: String }
 }
+
+/// Renders a pre-segmented slice of a large Markdown message (used by virtualized display-item
+/// chunking for oversized replies and very large tables) using the same inline styling cache as
+/// `ChatMarkdownView`.
+struct ChatMarkdownSegmentsView: View {
+    let segments: [ChatMarkdownSegment]
+    let sourceText: String
+    var agentNames: [String: String] = [:]
+    @Environment(\.chatMarkdownStyle) private var style
+    @State private var inlineContent: [String: AttributedString]?
+
+    private var scopedNames: [String: String] {
+        ChatAgentNameDisplay.scopedRoster(for: sourceText, from: agentNames)
+    }
+
+    private var resolvedInline: [String: AttributedString] {
+        if let inlineContent { return inlineContent }
+        if let styleKey = style.cacheKey,
+            let cached = ChatMarkdownStyledCache.shared.document(
+                for: sourceText, scopedNames: scopedNames, styleKey: styleKey)
+        {
+            return cached.inlineContent
+        }
+        return [:]
+    }
+
+    var body: some View {
+        let inlines = resolvedInline
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                segmentView(segment, inlines: inlines)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: sourceText) {
+            if let styleKey = style.cacheKey,
+                let cached = ChatMarkdownStyledCache.shared.document(
+                    for: sourceText, scopedNames: scopedNames, styleKey: styleKey)
+            {
+                inlineContent = cached.inlineContent
+                return
+            }
+            let source = sourceText
+            let names = scopedNames
+            let prepared = await Task.detached(priority: .userInitiated) {
+                await ChatMarkdownPreparation.shared.prepare(source, agentNames: names)
+            }.value
+            guard !Task.isCancelled else { return }
+            inlineContent = prepared.inlineContent.mapValues(styledInline)
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ segment: ChatMarkdownSegment, inlines: [String: AttributedString]) -> some View {
+        switch segment {
+        case .prose(let run):
+            proseView(run, inlines: inlines)
+        case .standalone(let block):
+            blockView(block, inlines: inlines)
+        }
+    }
+
+    private func proseView(_ run: [ChatMarkdownBlock], inlines: [String: AttributedString]) -> some View {
+        let lineSpacing = style.lineSpacing ?? 5
+        var content = AttributedString()
+        for (index, block) in run.enumerated() {
+            if index > 0 {
+                var gap = CGFloat(14) - 2 * lineSpacing
+                if case .heading = block { gap += 6 }
+                var spacer = AttributedString("\n\n")
+                spacer[spacer.characters.index(after: spacer.startIndex)...][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: max(1, gap / 1.2))
+                content += spacer
+            }
+            switch block {
+            case .heading(let level, let text):
+                var heading = inlines[text] ?? AttributedString(text)
+                for r in heading.runs where r[AttributeScopes.SwiftUIAttributes.FontAttribute.self] == nil {
+                    heading[r.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = headingFont(level)
+                }
+                content += heading
+            case .paragraph(let text):
+                var paragraph = inlines[text] ?? AttributedString(text)
+                if let color = style.textColor {
+                    for r in paragraph.runs where r[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] == nil {
+                        paragraph[r.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = color
+                    }
+                }
+                content += paragraph
+            default: break
+            }
+        }
+        var startsWithHeading = false
+        if case .heading = run.first { startsWithHeading = true }
+        return Text(content).font(bodyFont).lineSpacing(lineSpacing).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.top, startsWithHeading ? 6 : 0)
+    }
+
+    private func blockView(_ block: ChatMarkdownBlock, inlines: [String: AttributedString]) -> AnyView {
+        switch block {
+        case .code(let language, let code):
+            return AnyView(ChatMarkdownCodeView(language: language, code: code))
+        case .rule:
+            return AnyView(Divider().padding(.vertical, 6))
+        case .listItem(let depth, let marker, let checked, let text):
+            return AnyView(HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Group {
+                    if let checked { Image(systemName: checked ? "checkmark.square.fill" : "square") }
+                    else { Text(marker).monospacedDigit().accessibilityHidden(true) }
+                }.font(bodyFont).foregroundStyle(.secondary).frame(minWidth: 20, alignment: .trailing)
+                Text(inlines[text] ?? AttributedString(text)).font(bodyFont).lineSpacing(style.lineSpacing ?? 5)
+                    .textSelection(.enabled).chatMarkdownForeground(style.textColor)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }.padding(.leading, CGFloat(depth) * 18))
+        case .listContinuation(let depth, let nested):
+            return AnyView(VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(nested.enumerated()), id: \.offset) { _, sub in blockView(sub, inlines: inlines) }
+            }.padding(.leading, CGFloat(depth) * 18 + 12))
+        case .quote(let nested):
+            return AnyView(HStack(alignment: .top, spacing: 14) {
+                RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.35)).frame(width: 3)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(nested.enumerated()), id: \.offset) { _, sub in blockView(sub, inlines: inlines) }
+                }.foregroundStyle(.secondary).padding(.vertical, 4)
+            }.fixedSize(horizontal: false, vertical: true))
+        case .table(let headers, let alignments, let rows):
+            return AnyView(ScrollView(.horizontal) {
+                Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                    tableRow(headers, alignments: alignments, header: true, inlines: inlines)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        tableRow(row, alignments: alignments, header: false, inlines: inlines)
+                            .background(Color.primary.opacity(index.isMultiple(of: 2) ? 0.025 : 0), in: Rectangle())
+                    }
+                }.fixedSize(horizontal: true, vertical: true)
+                    .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.1), lineWidth: 1) }
+            })
+        case .paragraph, .heading:
+            return AnyView(proseView([block], inlines: inlines))
+        case .image(let alt, let url):
+            return AnyView(VStack(alignment: .leading, spacing: 6) {
+                if !alt.isEmpty { Text(alt).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                Link("Open image", destination: url).font(.caption)
+            })
+        }
+    }
+
+    private func tableRow(
+        _ cells: [String], alignments: [ChatTableAlignment], header: Bool, inlines: [String: AttributedString]
+    ) -> some View {
+        GridRow {
+            ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
+                let colAlign = alignments.indices.contains(index) ? alignments[index] : .leading
+                ChatMarkdownTableCellLayout {
+                    Text(inlines[cell] ?? AttributedString(cell)).font(bodyFont).fontWeight(header ? .semibold : .regular)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: colAlign == .leading ? .leading : colAlign == .center ? .center : .trailing)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.primary.opacity(header ? 0.055 : 0), in: Rectangle())
+                .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
+                .gridColumnAlignment(colAlign == .leading ? .leading : colAlign == .center ? .center : .trailing)
+            }
+        }
+    }
+
+    private var bodyFont: Font {
+        if let font = style.bodyFont { return font }
+        #if os(iOS)
+        return .body
+        #else
+        return .system(size: 15)
+        #endif
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level { case 1: .title2.weight(.bold); case 2: .title3.weight(.semibold); default: .headline }
+    }
+
+    private func styledInline(_ content: AttributedString) -> AttributedString {
+        var result = content
+        for run in result.runs {
+            if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.code) == true {
+                result[run.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = style.inlineCodeFont ?? .system(.callout, design: .monospaced)
+                result[run.range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = style.inlineCodeBackground ?? Color.primary.opacity(0.075)
+            }
+            if let linkColor = style.linkColor, run[AttributeScopes.FoundationAttributes.LinkAttribute.self] != nil {
+                result[run.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = linkColor
+            }
+            if let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self], !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                result[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
+            }
+        }
+        return result
+    }
+}
