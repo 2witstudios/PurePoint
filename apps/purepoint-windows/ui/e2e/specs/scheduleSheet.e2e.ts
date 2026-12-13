@@ -38,9 +38,9 @@ async function listSchedules(fixture: DaemonFixture): Promise<ListedSchedule[]> 
   const parsed = JSON.parse(stdout) as
     | ListedSchedule[]
     | {
-          global?: ListedSchedule[];
-          schedules?: ListedSchedule[];
-          projects?: { schedules?: ListedSchedule[] }[];
+        global?: ListedSchedule[];
+        schedules?: ListedSchedule[];
+        projects?: { schedules?: ListedSchedule[] }[];
       };
   if (Array.isArray(parsed)) return parsed;
   return [...(parsed.global ?? []), ...(parsed.projects?.[0]?.schedules ?? [])];
