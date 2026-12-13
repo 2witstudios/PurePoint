@@ -23,7 +23,11 @@ function names(list: unknown, key: string): string[] {
   // section, falling back for any legacy single-list shape.
   const items = Array.isArray(record[key])
     ? record[key]
-    : (record.projects as Record<string, unknown>[] | undefined)?.[0]?.[key];
+    : [
+          ...((record.global as { name: string }[] | undefined) ?? []),
+          ...(((record.projects as Record<string, unknown>[] | undefined)?.[0]?.[key] ??
+            []) as { name: string }[]),
+      ];
   return Array.isArray(items) ? items.map((item) => (item as { name: string }).name) : [];
 }
 

@@ -39,8 +39,10 @@ async function listSchedules(fixture: DaemonFixture): Promise<ListedSchedule[]> 
     | ListedSchedule[]
     | { schedules?: ListedSchedule[]; projects?: { schedules?: ListedSchedule[] }[] };
   if (Array.isArray(parsed)) return parsed;
-  if (parsed.schedules) return parsed.schedules;
-  return parsed.projects?.[0]?.schedules ?? [];
+  return [
+      ...((parsed.global as ListedSchedule[] | undefined) ?? []),
+      ...((parsed.projects?.[0]?.schedules as ListedSchedule[] | undefined) ?? []),
+  ];
 }
 
 async function listed(fixture: DaemonFixture): Promise<ListedSchedule | undefined> {

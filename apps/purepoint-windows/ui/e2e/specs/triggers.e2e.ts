@@ -28,8 +28,10 @@ async function listedTriggers(): Promise<ListedTrigger[]> {
     triggers?: ListedTrigger[];
     projects?: { triggers?: ListedTrigger[] }[];
   };
-  if (parsed.triggers) return parsed.triggers;
-  return parsed.projects?.[0]?.triggers ?? [];
+  return [
+      ...((parsed.global as ListedTrigger[] | undefined) ?? []),
+      ...((parsed.projects?.[0]?.triggers as ListedTrigger[] | undefined) ?? []),
+  ];
 }
 
 async function fill(label: string, value: string): Promise<void> {
