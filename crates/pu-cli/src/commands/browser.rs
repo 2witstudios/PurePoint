@@ -234,6 +234,9 @@ pub async fn run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     let project_root = crate::commands::project_root_string()?;
+    if crate::commands::machine_view::root_is_cwd_fallback() {
+        crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let show = matches!(action, BrowserAction::Show { .. });
     if show {
         daemon_ctrl::ensure_protocol(

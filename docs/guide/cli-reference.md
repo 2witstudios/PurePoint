@@ -8,7 +8,7 @@
 |---|---|
 | [`pu init`](#init) | Initialize a PurePoint workspace |
 | [`pu spawn`](#spawn) | Spawn an agent in a new worktree |
-| [`pu status`](#status) | Show workspace status |
+| [`pu status`](#status) | Show the machine board: every project's agents and worktrees |
 | [`pu bench`](#bench) | Suspend agents |
 | [`pu play`](#play) | Resume a suspended agent |
 | [`pu kill`](#kill) | Kill agents |
@@ -120,11 +120,20 @@ pu spawn "review code" --plan --name review
 
 ## status
 
-Show workspace status.
+Show the machine board: every registered project's agents and worktrees, from
+any directory.
 
 ```sh
-pu status [--agent <id>] [--json]
+pu status [--project <root>] [--agent <id>] [--json]
 ```
+
+Plain `pu status` answers for the whole machine: a totals line, then one
+section per project with its agents and worktree lanes. Pass `--project <root>`
+for one project's report (the pre-machine view) or `--agent <id>` for a single
+agent; agent IDs resolve on the daemon, so no cd or `--project` is needed.
+`--global` is a deprecated alias of the machine view. `--json` emits
+`{ "type": "machine_status", "projects": [...] }` with each project's
+`worktrees` and `agents`.
 
 ## bench
 

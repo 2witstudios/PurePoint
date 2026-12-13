@@ -363,8 +363,14 @@ async fn given_machine_target_should_refuse_local_only_and_unknown_targets() {
     let env = Env::new();
     let _server = serve_remote_daemon(&env);
     env.add_studio().await;
-    // Local paths mean nothing on a machine.
-    let error = env.fails(&["--machine", "studio", "status"]).await;
+    // Machine status answers for that machine's whole registry; project-scoped
+    // commands still refuse without an explicit remote project.
+    let board = env
+        .ok_json(&["--machine", "studio", "status", "--json"])
+        .await;
+    assert_eq!(board["type"], "machine_status");
+    assert_eq!(board["projects"].as_array().unwrap().len(), 0);
+    let error = env.fails(&["--machine", "studio", "pulse"]).await;
     assert!(error.contains("--project"), "{error}");
     let error = env
         .fails(&["--machine", "studio", "--project", "/srv/app", "init"])
