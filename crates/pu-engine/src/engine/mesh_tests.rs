@@ -457,3 +457,53 @@ async fn given_leave_should_close_every_session_and_stop_listening() {
         crate::engine_state::codes::NOT_IN_MESH
     );
 }
+
+/// `peer remove` by a name two members hold (an older roster) is refused
+/// with the matching IDs, and removes nothing.
+#[tokio::test]
+async fn given_an_ambiguous_name_peer_remove_should_refuse_and_keep_the_peer() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    // An older roster in which c shares b's name.
+    let mut twins = a
+        .store
+        .policy()
+        .unwrap()
+        .unwrap()
+        .next(crate::mesh::unix_now());
+    for member in &mut twins.members {
+        if member.id == c.member_id {
+            member.name = "b".into();
+        }
+    }
+    let envelope = twins.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    b.engine.apply_mesh_policy(&envelope).await.unwrap();
+    let added = b
+        .engine
+        .handle_request(Request::MeshPeerAdd {
+            member: c.member_id.clone(),
+            address: "192.168.1.30".into(),
+        })
+        .await;
+    assert!(
+        matches!(added, Response::MeshPeersResult { .. }),
+        "{added:?}"
+    );
+
+    let removed = b
+        .engine
+        .handle_request(Request::MeshPeerRemove { member: "b".into() })
+        .await;
+
+    let Response::Error { message, .. } = &removed else {
+        panic!("{removed:?}")
+    };
+    assert!(message.contains(&c.member_id), "{message}");
+    let listed = b.engine.handle_request(Request::MeshPeers).await;
+    assert!(
+        matches!(&listed, Response::MeshPeersResult { peers } if peers.len() == 1),
+        "{listed:?}"
+    );
+}

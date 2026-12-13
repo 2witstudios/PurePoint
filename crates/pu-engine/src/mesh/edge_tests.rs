@@ -443,3 +443,43 @@ fn unix_now() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+
+/// Code review #4: with `meshPort: 0` every listener has its own port, and
+/// each address is advertised with its own listener's (one registration per
+/// port); a tailnet address is not advertised.
+#[test]
+fn given_listeners_on_their_own_ports_should_advertise_each_address_with_its_port() {
+    let bound: Vec<std::net::SocketAddr> =
+        ["192.168.1.20:50001", "10.0.0.5:50002", "100.64.0.1:50003"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+
+    let advert = advert_for("m-a", "aaaaaaaa", &bound).unwrap();
+
+    assert_eq!(advert.addresses, bound[..2].to_vec());
+    assert_eq!(
+        advert.by_port(),
+        vec![
+            (50001, vec!["192.168.1.20".parse().unwrap()]),
+            (50002, vec!["10.0.0.5".parse().unwrap()]),
+        ]
+    );
+    assert!(advert_for("m-a", "aaaaaaaa", &bound[2..]).is_none());
+}
+
+/// A rebind that keeps failing the same way is logged loudly once, again
+/// when the failure changes, and again after the address was bound.
+#[test]
+fn given_a_repeated_bind_failure_should_log_it_loudly_once() {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    let ip: IpAddr = "192.168.1.20".parse().unwrap();
+    let mut failures = BindFailures::default();
+    assert!(failures.failed(ip, AddrInUse));
+    assert!(!failures.failed(ip, AddrInUse));
+    assert!(failures.failed(ip, PermissionDenied));
+    failures.bound(ip);
+    assert!(failures.failed(ip, PermissionDenied));
+    failures.keep(&[]);
+    assert!(failures.failed(ip, PermissionDenied));
+}

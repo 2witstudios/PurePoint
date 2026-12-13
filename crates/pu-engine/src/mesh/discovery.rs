@@ -6,9 +6,10 @@
 //!   display name. The hash only filters strangers' meshes; the TLS
 //!   identity check decides who answers.
 //! - Browsing keeps `member_id → [address:port]` for this mesh's hash and
-//!   the roster in force only (review #6): at most [`MAX_ADDRESSES`] per
-//!   member and [`MAX_MEMBERS`] in all, each address forgotten when its
-//!   instance goes away or [`LAST_SEEN_TTL`] after it was last seen. On
+//!   the roster in force only (review #6): each resolution replaces the
+//!   member's addresses (at most [`MAX_ADDRESSES`]), at most
+//!   [`MAX_MEMBERS`] members in all, and addresses are forgotten when their
+//!   instance goes away or [`LAST_SEEN_TTL`] after they were last seen. On
 //!   macOS an instance outside the roster is not even resolved.
 //! - The responder is the system's on macOS (`dns_sd`, mDNSResponder owns
 //!   port 5353 there) and `mdns-sd` on Windows and Linux (ruling 3).
@@ -52,13 +53,25 @@ pub fn mesh_hash(mesh_id: &str) -> String {
 pub struct Advert {
     pub member_id: String,
     pub mesh_hash: String,
-    pub port: u16,
-    /// The addresses the listener is bound to; the advertisement covers
+    /// The listeners' bound addresses, each with its own port (with
+    /// `meshPort: 0` every listener has its own); the advertisement covers
     /// only their interfaces.
-    pub addresses: Vec<IpAddr>,
+    pub addresses: Vec<SocketAddr>,
 }
 
 impl Advert {
+    /// The addresses grouped by port, one registration each, in order.
+    pub fn by_port(&self) -> Vec<(u16, Vec<IpAddr>)> {
+        let mut groups: Vec<(u16, Vec<IpAddr>)> = Vec::new();
+        for address in &self.addresses {
+            match groups.iter_mut().find(|(port, _)| *port == address.port()) {
+                Some((_, ips)) => ips.push(address.ip()),
+                None => groups.push((address.port(), vec![address.ip()])),
+            }
+        }
+        groups
+    }
+
     pub fn txt(&self) -> Vec<(String, String)> {
         vec![
             ("v".into(), TXT_VERSION.into()),
@@ -135,16 +148,19 @@ impl Found {
                         return;
                     }
                 }
-                let known = members.entry(instance).or_default();
-                for address in addresses {
-                    match known.iter_mut().find(|(a, _)| *a == address) {
-                        Some((_, seen)) => *seen = now,
-                        None => known.push((address, now)),
-                    }
-                }
-                // The most recently seen first; the oldest beyond the cap go.
-                known.sort_by(|a, b| b.1.cmp(&a.1));
-                known.truncate(MAX_ADDRESSES);
+                // A resolution is the instance's whole address set now
+                // (both responders report every interface's addresses):
+                // it replaces what was known, so an address the instance
+                // dropped (a DHCP change) is not dialled first (code
+                // review #5). An address never seen again ages out.
+                addresses.truncate(MAX_ADDRESSES);
+                members.insert(
+                    instance,
+                    addresses
+                        .into_iter()
+                        .map(|address| (address, now))
+                        .collect(),
+                );
             }
             Seen::Removed { instance } => {
                 members.remove(&instance);

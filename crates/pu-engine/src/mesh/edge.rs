@@ -415,22 +415,29 @@ pub struct Advertising {
 
 impl Advertising {
     fn update(&self, bound: &[SocketAddr]) {
-        let addresses: Vec<IpAddr> = bound
-            .iter()
-            .map(SocketAddr::ip)
-            .filter(|&ip| ip_class(ip) == Some(HostClass::Private))
-            .collect();
-        let advert = bound
-            .first()
-            .filter(|_| !addresses.is_empty())
-            .map(|first| super::discovery::Advert {
-                member_id: self.member_id.clone(),
-                mesh_hash: self.mesh_hash.clone(),
-                port: first.port(),
-                addresses,
-            });
-        self.discovery.advertise(advert);
+        self.discovery
+            .advertise(advert_for(&self.member_id, &self.mesh_hash, bound));
     }
+}
+
+/// The advertisement for the listeners `bound`: their private-network
+/// addresses, each with its own listener's port (with `meshPort: 0` each
+/// has its own).
+pub(crate) fn advert_for(
+    member_id: &str,
+    mesh_hash: &str,
+    bound: &[SocketAddr],
+) -> Option<super::discovery::Advert> {
+    let addresses: Vec<SocketAddr> = bound
+        .iter()
+        .copied()
+        .filter(|address| ip_class(address.ip()) == Some(HostClass::Private))
+        .collect();
+    (!addresses.is_empty()).then(|| super::discovery::Advert {
+        member_id: member_id.to_string(),
+        mesh_hash: mesh_hash.to_string(),
+        addresses,
+    })
 }
 
 impl Listener {
@@ -511,9 +518,11 @@ async fn rebind_loop(
         handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
     });
     let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
+    let mut failures = BindFailures::default();
     loop {
         let wanted = config.hosts.clone().unwrap_or_else(interface_addresses);
         bound.retain(|ip, _| wanted.contains(ip));
+        failures.keep(&wanted);
         for ip in wanted {
             if bound.contains_key(&ip) {
                 continue;
@@ -524,8 +533,14 @@ async fn rebind_loop(
                         .local_addr()
                         .unwrap_or(SocketAddr::new(ip, config.port));
                     tracing::info!(%address, "mesh listener bound");
+                    failures.bound(ip);
                     let task = tokio::spawn(accept_loop(listener, shared.clone()));
                     bound.insert(ip, Bound { address, task });
+                }
+                // Loud once per address and kind of failure, then quiet
+                // until it changes (every rescan retries).
+                Err(error) if !failures.failed(ip, error.kind()) => {
+                    tracing::debug!(%ip, %error, "the mesh listener still cannot bind")
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => tracing::error!(
                     %ip,
@@ -549,6 +564,28 @@ async fn rebind_loop(
             advertising.update(&addresses);
         }
         tokio::time::sleep(config.rescan).await;
+    }
+}
+
+/// The last bind failure per address, so each is logged loudly once.
+#[derive(Default)]
+pub(crate) struct BindFailures(HashMap<IpAddr, std::io::ErrorKind>);
+
+impl BindFailures {
+    /// Record a failure: `true` when it is new for `ip` (or of another
+    /// kind than the last), so it is worth logging loudly.
+    pub(crate) fn failed(&mut self, ip: IpAddr, kind: std::io::ErrorKind) -> bool {
+        self.0.insert(ip, kind) != Some(kind)
+    }
+
+    /// `ip` is bound: its next failure is new again.
+    pub(crate) fn bound(&mut self, ip: IpAddr) {
+        self.0.remove(&ip);
+    }
+
+    /// Forget addresses no longer wanted.
+    pub(crate) fn keep(&mut self, wanted: &[IpAddr]) {
+        self.0.retain(|ip, _| wanted.contains(ip));
     }
 }
 

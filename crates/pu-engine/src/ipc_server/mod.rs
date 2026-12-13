@@ -131,6 +131,9 @@ pub(crate) struct PeerExchange {
     pub request: Option<Request>,
     /// The request's `agent_id` field, if it has one.
     pub agent_id: Option<String>,
+    /// The request's project ID as authorization resolves it, taken before
+    /// the request runs (a killed agent no longer names its project).
+    pub project: Option<String>,
     pub response: Option<Vec<u8>>,
 }
 
@@ -323,6 +326,13 @@ impl IpcServer {
         let agent_id = serde_json::from_str::<AgentField>(line.trim())
             .ok()
             .and_then(|field| field.agent_id);
+        let project = match &request {
+            Some(request) => match engine.project_of(request).await {
+                crate::principal::ResolvedProject::Id(id) => Some(id),
+                _ => None,
+            },
+            None => None,
+        };
         Self::dispatch_request_as(
             &line,
             &mut reader,
@@ -337,6 +347,7 @@ impl IpcServer {
         PeerExchange {
             request,
             agent_id,
+            project,
             response: writer.first_line().map(<[u8]>::to_vec),
         }
     }

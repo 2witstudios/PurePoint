@@ -771,3 +771,73 @@ async fn given_a_policy_dropping_the_peer_from_the_roster_should_mark_its_next_r
     assert!(!lines[0].contains("roster=absent"), "{}", lines[0]);
     assert!(lines[1].ends_with(" roster=absent"), "{}", lines[1]);
 }
+
+/// Code review #2: a grant scoped to project P covers a request that names
+/// P by an agent ID with an empty root, or by P's root with a trailing
+/// slash: the project is resolved as the request will be (canonical root,
+/// the agent's project), and the audit records it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_project_grant_should_cover_an_agent_id_and_a_trailing_slash() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path())
+        .unwrap()
+        .display()
+        .to_string();
+    a.engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    a.engine.set_project_id_for_test(&root, "p-one");
+    let spawned = a
+        .engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "agent": "terminal",
+                "prompt": "", "root": true,
+                "command": if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" },
+            }))
+            .unwrap(),
+        )
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    a.store
+        .grant(kill_grant(&b, &a, "p-one"), super::unix_now())
+        .unwrap();
+
+    let by_agent = call(
+        &session,
+        &Request::Kill {
+            project_root: String::new(),
+            target: KillTarget::Agent(agent_id),
+            exclude: Vec::new(),
+        },
+    )
+    .await;
+    let with_slash = call(
+        &session,
+        &Request::Kill {
+            project_root: format!("{root}/"),
+            target: KillTarget::All,
+            exclude: Vec::new(),
+        },
+    )
+    .await;
+
+    assert_ne!(code(&by_agent), Some(NOT_GRANTED), "{by_agent:?}");
+    assert_ne!(code(&with_slash), Some(NOT_GRANTED), "{with_slash:?}");
+    let log = audit_lines(&a, |text| text.matches(" op=kill ").count() >= 2).await;
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(" op=kill ")).collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    for line in lines {
+        assert!(line.contains(" project=p-one "), "{line}");
+    }
+}

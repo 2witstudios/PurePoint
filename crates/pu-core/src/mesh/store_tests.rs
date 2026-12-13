@@ -432,3 +432,26 @@ fn given_leave_should_forget_the_peer_addresses() {
 
     assert!(me.store.peers().unwrap().is_empty());
 }
+
+/// A3: an `audit.log` an older version left at 0644 is 0600 after the next
+/// audit line.
+#[cfg(unix)]
+#[test]
+fn given_an_existing_readable_audit_log_should_make_it_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let store = MeshStore::new(home.path());
+    let path = mesh_dir(home.path()).join("audit.log");
+    crate::private_fs::create_private_dir(&mesh_dir(home.path())).unwrap();
+    std::fs::write(&path, "1 old line\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    store.audit(2, "new line");
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "1 old line\n2 new line\n"
+    );
+}

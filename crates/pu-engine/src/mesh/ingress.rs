@@ -67,11 +67,9 @@ impl Ingress {
             .as_ref()
             .map(operation_name)
             .unwrap_or_else(|| "-".into());
-        let project = exchange
-            .request
-            .as_ref()
-            .and_then(|request| self.engine.audited_project(request))
-            .unwrap_or_else(|| "-".into());
+        // Resolved as authorization resolves it (canonical root, an agent's
+        // project for an empty root), before the request ran: code review #2.
+        let project = exchange.project.clone().unwrap_or_else(|| "-".into());
         let line = request_line(&RequestAudit {
             peer: self.principal_id(),
             session: self.session,

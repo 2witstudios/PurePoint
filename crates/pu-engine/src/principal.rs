@@ -333,8 +333,11 @@ impl Principal {
             return Err(Denied::PolicyUnavailable);
         };
         let cert = &peer.cert;
-        if cert.mesh_id != grants.policy.mesh_id || grants.now >= cert.expires_at {
+        if cert.mesh_id != grants.policy.mesh_id {
             return Err(Denied::NotGranted);
+        }
+        if grants.now >= cert.expires_at {
+            return Err(Denied::CertExpired);
         }
         match policy::authorize(
             &grants.policy,
@@ -386,10 +389,12 @@ pub enum Denied {
     Revoked,
     /// The policy could not be read, so nothing is allowed (fail closed).
     PolicyUnavailable,
+    /// Its certificate has expired (C25 `CERT_EXPIRED`).
+    CertExpired,
 }
 
 impl Denied {
-    /// The reply: `not_granted`, or `REVOKED` (C20).
+    /// The reply: `not_granted`, `REVOKED` (C20) or `CERT_EXPIRED` (C25).
     pub fn into_response(self) -> Response {
         let (code, message) = match self {
             Self::NotGranted => (
@@ -403,6 +408,10 @@ impl Denied {
             Self::PolicyUnavailable => (
                 NOT_GRANTED,
                 "this computer's mesh policy cannot be read, so no peer operation is allowed",
+            ),
+            Self::CertExpired => (
+                crate::engine_state::codes::CERT_EXPIRED,
+                "this member's mesh certificate has expired",
             ),
         };
         Response::Error {

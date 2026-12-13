@@ -225,13 +225,18 @@ impl State {
 
     fn advertise(&mut self, advert: Advert) {
         self.withdraw();
-        let interfaces = interface_indexes(&advert.addresses);
         let Ok(name) = CString::new(advert.member_id.clone()) else {
             return;
         };
         let regtype = CString::new(SERVICE).expect("no NUL");
         let txt = txt_record(&advert.txt());
-        for interface in interfaces {
+        // Each listener's interfaces with that listener's port.
+        let registrations = advert.by_port().into_iter().flat_map(|(port, ips)| {
+            interface_indexes(&ips)
+                .into_iter()
+                .map(move |interface| (interface, port))
+        });
+        for (interface, port) in registrations {
             let mut registration = self.main;
             let code = unsafe {
                 DNSServiceRegister(
@@ -242,7 +247,7 @@ impl State {
                     regtype.as_ptr(),
                     std::ptr::null(),
                     std::ptr::null(),
-                    advert.port.to_be(),
+                    port.to_be(),
                     txt.len() as u16,
                     txt.as_ptr().cast(),
                     Some(on_register),

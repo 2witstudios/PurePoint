@@ -472,8 +472,8 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         peer().authorize(&health, Some(&denied), ProjectScope::None),
         Err(Denied::NotGranted)
     );
-    // A certificate the roster doesn't hold (another serial), from another
-    // mesh, or expired.
+    // A certificate the roster doesn't hold (another serial), or from
+    // another mesh.
     let mut stale = cert(PEER);
     stale.serial = "s-old".into();
     let as_peer = |cert: MemberCert| Principal::Peer(PeerContext { cert });
@@ -489,10 +489,13 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
     );
     let mut old = cert(PEER);
     old.expires_at = 1_000;
-    assert_eq!(
-        as_peer(old).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
-        Err(Denied::NotGranted)
-    );
+    // Expired: CERT_EXPIRED (C25), not not_granted.
+    let expired = as_peer(old).authorize(&health, Some(&granted(&["health"])), ProjectScope::None);
+    assert_eq!(expired, Err(Denied::CertExpired));
+    assert!(matches!(
+        Denied::CertExpired.into_response(),
+        Response::Error { code, .. } if code == crate::engine_state::codes::CERT_EXPIRED
+    ));
     // Revoked in the policy: REVOKED.
     let mut revoked = granted(&["health"]);
     revoked.policy.revoked.push(pu_core::mesh::policy::Revoked {

@@ -684,13 +684,6 @@ impl Engine {
         }
     }
 
-    /// The project ID the audit records for `request`: its root's, from
-    /// the identity cache (no I/O, no clone).
-    pub(crate) fn audited_project(&self, request: &Request) -> Option<String> {
-        self.cached_git_identity(request.project_root()?)?
-            .project_id
-    }
-
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
         match self.machine_identity() {
             Some(Ok(key)) => Ok(key.clone()),
@@ -911,8 +904,18 @@ impl Engine {
                 Response::MeshPeersResult { peers }
             }
             Request::MeshPeerRemove { member } => {
-                // A member no longer in the roster can still be forgotten.
-                let member_id = self.resolve_member(&member).unwrap_or(member);
+                // A member no longer in the roster can still be forgotten by
+                // ID; a name several members hold names no one and is
+                // refused (code review nit).
+                let ambiguous = store.policy().ok().flatten().is_some_and(|policy| {
+                    policy.member(&member).is_none()
+                        && policy.members.iter().filter(|m| m.name == member).count() > 1
+                });
+                let member_id = match self.resolve_member(&member) {
+                    Ok(member_id) => member_id,
+                    Err(refusal) if ambiguous => return Err(refusal),
+                    Err(_) => member,
+                };
                 let peers = store.remove_peer(&member_id).map_err(mesh_error)?;
                 Response::MeshPeersResult { peers }
             }

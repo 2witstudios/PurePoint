@@ -21,8 +21,8 @@ pub(crate) fn advert_interfaces(addresses: &[std::net::IpAddr]) -> Vec<IfKind> {
 
 pub struct Responder {
     daemon: ServiceDaemon,
-    /// The current advertisement: its daemon and full name.
-    registered: Mutex<Option<(ServiceDaemon, String)>>,
+    /// The current advertisement: a daemon and full name per port.
+    registered: Mutex<Vec<(ServiceDaemon, String)>>,
 }
 
 /// Withdraw an advertisement and stop its daemon.
@@ -69,60 +69,61 @@ impl Responder {
             })?;
         Ok(Self {
             daemon,
-            registered: Mutex::new(None),
+            registered: Mutex::new(Vec::new()),
         })
     }
 
     pub fn advertise(&self, advert: Option<Advert>) {
         let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(current) = registered.take() {
+        for current in registered.drain(..) {
             withdraw(current);
         }
         let Some(advert) = advert else { return };
-        if advert.addresses.is_empty() {
-            return;
-        }
         let txt: HashMap<String, String> = advert.txt().into_iter().collect();
         // The host name carries no display name: a prefix of the member ID.
         let host = format!(
             "pu-{}.local.",
             advert.member_id.chars().take(12).collect::<String>()
         );
-        let info = match ServiceInfo::new(
-            &ty_domain(),
-            &advert.member_id,
-            &host,
-            advert.addresses.as_slice(),
-            advert.port,
-            txt,
-        ) {
-            Ok(info) => info,
-            Err(e) => {
-                tracing::warn!("mesh discovery: cannot describe the advertisement: {e}");
-                return;
+        // One daemon per listener port, enabled on that listener's
+        // interfaces only.
+        for (port, ips) in advert.by_port() {
+            let info = match ServiceInfo::new(
+                &ty_domain(),
+                &advert.member_id,
+                &host,
+                ips.as_slice(),
+                port,
+                txt.clone(),
+            ) {
+                Ok(info) => info,
+                Err(e) => {
+                    tracing::warn!("mesh discovery: cannot describe the advertisement: {e}");
+                    continue;
+                }
+            };
+            let fullname = info.get_fullname().to_string();
+            let advertised = ServiceDaemon::new().and_then(|daemon| {
+                daemon.disable_interface(IfKind::All)?;
+                daemon.enable_interface(advert_interfaces(&ips))?;
+                daemon.register(info)?;
+                Ok(daemon)
+            });
+            match advertised {
+                Ok(daemon) => registered.push((daemon, fullname)),
+                Err(e) => tracing::warn!("mesh discovery: cannot advertise on port {port}: {e}"),
             }
-        };
-        let fullname = info.get_fullname().to_string();
-        let advertised = ServiceDaemon::new().and_then(|daemon| {
-            daemon.disable_interface(IfKind::All)?;
-            daemon.enable_interface(advert_interfaces(&advert.addresses))?;
-            daemon.register(info)?;
-            Ok(daemon)
-        });
-        match advertised {
-            Ok(daemon) => *registered = Some((daemon, fullname)),
-            Err(e) => tracing::warn!("mesh discovery: cannot advertise: {e}"),
         }
     }
 }
 
 impl Drop for Responder {
     fn drop(&mut self) {
-        if let Some(current) = self
+        for current in self
             .registered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
+            .drain(..)
         {
             withdraw(current);
         }

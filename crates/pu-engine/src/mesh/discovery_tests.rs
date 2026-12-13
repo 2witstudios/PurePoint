@@ -126,29 +126,28 @@ fn given_the_roster_should_keep_only_its_members() {
     assert!(found.candidates("m-b").is_empty());
 }
 
-/// Review #6: at most MAX_ADDRESSES per member, the most recently seen.
+/// Code review #5: a resolution replaces the member's addresses, so an
+/// address it no longer has is forgotten while the instance stays up; at
+/// most MAX_ADDRESSES are kept.
 #[test]
-fn given_more_addresses_than_the_cap_should_keep_the_most_recent() {
+fn given_a_new_resolution_should_replace_the_addresses_and_cap_them() {
     let found = Found::new(Arc::new(|_: &str| true));
-    let start = Instant::now();
-    for i in 0..(MAX_ADDRESSES + 4) {
-        let address = format!("10.0.1.{}:47950", i + 1);
-        found.take_at(
-            "aaaaaaaa",
-            ours("m-b", &[&address]),
-            start + Duration::from_secs(i as u64),
-        );
-    }
-    let kept = found.candidates_at("m-b", start + Duration::from_secs(20));
-    assert_eq!(kept.len(), MAX_ADDRESSES);
-    assert!(
-        kept.contains(
-            &format!("10.0.1.{}:47950", MAX_ADDRESSES + 4)
-                .parse()
-                .unwrap()
-        )
+    found.take(
+        "aaaaaaaa",
+        ours("m-b", &["10.0.0.5:47950", "192.168.1.9:47950"]),
     );
-    assert!(!kept.contains(&"10.0.1.1:47950".parse().unwrap()));
+    found.take("aaaaaaaa", ours("m-b", &["10.0.0.7:47950"]));
+    assert_eq!(
+        found.candidates("m-b"),
+        vec!["10.0.0.7:47950".parse::<SocketAddr>().unwrap()]
+    );
+
+    let many: Vec<String> = (1..=MAX_ADDRESSES + 4)
+        .map(|i| format!("10.0.1.{i}:47950"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    found.take("aaaaaaaa", ours("m-b", &many));
+    assert_eq!(found.candidates("m-b").len(), MAX_ADDRESSES);
 }
 
 /// Review #6: an address not seen again within the TTL is forgotten (a
@@ -233,8 +232,10 @@ fn given_an_advertising_member_should_be_found_by_its_mesh_only() {
     advertiser.advertise(Some(Advert {
         member_id: member.clone(),
         mesh_hash: ours.clone(),
-        port,
-        addresses: addresses.clone(),
+        addresses: addresses
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, port))
+            .collect(),
     }));
     let same_mesh = Discovery::start(ours, anyone.clone()).expect("the responder starts");
     let other_mesh = Discovery::start(theirs, anyone).expect("the responder starts");

@@ -262,6 +262,14 @@ impl MeshStore {
             std::fs::rename(&path, self.path("audit.log.1"))?;
         }
         let mut file = open_private_file(&path)?;
+        // A log an older version left readable is made private too (A3).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
         file.seek(SeekFrom::End(0))?;
         writeln!(file, "{now} {line}")
     }
