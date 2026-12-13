@@ -45,6 +45,25 @@ test("one-time pinned enrollment encodes without shared-token fallback", () => {
     ),
   );
 });
+test("given a new pairing code, it should carry the ordered endpoint list with the compatibility endpoint", () => {
+  const endpoints = [
+    "wss://studio.local:8787/v1",
+    "wss://192.168.1.20:8787/v1",
+    "wss://100.94.14.74:8787/v1",
+  ];
+  const payload = { ...code(), endpoints };
+  assert.deepEqual(JSON.parse(pairingPayload(payload)).endpoints, endpoints);
+  // Old-format codes (no list) still encode unchanged.
+  assert.equal(JSON.parse(pairingPayload(code())).endpoints, undefined);
+  assert.throws(() => pairingPayload({ ...payload, endpoints: [] }));
+  assert.throws(() => pairingPayload({ ...payload, endpoints: endpoints.slice(0, 2) }));
+  assert.throws(() =>
+    pairingPayload({ ...payload, endpoints: [...endpoints, "wss://8.8.8.8:8787/v1"] }),
+  );
+  assert.throws(() =>
+    pairingPayload({ ...payload, endpoints: [...endpoints, "wss://169.254.1.2:8787/v1"] }),
+  );
+});
 test("pairing page is private and offline; enrollment token never appears as plaintext", unixOnly, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pi-pairing-"));
   const file = path.join(dir, "pairing.html");

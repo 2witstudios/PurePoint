@@ -32,6 +32,7 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 pub(super) fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
+        ChatError::Run { code, .. } => code.as_str(),
         ChatError::ActionFailed(_) => "ACTION_FAILED",
         ChatError::Timeout(..) => "TIMEOUT",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
@@ -375,6 +376,7 @@ impl Engine {
                 ..Default::default()
             }),
             workspace_context: Some(context),
+            idle_stop: chat_idle_stop(Path::new(project_root)),
         })
     }
 
@@ -440,6 +442,9 @@ impl Engine {
                 self.status_notifier(project_root),
                 window,
             );
+            if let Some(launcher) = self.run_launcher() {
+                let _ = session.runs.set(launcher);
+            }
             chats.insert(agent_id.to_owned(), session.clone());
             if has_trigger {
                 self.watch_chat_triggers(&session);
@@ -1453,6 +1458,13 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
 /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set: Claude Code
 /// 2.1.337 ignores it in `-p` mode (checked live). A bypass chat gets the kit's
 /// `allow_safety_checks` instead (`Launch::allow_safety_checks`).
+/// How long a chat agent's process may sit idle before the daemon stops it
+/// (`chatIdleStopMinutes` in `.pu/config.yaml`). Unset, or a config that
+/// cannot be read, keeps it running between turns.
+fn chat_idle_stop(project_root: &Path) -> Option<std::time::Duration> {
+    config::load_config(project_root).chat_idle_stop()
+}
+
 fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
     const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
     if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {
@@ -2245,6 +2257,8 @@ mod tests {
             no_trigger: false,
             trigger: None,
             placement: None,
+            fetch_base: false,
+            allow_local_base: false,
         }
     }
 
@@ -2456,6 +2470,46 @@ mod tests {
         let chat = engine.chat(&agent_id).await.expect("a chat agent");
         assert_eq!(chat.launch().model.as_deref(), Some("fast/model"));
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_engine_state_should_run_a_chats_host_process_as_a_durable_run() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let report = engine
+            .init_engine_state_with(
+                &tmp.path().join("home"),
+                crate::engine_state::Limits::default(),
+            )
+            .await
+            .unwrap();
+        assert!(report.is_empty());
+
+        // when
+        let agent_id = spawned(&engine, &pr, "hello").await;
+
+        // then
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let run = loop {
+            let run = engine.run_state(&agent_id);
+            if run.lifecycle.as_deref() == Some("running") {
+                break run;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the chat never ran: {run:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let run_id = run.run_id.expect("a run id");
+        let stored = engine.engine_state().unwrap().current_runs().await.unwrap();
+        assert!(
+            stored
+                .iter()
+                .any(|current| current.run_id.as_deref() == Some(run_id.as_str())
+                    && current.agent_id == agent_id),
+            "{stored:?}"
+        );
     }
 
     /// The config for one chat agent running `command`.
@@ -2721,6 +2775,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = response else {
@@ -2912,6 +2968,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_chat_request_should_reach_push_with_its_text_and_devices_should_round_trip() {
+        let (engine, pr, tmp) = project().await;
+        let engine = engine.with_push_dir(tmp.path().join("push"));
+        let request = serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": pr, "agent": "fake",
+            "prompt": "list the files", "root": true, "no_trigger": true,
+        }))
+        .unwrap();
+        let spawned = engine.handle_request(request).await;
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("expected chat agent, got {spawned:?}");
+        };
+        let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        let pending = &waiting.requests[0];
+        let observed = engine.push_observations().await;
+        let agent = observed
+            .iter()
+            .find(|o| o.agent_id == agent_id)
+            .expect("chat observed");
+        assert!(
+            agent
+                .project_root
+                .as_deref()
+                .is_some_and(|root| root.ends_with("/project"))
+        );
+        let events = crate::push::events::current(&observed, chrono::Utc::now().timestamp_millis());
+        let event = events
+            .iter()
+            .find(|e| e.key == format!("a:{agent_id}:{}", pending.id))
+            .expect("the request is a push event");
+        let expected = crate::signals::preview_text(
+            pending
+                .questions
+                .first()
+                .map_or(pending.title.as_str(), |q| q.question.as_str()),
+        );
+        assert!(!expected.is_empty());
+        assert_eq!(event.preview.as_deref(), Some(expected.as_str()));
+
+        let device = crate::push::registry::tests::registration("device-0001");
+        let registered = engine
+            .handle_request(Request::PushRegister {
+                device: device.clone(),
+            })
+            .await;
+        let Response::PushDevices { devices } = registered else {
+            panic!("expected devices, got {registered:?}");
+        };
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].label, "Jono's iPad");
+        let refused = engine
+            .handle_request(Request::PushRegister {
+                device: pu_core::protocol::PushDeviceRegistration {
+                    relay: "http://evil.dev".into(),
+                    ..device
+                },
+            })
+            .await;
+        assert!(
+            matches!(refused, Response::Error { ref code, .. } if code == "PUSH_INVALID"),
+            "{refused:?}"
+        );
+        let missing = engine
+            .handle_request(Request::PushTest {
+                device_id: "device-9999".into(),
+            })
+            .await;
+        assert!(
+            matches!(missing, Response::Error { ref code, .. } if code == "PUSH_DEVICE_NOT_FOUND")
+        );
+        let removed = engine
+            .handle_request(Request::PushUnregister {
+                device_id: "device-0001".into(),
+            })
+            .await;
+        assert!(matches!(removed, Response::PushDevices { ref devices } if devices.is_empty()));
+        assert!(matches!(engine.handle_request(Request::PushDevices).await,
+            Response::PushDevices { ref devices } if devices.is_empty()));
+        allow(&engine, &agent_id).await;
+    }
+
+    #[tokio::test]
     async fn given_chat_in_a_worktree_should_scope_working_and_finished_signals_to_its_row() {
         let (engine, pr, _tmp) = project().await;
         for args in [
@@ -2942,6 +3080,8 @@ mod tests {
                 project_root: pr.clone(),
                 name: Some("sidebar-signals".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::CreateWorktreeResult { worktree_id } = worktree else {
@@ -3240,6 +3380,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -3632,6 +3774,8 @@ done
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -3692,6 +3836,8 @@ done
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
     }
@@ -4901,6 +5047,8 @@ esac
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 

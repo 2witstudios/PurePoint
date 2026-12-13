@@ -108,6 +108,7 @@ impl Engine {
             ),
             trigger_total: agent.trigger_total,
             placement: agent.placement.clone(),
+            run: self.run_state(&agent.id),
         }
     }
 

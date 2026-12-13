@@ -16,6 +16,7 @@ export type BrowserOp =
        */
       opener?: string | null;
     }
+  | { action: 'sign_in'; url?: string | null; done?: boolean }
   | { action: 'list' }
   | { action: 'close'; tab_id?: string | null }
   | { action: 'navigate'; tab_id?: string | null; url: string }

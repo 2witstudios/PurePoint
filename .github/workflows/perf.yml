@@ -14,6 +14,7 @@ on:
       - "crates/pu-engine/tests/perf.rs"
       - "crates/pu-engine/tests/perf/**"
       - "crates/pu-engine/tests/fixtures/fake_tui.py"
+      - "crates/pu-engine/src/engine/control_load_tests.rs"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,6 +48,15 @@ jobs:
         env:
           PU_PERF_RESULTS: ${{ runner.temp }}/perf/perf-results.json
         run: cargo test -p pu-engine --test perf -- --ignored --nocapture
+      # MESH-STATE's load test (C13): 30 agents saturating output; p99 of a
+      # write to the PTY and takeover time. Reported, never gating.
+      - name: Run the control load test
+        if: always()
+        env:
+          PU_LOAD_RESULTS: ${{ runner.temp }}/perf/load-results.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf"
+          cargo test -p pu-engine --lib load_tests -- --ignored --nocapture
       - name: Write the results table to the summary
         if: always()
         run: |
@@ -57,6 +67,11 @@ jobs:
             echo "Commit \`$GITHUB_SHA\` on \`$RUNNER_OS\` ($(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m))."
             echo
             if [ -f "$table" ]; then cat "$table"; else echo "The suite produced no results."; fi
+            load="$RUNNER_TEMP/perf/load-results.txt"
+            echo
+            echo "## Control load (30 agents saturating output)"
+            echo
+            if [ -f "$load" ]; then sed 's/^/    /' "$load"; else echo "The load test produced no results."; fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep this run's numbers
         if: always()

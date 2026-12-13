@@ -19,9 +19,10 @@ function connect(url, auth = token, clientId = "desktop") {
     ws.once("error", reject);
   });
 }
-test("tailnet bind policy rejects wildcard and public hosts", () => {
+test("bind policy rejects wildcard and public hosts", () => {
   assert.equal(allowedHost("0.0.0.0"), false);
-  assert.equal(allowedHost("192.168.1.2"), false);
+  assert.equal(allowedHost("8.8.8.8"), false);
+  assert.equal(allowedHost("192.168.1.2"), true);
   assert.equal(allowedHost("100.100.1.1"), true);
   assert.equal(allowedHost("127.0.0.1"), true);
 });

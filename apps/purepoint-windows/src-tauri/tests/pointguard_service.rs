@@ -109,6 +109,8 @@ impl Profile {
             home: self.home.clone(),
             locate: Arc::new(move || runtime.clone()),
             tailnet: Arc::new(|| None),
+            local_name: Arc::new(|| None),
+            phone_network_path: None,
             base_env: self.base_env.clone(),
             ready_timeout: Duration::from_secs(20),
             stop_timeout: Duration::from_secs(10),

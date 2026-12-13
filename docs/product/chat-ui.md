@@ -120,6 +120,8 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-050: Given an icon-only control, should give it the accessibility label in the Copy table.
 - REQ-CHATUI-051: Given keyboard use, should reach every control in reading order, with menus and cards operable by keyboard alone.
 - REQ-CHATUI-052: Given the system's larger text sizes (iPad, iPhone) or zoom (macOS, Windows), should scale the type scale proportionally without clipping.
+- REQ-CHATUI-065 (Apple): Given an agent reply, should let one drag select a whole run of its paragraphs and headings. Lists, quotes, code blocks, tables, rules and images are selected on their own. Selection does not cross messages.
+- REQ-CHATUI-066 (Apple): Given a message, should show its Copy button below it on hover or keyboard focus: leading under an agent reply, trailing under the person's bubble.
 
 ### Capability gating
 

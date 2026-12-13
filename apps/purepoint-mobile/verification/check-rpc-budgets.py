@@ -21,6 +21,11 @@ inspection_stages = inspection.count("await daemonRequest(")
 assert inspection_stages == 2, "Review health and agents inventory sequence"
 metadata = workspace.split("export async function projectMetadata", 1)[1].split("const complete", 1)[0]
 assert 'Promise.allSettled([' in metadata and 'query("projects")' in metadata and 'query("worktrees")' in metadata
+# Saved layouts load in the same stage, each read shorter than a daemon request.
+assert "savedWorkspaces(machine, agentsInventory?.projects, signal)" in metadata.split("Promise.allSettled([", 1)[1].split("]);", 1)[0]
+saved_layouts = workspace.split("async function savedWorkspaces", 1)[1].split("export async function projectMetadata", 1)[0]
+assert int(re.search(r"timeout: (\d+)", saved_layouts)[1]) < int(re.search(r"timeout = (\d+)", daemon)[1])
+assert saved_layouts.count("await ") == 2 and "Promise.all(" in saved_layouts, "Review saved layout reads: one parallel stage"
 batches = (limit + batch - 1) // batch
 fleet_ms = batches * (inspection_stages + 1) * request_ms
 # Missing an agents-specific case uses the generic 35-second deadline.
@@ -66,6 +71,16 @@ matrix = {
     "workspace.layout": (target_ms + request_ms + layout_request_ms, 35_000),
     "workspace.selectTab": (target_ms + request_ms + 3 * layout_attempts * layout_request_ms, 50_000),
 }
+# Browser streams: open reads the project list, then attaches; the attach waits at most
+# connectDaemon's default deadline (no override) for `browser_attached`. The other browser
+# operations write one line to the open stream and answer at once.
+browsers = (bridge / "browsers.js").read_text()
+browser_open = browsers.split("const open = async", 1)[1].split("const request = async", 1)[0]
+assert "timeout" not in browser_open.split("connectDaemon(", 1)[1].split("onFrame", 1)[0], "Review the browser attach deadline"
+assert browser_open.count("await ") == 3, "Review browser.open stages: resolve, project check, attach"
+matrix["browser.open"] = (2 * request_ms, 35_000)
+for operation in ["browser.ack", "browser.input", "browser.resize", "browser.control", "browser.navigate", "browser.history", "browser.close"]:
+    matrix[operation] = (0, 35_000)
 for operation, (bridge_ms, expected_phone_ms) in matrix.items():
     assert phone_ms.get(operation, 35_000) == expected_phone_ms, (operation, "Exact receipt deadline mismatch")
     assert expected_phone_ms >= bridge_ms + 5_000, (operation, bridge_ms, "Reserve transport/projection margin")

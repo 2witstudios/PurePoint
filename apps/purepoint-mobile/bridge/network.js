@@ -4,7 +4,9 @@ import https from "node:https";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { pointGuardOperations } from "./point-guard-acp.js";
-import { allowedHost } from "./endpoints.js";
+import { bindableHost } from "./endpoints.js";
+import { createDaemons } from "./daemon.js";
+import { unregisterPush } from "./push.js";
 export { allowedHost } from "./endpoints.js";
 const chatLevels = ["off", "read", "send"];
 /** Every chat op and the chat access it needs. Anything else never reaches the controller. */
@@ -65,9 +67,9 @@ export async function serve(
     pointGuard = undefined,
   },
 ) {
-  if (!allowedHost(host))
+  if (!bindableHost(host))
     throw new Error(
-      "Bind to an explicit Tailscale IP or loopback address. Public/wildcard addresses are refused.",
+      "Bind to an explicit private-network, Tailscale or loopback IP address. Public/wildcard addresses are refused.",
     );
   if (Boolean(trust) === Boolean(localAdmin))
     throw new Error(
@@ -386,6 +388,8 @@ export async function serve(
     });
   });
   const revoked = (deviceId) => {
+    // A revoked phone stops getting pushes on every machine (PUSH-4.2).
+    unregisterPush(deviceId, { daemons: daemons ?? createDaemons() }).catch(() => {});
     for (const ws of wss.clients)
       if (identities.get(ws)?.deviceId === deviceId) {
         terminals.get(ws)?.dispose();

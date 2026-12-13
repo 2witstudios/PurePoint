@@ -81,16 +81,6 @@ pub fn daemon_log_path() -> Result<PathBuf, std::io::Error> {
     Ok(global_pu_dir()?.join("daemon.log"))
 }
 
-pub fn worktree_path(project_root: &Path, worktree_id: &str) -> PathBuf {
-    pu_dir(project_root).join("worktrees").join(worktree_id)
-}
-
-/// Deleted worktrees wait here, on the same volume, until their files are
-/// removed in the background.
-pub fn trash_dir(project_root: &Path) -> PathBuf {
-    pu_dir(project_root).join("trash")
-}
-
 pub fn templates_dir(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("templates")
 }
@@ -245,15 +235,6 @@ mod tests {
         assert_eq!(
             prompt_file(root, "ag-abc"),
             PathBuf::from("/projects/myapp/.pu/prompts/ag-abc.md")
-        );
-    }
-
-    #[test]
-    fn given_project_root_should_build_worktree_path() {
-        let root = Path::new("/projects/myapp");
-        assert_eq!(
-            worktree_path(root, "wt-xyz"),
-            PathBuf::from("/projects/myapp/.pu/worktrees/wt-xyz")
         );
     }
 

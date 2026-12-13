@@ -146,6 +146,17 @@ extension ConversationSnapshot {
         return true
     }
 
+    /// Let go of loaded history older than the newest `limit` items: they count as omitted
+    /// again and page back in through `historyCursor` (PERF-NAV-7).
+    @discardableResult
+    nonisolated mutating func trimHistory(keepingNewest limit: Int) -> Bool {
+        let excess = items.count - max(0, limit)
+        guard excess > 0 else { return false }
+        items.removeFirst(excess)
+        omittedItems += excess
+        return true
+    }
+
     /// Keep the loaded prefix when a reconnect sends a new window with a shared boundary.
     nonisolated mutating func retainHistory(from previous: ConversationSnapshot?) {
         guard let previous, previous.agentId == agentId, previous.thread.nativeSessionId == thread.nativeSessionId,

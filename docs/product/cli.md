@@ -108,8 +108,11 @@ Key behaviors:
 | `pu machine list` | `--json` | List machines registered in `~/.pu/machines.json` |
 | `pu machine add <name> <ssh_host>` | `--json` | Register a machine (`~/.ssh/config` alias or `user@host[:port]`) |
 | `pu machine remove <name>` | `--json` | Forget a machine; its daemon and agents keep running |
-| `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`. Never starts a daemon |
+| `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`, with each running daemon's `machine_id`. Never starts a daemon |
 | `pu machine start <name>` | — | Start a machine's daemon by running `pu health` there over ssh |
+| `pu push devices` | `--json` | List the devices this machine pushes to, with kinds, previews and last result (REQ-PUSH-017) |
+| `pu push test <device>` | `--json` | Send one test push now, without retries, and print the outcome |
+| `pu push remove <device>` | `--json` | Stop pushing to a device |
 | `pu doctor --machine <name>` | `--json` | Check a machine for settings that drop connections and print a fix for each; changes nothing (MACH-019, see below) |
 | `pu phone install` / `uninstall` | `--now`, `--port` | Linux only: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003). Uninstall keeps device trust |
 | `pu phone start` / `stop` / `restart` / `status` | `--force` (stop, restart), `--json` (status) | Service lifecycle. `stop`/`restart` ask the bridge to stop only while idle; `restart` moves to this `pu`'s payload and prunes older ones |
@@ -143,7 +146,7 @@ Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supp
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 
-The CLI verifies the daemon's wire protocol version before daemon commands. PurePoint release v0.14.0 shipped wire protocol 19 and introduced project manifest version 2. An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified. A machine's daemon on protocol 19 or 20 is still accepted for everything it can parse: chat controls (`pu effort`, `pu setting`, `pu action`) need protocol 20 and workspace commands (`pu workspace`, `pu pane`, `pu tab`, `pu browser show`) need protocol 21, and an older daemon is refused with both version numbers.
+The CLI verifies the daemon's wire protocol version before daemon commands. PurePoint release v0.14.0 shipped wire protocol 19 and introduced project manifest version 2. An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified. A machine's daemon on protocol 19, 20 or 21 is still accepted for everything it can parse: chat controls (`pu effort`, `pu setting`, `pu action`) need protocol 20 and workspace commands (`pu workspace`, `pu pane`, `pu tab`, `pu browser show`) need protocol 21, `pu push` needs protocol 22, and an older daemon is refused with both version numbers.
 
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.

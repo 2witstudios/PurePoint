@@ -17,7 +17,7 @@ struct AddMachineSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add Machine").font(.headline)
+            Text("Add a computer over SSH").font(.headline)
             Text("Connect to PurePoint on another computer you can reach with ssh. Your ssh config, keys and agent are used as they are.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

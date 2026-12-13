@@ -22,6 +22,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         trigger_unsupported: false,
         trigger_total: None,
         placement: None,
+        run: Default::default(),
     }
 }
 
@@ -91,6 +92,8 @@ fn given_health_report_should_not_panic() {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/test".into()],
         agent_count: 3,
+        machine_id: None,
+        machine_identity_error: None,
     };
     print_response(&resp, false).unwrap();
 }
@@ -600,5 +603,64 @@ fn given_sidecar_rows_should_print_state_address_re_read_and_error() {
         lines[2].ends_with("not running, no address, never re-read  error: opencode not found"),
         "{}",
         lines[2]
+    );
+}
+
+fn project_entry(
+    identity: pu_core::protocol::ProjectGitIdentity,
+) -> pu_core::protocol::ProjectInventoryEntry {
+    pu_core::protocol::ProjectInventoryEntry {
+        project_root: "/work/repo".into(),
+        name: "repo".into(),
+        available: true,
+        error: None,
+        counts: pu_core::protocol::InventoryCounts {
+            projects: 1,
+            running: 2,
+            worktrees: 3,
+            ..Default::default()
+        },
+        identity,
+    }
+}
+
+#[test]
+fn given_a_project_with_a_remote_should_show_its_remote_key() {
+    let line = super::system::project_line(&project_entry(pu_core::protocol::ProjectGitIdentity {
+        project_id: Some("p-abcdefghijklmnop".into()),
+        remote_key: Some("github.com/o/r".into()),
+        ..Default::default()
+    }));
+    assert_eq!(
+        line,
+        "/work/repo (github.com/o/r): 2 running, 0 suspended, 3 worktrees"
+    );
+}
+
+#[test]
+fn given_a_local_only_or_older_daemons_project_should_say_so_or_show_nothing() {
+    let local =
+        super::system::project_line(&project_entry(pu_core::protocol::ProjectGitIdentity {
+            project_id: Some("l-abcdefghijklmnop".into()),
+            ..Default::default()
+        }));
+    assert_eq!(
+        local,
+        "/work/repo (no remote): 2 running, 0 suspended, 3 worktrees"
+    );
+    let old = super::system::project_line(&project_entry(Default::default()));
+    assert_eq!(old, "/work/repo: 2 running, 0 suspended, 3 worktrees");
+}
+
+#[test]
+fn given_an_unreadable_identity_should_show_why_not_no_remote() {
+    let line = super::system::project_line(&project_entry(pu_core::protocol::ProjectGitIdentity {
+        project_id: Some("l-abcdefghijklmnop".into()),
+        git_identity_error: Some("git config line 3: unterminated section".into()),
+        ..Default::default()
+    }));
+    assert_eq!(
+        line,
+        "/work/repo (git config line 3: unterminated section): 2 running, 0 suspended, 3 worktrees"
     );
 }

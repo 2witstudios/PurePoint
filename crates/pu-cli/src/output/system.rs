@@ -24,6 +24,31 @@ pub(crate) fn print_init_result(created: bool) {
     }
 }
 
+/// One project of an inventory: its root, the repository it belongs to (its
+/// remote key; why it could not be read; or "no remote" for a local-only
+/// project) and its counts. A daemon older than protocol 23 reports no
+/// identity, so nothing is shown.
+pub(crate) fn project_line(p: &pu_core::protocol::ProjectInventoryEntry) -> String {
+    let identity = &p.identity;
+    let repository = match (
+        &identity.remote_key,
+        &identity.git_identity_error,
+        &identity.project_id,
+    ) {
+        (Some(key), _, _) => format!(" ({key})"),
+        (None, Some(error), _) => format!(" ({error})"),
+        (None, None, Some(_)) => " (no remote)".to_owned(),
+        (None, None, None) => String::new(),
+    };
+    match &p.error {
+        Some(error) => format!("{}{repository}: unavailable ({error})", p.project_root),
+        None => format!(
+            "{}{repository}: {} running, {} suspended, {} worktrees",
+            p.project_root, p.counts.running, p.counts.suspended, p.counts.worktrees
+        ),
+    }
+}
+
 pub(crate) fn print_project_removed(
     project_root: &str,
     removed: bool,
@@ -79,6 +104,46 @@ pub(crate) fn print_error(code: &str, message: &str) {
 
 pub(crate) fn print_shutting_down() {
     println!("Daemon shutting down");
+}
+
+/// `pu projects publish`: where the project now points, and what was pushed.
+pub(super) fn print_publish_result(
+    project_root: &str,
+    identity: &pu_core::protocol::ProjectGitIdentity,
+    pushed_branch: Option<&str>,
+) {
+    let remote = identity.remote_url.as_deref().unwrap_or("(no remote)");
+    let id = identity.project_id.as_deref().unwrap_or("-");
+    println!("Published {project_root} to {remote} ({id})");
+    if let Some(branch) = pushed_branch {
+        println!("Pushed {branch}");
+    }
+}
+
+/// One `CloneProgress` line, on stderr so stdout carries only the project ID.
+pub(super) fn print_clone_progress(phase: pu_core::protocol::ClonePhase, percent: Option<u8>) {
+    let phase = phase.as_str();
+    match percent {
+        Some(percent) => eprintln!("{phase} {percent}%"),
+        None => eprintln!("{phase}"),
+    }
+}
+
+/// `pu projects clone` prints the new checkout's project ID.
+pub(super) fn print_clone_result(
+    project_root: &str,
+    identity: &pu_core::protocol::ProjectGitIdentity,
+) {
+    eprintln!("Cloned into {project_root}");
+    println!("{}", identity.project_id.as_deref().unwrap_or("-"));
+}
+
+/// A fetch-first worktree whose base could not be fetched: nothing was made.
+pub(super) fn print_worktree_fetch_failed(base: &str, reason: &str, local_tip: Option<&str>) {
+    eprintln!("Could not fetch {base}: {reason}");
+    if let Some(tip) = local_tip {
+        eprintln!("Retry with --allow-local-base to use local {base} at {tip}");
+    }
 }
 
 #[cfg(test)]

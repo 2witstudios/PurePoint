@@ -12,6 +12,7 @@ const {
   bytesFromHex,
   hexString,
   parseDaemonResponse,
+  transportStreamRequester,
 } = await import('./daemonConnection');
 type DaemonByteStream = import('./daemonConnection').DaemonByteStream;
 type DaemonTransport = import('./daemonConnection').DaemonTransport;
@@ -27,6 +28,78 @@ function expectType<K extends ParsedResponse['type']>(
   expect(response.type).toBe(type);
   return response as Extract<ParsedResponse, { type: K }>;
 }
+
+describe('projects_changed and inventory git identity (MESH-PROJ.1)', () => {
+  it('given a push without identities (older daemon), should leave identities undefined', () => {
+    const response = expectType(
+      parseDaemonResponse('{"type":"projects_changed","projects":["/a"]}'),
+      'projects_changed',
+    );
+    expect(response).toEqual({ type: 'projects_changed', projects: ['/a'] });
+    expect((response as { identities?: unknown }).identities).toBeUndefined();
+  });
+
+  it('given a push with only an entries field, should not read it as identities', () => {
+    const response = parseDaemonResponse(
+      '{"type":"projects_changed","projects":["/a"],"entries":[{"project_root":"/a","project_id":"g"}]}',
+    );
+    expect((response as { identities?: unknown }).identities).toBeUndefined();
+  });
+
+  it('given a push with identities, should decode each root and its fields', () => {
+    const response = parseDaemonResponse(
+      JSON.stringify({
+        type: 'projects_changed',
+        projects: ['/a', '/b'],
+        identities: [
+          {
+            project_root: '/a',
+            project_id: 'g1',
+            remote_key: 'github.com/o/r',
+            remote_url: 'git@github.com:o/r.git',
+            default_branch: 'main',
+            current_branch: 'feature',
+            head: 'abcdef0123',
+            git_identity_error: null,
+          },
+          { project_root: '/b' },
+        ],
+      }),
+    );
+    expect(response).toEqual({
+      type: 'projects_changed',
+      projects: ['/a', '/b'],
+      identities: [
+        {
+          project_root: '/a',
+          project_id: 'g1',
+          remote_key: 'github.com/o/r',
+          remote_url: 'git@github.com:o/r.git',
+          default_branch: 'main',
+          current_branch: 'feature',
+          head: 'abcdef0123',
+          git_identity_error: null,
+        },
+        { project_root: '/b' },
+      ],
+    });
+  });
+
+  it('given an inventory of projects, should keep the flat identity fields when present', () => {
+    const response = parseDaemonResponse(
+      JSON.stringify({
+        type: 'inventory',
+        project_root: null,
+        projects: [
+          { project_root: '/a', name: 'a', available: true, project_id: 'g1', remote_key: 'k' },
+          { project_root: '/b', name: 'b', available: true },
+        ],
+      }),
+    ) as { projects: Record<string, unknown>[] };
+    expect(response.projects[0]).toMatchObject({ project_id: 'g1', remote_key: 'k' });
+    expect(response.projects[1]?.project_id).toBeUndefined();
+  });
+});
 
 describe('DaemonClientParseTests', () => {
   it('decodes a conversation attachment chunk from the daemon', () => {
@@ -467,5 +540,45 @@ describe('DaemonClientError', () => {
     expect(new DaemonClientError('notRunning').message).toBe('Daemon is not running');
     expect(new DaemonClientError('connectTimeout').message).toBe('Timed out connecting to daemon');
     expect(new DaemonClientError('cancelled').message).toBe('Connection cancelled');
+  });
+});
+
+describe('transportStreamRequester (MESH-PROJ.4)', () => {
+  /** Answers a clone with two progress frames split across chunks, then the result. */
+  async function cloneDaemon(server: InMemoryByteStream): Promise<void> {
+    const request = text(await new DaemonLineReader(server).readLine());
+    expect(JSON.parse(request)).toMatchObject({ type: 'clone_project', request_id: 'r-1' });
+    await server.send(utf8('{"type":"clone_progress","request_id":"r-1",'));
+    await server.send(utf8('"phase":"connecting"}\n{"type":"clone_progress",'));
+    await server.send(utf8('"request_id":"r-1","phase":"receiving","percent":42}\n'));
+    await server.send(utf8('{"type":"clone_project_result","request_id":"r-1"}\n'));
+  }
+
+  it('should pass each frame until the caller is done', async () => {
+    const frames: unknown[] = [];
+    await transportStreamRequester(inMemoryTransport(cloneDaemon)).stream(
+      { type: 'clone_project', request_id: 'r-1' },
+      (frame) => {
+        frames.push(frame);
+        return (frame as { type?: string }).type === 'clone_project_result';
+      },
+    );
+    expect(frames.map((frame) => (frame as { type: string }).type)).toEqual([
+      'clone_progress',
+      'clone_progress',
+      'clone_project_result',
+    ]);
+  });
+
+  it('should reject when the stream ends first', async () => {
+    const requester = transportStreamRequester(
+      inMemoryTransport(async (server) => {
+        await new DaemonLineReader(server).readLine();
+        server.close();
+      }),
+    );
+    await expect(requester.stream({ type: 'clone_project' }, () => false)).rejects.toBeInstanceOf(
+      DaemonClientError,
+    );
   });
 });

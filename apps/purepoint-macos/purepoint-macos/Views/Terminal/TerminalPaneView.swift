@@ -153,6 +153,7 @@ class TerminalPaneNSView: NSView {
     override func viewDidUnhide() {
         super.viewDidUnhide()
         reportVisibility()
+        landPendingFocus()
     }
 
     override func viewDidMoveToWindow() {
@@ -168,6 +169,7 @@ class TerminalPaneNSView: NSView {
                 tv.needsDisplay = true
                 tv.terminalView.needsDisplay = true
             }
+            landPendingFocus()
         }
     }
 
@@ -192,6 +194,7 @@ class TerminalPaneNSView: NSView {
                 // Session died — restart
                 startDaemonAttach()
             }
+            landPendingFocus()
         }
     }
 
@@ -265,15 +268,83 @@ class TerminalPaneNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    func focusTerminal() {
-        guard !InlineRenameFocus.isActive, let tv = terminal?.terminalView else { return }
-        guard let window, window.makeFirstResponder(tv) else { return }
+    /// When a focus request that could not land yet expires: the pane was outside the window,
+    /// hidden, or had no terminal. It lands when the pane next shows, if that is soon enough to
+    /// still be the navigation that asked (PERF-NAV-7 caught switches from a chat that never did).
+    private var pendingFocusUntil: Date?
+    static let pendingFocusLifetime: TimeInterval = 2
+
+    /// Between tries while a request waits on a pane that is already shown.
+    static let pendingFocusRetry: TimeInterval = 0.05
+
+    /// Takes the keyboard now, or as soon as the pane is in a window and shown.
+    func requestFocus() {
+        if focusTerminal() {
+            pendingFocusUntil = nil
+        } else {
+            pendingFocusUntil = Date().addingTimeInterval(Self.pendingFocusLifetime)
+            retryPendingFocus()
+        }
+    }
+
+    /// A pane already in the window and shown can still be refused the keyboard: the chat pane
+    /// it replaces may be holding it while SwiftUI takes that pane down. Nothing moves, unhides
+    /// or lays out this pane afterwards, so try again shortly until the request expires (within
+    /// the 2 s a request lives, so a keyboard the user moves later is left alone).
+    private func retryPendingFocus() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pendingFocusRetry) { [weak self] in
+            guard let self, let until = self.pendingFocusUntil else { return }
+            guard until > Date() else {
+                self.pendingFocusUntil = nil
+                return
+            }
+            if self.window != nil, !self.isHiddenOrHasHiddenAncestor, self.focusTerminal() {
+                self.pendingFocusUntil = nil
+            } else {
+                self.retryPendingFocus()
+            }
+        }
+    }
+
+    /// How the last try for the keyboard ended (for PERF-NAV-7's miss diagnostics).
+    private(set) var lastFocusOutcome = "none"
+
+    private func noteFocus(_ outcome: String) -> Bool {
+        lastFocusOutcome = outcome
+        return false
+    }
+
+    /// Whether a focus request is still waiting for the pane to show (for diagnostics).
+    var hasPendingFocus: Bool { pendingFocusUntil.map { $0 > Date() } ?? false }
+
+    private func landPendingFocus() {
+        guard pendingFocusUntil != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let until = self.pendingFocusUntil else { return }
+            guard until > Date() else {
+                self.pendingFocusUntil = nil
+                return
+            }
+            guard self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
+            if self.focusTerminal() { self.pendingFocusUntil = nil }
+        }
+    }
+
+    /// Whether the terminal now holds the keyboard.
+    @discardableResult
+    func focusTerminal() -> Bool {
+        guard !InlineRenameFocus.isActive else { return noteFocus("renaming") }
+        guard let tv = terminal?.terminalView else { return noteFocus("noterminal") }
+        guard let window else { return noteFocus("nowindow") }
+        guard window.makeFirstResponder(tv) else { return noteFocus("refused") }
+        lastFocusOutcome = "took"
         // A sidebar click on this agent's workspace lands once this frame is drawn.
         AppPerf.endAfterCommit(AppPerf.claim(.navSwitch, key: agent.id))
         // A terminal already holding output (opened before, or prewarmed) lands with the focus.
         if hasOutput { AppPerf.endAfterCommit(AppPerf.claim(.navTerminalContent, key: agent.id)) }
         let session = terminal?.attachSession
         Task { await session?.claimSize() }
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {

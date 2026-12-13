@@ -48,6 +48,14 @@ impl Default for DeliveryOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
+    /// The delivery could not be recorded before it was attempted, and its
+    /// sender is not local, so nothing was written (P0 gate A4).
+    #[error("the delivery could not be recorded, so it was not attempted: {0}")]
+    NotRecorded(String),
+    /// The sender's mesh certificate was revoked before the delivery
+    /// started (C20); nothing was written.
+    #[error("REVOKED: the sender's mesh certificate is revoked")]
+    Revoked,
     #[error("agent input box never became ready (is the agent waiting on a dialog?)")]
     NotReady,
     #[error(

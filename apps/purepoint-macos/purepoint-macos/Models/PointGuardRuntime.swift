@@ -51,6 +51,8 @@ struct PointGuardDescriptor: Decodable, Sendable {
     let schemaVersion: Int; let contractVersion: Int; let pid: Int32; let instanceId: String
     let adminURL: String; let nativeChatURL: String; let chatURL: String?
     let desktopClientId: String; let hostId: String; let certificateSHA256: String
+    /// Every listening phone route at readiness (LANP-2); absent from older bridges.
+    var endpoints: [String]?
     func belongs(to pid: Int32, instanceId: String) -> Bool {
         self.pid == pid && self.instanceId == instanceId && schemaVersion == 1 && contractVersion == 1
             && Self.localURL(adminURL, scheme: "http", path: "/admin/v1") != nil

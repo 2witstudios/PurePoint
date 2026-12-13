@@ -1,10 +1,11 @@
+import Combine
 import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
 /// Screens pushed over the sidebar home.
-enum MobileRoute: Hashable { case pointGuard, history, agent }
+enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrowserRoute) }
 
 /// App root: the desktop sidebar is the home screen; Point Guard, history and agents push over it.
 struct ChatView: View {
@@ -29,6 +30,10 @@ struct ChatView: View {
                     path = [.pointGuard]
                 },
                 openAgent: openAgent,
+                openBrowser: { route in
+                    model.agentControl.cancelPendingAgentRestore()
+                    path = [.browser(route)]
+                },
                 openConnections: {
                     model.agentControl.cancelPendingAgentRestore()
                     showConnection = true
@@ -42,6 +47,8 @@ struct ChatView: View {
                     ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
                 case .agent:
                     AgentScreen(model: model.agentControl, actions: actions, open: openAgent)
+                case .browser(let route):
+                    PhoneBrowserWorkspaceScreen(model: model.agentControl, route: route)
                 }
             }
         }
@@ -63,6 +70,10 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
+        .onReceive(model.agentControl.$pushOpenRevision.dropFirst()) { _ in
+            showConnection = false
+            if path.last != .agent { path = [.agent] }
+        }
         .onReceive(model.agentControl.$selected) { selected in
             if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
         }
@@ -80,7 +91,14 @@ struct ChatView: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        .onAppear { LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility() }
+        .onAppear {
+            LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
+            if !model.demo {
+                PhonePush.shared.model = model
+                model.onAgentsConnected = { computerID, request in PhonePush.shared.connected(computerID: computerID, request: request) }
+                PhonePush.shared.start()
+            }
+        }
         .task { guard !model.demo else { return }; if model.endpoint.isEmpty { showConnection = true } else { model.connect() } }
     }
 
@@ -194,7 +212,7 @@ struct PointGuardScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
-                .accessibilityHint("Open connection settings")
+                .accessibilityHint("Open Devices")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { composerFocused = false; openHistory() } label: { Image(systemName: "clock.arrow.circlepath") }.disabled(!model.chatGrant.canRead).accessibilityLabel("Point Guard history")

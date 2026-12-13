@@ -24,9 +24,9 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan your Mac’s Pi pairing QR code to connect without typing.</string>
+	<string>Scan your Mac's PurePoint pairing QR code to connect without typing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to PurePoint on your Mac over your existing Tailscale network.</string>
+	<string>Connect to PurePoint on your computer over your Wi-Fi or Tailscale network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

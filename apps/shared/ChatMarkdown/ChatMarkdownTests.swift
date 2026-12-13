@@ -207,4 +207,65 @@ extension ChatMarkdownTests {
         XCTAssertEqual(display(assembled, names: ["ag-f8luidyr": "Renamed"]), "Checking Renamed.")
         XCTAssertEqual(display(assembled, names: [:]), assembled)
     }
+    func testGivenNeighbouringParagraphsAndHeadingsShouldJoinOneSelectableSection() {
+        let blocks: [ChatMarkdownBlock] = [.heading(level: 2, text: "Plan"), .paragraph("First"), .paragraph("Second")]
+        XCTAssertEqual(ChatMarkdown.segments(blocks), [.prose(blocks)])
+    }
+    func testGivenCodeTablesImagesQuotesListsAndRulesShouldStandAloneBetweenProseRunsInOrder() {
+        let image = URL(string: "https://example.com/a.png")!
+        let blocks: [ChatMarkdownBlock] = [
+            .paragraph("Intro"), .code(language: "sh", text: "ls"),
+            .heading(level: 3, text: "Data"), .paragraph("Below"),
+            .table(headers: ["A"], alignments: [.leading], rows: [["1"]]),
+            .listItem(depth: 0, marker: "•", checked: nil, text: "Item"),
+            .quote([.paragraph("Quoted")]), .rule, .image(alt: "", url: image), .paragraph("End")]
+        XCTAssertEqual(ChatMarkdown.segments(blocks), [
+            .prose([.paragraph("Intro")]), .standalone(.code(language: "sh", text: "ls")),
+            .prose([.heading(level: 3, text: "Data"), .paragraph("Below")]),
+            .standalone(.table(headers: ["A"], alignments: [.leading], rows: [["1"]])),
+            .standalone(.listItem(depth: 0, marker: "•", checked: nil, text: "Item")),
+            .standalone(.quote([.paragraph("Quoted")])), .standalone(.rule), .standalone(.image(alt: "", url: image)),
+            .prose([.paragraph("End")])])
+    }
+    func testGivenNoBlocksShouldHaveNoSegments() {
+        XCTAssertEqual(ChatMarkdown.segments([]), [])
+    }
+}
+
+/// PERF-NAV-7 follow-up: a reply drawn again reuses its parse.
+final class ChatMarkdownDocumentCacheTests: XCTestCase {
+    func testGivenAStoredDocumentShouldReturnItForTheSameSourceAndRoster() {
+        let cache = ChatMarkdownDocumentCache()
+        let document = ChatMarkdown.document("**bold** and `code`")
+        XCTAssertNil(cache.document(for: "**bold** and `code`"))
+        cache.store(document, for: "**bold** and `code`")
+        XCTAssertEqual(cache.document(for: "**bold** and `code`")?.blocks, document.blocks)
+        XCTAssertNil(cache.document(for: "**bold** and `code`", agentNames: ["ag-abcdefgh": "Builder"]))
+    }
+
+    func testGivenTheCostLimitShouldDropTheLeastRecentlyUsedFirst() {
+        let cache = ChatMarkdownDocumentCache(costLimit: 11)
+        for source in ["aaaa", "bbbb"] { cache.store(ChatMarkdown.document(source), for: source) }
+        XCTAssertNotNil(cache.document(for: "aaaa"))
+        cache.store(ChatMarkdown.document("cccc"), for: "cccc")
+        XCTAssertNotNil(cache.document(for: "aaaa"))
+        XCTAssertNil(cache.document(for: "bbbb"))
+        XCTAssertNotNil(cache.document(for: "cccc"))
+        XCTAssertLessThanOrEqual(cache.heldCost, 11)
+    }
+
+    func testGivenADocumentLargerThanTheLimitShouldStillKeepTheNewest() {
+        let cache = ChatMarkdownDocumentCache(costLimit: 4)
+        cache.store(ChatMarkdown.document("ab"), for: "ab")
+        cache.store(ChatMarkdown.document("long reply"), for: "long reply")
+        XCTAssertNotNil(cache.document(for: "long reply"))
+        XCTAssertNil(cache.document(for: "ab"))
+    }
+
+    func testGivenAPreparedReplyShouldDrawFromTheSharedCacheNextTime() async {
+        let source = "## \(UUID().uuidString)\n\n- one\n- two"
+        XCTAssertNil(ChatMarkdownDocumentCache.shared.document(for: source))
+        let prepared = await ChatMarkdownPreparation.shared.prepare(source)
+        XCTAssertEqual(ChatMarkdownDocumentCache.shared.document(for: source)?.blocks, prepared.blocks)
+    }
 }

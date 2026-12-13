@@ -47,6 +47,15 @@ struct DraggableSplit<First: View, Second: View>: View {
         return min(max(proposed, minRatio), 1 - minRatio)
     }
 
+    /// The ratio a drag commits when it ends: its whole translation from where it started, or
+    /// nil when it ended where it began. Taken from the end of the drag itself, never from the
+    /// live updates, so a quick flick that ends before any update arrived (a busy main thread)
+    /// still moves the divider (MESH-ISSUE.10).
+    static func committedRatio(start: CGFloat, translation: CGFloat, total: CGFloat) -> CGFloat? {
+        guard translation != 0 else { return nil }
+        return ratio(start: start, translation: translation, total: total)
+    }
+
     var body: some View {
         let ratio = dragRatio ?? self.ratio
         GeometryReader { geo in
@@ -121,9 +130,12 @@ struct DraggableSplit<First: View, Second: View>: View {
                         let translation = isVertical ? value.translation.width : value.translation.height
                         dragRatio = Self.ratio(start: start, translation: translation, total: total)
                     }
-                    .onEnded { _ in
-                        if let dragRatio {
-                            onRatioChanged(dragRatio)
+                    .onEnded { value in
+                        let translation = isVertical ? value.translation.width : value.translation.height
+                        if let committed = Self.committedRatio(
+                            start: dragStartRatio ?? self.ratio, translation: translation, total: total)
+                        {
+                            onRatioChanged(committed)
                         }
                         dragRatio = nil
                         dragStartRatio = nil

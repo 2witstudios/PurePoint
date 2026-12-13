@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(SettingsState.self) private var settingsState
+    @Environment(AppState.self) private var appState
     @State private var selectedSection: SettingsSection = .general
 
     var body: some View {
@@ -15,6 +16,12 @@ struct SettingsView: View {
             height: PurePointTheme.settingsHeight
         )
         .background(.regularMaterial)
+        // Links such as Point Guard's "Open Devices" ask for a section, open or not.
+        .onChange(of: appState.requestedSettingsSection, initial: true) { _, section in
+            guard let section else { return }
+            selectedSection = section
+            appState.requestedSettingsSection = nil
+        }
         #if os(iOS) && DEBUG
         // `-PUDebugOpen settings/<section>` (Debug launch arguments).
         .onAppear {
@@ -85,6 +92,8 @@ struct SettingsView: View {
                 switch selectedSection {
                 case .general:
                     SettingsGeneralView()
+                case .devices:
+                    SettingsDevicesView()
                 case .pointGuard:
                     SettingsPointGuardView()
                 case .agents:

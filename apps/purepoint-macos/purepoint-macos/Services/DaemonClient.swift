@@ -142,7 +142,7 @@ nonisolated final class DaemonClient: @unchecked Sendable {
 
 /// The stream a `send` is using, so task cancellation can close it from another thread. A
 /// stream handed over after cancellation is closed at once.
-nonisolated private final class StreamHolder: @unchecked Sendable {
+nonisolated final class StreamHolder: @unchecked Sendable {
     private let lock = NSLock()
     private var stream: (any DaemonByteStream)?
     private var closed = false

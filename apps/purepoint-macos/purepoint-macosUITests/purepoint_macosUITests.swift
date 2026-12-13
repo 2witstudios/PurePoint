@@ -34,11 +34,13 @@ final class purepoint_macosUITests: XCTestCase {
 
     @MainActor
     func testFreshCodexShowsAndOpensPaneControls() throws {
+        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: false)
     }
 
     @MainActor
     func testExistingCodexShowsAndRestoresPaneControls() throws {
+        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: true)
     }
 
@@ -98,6 +100,15 @@ final class purepoint_macosUITests: XCTestCase {
         }
     }
 
+    /// Test quarantine (AOPS-3): skips a known-flaky test, named by its issue code, unless the
+    /// run sets PU_RUN_QUARANTINED=1 (the nightly Build & Test passes it as
+    /// TEST_RUNNER_PU_RUN_QUARANTINED).
+    private func skipIfQuarantined(_ reason: String) throws {
+        if ProcessInfo.processInfo.environment["PU_RUN_QUARANTINED"] != "1" {
+            throw XCTSkip(reason)
+        }
+    }
+
     @MainActor
     private func exerciseChatChrome(active: Bool) throws {
         let app = XCUIApplication()
@@ -150,10 +161,20 @@ final class purepoint_macosUITests: XCTestCase {
         let divider = app.descendants(matching: .any).matching(identifier: "pane-split-divider").firstMatch
         XCTAssertTrue(divider.waitForExistence(timeout: 3))
         XCTAssertTrue(tab(3).exists)
+        // While the palette is up, its mouse monitor takes the next click to dismiss it.
+        XCTAssertTrue(waitUntil(timeout: 4) { !paletteSearch.exists }, "The command palette is still open")
         let unadjusted = tab(3).frame.minY
+        let percentBefore = divider.value as? String
         let dividerPoint = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         dividerPoint.press(forDuration: 0.1, thenDragTo: dividerPoint.withOffset(CGVector(dx: 0, dy: 48)))
-        XCTAssertGreaterThan(tab(3).frame.minY, unadjusted + 24)
+        // MESH-ISSUE.10: a percent that did not change means the drag never committed; one that
+        // changed while the frame did not means the frame was read before the layout caught up.
+        if !waitUntil(timeout: 2, { tab(3).frame.minY > unadjusted + 24 }) {
+            retain(window.screenshot(), named: "Divider drag did not move the split")
+            XCTFail(
+                "tab(3).minY \(tab(3).frame.minY), was \(unadjusted); divider value "
+                    + "\(percentBefore ?? "nil") -> \((divider.value as? String) ?? "nil")")
+        }
         let ratio = splitFraction(top: tab(0), bottom: tab(3), window: window)
         tab(1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(tab(1).isSelected)
@@ -176,6 +197,16 @@ final class purepoint_macosUITests: XCTestCase {
         retain(app.windows.firstMatch.screenshot(), named: "Reopened workspace")
         tab(0).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(chat.waitForExistence(timeout: 4))
+    }
+
+    /// Polls `condition` until it holds or `timeout` passes; returns whether it held.
+    private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return condition()
     }
 
     private func splitFraction(top: XCUIElement, bottom: XCUIElement, window: XCUIElement) -> CGFloat {

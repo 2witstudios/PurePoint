@@ -37,6 +37,89 @@ pub struct InventoryCounts {
     pub running_terminals: usize,
 }
 
+/// A project root's git identity (MESH-PROJ.1, plan D-H15 to D-H17, D-H21):
+/// what clients group checkouts of one repository by. Every field is
+/// optional so older clients ignore it; a daemon older than protocol 23
+/// sends none of them, and clients then fall back to `(machine, root)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProjectGitIdentity {
+    /// `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
+    /// remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
+    /// Set by a protocol 23 daemon, except when the read timed out or
+    /// panicked (`git_identity_error` says so; C1 Rev 2.1.2): then clients
+    /// keep the last identity they had for the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub project_id: Option<String>,
+    /// The normalized identifying remote, e.g. `github.com/owner/repo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub remote_key: Option<String>,
+    /// The identifying remote's URL with userinfo, tokens and query removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub remote_url: Option<String>,
+    /// The repository's name in its original case, from the identifying
+    /// remote's path (`PurePoint` for `github.com/2witstudios/purepoint`'s
+    /// `…/PurePoint.git`), for project titles (C1 Rev 2.1.2). Clients fall
+    /// back to the tail of `remote_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub repo_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub default_branch: Option<String>,
+    /// `None` when HEAD is detached (show `head` instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub current_branch: Option<String>,
+    /// The full commit SHA HEAD points at; `None` on an unborn branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub head: Option<String>,
+    /// Why the identity could not be read (not a repository, a broken
+    /// config, an unparseable remote). The project stays available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub git_identity_error: Option<String>,
+    /// The current branch against its upstream (MESH-DIVERGE, C16). `None`
+    /// with no upstream, on a detached HEAD, on an unborn branch, and from
+    /// daemons that predate it. No protocol bump: clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub upstream: Option<UpstreamStatus>,
+}
+
+/// How a checkout's branch stands against its upstream, from local refs
+/// only: the daemon never fetches for it, so `fetched_at_ms` says how fresh
+/// the remote view is (C16).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UpstreamStatus {
+    /// The upstream as git abbreviates it, e.g. `origin/main`.
+    pub upstream_ref: String,
+    /// Commits on the branch that its upstream lacks.
+    pub ahead: u32,
+    /// Commits on the upstream that the branch lacks.
+    pub behind: u32,
+    /// When the remote view was last fetched (`FETCH_HEAD`'s modification
+    /// time, Unix milliseconds); `None` when the checkout was never fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, type = "number | null"))]
+    pub fetched_at_ms: Option<u64>,
+}
+
+/// One registered root with its git identity, as the project registry push
+/// sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProjectIdentityEntry {
+    pub project_root: String,
+    #[serde(flatten)]
+    pub identity: ProjectGitIdentity,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ProjectInventoryEntry {
@@ -45,6 +128,8 @@ pub struct ProjectInventoryEntry {
     pub available: bool,
     pub error: Option<String>,
     pub counts: InventoryCounts,
+    #[serde(flatten)]
+    pub identity: ProjectGitIdentity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +173,11 @@ pub struct WorktreeInventoryEntry {
     pub base_branch: Option<String>,
     pub status: WorktreeStatus,
     pub agent_ids: Vec<String>,
+    /// The owning project's ID, so a worktree row needs no lookup through
+    /// its root. `None` from daemons older than protocol 23.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

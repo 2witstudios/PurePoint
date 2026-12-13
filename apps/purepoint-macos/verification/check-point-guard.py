@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory(prefix='pointguard-checks-', dir='/tmp') as fol
         mobile / 'PurePoint/AgentControlModel.swift',
         mobile / 'PurePoint/PhoneConversation.swift',
         root.parent / 'shared/AgentChat/AgentConversationControls.swift',
+        root.parent / 'shared/AgentChat/AgentChatReviewModel.swift',
         source / 'Models/Conversation.swift',
         '-o', temporary / 'checks',
     ], check=True)

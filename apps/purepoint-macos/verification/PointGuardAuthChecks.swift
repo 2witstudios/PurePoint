@@ -172,7 +172,7 @@ import Foundation
         await service.cancelLogin()
         precondition(fixture.canceled.contains("retry-id"))
         // Given dismissal during creation, revoke the late code and never show its payload.
-        let create = Task { await service.connectPhone() }
+        let create = Task { await service.createPairingCode() }
         await wait { fixture.enrollment != nil }
         await service.closeEnrollment()
         fixture.enrollment?.resume(returning: .object(["enrollmentId": .string("dismissed"), "payload": .string("private-qr")]))
@@ -191,7 +191,7 @@ import Foundation
         fixture.failCancel = false
         await service.retryAuthCleanup()
         precondition(fixture.canceled.contains("cleanup-id") && !service.hasPendingAuthCleanup)
-        let lateQrFailure = Task { await service.connectPhone() }
+        let lateQrFailure = Task { await service.createPairingCode() }
         await wait { fixture.enrollment != nil }
         await service.closeEnrollment()
         fixture.failRevoke = true
@@ -239,7 +239,7 @@ import Foundation
         fixture.starts.removeValue(forKey: "live-stop")?.resume(returning: .object(["attemptId": .string("live-stop-id")]))
         await liveLogin.value
         await wait { service.auth["attemptId"].text == "live-stop-id" }
-        let liveQr = Task { await service.connectPhone() }
+        let liveQr = Task { await service.createPairingCode() }
         await wait { fixture.enrollment != nil }
         fixture.enrollment?.resume(returning: .object(["enrollmentId": .string("live-stop-qr"), "payload": .string("live-qr")]))
         fixture.enrollment = nil

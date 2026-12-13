@@ -37,10 +37,31 @@ pub trait PtyHandle: Send + Sync {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>>;
     /// Process id of the terminal's root process.
     fn pid(&self) -> u32;
+    /// Wait until every write and resize queued before this call has
+    /// finished (C13 takeover barrier). True when the queue drained in time.
+    fn barrier(&self) -> bool {
+        true
+    }
+    /// Write `data` only while `fence` is the terminal's current run and
+    /// control epoch (C13). A chunk for an older one is refused with
+    /// [`StaleChunk`]. Terminals without a command boundary just write.
+    fn write_fenced(&self, data: &[u8], fence: &ChunkFence) -> std::io::Result<()> {
+        let _ = fence;
+        self.write(data)
+    }
+    /// Make `(run_id, control_epoch)` current once everything queued before
+    /// it has landed (C13 takeover). True when the queue drained in time.
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        let _ = (run_id, control_epoch);
+        self.barrier()
+    }
 }
 
 /// Shared handle to an agent's terminal, cheap to clone out of the session lock.
 pub type Pty = Arc<dyn PtyHandle>;
+
+mod command_boundary;
+pub use command_boundary::{ChunkFence, FencedPty, PartialWrite, RevocablePty, StaleChunk};
 
 /// Unix PTY master.
 #[cfg(unix)]
@@ -271,19 +292,40 @@ pub(crate) fn kill_on_close_job_for(
     conpty::kill_on_close_job_for(process)
 }
 
-/// A descendant held open, so tests can check it did not survive a kill.
-#[cfg(all(test, windows))]
+/// A descendant held open, so its pid cannot be reused while it is watched.
+#[cfg(windows)]
 pub(crate) struct DescendantProbe {
     pub(crate) pid: u32,
     pub(crate) name: String,
     process: conpty::Process,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl DescendantProbe {
     pub(crate) fn is_alive(&self) -> bool {
         self.process.is_alive()
     }
+}
+
+/// The live descendants of a process known by pid and creation time, which
+/// may have exited already (Toolhelp32, by parent chain).
+#[cfg(windows)]
+pub(crate) fn descendants_of(pid: u32, created: Option<u64>) -> Vec<DescendantProbe> {
+    conpty::named_descendants_of(pid, created)
+        .into_iter()
+        .map(|(process, name)| DescendantProbe {
+            pid: process.pid,
+            name,
+            process,
+        })
+        .collect()
+}
+
+/// When a process was created (a FILETIME), to tell it from a later process
+/// that reuses its pid.
+#[cfg(windows)]
+pub(crate) fn creation_time(process: std::os::windows::io::RawHandle) -> Option<u64> {
+    conpty::creation_time(process as _)
 }
 
 /// The live descendants of `pid` (Toolhelp32, by parent chain).
@@ -315,6 +357,9 @@ pub struct SpawnConfig {
     pub env_remove: Vec<String>,
     pub cols: u16,
     pub rows: u16,
+    /// A run's cgroup leaf (`cgroup.procs`, open for writing): the child
+    /// joins it before exec (C14, Linux). `None` everywhere else.
+    pub cgroup_procs: Option<std::sync::Arc<std::fs::File>>,
 }
 
 /// Variables an agent never inherits from the daemon. A daemon started
@@ -347,6 +392,7 @@ impl SpawnConfig {
             env_remove,
             cols: 120,
             rows: 40,
+            cgroup_procs: None,
         }
     }
 }
@@ -376,6 +422,12 @@ impl AgentHandle {
     /// Clone the terminal handle for use outside the session lock.
     pub fn pty(&self) -> Pty {
         self.pty.clone()
+    }
+
+    /// Put `pty` in front of the agent's terminal (tests that watch writes).
+    #[cfg(test)]
+    pub(crate) fn set_pty(&mut self, pty: Pty) {
+        self.pty = pty;
     }
 }
 
@@ -430,7 +482,7 @@ impl NativePtyHost {
             tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx, lookup))
                 .await
                 .map_err(std::io::Error::other)??;
-        let pty: Pty = conpty.clone();
+        let pty = command_boundary::SerializedPty::wrap(conpty.clone())?;
         Ok(AgentHandle {
             project_root: None,
             cwd,
@@ -498,6 +550,15 @@ impl NativePtyHost {
             })
             .collect::<Result<Vec<_>, std::io::Error>>()?;
 
+        let cgroup_fd = config.cgroup_procs.as_ref().map(|file| file.as_raw_fd());
+        // macOS: the agent replaces the child in place responsible for itself,
+        // so the guardian can follow everything it starts (C14 Rev 2.2.6).
+        // Prepared before the fork: the child allocates nothing.
+        #[cfg(target_os = "macos")]
+        let disclaim = crate::run_responsibility::local_runs_disclaim()
+            .then(crate::guardian::responsibility::DisclaimingExec::new)
+            .flatten()
+            .map(|exec| (exec, crate::guardian::responsibility::Argv::new(&c_args)));
         let (exit_tx, exit_rx) = watch::channel(None);
 
         // Fork — safe because:
@@ -519,6 +580,14 @@ impl NativePtyHost {
                     }
                     if libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0) < 0 {
                         libc::_exit(1);
+                    }
+
+                    // Join the run's cgroup leaf ("0" is the writer itself)
+                    // before anything else can be started (C14).
+                    if let Some(fd) = cgroup_fd
+                        && libc::write(fd, b"0".as_ptr().cast(), 1) != 1
+                    {
+                        libc::_exit(125);
                     }
 
                     // Dup slave fd to stdin/stdout/stderr
@@ -557,6 +626,13 @@ impl NativePtyHost {
                     }
                 }
 
+                // Become the agent, responsible for itself, in place; if the
+                // spawn is refused, exec as before.
+                #[cfg(target_os = "macos")]
+                if let Some((exec, argv)) = &disclaim {
+                    // SAFETY: `argv` is null-terminated over `c_args`, alive here.
+                    unsafe { exec.exec(&c_cmd, argv.as_ptr()) };
+                }
                 // Exec (execvp is async-signal-safe)
                 unistd::execvp(&c_cmd, &c_args).ok();
                 unsafe { libc::_exit(127) };
@@ -575,6 +651,9 @@ impl NativePtyHost {
                 let read_buf = buffer.clone();
                 let reader = master.reader()?;
                 tokio::task::spawn_blocking(move || pump_output(reader, &read_buf));
+                // Every write and resize from here on goes through the agent's
+                // command boundary (C13).
+                let master = command_boundary::SerializedPty::wrap(master)?;
 
                 // Spawn wait task: waitpid → exit channel
                 let child_pid = child;
@@ -899,6 +978,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -937,6 +1017,7 @@ mod tests {
                 env_remove: vec!["HOME".into()],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -959,6 +1040,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -986,6 +1068,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1013,6 +1096,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1035,6 +1119,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1061,6 +1146,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1092,6 +1178,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1116,6 +1203,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1155,6 +1243,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1184,6 +1273,7 @@ mod tests {
             env_remove: vec![],
             cols: 80,
             rows: 24,
+            cgroup_procs: None,
         }
     }
 
@@ -1341,6 +1431,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();
@@ -1399,6 +1490,7 @@ mod tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap();

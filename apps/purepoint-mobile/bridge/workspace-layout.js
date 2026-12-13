@@ -110,8 +110,33 @@ function findWorkspace(document, agentId, worktreeId) {
   );
 }
 
+/** A browser tab names the daemon tab it shows; anything else names none. */
+const browserTabOf = (tab) =>
+  tab?.kind === "browser" &&
+  typeof tab.browserTab === "string" &&
+  tab.browserTab
+    ? tab.browserTab
+    : null;
+
 export function projectWorkspace(document, agentId, worktreeId) {
-  const workspace = findWorkspace(document, agentId, worktreeId);
+  return projectedWorkspace(findWorkspace(document, agentId, worktreeId));
+}
+
+/**
+ * A saved workspace by its ID, for one that holds no agent (only browser tabs, say).
+ * Point guard's workspace is not a sidebar row and is never projected.
+ */
+export function projectWorkspaceById(document, workspaceId) {
+  const workspace = document.workspaces.find(
+    (workspace) =>
+      workspace?.id === workspaceId &&
+      !workspace.id.startsWith("ws-point-guard:"),
+  );
+  if (!workspace) fail("target", "Saved workspace not found");
+  return projectedWorkspace(workspace);
+}
+
+function projectedWorkspace(workspace) {
   const panes = panesOf(workspace.tree);
   return {
     id: workspace.id,
@@ -120,14 +145,58 @@ export function projectWorkspace(document, agentId, worktreeId) {
     panes: panes.map(({ leafId, activeTabId, tabs }) => ({
       leafId,
       activeTabId,
-      tabs: tabs.map(({ id, kind, agentId, path }) => ({
-        id,
-        kind,
-        ...(agentId === undefined ? {} : { agentId }),
-        ...(path === undefined ? {} : { path }),
-      })),
+      tabs: tabs.map((tab) => {
+        const { id, kind, agentId, path } = tab;
+        const browserTab = browserTabOf(tab);
+        return {
+          id,
+          kind,
+          ...(agentId === undefined ? {} : { agentId }),
+          ...(path === undefined ? {} : { path }),
+          ...(browserTab === null
+            ? {}
+            : {
+                browserTab,
+                ...(typeof tab.url === "string" ? { url: tab.url } : {}),
+              }),
+        };
+      }),
     })),
   };
+}
+
+/**
+ * The saved workspaces in sidebar order, as the desktop lists them: one row per
+ * workspace, its tabs in pane order then stack order. Point guard's workspace has no
+ * sidebar row. Only agent IDs leave the machine; file and browser tabs are counted.
+ * `browserTabs` lists the daemon tabs the workspace's browser tabs show, so a workspace
+ * holding only browser tabs is still a row the phone can open. It is a separate field so
+ * a phone that predates it still reads `panes`.
+ */
+export function workspaceSummaries(document) {
+  return document.workspaces
+    .filter(
+      (workspace) =>
+        typeof workspace?.id === "string" &&
+        !workspace.id.startsWith("ws-point-guard:"),
+    )
+    .map((workspace) => ({
+      id: workspace.id,
+      worktreeId: workspace.worktreeId ?? null,
+      panes: panesOf(workspace.tree).map((pane) =>
+        (pane.tabs ?? []).map((tab) =>
+          tab.kind === "agent" && typeof tab.agentId === "string"
+            ? tab.agentId
+            : tab.kind === "empty"
+              ? null
+              : "",
+        ),
+      ),
+      browserTabs: panesOf(workspace.tree)
+        .flatMap((pane) => pane.tabs ?? [])
+        .map(browserTabOf)
+        .filter((id) => id !== null),
+    }));
 }
 
 function placementTarget(
@@ -334,8 +403,14 @@ export function workspaceLayout({ projectId, request }) {
     }
   };
   return {
+    async summaries() {
+      return workspaceSummaries((await load()).document);
+    },
     async project(agentId, worktreeId) {
       return projectWorkspace((await load()).document, agentId, worktreeId);
+    },
+    async projectById(workspaceId) {
+      return projectWorkspaceById((await load()).document, workspaceId);
     },
     async validate(placement, worktreeId) {
       const { document } = await load();

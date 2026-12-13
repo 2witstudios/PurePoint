@@ -9,16 +9,26 @@ import type { AgentStatusReport } from './AgentStatusReport';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ChannelMessage } from './ChannelMessage';
+import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
+import type { Envelope } from './Envelope';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
+import type { JoinBundle } from './JoinBundle';
+import type { MeshSummary } from './MeshSummary';
+import type { Policy } from './Policy';
+import type { ProjectGitIdentity } from './ProjectGitIdentity';
+import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
+import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
+import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -59,6 +69,16 @@ export type Response =
       protocol_version: number;
       projects: Array<string>;
       agent_count: number;
+      /**
+       * This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+       * daemons without an identity, and from older daemons.
+       */
+      machine_id?: string | null;
+      /**
+       * Why this daemon has no machine identity (for example a lost key that
+       * needs re-enrolment).
+       */
+      machine_identity_error?: string | null;
     }
   | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }
@@ -79,7 +99,38 @@ export type Response =
       killed: Array<string>;
     }
   | { type: 'projects_subscribed' }
-  | { type: 'projects_changed'; projects: Array<string> }
+  | {
+      type: 'projects_changed';
+      projects: Array<string>;
+      /**
+       * Each root's git identity, in `projects` order (protocol 23). Sent
+       * again whenever an identity changes, even when the roots do not.
+       * Older daemons leave it out; clients then read
+       * `inventory(kind: projects)` after each change.
+       */
+      identities?: Array<ProjectIdentityEntry> | null;
+    }
+  | {
+      type: 'publish_project_result';
+      project_root: string;
+      identity: ProjectGitIdentity;
+      pushed_branch: string | null;
+    }
+  | { type: 'suggested_clone_dir'; path: string }
+  | { type: 'clone_progress'; request_id: string; phase: ClonePhase; percent: number | null }
+  | {
+      type: 'clone_project_result';
+      request_id: string;
+      project_root: string;
+      identity: ProjectGitIdentity;
+    }
+  | {
+      type: 'worktree_fetch_failed';
+      project_root: string;
+      base: string;
+      reason: string;
+      local_tip: string | null;
+    }
   | { type: 'spawn_result'; worktree_id: string | null; agent_id: string; status: AgentStatus }
   | { type: 'status_report'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | ({ type: 'agent_status' } & AgentStatusReport)
@@ -323,6 +374,13 @@ export type Response =
       stderr_base64: string;
       truncated: boolean;
     }
+  | { type: 'push_devices'; devices: Array<PushDeviceSummary> }
+  | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
+  | { type: 'mesh_result'; mesh: MeshSummary | null; recovery_key?: string; policy?: Policy }
+  | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
+  | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
+  | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
+  | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

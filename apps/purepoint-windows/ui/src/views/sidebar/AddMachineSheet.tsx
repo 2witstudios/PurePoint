@@ -8,6 +8,8 @@
 // - Test Connection runs the relay's `uname -s` probe (there is no remote home to resolve without
 //   a forward); it reports whether the machine runs a Unix shell or Windows.
 // - Results are announced through a live region (VoiceOver's announcement on the Mac).
+// - `AddMachineForm` is the sheet's content, which Add device (Settings › Devices and the sidebar
+//   footer, LANP-12) shows as its Computer over SSH choice.
 
 import { useEffect, useId, useState } from 'react';
 import {
@@ -37,13 +39,39 @@ export interface AddMachineSheetProps {
 
 const defaultAliases = async () => sshConfigHostAliases(await readSshConfig());
 
-export function AddMachineSheet({
+export function AddMachineSheet(props: AddMachineSheetProps) {
+  const titleId = useId();
+  const { onDismiss } = props;
+  return (
+    <div
+      className="sidebar-confirm-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onDismiss();
+      }}
+    >
+      <div
+        className="sidebar-confirm sidebar-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <AddMachineForm {...props} titleId={titleId} />
+      </div>
+    </div>
+  );
+}
+
+/** Name, SSH host, Test Connection and Add: the Add Machine sheet's content. */
+export function AddMachineForm({
   onDismiss,
   loadAliases = defaultAliases,
   testConnection = testMachineConnection,
-}: AddMachineSheetProps) {
+  titleId,
+}: AddMachineSheetProps & {
+  /** The heading's id; without one the form has no heading (its container titles it). */
+  readonly titleId?: string;
+}) {
   const app = useAppState();
-  const titleId = useId();
   const listId = useId();
   const [name, setName] = useState('');
   const [sshHost, setSshHost] = useState('');
@@ -119,96 +147,87 @@ export function AddMachineSheet({
 
   return (
     <div
-      className="sidebar-confirm-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onDismiss();
+      data-testid="add-machine-sheet"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          onDismiss();
+        } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+          event.preventDefault();
+          add();
+        }
       }}
     >
-      <div
-        className="sidebar-confirm sidebar-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-testid="add-machine-sheet"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            onDismiss();
-          } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
-            event.preventDefault();
-            add();
-          }
-        }}
-      >
+      {titleId !== undefined && (
         <h2 id={titleId} className="sidebar-confirm-title">
-          Add Machine
+          Add a computer over SSH
         </h2>
-        <p className="sidebar-confirm-message">
-          Connect to PurePoint on another computer you can reach with ssh. Your ssh config, keys and
-          agent are used as they are.
-        </p>
-        <label className="sidebar-sheet-field">
-          <span>Name</span>
-          <input
-            type="text"
-            value={name}
-            placeholder="studio"
-            spellCheck={false}
-            autoFocus
-            onChange={(event) => {
-              setName(event.target.value);
-            }}
-          />
-        </label>
-        <label className="sidebar-sheet-field">
-          <span>SSH host</span>
-          <input
-            type="text"
-            value={sshHost}
-            placeholder="alias or user@host[:port]"
-            spellCheck={false}
-            list={aliases.length === 0 ? undefined : listId}
-            title={aliases.length === 0 ? undefined : 'Hosts from ~/.ssh/config'}
-            onChange={(event) => {
-              chooseHost(event.target.value);
-            }}
-          />
-        </label>
-        {aliases.length > 0 && (
-          <datalist id={listId}>
-            {aliases.map((alias) => (
-              <option key={alias} value={alias} />
-            ))}
-          </datalist>
+      )}
+      <p className="sidebar-confirm-message">
+        Connect to PurePoint on another computer you can reach with ssh. Your ssh config, keys and
+        agent are used as they are.
+      </p>
+      <label className="sidebar-sheet-field">
+        <span>Name</span>
+        <input
+          type="text"
+          value={name}
+          placeholder="studio"
+          spellCheck={false}
+          autoFocus
+          onChange={(event) => {
+            setName(event.target.value);
+          }}
+        />
+      </label>
+      <label className="sidebar-sheet-field">
+        <span>SSH host</span>
+        <input
+          type="text"
+          value={sshHost}
+          placeholder="alias or user@host[:port]"
+          spellCheck={false}
+          list={aliases.length === 0 ? undefined : listId}
+          title={aliases.length === 0 ? undefined : 'Hosts from ~/.ssh/config'}
+          onChange={(event) => {
+            chooseHost(event.target.value);
+          }}
+        />
+      </label>
+      {aliases.length > 0 && (
+        <datalist id={listId}>
+          {aliases.map((alias) => (
+            <option key={alias} value={alias} />
+          ))}
+        </datalist>
+      )}
+      <div aria-live="polite">
+        {testResult !== null && (
+          <p className="sidebar-sheet-note" data-ok={testResult.ok ? 'true' : 'false'}>
+            {testResult.text}
+          </p>
         )}
-        <div aria-live="polite">
-          {testResult !== null && (
-            <p className="sidebar-sheet-note" data-ok={testResult.ok ? 'true' : 'false'}>
-              {testResult.text}
-            </p>
-          )}
-          {error !== null && (
-            <p className="sidebar-sheet-note" data-ok="false" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <div className="sidebar-confirm-buttons">
-          <button
-            type="button"
-            className="sidebar-sheet-leading"
-            disabled={isTesting || trimmedHost === ''}
-            onClick={runTest}
-          >
-            {isTesting ? 'Testing…' : 'Test Connection'}
-          </button>
-          <button type="button" onClick={onDismiss}>
-            Cancel
-          </button>
-          <button type="button" data-default="true" disabled={!canAdd} onClick={add}>
-            Add
-          </button>
-        </div>
+        {error !== null && (
+          <p className="sidebar-sheet-note" data-ok="false" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+      <div className="sidebar-confirm-buttons">
+        <button
+          type="button"
+          className="sidebar-sheet-leading"
+          disabled={isTesting || trimmedHost === ''}
+          onClick={runTest}
+        >
+          {isTesting ? 'Testing…' : 'Test Connection'}
+        </button>
+        <button type="button" onClick={onDismiss}>
+          Cancel
+        </button>
+        <button type="button" data-default="true" disabled={!canAdd} onClick={add}>
+          Add
+        </button>
       </div>
     </div>
   );

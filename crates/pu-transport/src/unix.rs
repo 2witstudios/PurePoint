@@ -19,6 +19,38 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Clears the way to bind `path`: a stale socket this user owns is removed;
+/// anything else there (a regular file, a directory, a symlink, another user's
+/// socket) is refused and left exactly as it is (MESH-LOCAL). Callers hold the
+/// daemon lock, so a socket of ours at `path` is stale.
+pub(crate) fn remove_stale_socket(path: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.file_type().is_socket() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("refusing to replace {}: it is not a socket", path.display()),
+        ));
+    }
+    if meta.uid() != euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to replace {}: the socket belongs to another user",
+                path.display()
+            ),
+        ));
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Stream {
     pub fn into_split(self) -> (ReadHalf, WriteHalf) {
         let (r, w) = self.0.into_split();
@@ -65,8 +97,7 @@ impl Listener {
     pub fn bind(endpoint: &Endpoint) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         let path = endpoint.socket_path();
-        // Remove a stale socket if one exists.
-        let _ = std::fs::remove_file(path);
+        remove_stale_socket(path)?;
         let listener = UnixListener::bind(path)?;
         // Owner-only whatever the umask. Connections accepted before this are
         // still held to the peer check in `accept`.

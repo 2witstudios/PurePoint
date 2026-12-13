@@ -93,7 +93,7 @@ test("app owner crash releases live runtime and trust locks while preserving ide
         `
       import {spawn} from "node:child_process";
       const child = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(`import {runManaged} from ${JSON.stringify(runtimeURL)}; await runManaged();`)}], {
-        env: {...process.env, POINT_GUARD_APP_LIFETIME:"stdin"},
+        env: {...process.env, PI_MOBILE_LAN:"off", POINT_GUARD_APP_LIFETIME:"stdin"},
         stdio:["pipe","ignore","ignore"]
       });
       process.send({pid:child.pid});
@@ -103,6 +103,7 @@ test("app owner crash releases live runtime and trust locks while preserving ide
       {
         env: {
           ...process.env,
+          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,
@@ -192,6 +193,7 @@ test("a surviving owner remains protected and app collision wait ends after five
       {
         env: {
           ...process.env,
+          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,
@@ -236,6 +238,7 @@ test("owner EOF during managed startup leaves locks available for a new launch",
       {
         env: {
           ...process.env,
+          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,

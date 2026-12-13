@@ -11,6 +11,12 @@ struct SidebarView: View {
         default: true
         }
     }
+    /// The location filter, per window and kept across launches (D-H18).
+    @SceneStorage("PurePointSidebarLocationFilter") private var locationFilterRaw = SidebarLocationFilter.all.rawValue
+    private var locationFilter: SidebarLocationFilter {
+        guard !appState.machines.isEmpty else { return .all }
+        return SidebarLocationFilter(rawValue: locationFilterRaw).resolved(machineIds: appState.machines.map(\.machine.id))
+    }
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceRegistry.self) private var registry
     @Environment(TerminalViewCache.self) private var viewCache
@@ -61,17 +67,26 @@ struct SidebarView: View {
                     Image(systemName: "folder")
                         .foregroundStyle(Color(nsColor: Theme.sidebarProjectIcon))
                 }
-                .accessibilityLabel("Open Environments")
-                .help("Open Environments")
+                .accessibilityLabel("Open Projects")
+                .help("Open Projects")
                 .padding(.horizontal, 8)
                 .padding(.top, 4)
                 Spacer(minLength: 0)
             } else {
+                // With no other computer there is only one location to show.
+                if !appState.machines.isEmpty {
+                    SidebarLocationFilterMenu(
+                        filter: locationFilter, options: SidebarLocationFilterMenu.options(appState: appState)
+                    ) { locationFilterRaw = $0.rawValue }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 2)
+                }
                 SidebarOutlineView(
                     selection: $selection,
                     appState: appState,
                     registry: registry,
                     viewCache: viewCache,
+                    locationFilter: locationFilter,
                     onOutlineViewReady: onOutlineViewReady
                 )
             }
@@ -79,6 +94,60 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom) {
             SidebarFooter(selection: selection, width: width)
         }
+    }
+}
+
+// MARK: - Location filter
+
+/// The location filter in the sidebar header (D-H18): All, Local, and each computer. Choosing
+/// one shows only the checkouts there; offline ones inside it stay, greyed.
+struct SidebarLocationFilterMenu: View {
+    struct Option: Hashable {
+        let filter: SidebarLocationFilter
+        let title: String
+    }
+
+    let filter: SidebarLocationFilter
+    let options: [Option]
+    let choose: (SidebarLocationFilter) -> Void
+
+    @MainActor
+    static func options(appState: AppState) -> [Option] {
+        var options = [Option(filter: .all, title: "All Locations")]
+        #if os(macOS)
+        // The iPad has no local checkout (D-H12), so it has no Local either.
+        options.append(Option(filter: .local, title: "Local"))
+        #endif
+        let machines = appState.machines.sorted {
+            $0.machine.name.localizedStandardCompare($1.machine.name) == .orderedAscending
+        }
+        options += machines.map { Option(filter: .machine($0.machine.id), title: $0.machine.name) }
+        return options
+    }
+
+    private var title: String { options.first { $0.filter == filter }?.title ?? "All Locations" }
+
+    var body: some View {
+        Menu {
+            Picker("Location", selection: Binding(get: { filter }, set: choose)) {
+                ForEach(options, id: \.self) { option in
+                    Text(option.title).tag(option.filter)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease")
+                Text(title)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color(nsColor: Theme.sidebarSecondaryText))
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Location filter: \(title)")
+        .help("Show the checkouts at one location")
     }
 }
 

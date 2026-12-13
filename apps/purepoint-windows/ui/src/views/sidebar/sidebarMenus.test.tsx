@@ -8,6 +8,7 @@ import { makeAgent, makeMachine, makeProject } from '../../model/sidebarFixtures
 import {
   type ProjectSnapshot,
   type SidebarNode,
+  checkoutRowKey,
   machineKey,
   rowKey,
   selection as sidebarSelection,
@@ -48,8 +49,18 @@ function row(key: string): HTMLElement {
   return found;
 }
 
+/** The project row (a project with no reported ID is keyed by its `ProjectKey`). */
 function projectRowKey(project: ProjectSnapshot): string {
   return rowKey('project', project.projectId);
+}
+
+/** The project's main checkout row. */
+function checkoutKey(project: ProjectSnapshot): string {
+  return checkoutRowKey(project.projectId);
+}
+
+function worktreeRowKey(project: ProjectSnapshot, worktreeId: string): string {
+  return rowKey('worktree', worktreeId, checkoutKey(project));
 }
 
 /** Right-click a row; its menu's items as drawn (`---` separators, `(off)` disabled). */
@@ -90,12 +101,12 @@ describe('sidebar context menus', () => {
     });
     const workspace = adoptingWorkspace('agent-wt-0', worktreeContainer('wt-0'));
     const workspacesByProject: WorkspacesByProject = { [first.projectId]: [workspace] };
-    const siblingProjectIds = () => [first.projectId, second.projectId];
+    const projectGroupIds = () => [first.projectId, second.projectId];
     renderOutline({
       projects: [first, second],
       machines: [machine],
       workspacesByProject,
-      menuContext: { siblingProjectIds },
+      menuContext: { projectGroupIds },
     });
     const nodes = buildSidebarTree([first, second], [machine], workspacesByProject);
     const find = (key: string): SidebarNode => {
@@ -112,17 +123,14 @@ describe('sidebar context menus', () => {
       return node;
     };
 
+    // The project row orders projects; its checkout carries the project's own actions.
     const projectKey = projectRowKey(first);
-    expect(openMenu(projectKey)).toEqual(modelTitles(find(projectKey), { siblingProjectIds }));
-    expect(openMenu(projectKey)).toEqual([
-      'Kill All Agents (1)',
-      '---',
-      'Move Up (off)',
-      'Move Down',
-      '---',
-      'Remove Project…',
-    ]);
-    const worktreeKey = rowKey('worktree', 'wt-0', projectKey);
+    expect(openMenu(projectKey)).toEqual(modelTitles(find(projectKey), { projectGroupIds }));
+    expect(openMenu(projectKey)).toEqual(['Move Up (off)', 'Move Down']);
+    const checkout = checkoutKey(first);
+    expect(openMenu(checkout)).toEqual(modelTitles(find(checkout)));
+    expect(openMenu(checkout)).toEqual(['Kill All Agents (1)', '---', 'Remove Project…']);
+    const worktreeKey = worktreeRowKey(first, 'wt-0');
     expect(openMenu(worktreeKey)).toEqual(modelTitles(find(worktreeKey)));
     const workspaceKey = row(worktreeKey).nextElementSibling?.getAttribute('data-row-key') ?? '';
     expect(openMenu(workspaceKey)).toEqual(['Rename…', '---', 'Kill Agent']);
@@ -143,11 +151,7 @@ describe('sidebar context menus', () => {
       onRenameAgent,
       onKillWorkspace,
     });
-    const key = rowKey(
-      'workspace',
-      workspace.id,
-      rowKey('worktree', 'wt-0', projectRowKey(project)),
-    );
+    const key = rowKey('workspace', workspace.id, worktreeRowKey(project, 'wt-0'));
     const workspaceRow = screen
       .getAllByRole('treeitem')
       .find((element) => element.dataset.kind === 'workspace');
@@ -175,14 +179,14 @@ describe('sidebar context menus', () => {
       onDeleteWorktree: vi.fn(),
       onKillAllProjectAgents: vi.fn(),
       onRemoveProject: vi.fn(),
-      onMoveProject: vi.fn(),
+      onStepProjectGroup: vi.fn(),
     };
     renderOutline({
       projects: [first, second],
-      menuContext: { siblingProjectIds: () => [first.projectId, second.projectId] },
+      menuContext: { projectGroupIds: () => [first.projectId, second.projectId] },
       ...callbacks,
     });
-    const worktreeKey = rowKey('worktree', 'wt-0', projectRowKey(first));
+    const worktreeKey = worktreeRowKey(first, 'wt-0');
 
     openMenu(worktreeKey);
     choose('Kill All Agents (1)');
@@ -200,19 +204,21 @@ describe('sidebar context menus', () => {
     confirmDialog('Remove branch-0 locally and from GitHub?', 'Remove Locally and From GitHub');
     expect(callbacks.onDeleteWorktree).toHaveBeenCalledWith(first.projectId, 'wt-0', false);
 
-    openMenu(projectRowKey(first));
+    openMenu(checkoutKey(first));
     choose('Kill All Agents (1)');
     confirmDialog(`Kill All Agents in ${first.projectRoot.split('/').pop() ?? ''}?`, 'Kill All');
     expect(callbacks.onKillAllProjectAgents).toHaveBeenCalledWith(first.projectId);
 
+    // Move Up and Down move the whole project, by its ID.
     openMenu(projectRowKey(first));
     choose('Move Down');
-    expect(callbacks.onMoveProject).toHaveBeenCalledWith(first.projectId, 1);
+    const shown = [first.projectId, second.projectId];
+    expect(callbacks.onStepProjectGroup).toHaveBeenCalledWith(first.projectId, 1, shown);
     openMenu(projectRowKey(second));
     choose('Move Up');
-    expect(callbacks.onMoveProject).toHaveBeenLastCalledWith(second.projectId, 0);
+    expect(callbacks.onStepProjectGroup).toHaveBeenLastCalledWith(second.projectId, -1, shown);
 
-    openMenu(projectRowKey(first));
+    openMenu(checkoutKey(first));
     choose('Remove Project…');
     confirmDialog(`Remove ${first.projectRoot.split('/').pop() ?? ''}?`, 'Remove');
     expect(callbacks.onRemoveProject).toHaveBeenCalledWith(first.projectId);
@@ -246,11 +252,10 @@ describe('sidebar context menus', () => {
       machines: [machine],
       menuContext: {
         machineName: () => 'studio',
-        machineUnsavedFileNames: () => ['notes.md'],
       },
       ...callbacks,
     });
-    const remoteKey = rowKey('project', remote.projectId, machineKey(machine.id));
+    const remoteKey = checkoutKey(remote);
 
     expect(openMenu(remoteKey)).toEqual([
       'Retry Layout',
@@ -274,12 +279,11 @@ describe('sidebar context menus', () => {
     openMenu(key);
     choose('Connection Log…');
     expect(callbacks.onShowConnectionLog).toHaveBeenCalledWith(machine.id);
-    // Unsaved files make Disconnect ask first.
+    // Disconnect keeps the checkouts and their tabs, so it does not ask.
     openMenu(key);
     choose('Disconnect');
-    expect(callbacks.onDisconnectMachine).not.toHaveBeenCalled();
-    confirmDialog('Disconnect studio?', 'Disconnect');
     expect(callbacks.onDisconnectMachine).toHaveBeenCalledWith(machine.id);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     openMenu(key);
     choose('Remove Machine…');
     confirmDialog('Remove studio?', 'Remove');
@@ -339,8 +343,8 @@ describe('project drag', () => {
     const a = local('a', 0);
     const b = local('b', 0);
     const c = local('c', 0);
-    const onMoveProject = vi.fn();
-    renderOutline({ projects: [a, b, c], onMoveProject });
+    const onDropProjectGroup = vi.fn();
+    renderOutline({ projects: [a, b, c], onDropProjectGroup });
     const transfer = dataTransfer();
     fireEvent.dragStart(row(projectRowKey(c)), { dataTransfer: transfer });
     expect(transfer.getData(PROJECT_DRAG_TYPE)).toBe(c.projectId);
@@ -354,44 +358,50 @@ describe('project drag', () => {
     at('dragOver', row(projectRowKey(a)));
     expect(row(projectRowKey(a))).toHaveAttribute('data-drop-position', 'before');
     at('drop', row(projectRowKey(a)));
-    expect(onMoveProject).toHaveBeenCalledWith(c.projectId, 0);
+    expect(onDropProjectGroup).toHaveBeenCalledWith(c.projectId, a.projectId);
     expect(row(projectRowKey(a))).not.toHaveAttribute('data-drop-position');
   });
 
-  it('given drop targets, should land before, after, inside and never across sections', () => {
+  it('given drop targets, should land before, after, inside and never past the projects', () => {
     const a = local('ta', 1);
     const b = local('tb', 0);
     const remote = makeProject('/srv/x', { worktreeCount: 0 });
     const machine = makeMachine('m', { projects: [remote] });
     const roots = buildSidebarTree([a, b], [machine], {});
-    const [nodeA, nodeB, header, machineNode] = roots;
-    if (!nodeA || !nodeB || !header || !machineNode) throw new Error('tree');
-    expect(projectDropTarget(a.projectId, nodeB, 'after', roots)?.drop.index).toBe(1);
-    expect(projectDropTarget(b.projectId, nodeA, 'before', roots)?.drop.index).toBe(0);
+    const [nodeA, nodeB, nodeRemote, header, machineNode] = roots;
+    if (!nodeA || !nodeB || !nodeRemote || !header || !machineNode) throw new Error('tree');
+    // A remote checkout is a project like any other: projects are not split by computer.
+    expect(projectDropTarget(a.projectId, nodeB, 'after', roots)?.drop).toEqual({
+      groupId: a.projectId,
+      before: remote.projectId,
+    });
+    expect(projectDropTarget(b.projectId, nodeA, 'before', roots)?.drop).toEqual({
+      groupId: b.projectId,
+      before: a.projectId,
+    });
     // A row inside a project stands for "before that project".
-    const worktree = nodeA.children[0];
+    const worktree = nodeA.children[1];
     if (!worktree) throw new Error('worktree');
     expect(projectDropTarget(b.projectId, worktree, 'after', roots)).toMatchObject({
       rowKey: nodeA.rowKey,
       position: 'before',
-      drop: { index: 0 },
+      drop: { groupId: b.projectId, before: a.projectId },
     });
-    // The MACHINES title is the end of the local projects.
-    expect(projectDropTarget(a.projectId, header, 'before', roots)?.drop.index).toBe(1);
-    // Where it already is, or another section: no drop.
+    // The Computers title is the end of the projects.
+    expect(projectDropTarget(a.projectId, header, 'before', roots)?.drop).toEqual({
+      groupId: a.projectId,
+      before: null,
+    });
+    // Where it already is, or a computer row: no drop.
     expect(projectDropTarget(a.projectId, nodeA, 'before', roots)).toBeNull();
-    expect(
-      projectDropTarget(a.projectId, machineNode.children[0] ?? nodeA, 'before', roots),
-    ).toBeNull();
-    expect(projectDropTarget(remote.projectId, nodeA, 'before', roots)).toBeNull();
+    expect(projectDropTarget(a.projectId, machineNode, 'before', roots)).toBeNull();
   });
 
   it('given an agent row, should not be draggable; a project row is', () => {
     const project = { ...local('drag'), rootAgents: [makeAgent('root')] };
     renderOutline({ projects: [project] });
     expect(row(projectRowKey(project))).toHaveAttribute('draggable', 'true');
-    expect(row(rowKey('worktree', 'wt-0', projectRowKey(project)))).not.toHaveAttribute(
-      'draggable',
-    );
+    expect(row(checkoutKey(project))).not.toHaveAttribute('draggable');
+    expect(row(worktreeRowKey(project, 'wt-0'))).not.toHaveAttribute('draggable');
   });
 });

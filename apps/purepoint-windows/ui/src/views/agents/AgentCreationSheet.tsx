@@ -22,6 +22,7 @@ import {
   Sheet,
   TextInput,
   Toggle,
+  useSheetProjectRoot,
 } from './hubComponents.tsx';
 
 export function AgentCreationSheet({
@@ -42,7 +43,7 @@ export function AgentCreationSheet({
   const [scope, setScope] = useState<PromptScopeChoice>('global');
   const [availableInCommandDialog, setAvailableInCommandDialog] = useState(true);
   const [command, setCommand] = useState('');
-  const [projectRoot, setProjectRoot] = useState(() => app.activeLocalProjectRoot ?? '');
+  const [projectRoot, setProjectRoot] = useSheetProjectRoot(app);
 
   const trimmedName = name.trim();
   const isTerminal = agentType === 'terminal';

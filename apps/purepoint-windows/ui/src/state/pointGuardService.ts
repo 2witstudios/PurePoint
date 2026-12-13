@@ -10,6 +10,10 @@
 // Shape (DEC-14): published values live in a Zustand store (`pointGuard.store`). The Swift
 // `chat` binding becomes `onConnection` / `onDisconnect` hooks for the chat (WIN-9.4).
 // Windows wording: "this PC" where the Mac says "this Mac".
+//
+// "Allow phones on this network" (LANP-7, `PointGuardPhoneNetwork.swift`): the backend saves it
+// and passes it to each launch (`src-tauri/src/pointguard/phone_network.rs`); its snapshot says
+// what the owned child was launched with, which decides whether a change needs a restart.
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
@@ -35,6 +39,8 @@ export interface PointGuardServiceFields {
   /** Devices with an access change or revoke in flight; their row stays disabled until it lands. */
   readonly deviceUpdates: ReadonlySet<string>;
   readonly restartRequired: boolean;
+  /** A saved "Allow phones on this network" the running bridge has not picked up yet. */
+  readonly lanRestartPending: boolean;
   readonly hasPendingAuthCleanup: boolean;
   readonly hasPendingEnrollmentCleanup: boolean;
   readonly cwd: string;
@@ -45,6 +51,15 @@ export interface PointGuardServiceFields {
   readonly enrollmentStatus: string;
   readonly remoteRecovery: string | null;
   readonly remoteEndpoint: string | null;
+  /**
+   * Every route phones and tablets can reach this PC on, as the bridge reports them (`.local`
+   * name, LAN addresses, then tailnet). Empty when nothing listens.
+   */
+  readonly endpoints: readonly string[];
+  /** This PC's name as the bridge shows it to phones (`hostLabel`), once ready. */
+  readonly hostLabel: string | null;
+  /** "Allow phones on this network" (LANP-7). Read at each launch of the bridge. */
+  readonly allowsLAN: boolean;
 }
 
 const INITIAL: PointGuardServiceFields = {
@@ -59,6 +74,7 @@ const INITIAL: PointGuardServiceFields = {
   devices: [],
   deviceUpdates: new Set(),
   restartRequired: false,
+  lanRestartPending: false,
   hasPendingAuthCleanup: false,
   hasPendingEnrollmentCleanup: false,
   cwd: '',
@@ -68,6 +84,9 @@ const INITIAL: PointGuardServiceFields = {
   enrollmentStatus: '',
   remoteRecovery: null,
   remoteEndpoint: null,
+  endpoints: [],
+  hostLabel: null,
+  allowsLAN: true,
 };
 
 // MARK: - JSON access (the Swift PiJSONValue subscripts)
@@ -87,6 +106,11 @@ export function text(value: JsonValue | undefined): string | null {
 /** The array's elements, or none. */
 export function values(value: JsonValue | undefined): JsonValue[] {
   return Array.isArray(value) ? value : [];
+}
+
+/** The array's string elements, or none. */
+export function strings(value: JsonValue | undefined): string[] {
+  return values(value).filter((item): item is string => typeof item === 'string');
 }
 
 function describeError(error: unknown): string {
@@ -169,6 +193,40 @@ export function phoneAccessSummary(terminals: string, workspaceManagement: boole
   return 'No access to agents, terminals or Point Guard chat.';
 }
 
+// MARK: - Phone network (the Swift PointGuardPhoneNetwork)
+
+/**
+ * Why phones and tablets cannot reach this PC right now, or null when they can (or the bridge has
+ * not reported yet). The bridge's own recovery wins; without one, LAN off and no tailnet is the
+ * only case that mentions Tailscale.
+ */
+export function phoneReachabilityMessage({
+  ready,
+  endpoints,
+  recovery,
+  allowsLAN,
+}: {
+  ready: boolean;
+  endpoints: readonly string[];
+  recovery: string | null;
+  allowsLAN: boolean;
+}): string | null {
+  if (!ready) return null;
+  if (recovery !== null && recovery !== '') return recovery;
+  if (endpoints.length > 0) return null;
+  return allowsLAN
+    ? 'No Wi-Fi or wired network address is available on this PC. Join a network or connect Tailscale; phone access starts automatically.'
+    : 'Phones on this network are turned off, and Tailscale is not connected. Connect Tailscale, or turn on Allow phones on this network in Point Guard settings.';
+}
+
+/**
+ * Whether changing the setting to `allowed` needs a restart: only when a launch already passed a
+ * different value to the bridge (null: no launch has read it yet).
+ */
+export function lanNeedsRestart(launched: boolean | null, allowed: boolean): boolean {
+  return launched !== null && launched !== allowed;
+}
+
 // MARK: - The state
 
 export interface PointGuardServiceOptions {
@@ -198,6 +256,7 @@ export class PointGuardServiceState {
   private readonly onConnection: PointGuardServiceOptions['onConnection'];
   private readonly onDisconnect: PointGuardServiceOptions['onDisconnect'];
   private runtimeGeneration = 0;
+  private refreshSequence = 0;
   private authGeneration = 0;
   private enrollmentGeneration = 0;
   private activeAttemptId: string | null = null;
@@ -206,6 +265,13 @@ export class PointGuardServiceState {
   private launchCwd: string | null = null;
   private snapshot: PointGuardSnapshot | null = null;
   private unlisten: (() => void) | null = null;
+  /**
+   * Apply and restart is needed for new credentials or folder (`settingsRestartRequired`), or a
+   * LAN setting the running bridge has not picked up (`lanRestartPending`). `restartRequired` is
+   * derived from both, so reverting the LAN setting clears only its own reason.
+   */
+  private settingsRestartRequired = false;
+  private lanRestartPending = false;
 
   constructor(options: PointGuardServiceOptions = {}) {
     this.backend = options.backend ?? pointGuardBackend;
@@ -224,6 +290,14 @@ export class PointGuardServiceState {
   }
   private set(patch: Partial<PointGuardServiceFields>): void {
     this.store.setState(patch);
+  }
+  private setRestartReasons(reasons: { settings?: boolean; lan?: boolean }): void {
+    if (reasons.settings !== undefined) this.settingsRestartRequired = reasons.settings;
+    if (reasons.lan !== undefined) this.lanRestartPending = reasons.lan;
+    this.set({
+      restartRequired: this.settingsRestartRequired || this.lanRestartPending,
+      lanRestartPending: this.lanRestartPending,
+    });
   }
 
   get phase(): string {
@@ -268,9 +342,17 @@ export class PointGuardServiceState {
       ready: snapshot.ready,
       running: snapshot.running,
       layout: snapshot.layout,
+      allowsLAN: snapshot.allowsLan,
       ...(snapshot.error !== (previous?.error ?? null) ? { error: snapshot.error } : {}),
       ...(snapshot.ready ? { remoteEndpoint: snapshot.remoteEndpoint } : {}),
     });
+    // A running child says which LAN setting it launched with, so the LAN reason follows it: a
+    // launch that read the saved value (a restart, or the backend's own restart after a crash)
+    // clears it, and a change saved after that launch read the old value keeps it.
+    if (snapshot.running && snapshot.launchedAllowsLan !== null) {
+      const pending = lanNeedsRestart(snapshot.launchedAllowsLan, snapshot.allowsLan);
+      if (pending !== this.lanRestartPending) this.setRestartReasons({ lan: pending });
+    }
     if (snapshot.ready && previous?.ready !== true) void this.becameReady();
   }
 
@@ -309,9 +391,13 @@ export class PointGuardServiceState {
 
   async refresh(): Promise<void> {
     const generation = this.runtimeGeneration;
+    // Overlapping refreshes (the Devices timer) can finish out of order; only the latest writes.
+    const sequence = ++this.refreshSequence;
+    const current = () =>
+      generation === this.runtimeGeneration && sequence === this.refreshSequence;
     try {
       const status = await this.request('status');
-      if (generation !== this.runtimeGeneration) return;
+      if (!current()) return;
       const activeCwd = text(field(status, 'cwd')) ?? '';
       const recovery = field(status, 'remoteRecovery');
       const remoteRecovery = [text(field(recovery, 'message')), text(field(recovery, 'recovery'))]
@@ -321,15 +407,20 @@ export class PointGuardServiceState {
         activeCwd,
         cwd: activeCwd,
         remoteRecovery: remoteRecovery === '' ? null : remoteRecovery,
+        // Routes change while running (the bridge rebinds when addresses change).
+        endpoints: strings(field(status, 'endpoints')),
+        hostLabel: text(field(status, 'hostLabel')),
         selectedProvider: text(field(status, 'provider')) ?? '',
         selectedModel: text(field(status, 'model')) ?? '',
       });
       const providers = values(field(await this.request('providers'), 'providers'));
+      if (!current()) return;
       this.set({ providers });
       const devices = values(field(await this.request('devices.list'), 'devices'));
+      if (!current()) return;
       this.set({ devices });
     } catch (error) {
-      this.error = describeError(error);
+      if (current()) this.error = describeError(error);
     }
   }
 
@@ -405,7 +496,7 @@ export class PointGuardServiceState {
         if (state !== 'pending') {
           this.activeAttemptId = null;
           if (state === 'complete') {
-            this.set({ restartRequired: true });
+            this.setRestartReasons({ settings: true });
             await this.refresh();
           }
           return;
@@ -489,7 +580,7 @@ export class PointGuardServiceState {
       if (this.s.ready) {
         await this.request('runtime.configure', { cwd: folder });
         this.launchCwd = null;
-        this.set({ restartRequired: true });
+        this.setRestartReasons({ settings: true });
       } else {
         // Explicit recovery override is passed to the next owned launch;
         // the runtime still validates schema/lock/private state before saving.
@@ -502,21 +593,58 @@ export class PointGuardServiceState {
     }
   }
 
-  async connectPhone(): Promise<void> {
-    const generation = ++this.enrollmentGeneration;
-    const lifetime = this.runtimeGeneration;
-    const remoteEndpoint = this.s.remoteEndpoint;
-    if (remoteEndpoint === null) {
-      this.error =
-        'Connect Tailscale on this PC, then restart Point Guard to enable phone pairing.';
+  /** Why phones and tablets cannot reach this PC now, for Devices; null when they can. */
+  get reachabilityMessage(): string | null {
+    const s = this.s;
+    return phoneReachabilityMessage({
+      ready: s.ready,
+      endpoints: s.endpoints,
+      recovery: s.remoteRecovery,
+      allowsLAN: s.allowsLAN,
+    });
+  }
+
+  /**
+   * Saves "Allow phones on this network" and applies it: a running, idle service restarts now;
+   * a busy or starting one asks for Apply and restart; a stopped one uses it next start.
+   */
+  async setAllowsLAN(allowed: boolean, chatBusy = false): Promise<void> {
+    if (allowed === this.s.allowsLAN) return;
+    try {
+      await this.backend.setAllowsLAN(allowed);
+    } catch (error) {
+      this.error = describeError(error);
       return;
     }
+    this.set({ allowsLAN: allowed });
+    // No child yet: a launch that has not read the setting will use the new value.
+    const launched = this.snapshot?.running === true ? this.snapshot.launchedAllowsLan : null;
+    if (!lanNeedsRestart(launched, allowed)) {
+      this.setRestartReasons({ lan: false });
+      return;
+    }
+    // Pending until a restart succeeds (`restart` clears it), so a failed automatic restart
+    // still offers Apply and restart.
+    this.setRestartReasons({ lan: true });
+    if (!this.s.ready || chatBusy) return;
+    await this.restart(chatBusy);
+  }
+
+  /**
+   * Creates a one-time pairing code for a phone or tablet (Devices › Add device). The bridge puts
+   * every listening route in it; with none it answers with recovery copy.
+   */
+  async createPairingCode(): Promise<void> {
+    const generation = ++this.enrollmentGeneration;
+    const lifetime = this.runtimeGeneration;
     const oldId = text(field(this.s.enrollment, 'enrollmentId'));
     this.set({ enrollment: null, enrollmentStatus: '' });
     if (oldId !== null) this.pendingEnrollmentCleanup.add(oldId);
     if (!(await this.retryEnrollmentCleanup()) || generation !== this.enrollmentGeneration) return;
     try {
-      const result = await this.request('pairing.create', { endpoint: remoteEndpoint });
+      // The runtime chooses every route it listens on (LANP-3); with none it answers
+      // with its own recovery copy, so the code never pins one advertised address.
+      const result = await this.request('pairing.create', {});
       if (lifetime !== this.runtimeGeneration) return;
       if (generation !== this.enrollmentGeneration) {
         const id = text(field(result, 'enrollmentId'));
@@ -531,7 +659,7 @@ export class PointGuardServiceState {
   }
 
   /**
-   * The Connect phone sheet's status poll: refresh the pending pairing code every `intervalMs`
+   * The Add device sheet's status poll: refresh the pending pairing code every `intervalMs`
    * until it is used, closed or replaced, `cancelled()` says so, or the code expires (`expiresAt`,
    * ms since the epoch) - an expired code can never be consumed, so asking is pointless.
    */
@@ -659,7 +787,9 @@ export class PointGuardServiceState {
     }
     try {
       await this.backend.restart(this.launchCwd ?? undefined);
-      this.set({ restartRequired: false });
+      // The LAN reason follows the new child's snapshot (`apply`): a change saved while this
+      // restart was in flight stays pending.
+      this.setRestartReasons({ settings: false });
     } catch (error) {
       this.error = describeError(error);
     }
@@ -684,6 +814,7 @@ export class PointGuardServiceState {
     this.set({
       activeCwd: '',
       remoteRecovery: null,
+      endpoints: [],
       auth: null,
       enrollment: null,
       enrollmentStatus: '',

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow, agentRowSelector } from '../fixtures/sidebar.ts';
+import { waitForSavedFile } from '../fixtures/savedFile.ts';
 
 interface SpyWindow {
   __PU_OPENER_SPY__?: string[];
@@ -112,10 +113,8 @@ describe('Files', () => {
     await browser.keys('// saved'.split(''));
     await expect($('[data-testid="file-pane-dirty"]')).toBeDisplayed({ wait: 10_000 });
     await save();
-    await browser.waitUntil(() => readFileSync(appFile, 'utf8').includes('// saved'), {
-      timeout: 15_000,
-      timeoutMsg: `app.ts on disk is ${JSON.stringify(readFileSync(appFile, 'utf8'))}`,
-    });
+    await waitForSavedFile(appFile, '// saved', 'app.ts');
+    // Once saved, the app holds no handle: a plain read must succeed.
     expect(readFileSync(appFile, 'utf8')).toBe(`${APP_SOURCE}// saved`);
     await expect($('[data-testid="file-pane-dirty"]')).not.toBeExisting({ wait: 10_000 });
   });

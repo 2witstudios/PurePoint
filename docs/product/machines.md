@@ -40,7 +40,7 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 ! [MACH-002] The existing daemon protocol is reused unchanged over the forward — no second protocol; IPC-004 is answered for this transport by SSH authentication plus remote socket permissions.
 ! [MACH-003] Remote endpoints never auto-start a daemon. Starting a remote daemon is an explicit user action run over ssh on the remote machine.
 ! [MACH-004] The remote daemon owns its agents. Disconnecting, quitting the app or losing the network never stops remote work.
-! [MACH-005] Project, workspace, selection and persisted-state identity is `(machineId, projectRoot)`; local keys keep their existing form.
+! [MACH-005] A checkout's identity is `(machineId, projectRoot)` (`ProjectKey`): it addresses the checkout's daemon and keys its workspace, selection, layout and draft state; local keys keep their existing form. A project's identity is its project ID from the daemon's git identity report (RF-6, MESH-PROJ.2): checkouts reporting the same ID are one project, and project-level state (order, the project row's expansion) is keyed by it. A daemon that reports no identity falls back to the checkout key.
 ! [MACH-006] The CLI targets a machine only through an explicit `--machine <name>` — agent ids can collide across daemons, so there is no implicit fan-out.
 ! [MACH-007] File and git access for any project goes through a project host abstraction; remote projects use the daemon file/git requests below, confined to registered project roots, their worktrees and agent transcript directories.
 ! [MACH-008] On macOS, machines are registered in `~/.pu/machines.json`, shared by the app and the CLI. (iPad: MACH-011.)
@@ -257,11 +257,11 @@ Findings name the exact change: `MaxStartups` below 30 → `MaxStartups 30:<rate
 - **Mux relay outlives its client**: a client that vanished without closing stdin (a killed `ssh.exe` whose sshd has not noticed yet) leaves the relay with no input; the 60 s input timeout ends it and its daemon connections.
 - **Slow or stalled links**: every remote file and git call runs off Swift's shared concurrency pool (a dedicated queue per git service and for host I/O), so a degraded machine cannot stall local projects.
 
-## Home sessions and Environments
+## Home sessions and the Computers section
 
-The desktop Environments sidebar starts with the current machine and then lists connected or saved SSH machines. Each machine groups its account's Home sessions above its registered projects. A machine's **+** and the New shortcut in that machine context open the same terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+The desktop sidebar is project-first ([desktop-app.md](desktop-app.md) APP-020): machines are not a level of the project tree but a location badge on each checkout and a location filter. Below the projects, the Computers section starts with the current computer and then lists connected or saved SSH machines by name, each with its connection state and its account's Home sessions. A machine's **+** and the New shortcut in that machine context open the same terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
 
-**Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered project appears under the machine after Git and PurePoint initialization succeed.
+**Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered folder appears as a checkout under its project (or as a new project) after Git and PurePoint initialization succeed.
 
 Home agent IDs, receipts and layouts belong to the authenticated daemon account and live in its private state beside the project registry. They are separate from the home directory used as the process's working directory. Registering or removing a project does not affect Home sessions. Restarting a client can reattach to a live terminal. Restarting the daemon preserves the agent records and provider-native chat session identifiers. A machine that cannot report its Home workspace must never fall back to the computer running the UI.
 

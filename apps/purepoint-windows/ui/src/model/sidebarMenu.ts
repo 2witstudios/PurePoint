@@ -17,6 +17,9 @@ import {
   projectIsRemote,
   projectName,
 } from './sidebarItem.ts';
+import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
+import { isUnpublished } from './publishProject.ts';
+import type { OpenAtTarget } from './openAtComputer.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -52,8 +55,30 @@ export type SidebarMenuAction =
   | { readonly kind: 'retryLayout'; readonly projectId: string }
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
-  | { readonly kind: 'moveProjectUp'; readonly projectId: string }
-  | { readonly kind: 'moveProjectDown'; readonly projectId: string };
+  /** Add a remote to a checkout with none, and push (MESH-PROJ.3, contract C4). */
+  | { readonly kind: 'publishProject'; readonly projectId: string }
+  /** Open at <computer>… (MESH-PROJ.4): clone the project there; null `machineId` is this PC. */
+  | { readonly kind: 'openAtComputer'; readonly groupId: string; readonly machineId: string | null }
+  /** Projects move whole, by project ID, in this client's order (D-H18). */
+  | { readonly kind: 'moveProjectUp'; readonly groupId: string }
+  | { readonly kind: 'moveProjectDown'; readonly groupId: string };
+
+/** Whether the daemon carries the action out, so it waits for a reachable computer. */
+export function needsLiveDaemon(action: SidebarMenuAction): boolean {
+  switch (action.kind) {
+    case 'killWorkspace':
+    case 'killWorktreeAgents':
+    case 'deleteWorktree':
+    case 'killAllProjectAgents':
+    case 'removeProject':
+    case 'publishProject':
+    case 'startDaemon':
+    case 'renameWorkspace':
+      return true;
+    default:
+      return false;
+  }
+}
 
 /** One line of a sidebar menu. */
 export type SidebarMenuEntry =
@@ -77,16 +102,22 @@ const SEPARATOR: SidebarMenuEntry = { type: 'separator' };
  * "Machine", no Point Guard folders, nothing unsaved).
  */
 export interface SidebarMenuContext {
-  /** `AppState.siblingProjects(of:)`: the project ids listed beside this project, in order. */
-  readonly siblingProjectIds?: (project: ProjectSnapshot) => readonly string[];
+  /**
+   * The IDs of the projects the sidebar shows, in this client's order: Move Up/Down step among
+   * these, so a project the location filter hides is not a place to step to.
+   */
+  readonly projectGroupIds?: () => readonly string[];
   /** The name of the machine a remote project lives on. */
   readonly machineName?: (project: ProjectSnapshot) => string | null;
   /** `AppState.isPointGuardFolder(_:)`. */
   readonly isPointGuardFolder?: (root: string) => boolean;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
   readonly unsavedFileNames?: (project: ProjectSnapshot) => readonly string[];
-  /** `MachineState.unsavedFileNames`: unsaved files across a machine's projects. */
-  readonly machineUnsavedFileNames?: (machine: MachineSnapshot) => readonly string[];
+  /**
+   * The computers "Open at <computer>…" offers for a project (MESH-PROJ.4): connected, with a
+   * running daemon and no checkout of it (`AppState.openAtTargets`).
+   */
+  readonly openAtTargets?: (group: ProjectGroup) => readonly OpenAtTarget[];
 }
 
 /** A row's context menu, top to bottom. Empty for rows without one. */
@@ -94,18 +125,95 @@ export function contextMenu(
   node: SidebarNode,
   context: SidebarMenuContext = {},
 ): SidebarMenuEntry[] {
+  let entries: SidebarMenuEntry[];
   switch (node.kind) {
     case 'workspace':
-      return workspaceMenu(node.workspace);
+      entries = workspaceMenu(node.workspace);
+      break;
     case 'worktree':
-      return worktreeMenu(node.worktree, node.projectId);
+      entries = worktreeMenu(node.worktree, node.projectId);
+      break;
     case 'project':
-      return projectMenu(node.project, context);
+      entries = projectMenu(node.project, context);
+      break;
+    case 'projectGroup':
+      return projectGroupMenu(node.group, context);
     case 'machine':
       return machineMenu(node.machine);
     case 'sectionHeader':
+    case 'addProjectPrompt':
       return [];
   }
+  const location = node.location ?? null;
+  const reason = unreachableReason(location);
+  const machineId = location?.machineId ?? null;
+  if (location === null || reason === null || machineId === null) return entries;
+  const unreachableEntries = unreachable(entries, reason, machineId);
+  // A computer the user disconnected is one click from back (MESH-TREE.1).
+  if (location.health.kind !== 'disconnected') return unreachableEntries;
+  return [
+    item(`Connect ${location.name}`, { kind: 'connectMachine', machineId }),
+    ...unreachableEntries,
+  ];
+}
+
+/**
+ * `entries` for a row whose computer cannot be reached: every action its daemon carries out is
+ * disabled, under a first line that says why.
+ */
+export function unreachable(
+  entries: readonly SidebarMenuEntry[],
+  reason: string,
+  machineId: string,
+): SidebarMenuEntry[] {
+  return [
+    item(reason, { kind: 'showConnectionLog', machineId }, false),
+    SEPARATOR,
+    ...entries.map((entry) =>
+      entry.type === 'action' && needsLiveDaemon(entry.action)
+        ? { ...entry, isEnabled: false }
+        : entry,
+    ),
+  ];
+}
+
+/**
+ * A project row's menu: Open at <computer>… for each connected computer without a checkout of it,
+ * Publish… for a project with no remote (its one checkout's), then moving the whole project among
+ * the others (by project ID).
+ */
+function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): SidebarMenuEntry[] {
+  const entries: SidebarMenuEntry[] = [];
+  for (const target of context.openAtTargets?.(group) ?? []) {
+    entries.push(
+      item(`Open at ${target.name}…`, {
+        kind: 'openAtComputer',
+        groupId: group.id,
+        machineId: target.machineId,
+      }),
+    );
+  }
+  const only = group.checkouts.length === 1 ? group.checkouts[0] : undefined;
+  if (group.remoteKey === null && only !== undefined && isUnpublished(only.project)) {
+    if (entries.length > 0) entries.push(SEPARATOR);
+    // Disabled, like every daemon action, while its computer cannot be reached.
+    entries.push(
+      item(
+        'Publish…',
+        { kind: 'publishProject', projectId: only.project.projectId },
+        isReachable(only.location),
+      ),
+    );
+  }
+  const ids = context.projectGroupIds?.() ?? [];
+  const index = ids.indexOf(group.id);
+  if (ids.length < 2 || index === -1) return entries;
+  if (entries.length > 0) entries.push(SEPARATOR);
+  entries.push(
+    item('Move Up', { kind: 'moveProjectUp', groupId: group.id }, index > 0),
+    item('Move Down', { kind: 'moveProjectDown', groupId: group.id }, index < ids.length - 1),
+  );
+  return entries;
 }
 
 export interface SidebarAccessibilityAction {
@@ -232,18 +340,14 @@ function projectMenu(project: ProjectSnapshot, context: SidebarMenuContext): Sid
     );
     entries.push(SEPARATOR);
   }
+  // A repository with no identifying remote can get one (MESH-PROJ.3).
+  if (isUnpublished(project)) {
+    entries.push(item('Publish…', { kind: 'publishProject', projectId }));
+    entries.push(SEPARATOR);
+  }
   const isRemote = projectIsRemote(project);
   if (isRemote && project.layoutError !== null) {
     entries.push(item('Retry Layout', { kind: 'retryLayout', projectId }));
-  }
-  const siblings = context.siblingProjectIds?.(project) ?? null;
-  const index = siblings?.indexOf(projectId) ?? -1;
-  if (siblings !== null && siblings.length > 1 && index !== -1) {
-    entries.push(item('Move Up', { kind: 'moveProjectUp', projectId }, index > 0));
-    entries.push(
-      item('Move Down', { kind: 'moveProjectDown', projectId }, index < siblings.length - 1),
-    );
-    entries.push(SEPARATOR);
   }
   if (isRemote) {
     // Hiding is this device's choice; removing changes the machine for every device.
@@ -295,14 +399,6 @@ function unsavedFileNames(
 }
 
 export const sidebarConfirmation = {
-  disconnect(machine: MachineSnapshot, unsaved: readonly string[]): SidebarConfirmation {
-    return confirmation(
-      `Disconnect ${machine.name}?`,
-      'Its projects close in PurePoint until you connect again.' + unsavedWarning(unsaved),
-      'Disconnect',
-    );
-  },
-
   /** `unsaved` is `MachineState.unsavedFileNames` across the machine's projects. */
   removeMachine(machine: MachineSnapshot, unsaved: readonly string[] = []): SidebarConfirmation {
     return confirmation(

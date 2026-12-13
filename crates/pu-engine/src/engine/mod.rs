@@ -7,14 +7,25 @@ mod chat_actions;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
+mod control;
 mod definitions;
 mod fs_ops;
+mod git_identity;
+mod guardian_link;
 mod helpers;
 mod inventory;
+mod launch_runs;
+pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
+mod machine_identity;
+mod mesh;
+mod placement;
+pub use machine_identity::MachineIdentityState;
 mod point_guard;
 mod pty_operations;
+mod push;
 pub(crate) mod workspace_context;
+pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
 mod scheduler;
@@ -42,6 +53,7 @@ use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
+use crate::principal::Principal;
 use crate::pty_manager::{AgentHandle, NativePtyHost};
 #[cfg(unix)]
 use crate::pty_manager::{descendants_from_tree, snapshot_process_tree};
@@ -72,6 +84,9 @@ pub(super) struct SpawnParams {
     placement: Option<pu_core::types::SpawnPlacement>,
     /// Chat or terminal; unset uses the configured mode or capability-based default.
     mode: Option<pu_core::types::AgentMode>,
+    /// Fetch the base before creating a new worktree (C6): the request's
+    /// `fetch_base` unless `allow_local_base` overrides it.
+    fetch_base: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -102,9 +117,30 @@ type EarlyChatStartProbe = (
 pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
+    /// Opened once at startup (MESH-ID); unset when there is none.
+    machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// This computer's mesh state (MESH-ROOT); unset without a state home.
+    mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
+    /// Revoked mesh members' principal keys (C20).
+    revocations: mesh::Revocations,
+    /// Held across every mesh request that changes the mesh state, so two
+    /// never edit the policy at once (P1 gate A2; the store's file lock
+    /// covers the CLI).
+    mesh_edits: tokio::sync::Mutex<()>,
+    /// Durable runs, control and operations (MESH-STATE); unset when the
+    /// daemon has no state home (most unit tests).
+    engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
+    /// Each agent's current run as status reports it, kept in step with
+    /// `engine_state` so status never waits on the database.
+    run_states: Arc<std::sync::Mutex<HashMap<String, pu_core::protocol::AgentRunState>>>,
+    /// Per-agent control locks and active writers (C13).
+    controls: control::Controls,
+    /// The run guardian's state (C14).
+    guardian: Arc<guardian_link::GuardianLink>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
     trigger_epoch: String,
+    push: Arc<crate::push::PushService>,
     native_sources: Arc<crate::signals::NativeSources>,
     project_registry_path: Option<std::path::PathBuf>,
     project_registry_updates: Arc<Mutex<()>>,
@@ -143,8 +179,17 @@ pub struct Engine {
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
-    /// Signalled whenever a project is added, removed or reordered in the registry.
+    /// Signalled whenever a project is added, removed or reordered in the
+    /// registry, or a registered project's git identity changes.
     projects_changed: tokio::sync::broadcast::Sender<()>,
+    /// Registered projects' git identities, refreshed by watching `.git`.
+    git_identities: Arc<git_identity::GitIdentities>,
+    /// Clones in flight, by request ID; signalled to cancel one.
+    clones: placement::Clones,
+    /// Keys local-only projects (D-H16); read lazily from `install_id_path`.
+    install_id: std::sync::OnceLock<String>,
+    /// `<daemon state dir>/install-id`; `None` keeps a per-engine random ID.
+    install_id_path: Option<std::path::PathBuf>,
     /// Whether startup finished checking the legacy registry for removals.
     registry_scan_done: tokio::sync::watch::Sender<bool>,
     /// Agents with a resume in progress, so two resumes of one agent can never
@@ -172,6 +217,10 @@ pub struct Engine {
     /// Per project, held while Git adds or removes a worktree for a spawn or
     /// worktree creation: Git cannot add worktrees to one repository at once.
     worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// Per repository (git common dir), held while a fetch-first worktree
+    /// fetches its base: our own fetches of one repository would otherwise
+    /// race for `refs/remotes/...` locks. Never held with a project lock.
+    worktree_fetch: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// Probes in progress by probe key, so concurrent callers share one.
     agent_probe_flights: ProbeFlights,
     /// Last automatic terminal fallback that cannot be recomputed passively.
@@ -272,6 +321,12 @@ fn resolve_catalog_executable(
 
 impl Engine {
     /// Keep browser profiles and screenshots in `dir` instead of `~/.pu/browser`.
+    /// Keep push devices in `dir` instead of `~/.pu/push`.
+    pub fn with_push_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.push = Arc::new(crate::push::PushService::new(Some(dir)));
+        self
+    }
+
     pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
         self
@@ -284,8 +339,19 @@ impl Engine {
 
     pub fn new() -> Self {
         Self {
+            machine_identity: std::sync::OnceLock::new(),
+            mesh: std::sync::OnceLock::new(),
+            revocations: Default::default(),
+            mesh_edits: tokio::sync::Mutex::new(()),
+            engine_state: std::sync::OnceLock::new(),
+            run_states: Arc::default(),
+            controls: Default::default(),
+            guardian: Arc::default(),
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            push: Arc::new(crate::push::PushService::new(
+                pu_core::paths::global_pu_dir().ok().map(|d| d.join("push")),
+            )),
             trigger_epoch: pu_core::id::session_id(),
             native_sources: Arc::default(),
             project_registry_path: None,
@@ -310,6 +376,10 @@ impl Engine {
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
+            git_identities: Arc::default(),
+            clones: Default::default(),
+            install_id: std::sync::OnceLock::new(),
+            install_id_path: None,
             registry_scan_done: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -326,6 +396,7 @@ impl Engine {
             agent_probes: Arc::default(),
             agent_probe_flights: Default::default(),
             worktree_git: Default::default(),
+            worktree_fetch: Default::default(),
             chat_fallbacks: Arc::default(),
             action_routes: Arc::default(),
             browsers: Arc::default(),
@@ -460,6 +531,18 @@ impl Engine {
             )
         })
         .await;
+        // This incarnation's cgroup base goes with it (P0 gate C6).
+        #[cfg(unix)]
+        if let Some(delegation) = self.guardian.delegation.get() {
+            let base = delegation.base().to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::guardian::cgroup::kill_base(
+                    &base,
+                    std::time::Instant::now() + crate::guardian::SWEEP_DEADLINE,
+                )
+            })
+            .await;
+        }
     }
 
     /// Drain every active session and stop its whole tree with the `kill`
@@ -589,15 +672,51 @@ impl Engine {
         }
     }
 
-    pub async fn handle_request(&self, mut request: Request) -> Response {
+    /// Handles a request from a local client ([`Principal::Local`]).
+    pub async fn handle_request(&self, request: Request) -> Response {
+        self.handle_request_as(&Principal::Local, request).await
+    }
+
+    /// Handles a request on behalf of `principal`, which must be allowed to call it
+    /// (see [`crate::principal`]); otherwise the reply is `not_granted`.
+    pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
+        // REVOKED wins over not_granted (C20): a revoked peer gets REVOKED for
+        // everything. Per-request authorization against the signed policy is
+        // MESH-ISSUE.24.
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return *revoked;
+        }
+        if let Err(denied) = principal.authorize(&request) {
+            return denied.into_response();
+        }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
         }
 
-        self.handle_prepared_request(request).await
+        self.handle_prepared_request_as(principal, request).await
     }
 
+    /// Handles a prepared request from a local client.
+    #[cfg(test)]
     pub(crate) async fn handle_prepared_request(&self, request: Request) -> Response {
+        self.handle_prepared_request_as(&Principal::Local, request)
+            .await
+    }
+
+    /// Handles a prepared request on behalf of `principal`.
+    pub(crate) async fn handle_prepared_request_as(
+        &self,
+        principal: &Principal,
+        request: Request,
+    ) -> Response {
+        // Checked again here: preparation may rewrite a request, and this is the
+        // one entry every dispatch path shares.
+        if let Err(revoked) = self.refuse_revoked(principal) {
+            return *revoked;
+        }
+        if let Err(denied) = principal.authorize(&request) {
+            return denied.into_response();
+        }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -667,6 +786,10 @@ impl Engine {
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,
+            Request::PushRegister { device } => self.handle_push_register(device),
+            Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
+            Request::PushDevices => self.handle_push_devices(),
+            Request::PushTest { device_id } => self.handle_push_test(&device_id).await,
             Request::OpenMachineHome => self.handle_open_machine_home().await,
             Request::SpawnMachineHome {
                 scope,
@@ -737,6 +860,39 @@ impl Engine {
                     .await
             }
             Request::Shutdown => Response::ShuttingDown,
+            Request::PublishProject {
+                project_root,
+                remote_url,
+                remote_name,
+                push,
+            } => {
+                self.handle_publish_project(&project_root, &remote_url, remote_name, push)
+                    .await
+            }
+            Request::SuggestCloneDir { remote_url } => self.suggest_clone_dir(&remote_url),
+            Request::CloneProject {
+                request_id,
+                remote_url,
+                dest_dir,
+            } => {
+                self.clone_project(principal, &request_id, &remote_url, &dest_dir, None)
+                    .await
+            }
+            Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
+            request @ (Request::MeshCreate { .. }
+            | Request::MeshStatus
+            | Request::MeshSign { .. }
+            | Request::MeshJoin { .. }
+            | Request::MeshLeave { .. }
+            | Request::MeshPolicyApply { .. }
+            | Request::MeshGrant { .. }
+            | Request::MeshRevoke { .. }
+            | Request::MeshAdminImport { .. }
+            | Request::MeshRecover { .. }) => self.handle_mesh(request).await,
+            Request::RecoverRun {
+                agent_id,
+                mark_interrupted,
+            } => self.handle_recover_run(&agent_id, mark_interrupted).await,
             Request::Status {
                 project_root,
                 agent_id,
@@ -749,9 +905,19 @@ impl Engine {
                 project_root,
                 name,
                 base,
+                fetch_base,
+                allow_local_base,
             } => {
-                self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
-                    .await
+                // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+                let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
+                self.handle_create_worktree(
+                    &project_root,
+                    name,
+                    base,
+                    parent_worktree_id,
+                    fetch_base,
+                )
+                .await
             }
             Request::NestedWorktree { .. } => unreachable!("validated above"),
             Request::Kill {
@@ -1315,10 +1481,14 @@ impl Engine {
             placement,
             mode,
             prefer_chat: _,
+            fetch_base,
+            allow_local_base,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
         };
+        // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
+        let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
         self.handle_spawn(SpawnParams {
             project_root,
             prompt,
@@ -1336,13 +1506,21 @@ impl Engine {
             trigger,
             placement,
             mode,
+            fetch_base,
         })
         .await
     }
 
     async fn handle_health(&self) -> Response {
         let sessions = self.sessions.lock().await;
+        let (machine_id, machine_identity_error) = match self.machine_identity() {
+            Some(Ok(key)) => (Some(key.machine_id()), None),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
+        };
         Response::HealthReport {
+            machine_id,
+            machine_identity_error,
             pid: std::process::id(),
             uptime_seconds: self.start_time.elapsed().as_secs(),
             protocol_version: PROTOCOL_VERSION,
@@ -1652,6 +1830,8 @@ mod tests {
                 no_trigger: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
 
@@ -1715,6 +1895,8 @@ mod tests {
                 no_trigger: true,
                 trigger: None,
                 placement: Some(placement.clone()),
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let agent_id = match resp {
@@ -2255,6 +2437,8 @@ mod workspace_catalog_tests {
                 project_root: root.clone(),
                 name: Some("terminal-fixture".into()),
                 base: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         else {

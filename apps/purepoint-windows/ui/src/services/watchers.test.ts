@@ -136,19 +136,70 @@ describe('watcher service', () => {
 
   it('releases only for requests that remove a worktree', () => {
     expect(
-      watchers.releasePathFor({
+      watchers.releasePathsFor({
         type: 'kill',
         project_root: 'C:\\p\\',
         target: { worktree: 'wt-2' },
       }),
-    ).toBe('C:\\p\\.pu\\worktrees\\wt-2');
+    ).toEqual(['C:\\p\\.pu\\worktrees\\wt-2']);
     expect(
-      watchers.releasePathFor({ type: 'kill', project_root: '/home/u/p', target: 'all_worktrees' }),
-    ).toBe('/home/u/p/.pu/worktrees');
+      watchers.releasePathsFor({
+        type: 'kill',
+        project_root: '/home/u/p',
+        target: 'all_worktrees',
+      }),
+    ).toEqual(['/home/u/p/.pu/worktrees']);
     expect(
-      watchers.releasePathFor({ type: 'kill', project_root: 'C:\\p', target: { agent: 'ag-1' } }),
-    ).toBeNull();
-    expect(watchers.releasePathFor({ type: 'status', project_root: 'C:\\p' })).toBeNull();
+      watchers.releasePathsFor({ type: 'kill', project_root: 'C:\\p', target: { agent: 'ag-1' } }),
+    ).toEqual([]);
+    expect(watchers.releasePathsFor({ type: 'status', project_root: 'C:\\p' })).toEqual([]);
+  });
+
+  it('releases the path the daemon reported for a worktree', () => {
+    const known = new Map([
+      ['wt-1', 'C:\\p\\.pu\\worktrees\\wt-1'],
+      ['wt-2', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2'],
+    ]);
+    expect(
+      watchers.releasePathsFor(
+        { type: 'delete_worktree', project_root: 'C:\\p', worktree_id: 'wt-2' },
+        known,
+      ),
+    ).toEqual(['C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2']);
+    expect(
+      watchers.releasePathsFor(
+        { type: 'kill', project_root: 'C:\\p', target: { worktree: 'wt-2' } },
+        known,
+      ),
+    ).toEqual(['C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2']);
+    expect(
+      watchers.releasePathsFor(
+        { type: 'kill', project_root: 'C:\\p', target: 'all_worktrees' },
+        known,
+      ),
+    ).toEqual(['C:\\p\\.pu\\worktrees', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2']);
+  });
+
+  it('releases and restores every directory of a multi-path release', async () => {
+    let token = 0;
+    invoke.mockImplementation((command) =>
+      Promise.resolve(command === 'watchers_release' ? { token: ++token, released: 1 } : 1),
+    );
+    const failure = new Error('locked');
+    const known = new Map([['wt-2', '/home/u/.pu/worktrees/p-1/wt-2']]);
+    await expect(
+      watchers.sendReleasingWatchers(
+        { type: 'kill', project_root: '/home/u/p', target: 'all_worktrees' },
+        () => Promise.reject(failure),
+        known,
+      ),
+    ).rejects.toBe(failure);
+    expect(invoke).toHaveBeenCalledWith('watchers_release', { path: '/home/u/p/.pu/worktrees' });
+    expect(invoke).toHaveBeenCalledWith('watchers_release', {
+      path: '/home/u/.pu/worktrees/p-1/wt-2',
+    });
+    expect(invoke).toHaveBeenCalledWith('watchers_restore', { token: 1 });
+    expect(invoke).toHaveBeenCalledWith('watchers_restore', { token: 2 });
   });
 
   it('sends other requests without releasing', async () => {

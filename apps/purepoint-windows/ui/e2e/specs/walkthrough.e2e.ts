@@ -15,14 +15,16 @@
 // Only `terminal` agents run and every URL goes to the opener spy, so nothing calls a real AI or
 // opens a browser.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
+import { waitForSavedFile } from '../fixtures/savedFile.ts';
 import {
   agentRow,
   agentRowSelector,
+  checkoutRow,
   launchTerminalFromWorktree,
   projectRow,
   worktreeRow,
@@ -300,9 +302,10 @@ describe('Parity walkthrough', () => {
     const first = await fixture.spawnWorktreeTerminal(WORKTREE);
     await expect(worktreeRow(WORKTREE)).toBeDisplayed({ wait: 30_000 });
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
-    await expect($('[role="tree"][aria-label="Environments"]')).toBeDisplayed();
+    await expect($('[role="tree"][aria-label="Projects"]')).toBeDisplayed();
 
-    await projectRow('e2e-project').click({ button: 'right' });
+    // The project's own actions are on its checkout row; the project row orders projects.
+    await checkoutRow('e2e-project').click({ button: 'right' });
     expect((await menuTitles()).at(-1)).toBe('Remove Project…');
     await shot('sidebar-project-menu');
     await closeSidebarMenu();
@@ -486,10 +489,7 @@ describe('Parity walkthrough', () => {
     await expect($('[data-testid="file-pane-dirty"]')).toBeDisplayed({ wait: 10_000 });
     await browser.keys(['Control', 's']);
     const file = join(worktreePath, 'src', 'app.ts');
-    await browser.waitUntil(() => readFileSync(file, 'utf8').includes('// walkthrough'), {
-      timeout: 15_000,
-      timeoutMsg: `app.ts on disk is ${JSON.stringify(readFileSync(file, 'utf8'))}`,
-    });
+    await waitForSavedFile(file, '// walkthrough', 'app.ts');
     await expect($('[data-testid="file-pane-dirty"]')).not.toBeExisting({ wait: 10_000 });
     await shot('edit-save');
   });

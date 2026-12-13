@@ -11,6 +11,10 @@ import UserNotifications
     @Published private(set) var workspaceSupported = false
     @Published private(set) var workspaceLayoutSupported = false
     @Published private(set) var workspaceLayoutSelectionSupported = false
+    /// Whether the bridge relays browser streams and opens saved workspaces by ID (PHBR).
+    @Published private(set) var browserSupported = false
+    private final class BrowserReference { weak var stream: (any PhoneBrowserStream)? }
+    private var browserStreams: [String: BrowserReference] = [:]
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
     @Published private(set) var localWorktreeRemovalSupported = false
@@ -54,6 +58,10 @@ import UserNotifications
     private var pendingOpen: AgentPendingOpen?
     // Legacy bridge agents may lack a registered project association.
     private var resumeScope: AgentScope?
+    /// An agent a tapped push asked for, opened once its computer's inventory shows it (PUSH-4.2).
+    private var pushScope: AgentScope?
+    /// Bumped whenever a tapped push opens its agent, so the screen shows it.
+    @Published private(set) var pushOpenRevision = 0
     private var workspaceSelection: WorkspaceAgentDestination?
     private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
@@ -246,6 +254,10 @@ import UserNotifications
         self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
         workspaceLayoutSupported = false
         workspaceLayoutSelectionSupported = false
+        browserSupported = false
+        let browsers = browserStreams.values.compactMap(\.stream)
+        browserStreams = [:]
+        for browser in browsers { browser.transportChanged() }
         loading = false; error = nil; discovering = connected
         guard connected else { return }
         let token = generation
@@ -272,10 +284,17 @@ import UserNotifications
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
             workspaceLayoutSupported = (try? envelope.workspace?["layout"].decode(Bool.self)) ?? false
             workspaceLayoutSelectionSupported = (try? envelope.workspace?["layoutSelection"].decode(Bool.self)) ?? false
+            browserSupported = (try? envelope.workspace?["browser"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
             scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
             applyPermission(AgentTerminalPermission(rawValue: envelope.terminals ?? "") ?? .off)
+            return
+        }
+        if envelope.type.hasPrefix("browser.") {
+            guard let event = PhoneBrowserEvent(envelope) else { return }
+            browserStreams[event.streamId]?.stream?.receive(event)
+            if case .closed = event.kind { browserStreams[event.streamId] = nil }
             return
         }
         guard permission != .off, connected, let id = envelope.streamId else { return }
@@ -291,6 +310,7 @@ import UserNotifications
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
         workspaceLayoutSupported = (try? data["workspace"]["layout"].decode(Bool.self)) ?? false
         workspaceLayoutSelectionSupported = (try? data["workspace"]["layoutSelection"].decode(Bool.self)) ?? false
+        browserSupported = (try? data["workspace"]["browser"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
         scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
@@ -330,6 +350,41 @@ import UserNotifications
         }
         return value
     }
+    /// A saved workspace by its ID, for one holding no agent (browser tabs only, PHBR-12).
+    func workspaceLayout(machine: String, project: String, workspaceId: String) async throws -> AgentWorkspaceLayout {
+        guard connected, browserSupported, permission != .off, let request else {
+            throw AgentControlFailure(message: PhoneBrowserDriver.updateNeeded)
+        }
+        let token = generation, revision = permissionRevision
+        let value = try await request("workspace.layout", ["machine": machine, "projectId": project, "workspaceId": workspaceId])
+            .decode(AgentWorkspaceLayout.self)
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Reload workspace tabs.")
+        }
+        return value
+    }
+
+    /// One browser operation on this connection. A stream opened here reports to `stream`
+    /// until it closes or the connection changes.
+    func browserRequest(
+        _ operation: String, _ fields: [String: Any], opening stream: (any PhoneBrowserStream)? = nil
+    ) async throws -> JSONValue {
+        guard connected, browserSupported, permission != .off, let request else {
+            throw AgentControlFailure(message: !connected ? "Not connected to that computer."
+                : !browserSupported ? PhoneBrowserDriver.updateNeeded
+                : "Browsers need Agents and terminals: View or Control on this device.")
+        }
+        let token = generation
+        let value = try await request(operation, fields)
+        guard token == generation else { throw AgentControlFailure(message: "Connection changed. Reopen the browser.") }
+        if let stream, let id = value["streamId"].text {
+            let reference = BrowserReference(); reference.stream = stream
+            browserStreams[id] = reference
+        }
+        return value
+    }
+    func forgetBrowser(streamId: String) { browserStreams[streamId] = nil }
+
     func workspaceRequest(_ operation: String, fields: [String: Any]) async throws -> WorkspaceOperation {
         guard canManage, let request else { throw AgentControlFailure(message: "Workspace management requires control and the separate workspace management grant in Connect Phone.") }
         let token = generation, revision = permissionRevision
@@ -448,7 +503,10 @@ import UserNotifications
         // Resolve its position again in case a reorder finished during the scoped read.
         var current = machines[index]
         guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
-        current.registeredProjects?[currentProjectIndex] = scoped.project
+        var reviewed = WorkspaceProject.keepingIdentities([scoped.project], previous: current.registeredProjects)[0]
+        // The scoped reply carries no saved layout; keep the fleet's until the next refresh.
+        if reviewed.workspaces == nil { reviewed.workspaces = current.registeredProjects?[currentProjectIndex].workspaces }
+        current.registeredProjects?[currentProjectIndex] = reviewed
         let scopedAgentIds = Set(scoped.agents.map(\.id))
         current.agents.removeAll { $0.projectRoot == project || scopedAgentIds.contains($0.id) }
         current.agents.append(contentsOf: scoped.agents)
@@ -541,7 +599,12 @@ import UserNotifications
                 }
                 return result
             }.map { machine in
-                let machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
+                var machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
+                // A failed identity read keeps the checkout's last-known identity (C1 Rev 2.1.2).
+                if let projects = machine.registeredProjects {
+                    machine.registeredProjects = WorkspaceProject.keepingIdentities(
+                        projects, previous: prior.first(where: { $0.id == machine.id })?.registeredProjects)
+                }
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
@@ -645,7 +708,24 @@ import UserNotifications
         }
     }
 
+    /// A tapped push: open its agent now, or once the computer's inventory lists it.
+    func openFromPush(host: String, machine: String, agent: String) {
+        pushScope = AgentScope(host: host, machine: machine, agent: agent)
+        openPushScopeIfListed()
+    }
+
+    private func openPushScopeIfListed() {
+        guard let scope = pushScope, scope.host == host, connected, permission != .off,
+            let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
+            let agent = machine.agents.first(where: { $0.id == scope.agent })
+        else { return }
+        pushScope = nil
+        open(machine: machine, agent: agent, context: generation)
+        if selected == scope { pushOpenRevision += 1 }
+    }
+
     private func resumeAfterReconnect(in inventory: AgentInventory) {
+        if pushScope != nil { openPushScopeIfListed(); if pushScope == nil { return } }
         guard selected == nil else { return }
         if let destination = workspaceSelection {
             guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,

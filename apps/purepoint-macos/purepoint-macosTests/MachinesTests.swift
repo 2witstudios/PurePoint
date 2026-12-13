@@ -404,12 +404,39 @@ struct DaemonProjectHostRequestTests {
     }
 
     @Test func givenProjectRegistryRepliesShouldDecodeRootsAndRemoval() {
-        guard case .projectsChanged(let projects) = decode(#"{"type":"projects_changed","projects":["/a","/b"]}"#)
+        guard case .projectsChanged(let projects, let identities) = decode(#"{"type":"projects_changed","projects":["/a","/b"]}"#)
         else {
             Issue.record("projects_changed did not decode")
             return
         }
         #expect(projects == ["/a", "/b"])
+        // An older daemon sends no identities: the client reads them from the inventory.
+        #expect(identities == nil)
+        guard case .projectsChanged(_, let pushed?) = decode(
+            #"{"type":"projects_changed","projects":["/a"],"identities":[{"project_root":"/a","project_id":"p-abcdefghijklmnop","remote_key":"github.com/o/r","head":"0123"}]}"#)
+        else {
+            Issue.record("projects_changed identities did not decode")
+            return
+        }
+        #expect(pushed["/a"] == ProjectIdentity(projectId: "p-abcdefghijklmnop", remoteKey: "github.com/o/r", head: "0123"))
+        // One unreadable value never loses the roots: a wrong-typed field reads as absent, and an
+        // entry without its root is dropped.
+        guard case .projectsChanged(let roots, let lenient?) = decode(
+            #"{"type":"projects_changed","projects":["/a","/b"],"identities":[{"project_root":"/a","head":123,"project_id":"p-abcdefghijklmnop"},{"project_id":"p-x"}]}"#)
+        else {
+            Issue.record("projects_changed with a bad identity field did not decode")
+            return
+        }
+        #expect(roots == ["/a", "/b"])
+        #expect(lenient == ["/a": ProjectIdentity(projectId: "p-abcdefghijklmnop")])
+        // Only `identities` carries them: any other field name is ignored.
+        guard case .projectsChanged(_, let other) = decode(
+            #"{"type":"projects_changed","projects":["/b"],"entries":[{"project_root":"/b","project_id":"l-abcdefghijklmnop"}]}"#)
+        else {
+            Issue.record("projects_changed with an unknown field did not decode")
+            return
+        }
+        #expect(other == nil)
         guard
             case .projectRemoved(let root, let removed, let suspended, let killed) = decode(
                 #"{"type":"project_removed","project_root":"/a","removed":true,"suspended":["ag-1"],"killed":["sh-2"]}"#)

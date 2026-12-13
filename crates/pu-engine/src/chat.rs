@@ -35,8 +35,9 @@ use crate::chat_revision::RevisionWindow;
 #[path = "chat_sessions.rs"]
 mod sessions;
 
-/// How long a process with nothing to do is kept before it is stopped.
-const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
+/// How long a process with nothing to do is kept before it is stopped, for
+/// launches that ask to be stopped when idle (`Launch::idle_stop`).
+pub(crate) const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_FOR_BACKGROUND_START: Duration = Duration::from_secs(20);
 const EMPTY_SESSION_DELETE_TIMEOUT: Duration = Duration::from_millis(400);
@@ -102,6 +103,12 @@ pub struct Launch {
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
     pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
+    /// Stop the process after this long with nothing to do. `None` keeps it
+    /// running between turns for as long as the agent is in play, so what
+    /// the agent left running (background shell commands, watches, session
+    /// jobs) keeps running too. Even when set, a process that still has
+    /// processes of its own running is never stopped for being idle.
+    pub idle_stop: Option<Duration>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -132,6 +139,9 @@ pub enum ChatError {
     TriggerNotIdle,
     #[error("could not start the agent: {0}")]
     Spawn(String),
+    /// The host process could not become a run (C12, C14).
+    #[error("could not start the agent: {message}")]
+    Run { code: String, message: String },
     #[error(transparent)]
     Driver(#[from] DriverError),
     #[error("no turn is running")]
@@ -255,6 +265,34 @@ struct Process {
 
 /// How to stop the running process, kept outside the session lock so a stop
 /// never waits behind anything else.
+/// How `supervise` reports the end of a host process: `done` for the
+/// session, and the exit for the process's run (C12). A run whose sender is
+/// dropped without an exit is recorded as exited with no code.
+struct Done {
+    done: watch::Sender<bool>,
+    exit: watch::Sender<Option<i32>>,
+    shutdown_killed: Option<Arc<StdMutex<std::collections::HashSet<u32>>>>,
+}
+
+impl Done {
+    fn send(&self, value: bool) -> Result<(), watch::error::SendError<bool>> {
+        self.done.send(value)
+    }
+
+    /// Record how the process ended; one the daemon stopped on its way down
+    /// is `interrupted`.
+    fn exited(&self, pid: u32, code: Option<i32>, shutting_down: bool) {
+        if shutting_down && let Some(killed) = &self.shutdown_killed {
+            killed.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
+        }
+        // With no code (killed by a signal) nothing is sent: the run is
+        // recorded with no code once `Done` is dropped.
+        if let Some(code) = code {
+            let _ = self.exit.send(Some(code));
+        }
+    }
+}
+
 struct Control {
     /// The process generation this controls.
     generation: u64,
@@ -326,6 +364,9 @@ pub struct Summary {
     pub outcome: Option<pu_core::conversation::TurnStatus>,
     /// Pending requests: ID and whether each is a question.
     pub requests: Vec<(String, bool)>,
+    /// Pending requests' text (ID, question or request title), for push
+    /// previews. Host-only.
+    pub previews: Vec<(String, String)>,
     pub native_session_id: Option<String>,
     pub revision: u64,
 }
@@ -348,6 +389,20 @@ impl Summary {
                         r.id.clone(),
                         r.kind == pu_core::conversation::RequestKind::Question,
                     )
+                })
+                .collect(),
+            previews: snapshot
+                .requests
+                .iter()
+                .filter_map(|r| {
+                    let text = r
+                        .questions
+                        .first()
+                        .map(|q| q.question.as_str())
+                        .filter(|q| !q.trim().is_empty())
+                        .unwrap_or(r.title.as_str());
+                    let text = crate::signals::preview_text(text);
+                    (!text.is_empty()).then(|| (r.id.clone(), text))
                 })
                 .collect(),
             native_session_id: snapshot.thread.native_session_id.clone(),
@@ -627,6 +682,9 @@ pub struct ChatSession {
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
     pub(crate) signal_launch_id: String,
+    /// Makes each host process a durable run (C12, C14), when the daemon
+    /// keeps state. Set once by the engine when it opens the chat.
+    pub(crate) runs: std::sync::OnceLock<crate::engine::RunLauncher>,
 }
 
 impl ChatSession {
@@ -926,6 +984,7 @@ impl ChatSession {
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
             signal_launch_id: pu_core::id::session_id(),
+            runs: std::sync::OnceLock::new(),
         })
     }
 
@@ -1086,7 +1145,8 @@ impl ChatSession {
 
     #[cfg(all(test, unix))]
     pub(crate) async fn age_past_idle_deadline(&self) {
-        self.inner.lock().await.last_activity = Instant::now() - IDLE_STOP;
+        let after = self.launch.idle_stop.unwrap_or(IDLE_STOP);
+        self.inner.lock().await.last_activity = Instant::now() - after;
     }
 
     /// Submit a message, starting the agent's process if it is not running.
@@ -3332,6 +3392,26 @@ impl ChatSession {
         for key in &self.launch.env_remove {
             command.env_remove(key);
         }
+        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
+        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
+        let run = match self.runs.get() {
+            Some(launcher) => Some((
+                launcher
+                    .accept(&self.agent_id, "chat", None)
+                    .await
+                    .map_err(run_refused)?,
+                launcher.shutdown_killed(),
+            )),
+            None => None,
+        };
+        if let Some((run, _)) = &run {
+            command.env(crate::engine_state::RUN_ID_ENV, run.run_id());
+            #[cfg(target_os = "linux")]
+            if let Some(procs) = run.cgroup_procs() {
+                join_cgroup_before_exec(&mut command, procs);
+            }
+            run.starting().await.map_err(run_refused)?;
+        }
         let (mut child, containment) = spawn_contained(&mut command)
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         if start == Start::Explicit {
@@ -3351,9 +3431,37 @@ impl ChatSession {
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
         let pid = child.id().unwrap_or(0);
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let shutdown_killed = match run {
+            Some((run, shutdown_killed)) => {
+                if let Err(error) = run
+                    .running(pid, exit_rx, Arc::clone(&shutdown_killed))
+                    .await
+                {
+                    // Untracked, the host must not run on: it is killed and
+                    // its run recorded failed (P0 gate A3).
+                    let _ = child.start_kill();
+                    let message = match error {
+                        pu_core::protocol::Response::Error { message, .. } => message,
+                        other => format!("{other:?}"),
+                    };
+                    return Err(ChatError::Run {
+                        code: "STATE_ERROR".into(),
+                        message,
+                    });
+                }
+                Some(shutdown_killed)
+            }
+            None => None,
+        };
 
         let (stop_tx, stop_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
+        let done_tx = Done {
+            done: done_tx,
+            exit: exit_tx,
+            shutdown_killed,
+        };
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_stdin(stdin, stdin_rx));
         inner.generation += 1;
@@ -4083,7 +4191,7 @@ impl ChatSession {
         mut child: Child,
         mut stdout: BufReader<tokio::process::ChildStdout>,
         mut stop: oneshot::Receiver<()>,
-        done: watch::Sender<bool>,
+        done: Done,
         mut stderr: StderrTail,
     ) {
         // Read before anything waits on the child: once it is reaped
@@ -4198,8 +4306,19 @@ impl ChatSession {
                         })
                         && inner.conversation.snapshot().requests.is_empty()
                         && inner.queue.is_empty()
-                        && inner.last_activity.elapsed() >= IDLE_STOP;
+                        && self.launch.idle_stop.is_some_and(|after| inner.last_activity.elapsed() >= after);
+                    // Stopping the process ends everything it started: an
+                    // agent with background work keeps its process. Checked
+                    // again after another idle period.
+                    let idle = idle && if has_running_descendants(pid) {
+                        tracing::info!(agent = %self.agent_id, pid, "idle chat agent kept running: it has background processes");
+                        inner.last_activity = Instant::now();
+                        false
+                    } else {
+                        true
+                    };
                     if idle {
+                        tracing::info!(agent = %self.agent_id, pid, "stopping idle chat agent process");
                         // Taken under the same lock that decided, so a message
                         // sent from here on starts a new process instead of
                         // being written to this one as it dies.
@@ -4246,6 +4365,8 @@ impl ChatSession {
         // The agent is gone, whether its exit or the end of its output was
         // seen first: nothing it started may keep running in the workspace.
         kill_group(pid);
+        let shutting_down = self.inner.lock().await.shutting_down;
+        done.exited(pid, code, shutting_down);
         // What the agent wrote just before it exited may not be read yet.
         // Bounded: a command it left behind can hold stderr open.
         let _ = tokio::time::timeout(EXIT_DRAIN, &mut stderr.reader).await;
@@ -4533,6 +4654,22 @@ fn process_scope() -> String {
     pu_core::id::session_id().replace('-', "")
 }
 
+/// Whether the agent's process has any process of its own still running: a
+/// background shell command, a watch, a server it started. A child that has
+/// exited but not been collected yet (a zombie) runs nothing and does not
+/// count. When the process table cannot be read the answer is yes, so
+/// nothing is stopped on a guess.
+fn has_running_descendants(pid: u32) -> bool {
+    let Ok(root) = i32::try_from(pid) else {
+        return true;
+    };
+    let Some(tree) = crate::os::proc_process_tree() else {
+        return true;
+    };
+    tree.get(&root)
+        .is_some_and(|children| children.iter().any(|child| !crate::os::is_zombie(*child)))
+}
+
 /// Signal the agent's process group without waiting, for an agent that has
 /// already exited but may have left descendants.
 pub(crate) fn kill_group(pid: u32) {
@@ -4585,12 +4722,49 @@ pub(crate) type Containment = ();
 #[cfg(windows)]
 pub(crate) type Containment = std::os::windows::io::OwnedHandle;
 
+/// A run refused or not recorded becomes the chat's start error, keeping its
+/// code (`CAPACITY`, `GUARDIAN_DOWN`, ...).
+fn run_refused(response: pu_core::protocol::Response) -> ChatError {
+    match response {
+        pu_core::protocol::Response::Error { code, message } => ChatError::Run { code, message },
+        other => ChatError::Spawn(format!("{other:?}")),
+    }
+}
+
+/// The host process joins its run's cgroup leaf between fork and exec (C14).
+#[cfg(target_os = "linux")]
+fn join_cgroup_before_exec(command: &mut Command, procs: Arc<std::fs::File>) {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: the closure only calls write(2), which is async-signal-safe,
+    // on a descriptor `procs` keeps open; "0" moves the writer itself.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::write(procs.as_raw_fd(), b"0".as_ptr().cast(), 1) == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
 /// Start the agent so that nothing it starts can escape [`Containment`]. On
 /// Windows it starts suspended and runs only once it is in its job; if it
 /// cannot be put there it is not run at all.
 #[cfg(unix)]
 pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
-    command.process_group(0);
+    // Its own session and process group, like a PTY agent: a run never
+    // shares the daemon's, and the sweep refuses any process that does.
+    // SAFETY: setsid(2) is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     Ok((command.spawn()?, ()))
 }
 
@@ -4626,6 +4800,16 @@ pub(crate) fn agent_command(
 ) -> std::io::Result<Command> {
     let program = unix_agent_program(command, env, cwd)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
+    // macOS: start through the daemon's trampoline, which becomes the program
+    // in place, responsible for itself (C14 Rev 2.2.6).
+    #[cfg(target_os = "macos")]
+    if crate::run_responsibility::local_runs_disclaim()
+        && let Some(trampoline) = crate::guardian::responsibility::trampoline()
+    {
+        let mut cmd = Command::new(trampoline);
+        cmd.args(["responsible-exec", "--"]).arg(program).args(args);
+        return Ok(cmd);
+    }
     let mut cmd = Command::new(program);
     cmd.args(args);
     Ok(cmd)
@@ -5175,6 +5359,7 @@ done
             session_id: None,
             origin: None,
             host_capabilities: Capabilities::default(),
+            idle_stop: Some(IDLE_STOP),
         }
     }
 
@@ -5388,6 +5573,208 @@ done
             1
         );
         chat.stop().await;
+    }
+
+    /// A fake `claude -p` stream-json driver whose first turn leaves a
+    /// command running in the background, as Claude Code's
+    /// `run_in_background` does, and writes its PID to `bg.pid`.
+    #[cfg(unix)]
+    const CLAUDE_WITH_BACKGROUND_TASK: &str = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"current_permission_mode":"default"}}}\n' "$id" ;;
+    *'"type":"user"'*)
+      if [ ! -f bg.pid ]; then
+        sleep 300 >/dev/null 2>&1 &
+        echo $! > bg.pid
+      fi
+      echo '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+
+    /// Whether `pid` still runs. A killed child the fake agent's shell has
+    /// not collected yet stays a zombie (dash, `/bin/sh` on Linux, does not
+    /// collect while it waits in `read`), which `kill(pid, 0)` still finds.
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+            && !crate::os::is_zombie(pid)
+    }
+
+    #[cfg(unix)]
+    fn background_pid(dir: &Path) -> i32 {
+        std::fs::read_to_string(dir.join("bg.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn chat_turn(chat: &Arc<ChatSession>, updates: &mut broadcast::Receiver<Update>) {
+        chat.send("go").await.unwrap();
+        until(updates, |event| matches!(event, Event::TurnEnded { .. })).await;
+    }
+
+    /// Let the idle supervisor (a 60 s tick) look at a chat that has been
+    /// idle past its deadline.
+    #[cfg(unix)]
+    async fn run_idle_supervisor(chat: &ChatSession) {
+        chat.age_past_idle_deadline().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+    }
+
+    /// A fake ACP agent (OpenCode and other ACP agents) whose first prompt
+    /// leaves a command running in the background and writes its PID to
+    /// `bg.pid`.
+    #[cfg(unix)]
+    const ACP_WITH_BACKGROUND_TASK: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_bg\"}}" ;;
+    *'"session/prompt"'*)
+      if [ ! -f bg.pid ]; then
+        sleep 300 >/dev/null 2>&1 &
+        echo $! > bg.pid
+      fi
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+    /// Two turns on a chat at the default launch (no idle stop), with an
+    /// idle period past the old 15-minute deadline between them: the same
+    /// process runs both, and what the first turn left running survives.
+    #[cfg(unix)]
+    async fn assert_keeps_background_work_across_turns(kind: DriverKind, script: &str) {
+        // given: a chat whose first turn leaves a background command running
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = kind;
+        launch.idle_stop = None;
+        let chat = ChatSession::new(
+            "ag-keep-bg",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat_turn(&chat, &mut updates).await;
+        let first = chat.pid().await.expect("the agent is running");
+        let background = background_pid(dir.path());
+
+        // when: it sits idle past the old deadline, then gets a second turn
+        run_idle_supervisor(&chat).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        chat_turn(&chat, &mut updates).await;
+
+        // then: the same process ran both turns and its background
+        // command is still running
+        assert_eq!(
+            chat.pid().await,
+            Some(first),
+            "{kind:?}: the agent process was restarted"
+        );
+        assert!(
+            alive(background),
+            "{kind:?}: the background command was killed"
+        );
+        chat.stop().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while alive(background) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "{kind:?}: stopping the agent ends what it started"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_claude_chat_with_a_background_task_should_keep_its_process_across_turns() {
+        assert_keeps_background_work_across_turns(DriverKind::Claude, CLAUDE_WITH_BACKGROUND_TASK)
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_acp_chat_with_a_background_task_should_keep_its_process_across_turns() {
+        assert_keeps_background_work_across_turns(DriverKind::Acp, ACP_WITH_BACKGROUND_TASK).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_idle_stop_should_not_stop_a_claude_process_with_background_work() {
+        // given: a Claude chat configured to stop when idle, whose first
+        // turn leaves a background command running
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = fake_launch(dir.path(), CLAUDE_WITH_BACKGROUND_TASK);
+        launch.kind = DriverKind::Claude;
+        launch.idle_stop = Some(IDLE_STOP);
+        let chat = ChatSession::new(
+            "ag-claude-bg-idle",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat_turn(&chat, &mut updates).await;
+        let first = chat.pid().await.expect("the agent is running");
+        let background = background_pid(dir.path());
+
+        // when: the idle supervisor runs past the deadline
+        run_idle_supervisor(&chat).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while chat.inner.lock().await.last_activity.elapsed() >= IDLE_STOP {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the idle supervisor looked at the agent");
+
+        // then: the process and its background command survive, and the
+        // next turn runs on the same process
+        assert!(alive(background), "the background command was killed");
+        chat_turn(&chat, &mut updates).await;
+        assert_eq!(
+            chat.pid().await,
+            Some(first),
+            "the agent process was restarted"
+        );
+
+        // and when the background work is done, an idle agent is stopped
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(background),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while alive(background) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the background command ended");
+        run_idle_supervisor(&chat).await;
+        tokio::time::timeout(Duration::from_secs(5), chat.exited())
+            .await
+            .expect("an idle agent with nothing running is stopped");
+        assert_eq!(chat.pid().await, None);
     }
 
     #[tokio::test]
@@ -8768,6 +9155,7 @@ rl.on('line', (line) => {
             allow_safety_checks: false,
             launch_notes: Vec::new(),
             workspace_context: None,
+            idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
         (chat, pid_file)

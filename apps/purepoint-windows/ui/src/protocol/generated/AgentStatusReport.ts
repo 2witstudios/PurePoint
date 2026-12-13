@@ -31,4 +31,17 @@ export type AgentStatusReport = {
   trigger_total?: number | null;
   placement?: SpawnPlacement | null;
   mode?: AgentMode;
+  run_id?: string;
+  control_epoch?: number;
+  session_revision?: number;
+  /**
+   * The run's stage: `accepted`, `starting`, `running`, `exited`,
+   * `failed`, `interrupted` or `unknown`.
+   */
+  lifecycle?: string;
+  /**
+   * `job`, `cgroup` or `tree-sweep` (C14); `none` where no mechanism
+   * guarantees the run ends with the daemon yet.
+   */
+  lifetime_mechanism?: string;
 };

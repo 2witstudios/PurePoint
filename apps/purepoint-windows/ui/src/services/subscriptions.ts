@@ -5,7 +5,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-import type { Response, WorkspaceAnswer } from '../protocol';
+import type { Request, Response, WorkspaceAnswer } from '../protocol';
+import type { ProjectIdentityEntry } from '../protocol/generated/ProjectIdentityEntry';
+import type { ProjectGitIdentity } from '../protocol/generated/ProjectGitIdentity';
+import type { ClonePhase } from '../protocol/generated/ClonePhase';
 
 export const SUBSCRIPTION_EVENTS = {
   status: 'status-event',
@@ -43,8 +46,56 @@ export type WorkspaceEvent = EventSource & {
   workspace: string | null;
 } & Pick<WorkspaceEventResponse, 'command'>;
 
-/** `projects-changed`: the local daemon's registered project roots, in registry order. */
-export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'>;
+/** One root's git identity as a `projects_changed` push carries it (MESH-PROJ.1, protocol 23). */
+export type { ProjectIdentityEntry };
+
+// Protocol 24 (contracts C4 to C6), named from the generated bindings.
+
+/** A checkout's git identity (Hub mesh contract C1); every field is optional. */
+export type { ProjectGitIdentity, ClonePhase };
+
+/** Publish a project (C4): add `remote_url` as `remote_name` (`origin` when absent), then push. */
+export type PublishProjectRequest = Extract<Request, { type: 'publish_project' }>;
+
+/** The answer to a successful publish (C4); a C2 `projects_changed` push follows it. */
+export type PublishProjectResult = Extract<Response, { type: 'publish_project_result' }>;
+
+/** Where a clone of `remote_url` would go by default on the daemon's computer (C5). */
+export type SuggestCloneDirRequest = Extract<Request, { type: 'suggest_clone_dir' }>;
+
+/** The answer to `suggest_clone_dir`: beside the last project registered there, else Home. */
+export type SuggestedCloneDir = Extract<Response, { type: 'suggested_clone_dir' }>;
+
+/** Clone `remote_url` into `dest_dir` with that computer's own git credentials, then register it. */
+export type CloneProjectRequest = Extract<Request, { type: 'clone_project' }>;
+
+/** One progress frame of a clone; `percent` is null while git reports none. */
+export type CloneProgress = Extract<Response, { type: 'clone_progress' }>;
+
+/** The clone's last frame: the registered checkout and its identity (a C2 push follows). */
+export type CloneProjectResult = Extract<Response, { type: 'clone_project_result' }>;
+
+/** Stop a clone; the daemon removes its folder only if the clone created it. */
+export type CancelCloneRequest = Extract<Request, { type: 'cancel_clone' }>;
+
+/** C6: fetch the base from the identifying remote first; or, explicitly, use the local tip. */
+export type FetchFirstFlags = Pick<
+  Extract<Request, { type: 'create_worktree' }>,
+  'fetch_base' | 'allow_local_base'
+>;
+
+/** The base branch could not be fetched, so nothing was created (C6). */
+export type WorktreeFetchFailed = Extract<Response, { type: 'worktree_fetch_failed' }>;
+
+/**
+ * `projects-changed`: the local daemon's registered project roots, in registry order, with each
+ * root's git identity when the daemon sends it (MESH-PROJ.1; an older daemon sends none).
+ */
+/**
+ * `projects-changed`: the daemon's registered roots and, from a current daemon, each root's git
+ * identity (C16 upstream included). A machine's stream carries its `machineId`.
+ */
+export type ProjectsChanged = EventSource & Omit<ProjectsChangedResponse, 'type'>;
 
 export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 
@@ -90,6 +141,20 @@ export function startProjectsSubscription(): Promise<boolean> {
 /** Stops following the registered projects. */
 export function stopProjectsSubscription(): Promise<boolean> {
   return invoke<boolean>('subscriptions_stop_projects');
+}
+
+/**
+ * Follows a machine's registered projects and their identities on its daemon (through the relay),
+ * so its checkouts' identities, upstream divergence (C16) included, arrive with the daemon's push
+ * rather than the next poll. False if already following.
+ */
+export function startMachineProjectsSubscription(machineId: string): Promise<boolean> {
+  return invoke<boolean>('subscriptions_start_machine_projects', { machineId });
+}
+
+/** Stops following a machine's registered projects. */
+export function stopMachineProjectsSubscription(machineId: string): Promise<boolean> {
+  return invoke<boolean>('subscriptions_stop_machine_projects', { machineId });
 }
 
 /**

@@ -129,10 +129,7 @@ impl WorkspaceContext {
                 Err(error) => return Err(error),
             }
             if let Some(design) = design {
-                pu_core::private_fs::write_private_file(
-                    &design,
-                    pu_core::guidance::DESIGN.as_bytes(),
-                )?;
+                write_if_changed(&design, pu_core::guidance::DESIGN.as_bytes())?;
             }
             pu_core::private_fs::write_private_file(&path, &bytes)
         })
@@ -253,8 +250,34 @@ pub(crate) const CONTEXT_POINTER: &str = "Also read your PurePoint workspace con
 the file at the path in the PU_AGENT_CONTEXT environment variable. It says who you are, how to \
 reach other agents, and how to show the person your work.";
 
+/// Writes a private file unless a regular file there already holds exactly
+/// `contents`: static guidance need not cost two fsyncs on every refresh.
+fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let unchanged = path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == contents.len() as u64)
+        && std::fs::read(path).is_ok_and(|current| current == contents);
+    if unchanged {
+        return Ok(());
+    }
+    pu_core::private_fs::write_private_file(path, contents)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn given_unchanged_guidance_should_not_rewrite_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design.md");
+        write_if_changed(&path, b"guide").unwrap();
+        let written = path.metadata().unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_if_changed(&path, b"guide").unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), written);
+        write_if_changed(&path, b"guide v2").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"guide v2");
+    }
     use super::*;
 
     #[tokio::test]

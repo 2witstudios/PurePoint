@@ -81,6 +81,8 @@ try {
         POINT_GUARD_LOCK_HELPER_PATH: lockHelper,
         POINT_GUARD_INSTANCE_ID: instanceId,
         PI_SKIP_VERSION_CHECK: "1",
+        // Only the named host: the runner's own LAN address must not become a route (LANP-7).
+        PI_MOBILE_LAN: "off",
         ...(cwd ? { PI_MOBILE_CWD: cwd } : {}),
         ...(remote
           ? {

@@ -1,4 +1,5 @@
 import SwiftUI
+import Accessibility
 #if os(iOS)
 import UIKit
 #else
@@ -11,18 +12,38 @@ struct ChatMarkdownView: View, Equatable {
     var agentNames: [String: String] = [:]
     @Environment(\.chatMarkdownStyle) private var style
     @State private var document: Document?
+    /// A document already in `ChatMarkdownDocumentCache`, styled once. Not observed: filling it
+    /// during `body` does not invalidate the view.
+    @State private var cached = CachedDocument()
     @State private var requestedImages: Set<URL> = []
     private struct Document {
         let blocks: [ChatMarkdownBlock]
         let inlineContent: [String: AttributedString]
         let agentNames: [String: String]
     }
-    private var scopedDocument: Document? { document?.agentNames == agentNames ? document : nil }
+    private final class CachedDocument {
+        var input: Input?
+        var document: Document?
+    }
+    /// The parsed document for this text: this view's own parse, or one any view made before,
+    /// so a reply drawn again shows its Markdown in its first frame.
+    private var scopedDocument: Document? {
+        if let document, document.agentNames == agentNames { return document }
+        let input = Input(text: text, agentNames: agentNames)
+        if cached.input == input { return cached.document }
+        guard let prepared = ChatMarkdownDocumentCache.shared.document(for: text, agentNames: agentNames) else { return nil }
+        let styled = Document(
+            blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline), agentNames: agentNames)
+        cached.input = input
+        cached.document = styled
+        return styled
+    }
     private struct Input: Hashable { let text: String; let agentNames: [String: String] }
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         ChatPerf.measure("ChatMarkdownView.==") { lhs.text == rhs.text && lhs.agentNames == rhs.agentNames }
     }
     var body: some View {
+        let _ = ChatPerf.event("ChatMarkdownView.body")
         Group {
             if let scopedDocument {
                 blocksView(scopedDocument.blocks)
@@ -39,6 +60,8 @@ struct ChatMarkdownView: View, Equatable {
         .task(id: Input(text: text, agentNames: agentNames)) {
             let source = text
             let names = agentNames
+            // Drawn from the shared cache already: nothing to parse.
+            if cached.input == Input(text: source, agentNames: names), cached.document != nil { return }
             let parser = Task.detached(priority: .userInitiated) {
                 await ChatMarkdownPreparation.shared.prepare(source, agentNames: names)
             }
@@ -54,9 +77,56 @@ struct ChatMarkdownView: View, Equatable {
         }
     }
     private func blocksView(_ blocks: [ChatMarkdownBlock]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in blockView(block) }
+        VStack(alignment: .leading, spacing: Self.blockSpacing) {
+            ForEach(Array(ChatMarkdown.segments(blocks).enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .prose(let run): proseView(run)
+                case .standalone(let block): blockView(block)
+                }
+            }
         }
+    }
+    private static let blockSpacing: CGFloat = 14
+    private static let headingSpacing: CGFloat = 6
+    /// Paragraphs and headings in one selectable `Text`. `Text` ignores paragraph spacing, so
+    /// an empty line in a small font stands in for the gap the stack puts between blocks. Line
+    /// spacing falls on both sides of that line; with the agent chat's wide line spacing the
+    /// gap ends up a little larger than the stack's.
+    private func proseView(_ run: [ChatMarkdownBlock]) -> some View {
+        let lineSpacing = style.lineSpacing ?? 5
+        var content = AttributedString()
+        for (index, block) in run.enumerated() {
+            if index > 0 {
+                var gap = Self.blockSpacing - 2 * lineSpacing
+                if case .heading = block { gap += Self.headingSpacing }
+                var spacer = AttributedString("\n\n")
+                // A line is about 1.2 times its font size tall.
+                spacer[spacer.characters.index(after: spacer.startIndex)...][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: max(1, gap / 1.2))
+                content += spacer
+            }
+            switch block {
+            case .heading(let level, let text):
+                var heading = inline(text)
+                for headingRun in heading.runs where headingRun[AttributeScopes.SwiftUIAttributes.FontAttribute.self] == nil { heading[headingRun.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = headingFont(level) }
+                heading[heading.startIndex..<heading.endIndex][AttributeScopes.AccessibilityAttributes.HeadingLevelAttribute.self] = Self.headingLevel(level)
+                content += heading
+            case .paragraph(let text):
+                var paragraph = inline(text)
+                if let color = style.textColor {
+                    for paragraphRun in paragraph.runs where paragraphRun[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] == nil { paragraph[paragraphRun.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = color }
+                }
+                content += paragraph
+            default: break
+            }
+        }
+        var startsWithHeading = false
+        if case .heading = run.first { startsWithHeading = true }
+        return Text(content).font(bodyFont).lineSpacing(lineSpacing).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.top, startsWithHeading ? Self.headingSpacing : 0)
+    }
+    private static func headingLevel(_ level: Int) -> AttributeScopes.AccessibilityAttributes.HeadingLevelAttribute.Value {
+        switch level { case 1: .h1; case 2: .h2; case 3: .h3; case 4: .h4; case 5: .h5; default: .h6 }
     }
     private func blockView(_ block: ChatMarkdownBlock) -> AnyView {
         switch block {
@@ -83,11 +153,7 @@ struct ChatMarkdownView: View, Equatable {
                 if !alt.isEmpty { Text(alt).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 Link("Open image", destination: url).font(.caption)
             })
-        case .paragraph(let text): return AnyView(selectable(text))
-        case .heading(let level, let text):
-            return AnyView(Text(inline(text)).font(headingFont(level)).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                .accessibilityAddTraits(.isHeader))
+        case .paragraph, .heading: return AnyView(proseView([block]))
         case .listItem(let depth, let marker, let checked, let text):
             return AnyView(HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Group {

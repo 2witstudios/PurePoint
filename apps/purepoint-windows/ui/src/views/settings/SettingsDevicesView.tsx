@@ -1,0 +1,364 @@
+// Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsDevicesView.swift (LANP-12,
+// LANP-13, LANP-15): the one place that lists, adds and gives access to devices. Computers (this
+// PC, SSH-added computers) run agents; phones and tablets control this PC with the access set
+// here. Routes show how each is reached.
+//
+// Differences from Swift:
+// - "Allow phones on this network" is here as well as in Point Guard setup, and its caption
+//   says how Windows Firewall must allow Point Guard on private networks.
+// - A stopped Point Guard is not started here (REQ-WINAPP-086); this PC's row offers Start /
+//   Retry instead.
+import { useEffect, useState } from 'react';
+import { useStore } from 'zustand';
+import type { AppState, MachineState } from '../../state/appState.ts';
+import type { PiChatModel } from '../../state/piChat.ts';
+import {
+  PHONE_ACCESS_LEVELS,
+  field,
+  levelTerminals,
+  levelTitle,
+  levelWorkspaceManagement,
+  phoneAccessLevel,
+  phoneAccessSummary,
+  text,
+  type PointGuardServiceState,
+} from '../../state/pointGuardService.ts';
+import { buildDeviceCatalog, routeSummary, type DeviceEntry } from '../../state/deviceCatalog.ts';
+import { sidebarConfirmation } from '../../model/sidebarMenu.ts';
+import type { JsonValue } from '../../services/pointguard.ts';
+import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
+import { AddDeviceSheet } from './AddDeviceSheet.tsx';
+import { DeviceRowLabel, machineDeviceStatus } from './DeviceRows.tsx';
+import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
+import { Icon } from '../../theme/Icon.tsx';
+import '../chat/pointGuard.css';
+import './settings.css';
+
+/** How often the view follows the bridge's routes (it rechecks network interfaces every 10 s). */
+export const DEVICES_REFRESH_MS = 10_000;
+
+/** The caption under "Allow phones on this network". */
+/** While a change waits for Apply and restart (`pending`), the running bridge keeps the other setting. */
+export function allowsLANCaption(allowsLAN: boolean, pending = false): string {
+  if (pending)
+    return allowsLAN
+      ? 'Saved. Phones and tablets on this network can reach this PC after Point Guard restarts.'
+      : 'Saved. Phones and tablets on this network can still reach this PC until Point Guard restarts.';
+  return allowsLAN
+    ? 'Phones and tablets on the same Wi-Fi or Tailscale network can reach this PC. Turn off to allow Tailscale only.'
+    : 'Only phones and tablets on your Tailscale network can reach this PC.';
+}
+
+/** Windows asks once whether Point Guard may listen on the network; private networks only. */
+export const FIREWALL_CAPTION =
+  'If a phone on your Wi-Fi cannot connect, allow PurePoint Point Guard (Node.js JavaScript Runtime) through Windows Firewall on private networks, and make sure Windows sees this Wi-Fi as a private network.';
+
+export function SettingsDevicesView({
+  app,
+  service,
+  chat,
+  refreshMs = DEVICES_REFRESH_MS,
+}: {
+  app: AppState;
+  service: PointGuardServiceState;
+  chat: PiChatModel;
+  refreshMs?: number;
+}) {
+  const pg = useStore(service.store);
+  const machines = useStore(app.store, (state) => state.machines);
+  // A machine's own state changing (connected, offline) re-renders its row.
+  useStore(app.store, (state) => state.projectRevision);
+  const busy = useStore(chat.store, (state) => state.snapshot?.busy === true);
+  const [showAdd, setShowAdd] = useState(false);
+  const [removing, setRemoving] = useState<MachineState | null>(null);
+
+  // Follow the bridge's routes while visible.
+  useEffect(() => {
+    const tick = () => {
+      if (service.store.getState().ready) void service.refresh();
+    };
+    tick();
+    const timer = setInterval(tick, refreshMs);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [service, refreshMs]);
+
+  const catalog = buildDeviceCatalog({
+    thisComputer: { name: pg.hostLabel ?? 'This PC', endpoints: pg.endpoints },
+    sshComputers: machines.map((machine) => ({
+      id: machine.machine.id,
+      name: machine.machine.name,
+      sshHost: machine.machine.sshHost,
+    })),
+    controllers: pg.devices.flatMap((device) => {
+      const id = text(field(device, 'deviceId'));
+      return id === null ? [] : [{ id, name: text(field(device, 'name')) ?? 'Phone' }];
+    }),
+  });
+  const routes = routeSummary(pg.endpoints);
+  const reachability = service.reachabilityMessage;
+
+  return (
+    <div className="settings-pane" data-testid="settings-devices">
+      <div className="settings-title-row">
+        <h2 className="settings-title">Devices</h2>
+        <span className="settings-spacer" />
+        <button
+          type="button"
+          className="settings-button"
+          data-testid="devices-add"
+          onClick={() => {
+            setShowAdd(true);
+          }}
+        >
+          Add device…
+        </button>
+      </div>
+      <SettingsCaption>
+        Computers run agents. Phones and tablets control them with the access you choose.
+      </SettingsCaption>
+      {pg.error !== null && (
+        <p className="settings-error" role="alert">
+          {pg.error}
+        </p>
+      )}
+      {pg.hasPendingEnrollmentCleanup && (
+        <div className="settings-row">
+          <button
+            type="button"
+            className="settings-button"
+            onClick={() => void service.retryEnrollmentCleanup()}
+          >
+            Retry pending pairing revocations
+          </button>
+        </div>
+      )}
+
+      <SettingsGroup
+        testId="devices-computers"
+        label={
+          <span className="settings-label-icon">
+            <Icon name="desktopcomputer" size={12} /> Computers
+          </span>
+        }
+      >
+        {catalog.computers.map((entry) =>
+          entry.kind === 'thisComputer' ? (
+            <div key={entry.id} className="devices-row" data-testid="devices-this-pc">
+              <div className="settings-row devices-row-top">
+                <DeviceRowLabel entry={entry} caption="This PC · runs Point Guard" highlighted />
+                <span className="settings-spacer" />
+                {!pg.ready && <span className="settings-caption-inline">{pg.phase}</span>}
+                {!pg.running && (
+                  <button
+                    type="button"
+                    className="settings-button"
+                    onClick={() => void service.start()}
+                  >
+                    Start / Retry
+                  </button>
+                )}
+              </div>
+              {reachability !== null && <SettingsCaption>{reachability}</SettingsCaption>}
+            </div>
+          ) : (
+            <SshComputerRow
+              key={entry.id}
+              entry={entry}
+              machine={machines.find((machine) => machine.machine.id === entry.id)}
+              onRemove={setRemoving}
+            />
+          ),
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup
+        testId="devices-phones"
+        label={
+          <span className="settings-label-icon">
+            <Icon name="iphone" size={12} /> Phones &amp; tablets
+          </span>
+        }
+      >
+        <SettingsToggle
+          label="Allow phones on this network"
+          checked={pg.allowsLAN}
+          onChange={(allowed) => void service.setAllowsLAN(allowed, busy)}
+        />
+        <SettingsCaption>{allowsLANCaption(pg.allowsLAN, pg.lanRestartPending)}</SettingsCaption>
+        {pg.allowsLAN && <SettingsCaption>{FIREWALL_CAPTION}</SettingsCaption>}
+        {pg.restartRequired && (
+          <div className="settings-row">
+            <span className="settings-caption-inline">
+              Setup saved. Apply when Point Guard is idle.
+            </span>
+            <span className="settings-spacer" />
+            <button
+              type="button"
+              className="settings-button"
+              disabled={busy}
+              onClick={() => void service.restart(busy)}
+            >
+              Apply and restart
+            </button>
+          </div>
+        )}
+        {routes !== null && (
+          <SettingsCaption>Phones and tablets reach this PC over {routes}.</SettingsCaption>
+        )}
+        {catalog.phonesAndTablets.length === 0 && (
+          <p className="settings-secondary devices-empty">
+            {pg.ready
+              ? 'No phones or tablets yet. Choose Add device to pair one on the same Wi-Fi or Tailscale network.'
+              : 'Start Point Guard to see and add phones and tablets.'}
+          </p>
+        )}
+        {catalog.phonesAndTablets.map((entry) => {
+          const device = pg.devices.find((d) => text(field(d, 'deviceId')) === entry.id);
+          return device === undefined ? null : (
+            <ControllerRow key={entry.id} entry={entry} device={device} service={service} />
+          );
+        })}
+      </SettingsGroup>
+
+      {showAdd && (
+        <AddDeviceSheet
+          service={service}
+          onDismiss={() => {
+            setShowAdd(false);
+          }}
+        />
+      )}
+      {removing !== null && (
+        <SidebarConfirmationDialog
+          confirmation={sidebarConfirmation.removeMachine(
+            removing.snapshot(),
+            removing.unsavedFileNames ?? [],
+          )}
+          onConfirm={() => {
+            app.removeMachine(removing);
+            setRemoving(null);
+          }}
+          onCancel={() => {
+            setRemoving(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function SshComputerRow({
+  entry,
+  machine,
+  onRemove,
+}: {
+  entry: DeviceEntry;
+  machine: MachineState | undefined;
+  onRemove: (machine: MachineState) => void;
+}) {
+  if (machine === undefined) return null;
+  return (
+    <div className="devices-row" data-testid={`devices-computer-${entry.id}`}>
+      <div className="settings-row devices-row-top">
+        <DeviceRowLabel entry={entry} caption={machineDeviceStatus(machine.snapshot().state)} />
+        <span className="settings-spacer" />
+        <button
+          type="button"
+          className="settings-button settings-button-destructive"
+          onClick={() => {
+            onRemove(machine);
+          }}
+        >
+          Remove…
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ControllerRow({
+  entry,
+  device,
+  service,
+}: {
+  entry: DeviceEntry;
+  device: JsonValue;
+  service: PointGuardServiceState;
+}) {
+  const id = entry.id;
+  const updating = useStore(service.store, (state) => state.deviceUpdates.has(id));
+  const manages = field(device, 'workspaceManagement') === true;
+  const level = phoneAccessLevel(text(field(device, 'terminals')) ?? 'off', manages);
+  return (
+    <div className="devices-row" data-testid={`devices-controller-${id}`}>
+      <div className="settings-row devices-row-top">
+        <DeviceRowLabel entry={entry} />
+        <span className="settings-spacer" />
+        <select
+          className="settings-select"
+          aria-label={`Access for ${entry.name}`}
+          value={level}
+          disabled={updating}
+          onChange={(event) => {
+            const next = PHONE_ACCESS_LEVELS.find((candidate) => candidate === event.target.value);
+            if (next !== undefined) void service.setAccess(id, next);
+          }}
+        >
+          {PHONE_ACCESS_LEVELS.map((candidate) => (
+            <option key={candidate} value={candidate}>
+              {levelTitle(candidate)}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="settings-button settings-button-destructive"
+          disabled={updating}
+          onClick={() => void service.revokeDevice(id)}
+        >
+          Revoke
+        </button>
+      </div>
+      <SettingsCaption>
+        {phoneAccessSummary(levelTerminals(level), levelWorkspaceManagement(level))}
+      </SettingsCaption>
+      <HomeToggle
+        service={service}
+        device={device}
+        deviceId={id}
+        machineId="local"
+        name="this PC"
+        disabled={updating}
+      />
+      {/* Home on an SSH computer needs that computer's daemon socket, which the Windows SSH
+          relay does not expose yet (plan F7); only this PC's Home is offered here. */}
+    </div>
+  );
+}
+
+function HomeToggle({
+  service,
+  device,
+  deviceId,
+  machineId,
+  name,
+  disabled,
+}: {
+  service: PointGuardServiceState;
+  device: JsonValue;
+  deviceId: string;
+  machineId: string;
+  name: string;
+  disabled: boolean;
+}) {
+  return (
+    <SettingsToggle
+      label={`Home on ${name}`}
+      checked={text(field(field(device, 'machineHomes'), machineId)) !== null}
+      disabled={disabled}
+      onChange={(enabled) => void service.setHomeAccess(deviceId, machineId, enabled)}
+    />
+  );
+}

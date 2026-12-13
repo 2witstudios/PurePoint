@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserOp, BrowserTabInfo } from '../../protocol';
 import type { BrowserStreamEvent, OpenBrowserStream } from '../../services/browser.ts';
-import { BrowserPaneView } from './BrowserPaneView.tsx';
+import { BrowserPaneView, type BrowserPaneViewProps } from './BrowserPaneView.tsx';
 
 function tab(overrides: Partial<BrowserTabInfo> = {}): BrowserTabInfo {
   return {
@@ -20,7 +20,14 @@ function tab(overrides: Partial<BrowserTabInfo> = {}): BrowserTabInfo {
   };
 }
 
-function setup(props: { tabId?: string | null; url?: string | null } = {}) {
+function setup(
+  props: {
+    tabId?: string | null;
+    url?: string | null;
+    machineId?: string | null;
+    request?: BrowserPaneViewProps['request'];
+  } = {},
+) {
   const sent: BrowserOp[] = [];
   const opens: { tabId: string | null; url: string | null }[] = [];
   let emit: (event: BrowserStreamEvent) => void = () => undefined;
@@ -44,7 +51,8 @@ function setup(props: { tabId?: string | null; url?: string | null } = {}) {
   const { unmount } = render(
     <BrowserPaneView
       projectRoot="/p"
-      machineId={null}
+      machineId={props.machineId ?? null}
+      {...(props.request === undefined ? {} : { request: props.request })}
       tabId={props.tabId ?? 't1'}
       url={props.url ?? null}
       isFocused
@@ -185,6 +193,71 @@ describe('BrowserPaneView', () => {
     await send({ type: 'failed', code: 'BROWSER_NOT_FOUND', message: 'Install Chrome there' });
     expect(screen.getByText('Install Chrome there')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
+  });
+
+  it('opens a sign-in window for a local project and follows its tab, then reopens headless', async () => {
+    const requests: unknown[] = [];
+    const request = vi.fn((req: unknown) => {
+      requests.push(req);
+      return Promise.resolve(
+        (req as { op: { done?: boolean } }).op.done === true
+          ? ({ type: 'ok' } as const)
+          : ({
+              type: 'browser_tab',
+              tab: tab({ tab_id: 'w1', sign_in: true }),
+              reused: false,
+            } as const),
+      );
+    });
+    const { send, opens } = setup({ request });
+    await send({ type: 'tab', tab: tab() });
+    await send({ type: 'live' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign In in a Window' }));
+      await Promise.resolve();
+    });
+    expect(requests[0]).toEqual({
+      type: 'browser',
+      project_root: '/p',
+      op: { action: 'sign_in', url: 'http://localhost:3000/' },
+    });
+    expect(opens.at(-1)).toEqual({ tabId: 'w1', url: 'http://localhost:3000/' });
+    await send({ type: 'tab', tab: tab({ tab_id: 'w1', sign_in: true }) });
+    expect(screen.getByTestId('browser-sign-in')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign In in a Window' })).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      await Promise.resolve();
+    });
+    expect(requests[1]).toEqual({
+      type: 'browser',
+      project_root: '/p',
+      op: { action: 'sign_in', done: true },
+    });
+    // The window's tab closing reopens the page headless instead of offering Reopen.
+    await send({ type: 'closed' });
+    expect(screen.queryByText('This browser tab was closed.')).not.toBeInTheDocument();
+    expect(opens.at(-1)).toEqual({ tabId: null, url: 'http://localhost:3000/' });
+  });
+
+  it('offers no sign-in window for a remote project', async () => {
+    const { send } = setup({ machineId: 'm1' });
+    await send({ type: 'live' });
+    expect(screen.queryByRole('button', { name: 'Sign In in a Window' })).not.toBeInTheDocument();
+  });
+
+  it('explains a refused passkey request until dismissed, and again for another site', async () => {
+    const { send } = setup();
+    await send({ type: 'live' });
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ passkey_refused: 'example.com' }) });
+    expect(screen.getByRole('alert')).toHaveTextContent('example.com asked for a passkey');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ passkey_refused: 'other.com' }) });
+    expect(screen.getByRole('alert')).toHaveTextContent('other.com asked for a passkey');
+    await send({ type: 'tab', tab: tab() });
+    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
   });
 
   it('draws a frame whose decode outlasts the next frame, and acks both', async () => {

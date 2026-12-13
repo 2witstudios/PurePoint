@@ -15,12 +15,19 @@ import {
 } from "./daemon.js";
 import { relayAttachmentChunk } from "./attachments.js";
 import {
+  browserConnection,
+  browserDrives,
+  browserOperation,
+  browserOperations,
+} from "./browsers.js";
+import {
   conversationAccess,
   conversationActs,
   conversationOperation,
   conversationOperations,
   relayConversation,
 } from "./conversations.js";
+import { pushOperation, pushOperations, registerPush, unregisterPush } from "./push.js";
 
 const keys = Object.freeze({
   Esc: "\x1b",
@@ -46,6 +53,8 @@ const ops = new Set([
   "agent.prompt",
   "agent.attach",
   ...conversationOperations,
+  ...browserOperations,
+  ...pushOperations,
 ]);
 export const terminalOperation = (op) => ops.has(op);
 // Enter emptied an input box the daemon actually saw: the turn was taken.
@@ -95,6 +104,19 @@ export function terminalConnection({
           : "Chat agents need Agents and terminals: View or Control on this device.",
       );
   };
+  // Browsers follow the same grant: View watches, Control drives (PHBR, D2).
+  const browserAllowed = (drive) => {
+    const value = permission();
+    if (disposed || value === "off")
+      throw new Error(
+        "Browsers need Agents and terminals: View or Control on this device.",
+      );
+    if (drive && value !== "control")
+      throw new Error(
+        "Browsers are view-only on this device. Driving needs Agents and terminals: Control.",
+      );
+  };
+  const browsers = browserConnection({ ws, permission, daemons, send });
   const homeGrant = (id) => {
     const scopes = homeGrants();
     return Object.hasOwn(scopes, id) ? scopes[id] : null;
@@ -320,6 +342,18 @@ export function terminalConnection({
   const request = async (r) => {
     if (r.op === "permissions") return permissions();
     if (workspaceOperations.includes(r.op)) return workspace.request(r);
+    if (browserOperation(r.op))
+      return operation(
+        browserDrives(r.op),
+        (signal, check) => browsers.request(r, signal, check),
+        browserAllowed,
+      );
+    // Push carries previews of agent questions: any device that may view agents (PUSH-4.2).
+    if (pushOperation(r.op))
+      return operation(false, (signal, check) =>
+        r.op === "push.register"
+          ? registerPush(r, { deviceId: identity?.deviceId, daemons, signal, check })
+          : unregisterPush(identity?.deviceId, { daemons, signal, check }));
     if (conversationOperation(r.op)) {
       const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
       return operation(conversationActs(r.op), async (signal, check, trackHome) => {
@@ -630,6 +664,7 @@ export function terminalConnection({
     notify,
     changed() {
       workspace.changed();
+      browsers.changed();
       for (const [abort, grant] of pending) {
         if (grant && homeGrant(grant.machineId) !== grant.scope) abort.abort();
       }
@@ -667,6 +702,7 @@ export function terminalConnection({
     },
     dispose() {
       workspace.dispose();
+      browsers.dispose();
       disposed = true;
       for (const abort of pending.keys()) abort.abort();
       for (const stream of streams.values())

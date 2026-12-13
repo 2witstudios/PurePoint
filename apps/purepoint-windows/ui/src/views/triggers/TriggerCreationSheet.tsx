@@ -19,6 +19,7 @@ import {
   Select,
   Sheet,
   TextInput,
+  useSheetProjectRoot,
 } from '../agents/hubComponents.tsx';
 import { useAppState } from '../shell/appContext.ts';
 
@@ -35,7 +36,7 @@ export function TriggerCreationSheet({
   const [event, setEvent] = useState<TriggerEvent>('agent_idle');
   const [scope, setScope] = useState('global');
   const [steps, setSteps] = useState<TriggerStepDraft[]>([EMPTY_STEP]);
-  const [projectRoot, setProjectRoot] = useState(() => app.activeLocalProjectRoot ?? '');
+  const [projectRoot, setProjectRoot] = useSheetProjectRoot(app);
 
   const updateStep = (index: number, change: Partial<TriggerStepDraft>) => {
     setSteps((all) => all.map((step, i) => (i === index ? { ...step, ...change } : step)));

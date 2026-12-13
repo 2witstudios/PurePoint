@@ -70,6 +70,8 @@ fn health_report() -> Response {
         protocol_version: PROTOCOL_VERSION,
         projects: vec!["/remote/project".into()],
         agent_count: 3,
+        machine_id: None,
+        machine_identity_error: None,
     }
 }
 

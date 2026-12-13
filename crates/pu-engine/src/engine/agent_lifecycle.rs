@@ -126,6 +126,10 @@ impl Engine {
         match result {
             Ok(Ok(updated)) => {
                 if let Some(location) = updated.find_agent(agent_id) {
+                    // Status comes from the manifest, so clients learn of the
+                    // rename as soon as it is written. The context note is
+                    // fsync'd files and must not delay it.
+                    self.notify_status_change(project_root).await;
                     use pu_core::types::AgentLocation;
                     let (agent, worktree, cwd) = match location {
                         AgentLocation::Root(agent) => {
@@ -138,7 +142,6 @@ impl Engine {
                     self.workspace_context(project_root, agent_id, &agent.name, worktree, cwd)
                         .refresh()
                         .await;
-                    self.notify_status_change(project_root).await;
                     Response::RenameResult {
                         agent_id: agent_id.to_string(),
                         name: new_name2,
@@ -597,7 +600,19 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        let spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        // A resume is a new run (C11): accepted, starting, then running.
+        let run = match self.accept_run(agent_id, "resume", None).await {
+            Ok(run) => run,
+            Err(error) => return error,
+        };
+        if let Some(run) = &run {
+            run.set_env(&mut env);
+            if let Err(error) = run.starting().await {
+                return error;
+            }
+        }
+        let mut spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
@@ -608,6 +623,21 @@ impl Engine {
                 };
             }
         };
+        if let Some(run) = run
+            && let Err(error) = run
+                .running(
+                    handle.pid,
+                    handle.exit_rx.clone(),
+                    self.shutdown_killed.clone(),
+                )
+                .await
+        {
+            self.pty_host
+                .kill(&handle, Duration::from_secs(2))
+                .await
+                .ok();
+            return error;
+        }
 
         if let Some(observation) = observation {
             handle.signal_launch_id = Some(observation.launch_id());
@@ -1063,6 +1093,8 @@ mod bare_launch_resume_tests {
                 no_trigger: true,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await
         {
@@ -1105,6 +1137,60 @@ mod bare_launch_resume_tests {
         let bare = agent.bare_launch;
         engine.kill_agents(&[agent_id]).await;
         (bare, argv)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_rename_should_signal_status_before_refreshing_the_context_note() {
+        // given: a project with one root agent and no context note yet
+        let temp = tempfile::tempdir().unwrap();
+        let root = pu_core::canon::canonicalize(temp.path()).unwrap();
+        let project_root = root.display().to_string();
+        let engine = std::sync::Arc::new(Engine::new());
+        engine
+            .handle_request(Request::Init {
+                project_root: project_root.clone(),
+            })
+            .await;
+        let agent_id = "ag-renamex1";
+        pu_core::manifest::update_manifest(&root, |mut m| {
+            m.agents.insert(
+                agent_id.into(),
+                serde_json::from_value(serde_json::json!({
+                    "id": agent_id, "name": "Old", "agentType": "claude",
+                    "status": "running", "prompt": "", "startedAt": "2026-01-01T00:00:00Z",
+                }))
+                .unwrap(),
+            );
+            m
+        })
+        .unwrap();
+        let note = pu_core::paths::pu_dir(&root)
+            .join("agent-context")
+            .join(format!("{agent_id}.md"));
+        let mut changes = engine.status_change_receiver(&project_root).await;
+
+        // when
+        let rename = tokio::spawn({
+            let engine = engine.clone();
+            let project_root = project_root.clone();
+            async move {
+                engine
+                    .handle_request(Request::Rename {
+                        project_root,
+                        agent_id: agent_id.into(),
+                        name: "New".into(),
+                    })
+                    .await
+            }
+        });
+        changes.recv().await.unwrap();
+
+        // then: the status signal went out before the note was written, and
+        // the note still follows with the new name
+        assert!(!note.exists(), "the context note was written before status");
+        let reply = rename.await.unwrap();
+        assert!(matches!(reply, Response::RenameResult { .. }), "{reply:?}");
+        assert!(std::fs::read_to_string(&note).unwrap().contains("\"New\""));
     }
 
     #[cfg(unix)]
@@ -1163,6 +1249,8 @@ exec /bin/cat
                 plan_mode: false,
                 trigger: None,
                 placement: None,
+                fetch_base: false,
+                allow_local_base: false,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = result else {

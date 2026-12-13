@@ -65,14 +65,14 @@ pub fn legacy_target_dirs(tmp_root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// `<project>/.pu/worktrees/*/target` caches that exist on disk.
+/// `<worktree home>/*/target` caches that exist on disk, in each of the
+/// project's managed worktree homes.
 pub fn worktree_target_dirs(project_root: &Path) -> Vec<PathBuf> {
-    let worktrees = pu_core::paths::pu_dir(project_root).join("worktrees");
-    let Ok(entries) = std::fs::read_dir(worktrees) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
+    let homes = pu_core::worktree_layout::WorktreeLayout::for_project(project_root).managed_homes();
+    let mut dirs: Vec<PathBuf> = homes
+        .iter()
+        .filter_map(|home| std::fs::read_dir(home).ok())
+        .flat_map(|entries| entries.flatten())
         .map(|e| worktree_target_dir(&e.path()))
         .filter(|t| std::fs::symlink_metadata(t).is_ok_and(|m| m.is_dir()))
         .collect();
@@ -398,9 +398,13 @@ mod tests {
     fn given_project_worktrees_should_list_their_caches() {
         // given
         let tmp = TempDir::new().unwrap();
-        let wt_with_cache = pu_core::paths::worktree_path(tmp.path(), "wt-a");
+        let wt_with_cache = pu_core::worktree_layout::new_worktree_path(tmp.path(), "wt-a");
         make_target_dir(&worktree_target_dir(&wt_with_cache));
-        std::fs::create_dir_all(pu_core::paths::worktree_path(tmp.path(), "wt-b")).unwrap();
+        std::fs::create_dir_all(pu_core::worktree_layout::new_worktree_path(
+            tmp.path(),
+            "wt-b",
+        ))
+        .unwrap();
 
         // when
         let found = worktree_target_dirs(tmp.path());

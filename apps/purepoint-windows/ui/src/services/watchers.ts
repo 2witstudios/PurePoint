@@ -103,57 +103,86 @@ export function discardWatchers(token: number): Promise<boolean> {
 }
 
 /**
- * The WIN-3.13 contract (REQ-WINAPP-043): releases the watchers under `path`, runs `request`
- * and re-creates the watchers if the request or filesystem removal fails.
+ * The WIN-3.13 contract (REQ-WINAPP-043): releases the watchers under each of `paths`, runs
+ * `request` and re-creates the watchers if the request or filesystem removal fails.
  */
 async function withWatchersReleased(
-  path: string,
+  paths: readonly string[],
   request: () => Promise<Response>,
 ): Promise<Response> {
-  const { token } = await releaseWatchers(path);
+  const tokens: number[] = [];
   let removed = false;
   try {
+    for (const path of paths) tokens.push((await releaseWatchers(path)).token);
     const response = await request();
     removed =
       response.type !== 'error' &&
       (response.type !== 'delete_worktree_result' || response.directory_removed);
     return response;
   } finally {
-    if (removed) await discardWatchers(token).catch(() => false);
-    else await restoreWatchers(token).catch(() => 0);
+    for (const token of tokens) {
+      if (removed) await discardWatchers(token).catch(() => false);
+      else await restoreWatchers(token).catch(() => 0);
+    }
   }
-}
-
-/** `pu_core::paths::worktree_path`: `<projectRoot>\.pu\worktrees\<id>`. */
-export function worktreePath(projectRoot: string, worktreeId: string): string {
-  return joinPath(projectRoot, '.pu', 'worktrees', worktreeId);
 }
 
 /**
- * The directory whose watchers must be released before sending `request`, or null if the
- * request removes no worktree. `kill` of all worktrees releases the whole worktrees dir.
+ * Where the daemon reported each of a project's worktrees, by worktree id. A worktree's
+ * location comes from the daemon (`pu_core::worktree_layout`); the app never rebuilds it.
  */
-export function releasePathFor(request: Request): string | null {
+export type WorktreePaths = ReadonlyMap<string, string>;
+
+/** `pu_core::worktree_layout::legacy_home`: `<projectRoot>\.pu\worktrees`. */
+export function legacyWorktreeHome(projectRoot: string): string {
+  return joinPath(projectRoot, '.pu', 'worktrees');
+}
+
+/** A worktree's reported path, else where the legacy layout put it. */
+export function worktreePath(
+  projectRoot: string,
+  worktreeId: string,
+  known: WorktreePaths = new Map(),
+): string {
+  return known.get(worktreeId) ?? joinPath(legacyWorktreeHome(projectRoot), worktreeId);
+}
+
+/**
+ * The directories whose watchers must be released before sending `request`: none if it removes
+ * no worktree. `kill` of all worktrees releases the legacy home and every reported worktree
+ * outside it.
+ */
+export function releasePathsFor(request: Request, known: WorktreePaths = new Map()): string[] {
   if (request.type === 'delete_worktree' || request.type === 'delete_worktree_local') {
-    return worktreePath(request.project_root, request.worktree_id);
+    return [worktreePath(request.project_root, request.worktree_id, known)];
   }
   if (request.type === 'kill') {
     const { target } = request;
-    if (target === 'all_worktrees') return joinPath(request.project_root, '.pu', 'worktrees');
+    if (target === 'all_worktrees') {
+      const home = legacyWorktreeHome(request.project_root);
+      const outside = [...known.values()].filter((path) => !isInside(path, home));
+      return [home, ...outside];
+    }
     if (typeof target === 'object' && 'worktree' in target) {
-      return worktreePath(request.project_root, target.worktree);
+      return [worktreePath(request.project_root, target.worktree, known)];
     }
   }
-  return null;
+  return [];
 }
 
-/** Sends `request` through `send`, releasing the watchers of the worktree it removes. */
+/** Sends `request` through `send`, releasing the watchers of the worktrees it removes. */
 export function sendReleasingWatchers(
   request: Request,
   send: (request: Request) => Promise<Response>,
+  known: WorktreePaths = new Map(),
 ): Promise<Response> {
-  const path = releasePathFor(request);
-  return path === null ? send(request) : withWatchersReleased(path, () => send(request));
+  const paths = releasePathsFor(request, known);
+  return paths.length === 0 ? send(request) : withWatchersReleased(paths, () => send(request));
+}
+
+function isInside(path: string, dir: string): boolean {
+  const fold = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return fold(path).startsWith(`${fold(dir)}/`);
 }
 
 function joinPath(root: string, ...parts: string[]): string {

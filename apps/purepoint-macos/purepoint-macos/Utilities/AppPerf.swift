@@ -20,6 +20,8 @@ nonisolated enum AppPerf {
         case navTerminalContent = "nav.terminal.content"
         /// A loading spinner shown over a terminal; its value is the wait before it showed.
         case navTerminalSpinner = "nav.terminal.spinner"
+        /// From a click on a chat's workspace to the frame that draws its transcript (PERF-NAV-7).
+        case navChatContent = "nav.chat.content"
         case navFilesContent = "nav.files.content"
         case navWorktreeReview = "nav.worktree.review"
         case sidebarReload = "sidebar.reload"
@@ -35,6 +37,7 @@ nonisolated enum AppPerf {
             case .navTerminalFirstPaint: "nav.terminal.firstPaint"
             case .navTerminalContent: "nav.terminal.content"
             case .navTerminalSpinner: "nav.terminal.spinner"
+            case .navChatContent: "nav.chat.content"
             case .navFilesContent: "nav.files.content"
             case .navWorktreeReview: "nav.worktree.review"
             case .sidebarReload: "sidebar.reload"

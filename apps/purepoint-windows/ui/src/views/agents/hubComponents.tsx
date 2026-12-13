@@ -2,7 +2,9 @@
 // Views/Agents/AgentsHubView.swift (`selectableRow`, `CommandHintBar`, `masterDetail`,
 // `listPanel`, `codeSection`, `usageRow`), its `MockBadge` / `MockSurfaceCard`, and the SwiftUI
 // sheet, segmented picker and stepper controls they use.
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useStore } from 'zustand';
+import type { AppState } from '../../state/appState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import { SF_SYMBOLS, type SfSymbolName } from '../../theme/icons.ts';
@@ -425,6 +427,20 @@ export function Sheet({
 }
 
 /** A project `Picker`: the app's projects by name. */
+/**
+ * The project a creation sheet saves into: the one picked, else the active local project as it
+ * is now. A sheet opened before the projects loaded used to keep the empty root it saw then,
+ * while its picker showed the first project, so a project-scoped save failed with "require a
+ * project root". Resolving on every render keeps what is shown and what is sent the same.
+ */
+export function useSheetProjectRoot(app: AppState): [string, (root: string) => void] {
+  const [picked, setPicked] = useState<string | null>(null);
+  const projects = useStore(app.store, (s) => s.projects);
+  const active = useStore(app.store, () => app.activeLocalProjectRoot ?? '');
+  const root = picked !== null && projects.some((p) => p.projectRoot === picked) ? picked : active;
+  return [root, setPicked];
+}
+
 export function ProjectPicker({
   projects,
   value,

@@ -529,7 +529,11 @@ describe('AgentChatView: transcript', () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(toggle).toHaveTextContent('21s');
+    // The clock's effect may start after the advance (React can flush it later): its first
+    // tick then reads the faked 21 s. Either way it shows 21s, and never more.
+    await waitFor(() => {
+      expect(toggle).toHaveTextContent('21s');
+    });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     const nested = within(card).getByTestId('agent-chat-subagent');

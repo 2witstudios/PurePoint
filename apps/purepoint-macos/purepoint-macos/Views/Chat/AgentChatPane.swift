@@ -46,7 +46,8 @@ struct AgentChatPane: View {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,
                 historyCursor: conversation.snapshot?.historyCursor,
-                loadOlder: conversation.loadOlder
+                loadOlder: conversation.loadOlder,
+                window: conversation.transcriptWindow
             ) {
                 transcriptContent(conversation, workspace: place.workspace)
                 if let banner {
@@ -57,6 +58,9 @@ struct AgentChatPane: View {
             }
         }
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
+        .onAppear(perform: claimNavigation)
+        .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
+        .onDisappear { conversation.leaveTranscript() }
         .task(id: clientSocket) {
             conversation.workspace = place.workspace
             if let client = appState.client(forAgentId: agent.id) {
@@ -110,6 +114,13 @@ struct AgentChatPane: View {
         return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// A sidebar click on this chat's workspace lands once the frame drawing its transcript is
+    /// committed (PERF-NAV-7). Before the first snapshot there is nothing to draw yet.
+    private func claimNavigation() {
+        guard conversation.snapshot != nil else { return }
+        AppPerf.endAfterCommit(AppPerf.claim(.navChatContent, key: agent.id))
+    }
+
     // MARK: - Transcript
 
     @ViewBuilder
@@ -118,6 +129,8 @@ struct AgentChatPane: View {
         let root = workspace?.root
         AgentChatTranscriptItems(
             items: conversation.items,
+            window: conversation.transcriptWindow,
+            cache: conversation.transcriptCache,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
                 deliveriesByMessage: deliveryIndex.value(

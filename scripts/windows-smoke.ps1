@@ -60,6 +60,7 @@ $SkippedRows = [ordered]@{
     'pu watch'            = 'interactive: full-screen dashboard that redraws until Ctrl-C'
     'pu phone'            = 'not on Windows yet (phone pairing/bridge is macOS/Linux only)'
     'pu machine'          = 'needs an sshd on a remote machine'
+    'pu push test'        = 'needs a device registered by the iOS app and a deployed push relay'
     'pu daemon install'   = 'writes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'pu daemon uninstall' = 'deletes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'agent login'         = 'interactive: claude /login and codex login need a browser'
@@ -74,7 +75,7 @@ $SkippedRows = [ordered]@{
 # CSV rows that name planning-era commands this CLI does not have. The script
 # verifies each is still absent (clap rejects it), so a new command fails the
 # run until it is covered here.
-$AbsentRows = @('pu aggregate', 'pu merge', 'pu list', 'pu restart', 'pu recover', 'pu pr',
+$AbsentRows = @('pu aggregate', 'pu merge', 'pu list', 'pu restart', 'pu pr',
     'pu reset', 'pu worktree create', 'pu ui',
     'pu cron start', 'pu cron stop', 'pu cron list', 'pu cron add', 'pu cron remove')
 
@@ -355,6 +356,17 @@ function Invoke-Scenario {
         Assert (Test-Alive $s.daemonPid) "daemon pid $($s.daemonPid) is not alive"
     }
 
+    Step 'pu push devices' {
+        $r = Invoke-PuJson @('push', 'devices')
+        Assert ($r.type -eq 'push_devices') "type is $($r.type)"
+        Assert (@($r.devices).Count -eq 0) 'a fresh HOME has no push devices'
+    }
+
+    Step 'pu push remove' {
+        $r = Invoke-PuJson @('push', 'remove', 'smoke-device-1')
+        Assert ($r.type -eq 'push_devices') "type is $($r.type)"
+    }
+
     Step 'pu daemon status' {
         $r = Invoke-PuJson @('daemon', 'status')
         Assert ($r.daemon.running -eq $true) 'daemon should be running'
@@ -467,6 +479,14 @@ function Invoke-Scenario {
         Assert ($r.agent_type -eq $Agent) "agent_type is $($r.agent_type)"
         Assert ($r.status -eq 'running') "status is $($r.status)"
         if ($Agent -eq 'claude') { Assert ([bool](Get-Prop $r 'session_id')) 'claude agent has no session_id' }
+    }
+
+    Step 'pu recover' {
+        # A running agent holds no unknown run: nothing to release.
+        $r = Invoke-PuJson @('recover', $s.term)
+        Assert ($r.type -eq 'recover_run_result') "type is $($r.type)"
+        Assert ($r.agent_id -eq $s.term) "agent_id is $($r.agent_id)"
+        Assert (@($r.runs).Count -eq 0) "runs: $(@($r.runs).Count)"
     }
 
     Step 'pu send' {

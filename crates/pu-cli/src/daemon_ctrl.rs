@@ -281,6 +281,20 @@ pub const CHAT_CONTROLS_PROTOCOL: u32 = 20;
 /// `pu tab`, `pu browser show`).
 pub const WORKSPACE_PROTOCOL: u32 = 21;
 
+/// The first protocol with push notification devices (`pu push`).
+pub const PUSH_PROTOCOL: u32 = 22;
+
+/// The first protocol reporting each project's git identity (MESH-PROJ.1).
+/// Nothing is refused below it: an older daemon just leaves the fields out,
+/// so nothing is gated on it; it names the release for the version tests.
+#[allow(dead_code)]
+pub const PROJECT_IDENTITY_PROTOCOL: u32 = 23;
+
+/// The first protocol with project placement (plan §9 C4 to C7): publish,
+/// clone, and fetch-first worktrees (`pu projects publish`, `pu projects
+/// clone`, `pu spawn --fetch`).
+pub const PROJECT_PLACEMENT_PROTOCOL: u32 = 24;
+
 /// Refuse, with the versions, a daemon too old to parse the requests behind
 /// `feature`, which first appeared in protocol `needed` (a remote daemon
 /// older than this CLI is otherwise accepted). Anything else is left to the
@@ -315,11 +329,12 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
-        // A v19 or v20 daemon serves all but the requests added since, which
-        // `ensure_protocol` checks for.
+        // A v19 to v23 daemon serves all but the requests added since, which
+        // `ensure_protocol` checks for (v23 only adds git identity fields,
+        // which an older daemon leaves out).
         HealthProbe::Healthy
         | HealthProbe::Incompatible {
-            protocol_version: 19 | 20,
+            protocol_version: 19..PROJECT_PLACEMENT_PROTOCOL,
         } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
@@ -1043,6 +1058,8 @@ mod tests {
                 protocol_version: version,
                 projects: vec![],
                 agent_count: 1,
+                machine_id: None,
+                machine_identity_error: None,
             })
             .unwrap()
                 + "\n";
@@ -1104,6 +1121,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION + 1,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";
@@ -1132,6 +1151,8 @@ mod tests {
             protocol_version,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n"
@@ -1221,6 +1242,83 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_push_devices_should_report_it_incompatible() {
+        // given: a v21 daemon (the release before push), which serves the
+        // workspace commands but cannot parse push requests. A remote one is
+        // still accepted.
+        let old = PUSH_PROTOCOL - 1;
+        assert_eq!(old, 21);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
+        let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices")
+            .await
+            .unwrap_err()
+            .to_string();
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(workspace.is_ok(), "{workspace:?}");
+        assert!(push.contains("v21") && push.contains("v22"), "{push}");
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_project_identity_should_still_serve_a_remote_machine() {
+        // given: a v22 daemon, which serves everything, push included, but
+        // reports no git identity. `pu projects list` on that machine still
+        // works, without remote keys.
+        let old = PROJECT_IDENTITY_PROTOCOL - 1;
+        assert_eq!(old, PUSH_PROTOCOL);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
+        let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices").await;
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(workspace.is_ok(), "{workspace:?}");
+        assert!(push.is_ok(), "{push:?}");
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_daemon_from_before_project_placement_should_refuse_only_placement() {
+        // given: a v23 daemon, which reports git identity but cannot parse
+        // publish, clone or fetch-first requests. A remote one is accepted.
+        let old = PROJECT_PLACEMENT_PROTOCOL - 1;
+        assert_eq!(old, PROJECT_IDENTITY_PROTOCOL);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("old.sock");
+        let server = fake_daemon(&sock, Some(health_reply(old)));
+
+        // when
+        let remote = ensure_remote_daemon(&sock, "studio").await;
+        let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices").await;
+        let placement = ensure_protocol(&sock, PROJECT_PLACEMENT_PROTOCOL, "project placement")
+            .await
+            .unwrap_err()
+            .to_string();
+
+        // then
+        assert!(remote.is_ok(), "{remote:?}");
+        assert!(push.is_ok(), "{push:?}");
+        assert!(
+            placement.contains("v23") && placement.contains("v24"),
+            "{placement}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn given_healthy_daemon_wait_for_healthy_should_return_some() {
         // given
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1254,6 +1352,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION + 1,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";
@@ -1304,12 +1404,43 @@ mod tests {
         );
     }
 
+    /// Leaves a socket file nothing can ever accept on: bound, never
+    /// listening, then closed. (MESH-ISSUE.20) A bound-then-dropped
+    /// `UnixListener` is not enough: a child another test forks in that
+    /// window holds the listening socket until it execs, so a connect can
+    /// succeed and then break with EPIPE, which is rightly read as a daemon
+    /// that did not answer and retried 200 ms later.
+    fn bind_without_listening(path: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: plain socket calls on a zeroed `sockaddr_un` whose path is
+        // bounds-checked; the descriptor is closed before returning.
+        unsafe {
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            assert!(bytes.len() < addr.sun_path.len(), "{}", path.display());
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+                *dst = *src as libc::c_char;
+            }
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            let bound = libc::bind(
+                fd,
+                (&raw const addr).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(bound, 0, "{error}");
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn given_refused_connection_should_decide_to_start_one_without_sleeping() {
         // given: a socket file with nothing listening on it (a dead daemon's)
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("stale.sock");
-        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        bind_without_listening(&sock);
         assert!(sock.exists());
 
         // when
@@ -1359,6 +1490,8 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             projects: vec![],
             agent_count: 0,
+            machine_id: None,
+            machine_identity_error: None,
         })
         .unwrap()
             + "\n";

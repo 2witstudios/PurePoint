@@ -14,7 +14,7 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -24,9 +24,9 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    DeleteProcThreadAttributeList, GetProcessTimes, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    UpdateProcThreadAttribute,
+    DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessTimes,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, UpdateProcThreadAttribute,
 };
 
 /// A proc-thread attribute list, deleted on drop.
@@ -119,6 +119,19 @@ fn open_process(pid: u32) -> Option<Handle> {
     // SAFETY: OpenProcess has no pointer arguments; a null result is an error.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     (!handle.is_null()).then_some(Handle(handle))
+}
+
+/// `pid`'s creation time as a raw FILETIME, only while it is still running.
+/// A process that has exited stays queryable while any handle to it is open.
+pub(crate) fn running_creation_filetime(pid: u32) -> Option<u64> {
+    let process = open_process(pid)?;
+    let mut code = 0u32;
+    // SAFETY: the handle is open with query rights; `code` is a valid out-pointer.
+    let queried = unsafe { GetExitCodeProcess(process.0, &mut code) } != 0;
+    if !queried || code != STILL_ACTIVE as u32 {
+        return None;
+    }
+    creation_filetime(pid)
 }
 
 /// `pid`'s creation time as a raw FILETIME (100 ns ticks since 1601).

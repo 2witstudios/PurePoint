@@ -20,6 +20,9 @@ struct ProcessSnapshot {
     process_id: u32,
     parent_process_id: u32,
     created: u64,
+    /// Chromium's `--type=` (renderer, gpu-process, ...); empty for the browser.
+    #[serde(default)]
+    kind: String,
 }
 
 /// The WMI walk emits parents before their children. Windows reuses process IDs,
@@ -64,6 +67,15 @@ fn creation_time(handle: &OwnedHandle) -> u64 {
 /// Find the browser by its unique user-data-dir, then retain handles to its whole
 /// tree. A process handle still refers to the same process after the PID is reused.
 pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
+    process_tree_with_kinds(profile)
+        .await
+        .into_iter()
+        .map(|(pid, _, handle)| (pid, handle))
+        .collect()
+}
+
+/// [`process_tree`], with each process's Chromium `--type`.
+async fn process_tree_with_kinds(profile: &Path) -> Vec<(u32, String, OwnedHandle)> {
     let system = std::env::var_os("SystemRoot").expect("Windows system root");
     let powershell = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let output = tokio::process::Command::new(powershell)
@@ -93,6 +105,7 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
                         ProcessId = $id
                         ParentProcessId = $process.ParentProcessId
                         Created = $process.CreationDate.ToFileTimeUtc()
+                        Kind = $(if ($process.CommandLine -match '--type=(\S+)') { $Matches[1] } else { 'browser' }) + ' ' + $process.Name
                     }
                     foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $id }) {
                         $queue.Enqueue($child.ProcessId)
@@ -149,7 +162,7 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
             );
             continue;
         }
-        processes.push((pid, handle));
+        processes.push((pid, entry.kind.clone(), handle));
     }
     assert!(!processes.is_empty(), "no browser process handles");
     processes
@@ -168,6 +181,7 @@ fn given_a_reused_parent_pid_should_keep_only_the_new_browser_descendants() {
         process_id,
         parent_process_id,
         created,
+        kind: String::new(),
     });
 
     let pids: Vec<_> = browser_descendants(&snapshot)
@@ -176,6 +190,47 @@ fn given_a_reused_parent_pid_should_keep_only_the_new_browser_descendants() {
         .collect();
     assert_eq!(pids, [20, 22, 24]);
 }
+
+/// Now, as a Windows FILETIME (100 ns ticks since 1601).
+fn filetime_now() -> u64 {
+    let since_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    since_unix.as_nanos() as u64 / 100 + 116_444_736_000_000_000
+}
+
+/// When an exited process exited, as a FILETIME.
+fn exit_time(handle: &OwnedHandle) -> u64 {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    assert_ne!(
+        unsafe {
+            GetProcessTimes(
+                handle.as_raw_handle(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        },
+        0
+    );
+    (u64::from(exited.dwHighDateTime) << 32) | u64::from(exited.dwLowDateTime)
+}
+
+fn ms(ticks: i128) -> i128 {
+    ticks / 10_000
+}
+
+/// Kill-and-reopen rounds per run: each takes about 1.5 s.
+const ROUNDS: usize = 3;
+
+/// How long a killed daemon's browser tree may take to end. The job ends it
+/// in well under 100 ms on CI (86 measured rounds, Chrome and Edge); this only
+/// bounds the test when one never ends.
+const TREE_EXIT_WAIT_MS: u32 = 30_000;
 
 pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
     for (pid, process) in processes {
@@ -245,38 +300,95 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
             opener: None,
         },
     );
-    let (mut first, mut client) = daemon(&home, &socket).await;
-    let opened = client.call(&request).await;
-    assert!(
-        matches!(&opened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
-        "{opened:?}"
-    );
-    pu_core::private_fs::check_private(&profile).unwrap();
-    assert!(!profile.join("DevToolsActivePort").exists());
-    let processes = process_tree(&profile).await;
-    assert!(processes.len() > 1, "fixture page should have a renderer");
-    assert!(processes.iter().all(|(_, handle)| {
-        (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) == WAIT_TIMEOUT
-    }));
+    for round in 0..ROUNDS {
+        let (mut first, mut client) = daemon(&home, &socket).await;
+        let opened = client.call(&request).await;
+        assert!(
+            matches!(&opened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
+            "{opened:?}"
+        );
+        pu_core::private_fs::check_private(&profile).unwrap();
+        assert!(!profile.join("DevToolsActivePort").exists());
+        let mut processes = process_tree_with_kinds(&profile).await;
+        // Chromium's transient helpers can exit on their own after the snapshot (MESH-ISSUE.14:
+        // asserting every snapshotted process was still running failed the test on CI). The
+        // guarantee below is about the tree the kill ends, so keep only what is still running;
+        // anything that exits from here on exits before the kill and passes it.
+        let browser_pid = processes[0].0;
+        processes.retain(|(_, _, handle)| {
+            (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) == WAIT_TIMEOUT
+        });
+        assert!(
+            processes
+                .first()
+                .is_some_and(|(pid, _, _)| *pid == browser_pid),
+            "the browser {browser_pid} exited before the kill"
+        );
+        assert!(processes.len() > 1, "fixture page should have a renderer");
 
-    first.kill().await.unwrap(); // TerminateProcess, with no daemon shutdown handler.
-    drop(client);
-    let (mut second, mut client) = daemon(&home, &socket).await;
-    let reopened = client.call(&request).await;
-    assert!(
-        matches!(&reopened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
-        "{reopened:?}"
-    );
-    assert_exited(&processes);
-    assert!(matches!(
-        client.call(&Request::Shutdown).await,
-        Response::ShuttingDown
-    ));
-    assert!(
-        tokio::time::timeout(Duration::from_secs(10), second.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+        first.kill().await.unwrap(); // TerminateProcess, with no daemon shutdown handler.
+        let killed = filetime_now();
+        drop(client);
+        let (mut second, mut client) = daemon(&home, &socket).await;
+        let reopened = client.call(&request).await;
+        let answered = filetime_now();
+        assert!(
+            matches!(&reopened, Response::BrowserTab { tab, .. } if tab.title == "Fixture"),
+            "{reopened:?}"
+        );
+        let new_browser = process_tree(&profile).await;
+        let new_started = creation_time(&new_browser[0].1);
+        // The guarantee: kill-on-close ends the whole old tree before a new browser
+        // starts on its profile. Judged by when each process actually exited (its
+        // own exit time), so a slow check cannot fail it and a late exit cannot hide.
+        let mut late = Vec::new();
+        let header = format!(
+            "round {round} ({} old processes): new browser started {} ms after the kill, open answered {} ms after",
+            processes.len(),
+            ms(i128::from(new_started) - i128::from(killed)),
+            ms(i128::from(answered) - i128::from(killed)),
+        );
+        for (pid, kind, handle) in &processes {
+            let exited = unsafe { WaitForSingleObject(handle.as_raw_handle(), TREE_EXIT_WAIT_MS) };
+            let mut in_job = 0;
+            unsafe {
+                windows_sys::Win32::System::JobObjects::IsProcessInJob(
+                    handle.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    &mut in_job,
+                )
+            };
+            let kind = format!("{kind} in_job={in_job}");
+            if exited != WAIT_OBJECT_0 {
+                late.push(format!(
+                    "{pid} {kind}: still running after {TREE_EXIT_WAIT_MS} ms"
+                ));
+                continue;
+            }
+            let at = i128::from(exit_time(handle));
+            if at > i128::from(new_started) {
+                late.push(format!(
+                    "{pid} {kind}: exited {} ms after the kill, {} ms after the new browser started",
+                    ms(at - i128::from(killed)),
+                    ms(at - i128::from(new_started)),
+                ));
+            }
+        }
+        assert!(
+            late.is_empty(),
+            "{header}: the old browser tree outlived the new browser's start on its profile:\n{}",
+            late.join("\n")
+        );
+        assert!(matches!(
+            client.call(&Request::Shutdown).await,
+            Response::ShuttingDown
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), second.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
 }

@@ -18,6 +18,8 @@
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
+| [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
+| [`pu mesh`](#mesh) | Make or join a mesh, grant operations, revoke members |
 | [`pu daemon`](#daemon) | Start, stop or supervise the daemon |
 | [`pu pulse`](#pulse) | Workspace overview at a glance |
 | [`pu diff`](#diff) | Show git diffs across worktrees |
@@ -34,7 +36,8 @@
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
-| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat; or a machine for settings that drop connections |
+| [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
+| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project; or a machine for settings that drop connections |
 
 ## init
 
@@ -129,11 +132,24 @@ pu status [--project <root>] [--agent <id>] [--json]
 
 Plain `pu status` answers for the whole machine: a totals line, then one
 section per project with its agents and worktree lanes. Pass `--project <root>`
-for one project's report (the pre-machine view) or `--agent <id>` for a single
-agent; agent IDs resolve on the daemon, so no cd or `--project` is needed.
-`--global` is a deprecated alias of the machine view. `--json` emits
+for one project's report or `--agent <id>` for a single agent; agent IDs
+resolve on the daemon, so no cd or `--project` is needed. `--global` is a
+deprecated alias of the machine view. `--json` emits
 `{ "type": "machine_status", "projects": [...] }` with each project's
 `worktrees` and `agents`.
+
+`pu --project <root> status` names the computer: its machine ID (`machine_id`
+in JSON) and, on this computer, where its key is kept (`machine_key_backend`:
+`secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment
+reports `machine_identity_error` instead.
+
+In JSON, each agent also carries its current run, when the daemon keeps one:
+`run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`,
+`interrupted` or `unknown`), `control_epoch`, `session_revision` and
+`lifetime_mechanism` (how the run is kept from outliving the daemon: `job` on
+Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise
+`tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted
+daemon could not confirm had stopped; it keeps its place against the run limit.
 
 ## bench
 
@@ -233,6 +249,36 @@ Check daemon health.
 ```sh
 pu health [--json]
 ```
+
+## recover
+
+Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.
+
+```sh
+pu recover <agent-id> [--mark-interrupted] [--json]
+```
+
+## mesh
+
+A mesh is your computers and devices, admitted by one root key. `pu mesh create` makes the root on this computer, makes it the first admin, and prints a recovery key once: write it down and keep it offline. Joining is the one approval on the joining computer: it pins the mesh root and prints the mesh ID and the root's fingerprint. A computer belongs to one mesh at a time.
+
+```sh
+pu mesh create [--name <mesh name>] [--json]
+pu mesh status [--json]
+pu mesh join --ssh <admin-host>          # runs `pu mesh sign --stdio` on the admin
+pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign req.json > bundle.json`
+pu mesh join --bundle bundle.json
+pu mesh leave [--forget-root]
+pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
+pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…] [--json]
+pu mesh policy push --ssh <host>… [--json]
+pu mesh policy apply <file> | --stdin
+pu mesh admin add --ssh <member-host> [--json]   # sends the root key over SSH
+pu mesh admin import                     # reads the root key from stdin
+pu mesh recover                          # reads one line, not echoed on a terminal
+```
+
+Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). An admin cannot be revoked, because it holds the root key: to remove one, re-create the mesh. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
 
 ## daemon
 
@@ -390,6 +436,7 @@ pu browser console [--clear]
 pu browser eval <expression>
 pu browser wait [--text <text>] [--timeout <ms>]
 pu browser control human|agent
+pu browser sign-in [<url>] [--done]
 ```
 
 Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. Bare addresses get a scheme: `localhost:3000` and other local hosts become `http://`, anything else `https://`.
@@ -397,6 +444,8 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 `snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
 
 `open` loads a page off screen, for your own checks. `show` puts a page in front of the person in your workspace: it brings the page forward if it is already shown, else adds a tab to a pane that already shows your pages, else opens a new pane to the right of your chat, else adds a tab beside your chat. It never moves the person's focus. Without an address, `show` shows the `--tab` page (default: the last). With an address, both reuse a page you already have open at that address (reloading it) instead of opening another. A local file (`./index.html`, `~/designs/x/index.html`) opens as a `file://` URL.
+
+`sign-in` reopens the project's browser as a visible window on this computer, on the same profile, for sites the headless browser can't sign in to: Google, passkeys and password managers. The person signs in there and closes the window, or you run `sign-in --done`. The headless browser then has the same sign-ins. While the window is open, page actions fail with `BROWSER_SIGNING_IN`. On a machine without a display it fails with `BROWSER_NO_WINDOW`. Agents: ask the person to sign in this way when a site refuses the headless browser.
 
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 
@@ -482,7 +531,7 @@ Work with PurePoint daemons on other computers you can reach over SSH. Machines 
 pu machine list [--json]
 pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
-pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable
+pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
 pu machine start <name>                     # runs `pu health` on the machine over ssh
 ```
 
@@ -501,6 +550,18 @@ pu --machine studio attach ag-xxx
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
 - Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
 
+## push
+
+The iPhones and iPads this machine's daemon sends [push notifications](push-notifications.md) to. Apps register themselves; these commands list, test and remove them. Needs daemon protocol 22 or later.
+
+```sh
+pu push devices [--json]              # devices, the events each wants, previews, last result
+pu push test <device-id> [--json]     # one test push now, no retries: sent, gone, retry or failed
+pu push remove <device-id> [--json]   # stop pushing to a device
+```
+
+To send with your own APNs key instead of the relay, see [Send with your own APNs key](push-notifications.md#send-with-your-own-apns-key).
+
 ## doctor
 
 With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`, and never a command set in the project's own `.pu/config.yaml`, which it only looks up on `PATH`. See [Chat agents](chat-agents.md).
@@ -508,6 +569,12 @@ With no `--machine`, list each configured agent: whether it is installed, its ve
 ```sh
 pu doctor [--json]
 ```
+
+It then looks for a JS lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`) in every folder above the project and above each of its worktrees, up to and including your home folder. Next.js takes the highest folder holding one as its root and Turbopack watches that whole tree, so a stray `~/pnpm-lock.yaml` can make a dev server index your entire home folder. A lockfile inside the checkout is fine.
+
+- A lockfile above the project is a `warn` naming the folder and file, reported once. Fix: remove it, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in `next.config`.
+- Worktrees live at `<project>/.pu/worktrees/<id>`, so the main checkout's own lockfile is above every worktree. That is reported once as a `note`: pin `turbopack.root` in each Next.js app you run from a worktree.
+- `--json` adds `lockfiles: [{ check, status, detail, fix? }]` with `status` one of `ok`, `warn`, `note`. It does not run with `--machine`, since it reads this computer's folders.
 
 With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
 

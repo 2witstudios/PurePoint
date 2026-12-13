@@ -33,6 +33,49 @@ const PAGE: &str = r#"<!doctype html>
 // fixtures so a small CI runner can start them within the production timeout.
 static BROWSER_TEST_SLOTS: Semaphore = Semaphore::const_new(2);
 
+/// Set once Chromium has started and answered on this machine.
+static BROWSER_WARM: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// How long the first start may take, across retries. A freshly provisioned CI
+/// runner has been seen to take longer than one DevTools call allows (30 s) for
+/// its first few Chromium starts: the browser's files are not cached yet and are
+/// scanned as they load. After one start completes, later ones take seconds.
+const WARM_UP_BUDGET: Duration = Duration::from_secs(240);
+
+/// Starts Chromium once, alone, until it answers, so its one-time cold start is
+/// not charged to whichever tests happen to run first. Each attempt runs under
+/// the production timeouts, on a fresh profile; nothing here changes them.
+async fn warm_up_browser() {
+    use pu_engine::browser::{BrowserManager, Caller};
+    let deadline = tokio::time::Instant::now() + WARM_UP_BUDGET;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let tmp = TempDir::new().unwrap();
+        let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+        let opened = manager
+            .handle(
+                "/warm-up",
+                BrowserOp::Open {
+                    url: Some("about:blank".into()),
+                    opener: None,
+                },
+                Caller::Agent,
+            )
+            .await;
+        manager.shutdown().await;
+        match opened {
+            Response::BrowserTab { .. } => return,
+            other if tokio::time::Instant::now() < deadline => {
+                eprintln!("browser warm-up attempt {attempt} did not start: {other:?}");
+            }
+            other => panic!(
+                "Chromium did not start within {WARM_UP_BUDGET:?} ({attempt} attempts): {other:?}"
+            ),
+        }
+    }
+}
+
 async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
     let path = std::env::var_os("PATH");
     let explicit = std::env::var_os("PU_BROWSER");
@@ -45,6 +88,7 @@ async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
     if !found {
         return None;
     }
+    BROWSER_WARM.get_or_init(warm_up_browser).await;
     Some(
         BROWSER_TEST_SLOTS
             .acquire()
@@ -156,6 +200,24 @@ async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
         Response::BrowserTabs { tabs } => tabs[0].driver,
         other => panic!("list: {other:?}"),
     }
+}
+
+/// Opens `url` as an agent, failing with the reply when no tab comes back.
+async fn open(manager: &pu_engine::browser::BrowserManager, url: &str) {
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            pu_engine::browser::Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(opened, Response::BrowserTab { .. }),
+        "open: {opened:?}"
+    );
 }
 
 async fn snapshot_tree(manager: &pu_engine::browser::BrowserManager) -> String {
@@ -897,19 +959,7 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let page = "data:text/html,<input aria-label=First id=a autofocus><input aria-label=Locked id=b disabled>";
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some(page.into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, page).await;
     let eval = |expression: &str| BrowserOp::Eval {
         tab_id: None,
         expression: expression.into(),
@@ -988,19 +1038,7 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
     let page = "data:text/html,<button>One</button><button>Two</button>";
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some(page.into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, page).await;
     let first = snapshot_tree(&manager).await;
     assert!(first.contains("[ref=e1]"), "{first}");
     let second = snapshot_tree(&manager).await;
@@ -1032,19 +1070,7 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some("about:blank".into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, "about:blank").await;
     // Nobody could hand it back: agents would be locked out.
     let refused = manager
         .handle(
@@ -1176,19 +1202,7 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
         Response::BrowserTabs { tabs } => (tabs[0].width, tabs[0].height),
         other => panic!("list: {other:?}"),
     };
-    assert!(matches!(
-        manager
-            .handle(
-                "/p",
-                BrowserOp::Open {
-                    url: Some("about:blank".into()),
-                    opener: None,
-                },
-                Caller::Agent
-            )
-            .await,
-        Response::BrowserTab { .. }
-    ));
+    open(&manager, "about:blank").await;
     let resize = |width| BrowserOp::Resize {
         tab_id: None,
         width,
@@ -1345,4 +1359,528 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
     );
     drop(first);
     second.shutdown().await;
+}
+
+/// A stand-in browser: a shell script run in place of Chromium.
+#[cfg(unix)]
+fn wrapper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("browser-wrapper");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn installed_browser() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH");
+    let explicit = std::env::var_os("PU_BROWSER");
+    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .expect("a browser, since the permit found one")
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_slower_to_start_than_a_command_timeout_should_still_open_first_time() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a cold machine, where Chromium answers only after 35 s, longer
+    // than the 30 s an ordinary DevTools command may take
+    let tmp = TempDir::new().unwrap();
+    let browser = installed_browser();
+    let slow = wrapper(
+        tmp.path(),
+        &format!("sleep 35\nexec '{}' \"$@\"", browser.display()),
+    );
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(slow);
+
+    // when: an agent opens its first page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: the first open waits for the browser and succeeds
+    assert!(
+        matches!(opened, Response::BrowserTab { .. }),
+        "open after {:?}: {opened:?}",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(35));
+    manager.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_exits_while_starting_should_fail_the_open_at_once() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    // given: a browser that crashes at startup, leaving behind a process
+    // that still holds its DevTools pipe open
+    let tmp = TempDir::new().unwrap();
+    let crashing = wrapper(tmp.path(), "sleep 300 >/dev/null 2>&1 &\nexit 1");
+    let manager = BrowserManager::new(Some(tmp.path().join("browser"))).with_executable(crashing);
+
+    // when: an agent opens a page
+    let started = std::time::Instant::now();
+    let opened = manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await;
+
+    // then: it fails as soon as the browser exits, not after the startup budget
+    assert!(
+        matches!(&opened, Response::Error { code, message }
+            if code == "BROWSER_LAUNCH_FAILED" && message.contains("exited while starting")),
+        "{opened:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+    manager.shutdown().await;
+}
+
+/// Sets a persistent cookie and a localStorage value on `url`'s page in `manager`'s
+/// project `/p`, returning the tab id.
+async fn sign_in(manager: &pu_engine::browser::BrowserManager, url: &str) -> String {
+    use pu_engine::browser::Caller;
+    let tab = match manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab.tab_id,
+        other => panic!("open: {other:?}"),
+    };
+    let set = manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(tab.clone()),
+                expression: "document.cookie = 'pu_session=signed-in; max-age=86400; path=/'; \
+                    localStorage.setItem('pu_token', 'kept'); document.cookie"
+                    .into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&set, Response::BrowserEvalResult { value, .. }
+            if value.as_str().is_some_and(|c| c.contains("pu_session=signed-in"))),
+        "set: {set:?}"
+    );
+    tab
+}
+
+/// Opens `url` again in `manager` and reads back what `sign_in` stored.
+async fn signed_in_state(manager: &pu_engine::browser::BrowserManager, url: &str) -> String {
+    use pu_engine::browser::Caller;
+    let tab = match manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab.tab_id,
+        other => panic!("reopen: {other:?}"),
+    };
+    match manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(tab),
+                expression: "document.cookie + ' | ' + localStorage.getItem('pu_token')".into(),
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserEvalResult { value, .. } => value.as_str().unwrap_or_default().to_string(),
+        other => panic!("read: {other:?}"),
+    }
+}
+
+fn assert_kept(state: &str, how: &str) {
+    assert!(
+        state.contains("pu_session=signed-in") && state.ends_with("| kept"),
+        "a sign-in made under 2 s before {how} was lost: {state:?}"
+    );
+}
+
+// Chromium writes cookies to disk only every ~30 s: a browser killed right after
+// a sign-in loses it. Each way the daemon stops a browser must close it instead.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_just_before_the_last_tab_closes_should_keep_it() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let tab = sign_in(&manager, &url).await;
+    let closed = manager
+        .handle("/p", BrowserOp::Close { tab_id: Some(tab) }, Caller::Agent)
+        .await;
+    assert!(matches!(closed, Response::Ok), "close: {closed:?}");
+    assert_kept(
+        &signed_in_state(&manager, &url).await,
+        "the last tab closed",
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_just_before_the_daemon_stops_should_keep_it() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::BrowserManager;
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().join("browser");
+    let manager = BrowserManager::new(Some(base.clone()));
+    sign_in(&manager, &url).await;
+    manager.shutdown().await;
+    drop(manager);
+    let restarted = BrowserManager::new(Some(base));
+    assert_kept(
+        &signed_in_state(&restarted, &url).await,
+        "the daemon stopped",
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_just_before_an_idle_stop_should_keep_it() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")))
+        .with_idle_stop(Duration::from_secs(3));
+    sign_in(&manager, &url).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
+        if matches!(&tabs, Response::BrowserTabs { tabs } if tabs.is_empty()) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "idle browser kept running: {tabs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_kept(&signed_in_state(&manager, &url).await, "the idle stop");
+    manager.shutdown().await;
+}
+
+/// Sets a session cookie (no expiry) on `url` in project `/p`.
+async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &str) {
+    use pu_engine::browser::Caller;
+    let tab = match manager
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some(url.into()),
+                opener: None,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab.tab_id,
+        other => panic!("open: {other:?}"),
+    };
+    let set = manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(tab),
+                expression: "document.cookie = 'pu_sid=session-only; path=/'; document.cookie"
+                    .into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&set, Response::BrowserEvalResult { value, .. }
+            if value.as_str().is_some_and(|c| c.contains("pu_sid=session-only"))),
+        "set: {set:?}"
+    );
+}
+
+// Chromium drops session cookies when it exits, and the project browser exits
+// after 30 idle minutes: a site whose sign-in is a session cookie would sign the
+// person out each time. The daemon keeps them across its own browser restarts.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().join("browser");
+    let manager = BrowserManager::new(Some(base.clone()));
+    set_session_cookie(&manager, &url).await;
+    manager.shutdown().await;
+    drop(manager);
+
+    let saved = std::fs::read_dir(base.join("profiles"))
+        .unwrap()
+        .map(|e| {
+            e.unwrap()
+                .path()
+                .join(pu_engine::browser::session_cookies::FILE)
+        })
+        .find(|p| p.exists())
+        .expect("session cookies saved in the profile");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "saved session cookies must be private");
+    }
+
+    let restarted = BrowserManager::new(Some(base));
+    let state = signed_in_state(&restarted, &url).await;
+    assert!(
+        state.contains("pu_sid=session-only"),
+        "a session cookie was lost across a browser restart: {state:?}"
+    );
+    assert!(!saved.exists(), "the saved cookies are consumed on restore");
+    // Still a session cookie: Chromium reports no expiry for it.
+    let session = restarted
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "cookieStore.get('pu_sid').then((c) => c && c.expires === null)".into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&session, Response::BrowserEvalResult { value, .. } if value == true),
+        "restored as a session cookie: {session:?}"
+    );
+    restarted.shutdown().await;
+}
+
+// The sign-in window: a visible browser on the same profile, for sites that refuse
+// the headless one. What is signed in there must be there when it goes headless.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_window_should_hand_its_sign_ins_back_to_the_headless_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    if !pu_engine::browser::launch::has_display() {
+        eprintln!("skipping: no display for a browser window");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    open(&manager, &url).await;
+
+    let window = match manager
+        .handle(
+            "/p",
+            BrowserOp::SignIn {
+                url: Some(url.clone()),
+                done: false,
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserTab { tab, .. } => tab,
+        other => panic!("sign-in: {other:?}"),
+    };
+    assert!(window.sign_in, "the tab is marked as the sign-in window's");
+    let eval = |caller, expression: &str| {
+        manager.handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: Some(window.tab_id.clone()),
+                expression: expression.into(),
+            },
+            caller,
+        )
+    };
+    // Agents wait while the person signs in.
+    let refused = eval(Caller::Agent, "1").await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_SIGNING_IN"),
+        "{refused:?}"
+    );
+    // Google refuses a browser that reports automation or a headless user agent.
+    let reported = eval(
+        Caller::Viewer,
+        "JSON.stringify([navigator.webdriver, /Headless/.test(navigator.userAgent)])",
+    )
+    .await;
+    assert!(
+        matches!(&reported, Response::BrowserEvalResult { value, .. } if value == "[false,false]"),
+        "{reported:?}"
+    );
+    let set = eval(
+        Caller::Viewer,
+        "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
+         document.cookie = 'pu_sid=1; path=/'; localStorage.setItem('pu_token', 'kept'); 'ok'",
+    )
+    .await;
+    assert!(matches!(set, Response::BrowserEvalResult { .. }), "{set:?}");
+
+    let done = manager
+        .handle(
+            "/p",
+            BrowserOp::SignIn {
+                url: None,
+                done: true,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let state = signed_in_state(&manager, &url).await;
+    assert!(
+        state.contains("pu_kept=1") && state.contains("pu_sid=1") && state.ends_with("| kept"),
+        "a sign-in made in the window was lost going headless: {state:?}"
+    );
+    let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
+    assert!(
+        matches!(&tabs, Response::BrowserTabs { tabs } if tabs.iter().all(|t| !t.sign_in)),
+        "back to headless: {tabs:?}"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_passkey_request_should_refuse_it_at_once_and_tell_the_panes() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    open(&manager, &url).await;
+    let eval = |expression: &str| {
+        manager.handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: expression.into(),
+            },
+            Caller::Agent,
+        )
+    };
+    let value = |reply: Response| match reply {
+        Response::BrowserEvalResult { value, .. } => value,
+        other => panic!("eval: {other:?}"),
+    };
+    // Headless, a real request would wait out its timeout (here a minute) with
+    // nowhere to show its prompt.
+    let outcome = value(
+        eval(
+            "Promise.race([
+              navigator.credentials.create({ publicKey: {
+                challenge: new Uint8Array(32), rp: { name: 'Fixture' },
+                user: { id: new Uint8Array(16), name: 'u', displayName: 'u' },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000 } })
+                .then(() => 'created', (e) => e.name),
+              new Promise((r) => setTimeout(() => r('still pending'), 5000)),
+            ])",
+        )
+        .await,
+    );
+    assert_eq!(outcome, "NotAllowedError");
+    assert_eq!(
+        value(eval("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()").await),
+        false
+    );
+    let refused = || async {
+        match manager.handle("/p", BrowserOp::List, Caller::Agent).await {
+            Response::BrowserTabs { tabs } => tabs[0].passkey_refused.clone(),
+            other => panic!("list: {other:?}"),
+        }
+    };
+    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    let console = manager
+        .handle(
+            "/p",
+            BrowserOp::Console {
+                tab_id: None,
+                clear: false,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&console, Response::BrowserConsole { entries, .. }
+            if entries.iter().any(|e| e.text.contains("asked to create a passkey"))),
+        "console: {console:?}"
+    );
+    // Another page of the same site keeps the notice; another site ends it.
+    let navigate = |to: String| {
+        manager.handle(
+            "/p",
+            BrowserOp::Navigate {
+                tab_id: None,
+                url: to,
+            },
+            Caller::Agent,
+        )
+    };
+    navigate(format!("http://{url}/second")).await;
+    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    navigate(format!("http://{}", url.replace("localhost", "127.0.0.1"))).await;
+    assert_eq!(refused().await, None);
+    manager.shutdown().await;
 }

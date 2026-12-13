@@ -446,7 +446,9 @@ private func firstRow(_ terminal: PlatformTerminalView) -> String {
     terminal.getTerminal().getLine(row: 0)?.translateToString(trimRight: true) ?? ""
 }
 
-private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -> Bool) async {
+/// Generous by default: CI runs these beside main-actor-heavy tests, and the condition, not
+/// the timeout, decides each test.
+private func waitUntil(timeout: Duration = .seconds(30), _ condition: () async -> Bool) async {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline, !(await condition()) {
         try? await Task.sleep(for: .milliseconds(20))

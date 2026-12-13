@@ -420,6 +420,7 @@ mod natural_exit_tests {
                 env_remove: vec![],
                 cols: 80,
                 rows: 24,
+                cgroup_procs: None,
             })
             .await
             .unwrap()

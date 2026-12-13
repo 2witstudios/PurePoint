@@ -65,11 +65,13 @@ struct SidebarMenuModelTests {
         let nodes = SidebarTree.build(
             projects: [project], machines: [machine], workspacesByProject: [project.projectId: [single]])
 
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0])) == ["Kill All Agents (1)", "-"] + remoteProjectActions)
+        // A lone project has nowhere to move; its checkout row holds the checkout's actions.
+        #expect(SidebarMenus.contextMenu(for: nodes[0]).isEmpty)
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Kill All Agents (1)", "-"] + remoteProjectActions)
         #expect(
-            titles(SidebarMenus.contextMenu(for: nodes[0].children[0]))
+            titles(SidebarMenus.contextMenu(for: nodes[0].children[1]))
                 == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[1].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
         #expect(SidebarMenus.contextMenu(for: nodes[1]).isEmpty)
         #expect(
             titles(SidebarMenus.contextMenu(for: nodes[2]))
@@ -87,30 +89,45 @@ struct SidebarMenuModelTests {
     @Test func givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions() {
         let project = makeProject(root: "/tmp/dead", worktreeCount: 1, status: .broken)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0])) == remoteProjectActions)
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == remoteProjectActions)
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[1])) == ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
     }
 
-    @Test func givenAProjectDropShouldMoveItOnlyWithinItsOwnSection() {
+    @Test func givenAnOfflineComputerShouldDisableItsCheckoutsDaemonActionsAndSayWhy() throws {
+        let project = makeProject(root: "/tmp/offline-menu", worktreeCount: 1)
+        let machine = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        machine.replaceProjectsForTesting([project])
+        machine.setStateForTesting(.offline("Connection refused"))
+        let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
+        let worktree = try #require(nodes.first?.children.last)
+
+        let entries = SidebarMenus.contextMenu(for: worktree)
+        #expect(entries.first == .action("studio is offline: Connection refused", .showConnectionLog, isEnabled: false))
+        #expect(entries.contains(.action("Remove Locally Only\u{2026}", .deleteWorktree(localOnly: true), isEnabled: false)))
+        #expect(!worktree.canAdd)
+    }
+
+    @Test func givenAProjectDropShouldMoveTheWholeProjectByIDAmongTheProjects() {
         let a = makeProject(root: "/tmp/a", worktreeCount: 0)
         let b = makeProject(root: "/tmp/b", worktreeCount: 0)
         let c = makeProject(root: "/tmp/c", worktreeCount: 0)
         let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
         let roots = SidebarTree.build(projects: [a, b, c], machines: [machine], workspacesByProject: [:])
         let drop = { (id: String, parent: SidebarNode?, index: Int) in
-            SidebarTree.projectDrop(projectId: id, parent: parent, childIndex: index, roots: roots)
-                .map { "\($0.project.projectRoot)@\($0.index)" }
+            SidebarTree.projectDrop(groupId: id, parent: parent, childIndex: index, roots: roots)
+                .map { "\($0.groupId)<\($0.before ?? "end")" }
         }
 
-        // Dropping before the first row moves to the top; past the last local row moves to the end.
-        #expect(drop(c.projectId, nil, 0) == "/tmp/c@0")
-        #expect(drop(a.projectId, nil, 3) == "/tmp/a@2")
-        #expect(drop(a.projectId, nil, 2) == "/tmp/a@1")
-        // Its own place, below the local projects, or under a machine it isn't on: no move.
-        #expect(drop(a.projectId, nil, 0) == nil)
-        #expect(drop(a.projectId, nil, 1) == nil)
-        #expect(drop(a.projectId, nil, 4) == nil)
-        #expect(drop(a.projectId, roots[4], 0) == nil)
+        // Dropping before the first row moves to the top; past the last project moves to the end.
+        #expect(drop(c.groupKey, nil, 0) == "\(c.groupKey)<\(a.groupKey)")
+        #expect(drop(a.groupKey, nil, 3) == "\(a.groupKey)<end")
+        #expect(drop(a.groupKey, nil, 2) == "\(a.groupKey)<\(c.groupKey)")
+        // Its own place, among the Computers, or inside a project or computer row: no move.
+        #expect(drop(a.groupKey, nil, 0) == nil)
+        #expect(drop(a.groupKey, nil, 1) == nil)
+        #expect(drop(a.groupKey, nil, 4) == nil)
+        #expect(drop(a.groupKey, roots[4], 0) == nil)
+        #expect(drop(a.groupKey, roots[1], 0) == nil)
     }
 
     // MARK: - Confirmations

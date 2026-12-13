@@ -119,3 +119,13 @@ test(
     assert.deepEqual(select(d.PUREPOINT_OWN_IMAGES), processes.slice(0, 5));
   },
 );
+
+test('adds no firewall rule: the per-user install never elevates (LANP-7)', () => {
+  // Windows asks on the bridge's first LAN listen, Private checked and Public not; a rule here
+  // would need an administrator, which the currentUser install and its silent updates never are.
+  assert.doesNotMatch(NSH.replace(/^;.*$/gm, ''), /netsh|advfirewall|NetFirewallRule/i);
+  const conf = JSON.parse(
+    fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+  );
+  assert.equal(conf.bundle.windows.nsis.installMode, 'currentUser');
+});

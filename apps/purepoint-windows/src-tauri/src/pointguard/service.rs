@@ -51,6 +51,10 @@ pub struct Launch {
     pub instance_id: String,
     pub cwd: Option<PathBuf>,
     pub tailnet: Option<String>,
+    /// "Allow phones on this network" (LANP-7): off passes `PI_MOBILE_LAN=off`.
+    pub allows_lan: bool,
+    /// This PC's host name, which the bridge advertises as `<name>.local` while LAN is on.
+    pub local_name: Option<String>,
 }
 
 /// The bridge's environment: the app's own minus [`scrubbed`] names, plus the launch's.
@@ -99,8 +103,28 @@ pub fn bridge_environment(
     if let Some(cwd) = &launch.cwd {
         set("PI_MOBILE_CWD", cwd.display().to_string());
     }
-    if let Some(host) = &launch.tailnet {
-        set("PI_MOBILE_HOST", host.clone());
+    // The listener settings, as the Mac's `PointGuardPhoneNetwork.environment` passes them
+    // (inherited PI_MOBILE_HOST(S), PI_MOBILE_LAN and PI_MOBILE_LOCAL_NAME are [`scrubbed`]):
+    // the verified tailnet address as an explicit host; LAN off, or else this PC's name so
+    // the pairing code carries `<name>.local`. With LAN on the bridge finds and rebinds the
+    // private-network addresses itself.
+    if let Some(host) = launch
+        .tailnet
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        set("PI_MOBILE_HOSTS", host.to_string());
+    }
+    if !launch.allows_lan {
+        set("PI_MOBILE_LAN", "off".into());
+    } else if let Some(name) = launch
+        .local_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        set("PI_MOBILE_LOCAL_NAME", name.to_string());
     }
     env
 }
@@ -123,6 +147,7 @@ impl Default for Backoff {
 
 type Locate = Arc<dyn Fn() -> Result<Runtime, String> + Send + Sync>;
 type Tailnet = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+type LocalName = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 type Listener = Box<dyn Fn(&Snapshot) + Send + Sync>;
 
 /// Everything the service touches; tests pass temp dirs and fakes.
@@ -132,6 +157,10 @@ pub struct Config {
     pub home: PathBuf,
     pub locate: Locate,
     pub tailnet: Tailnet,
+    /// This PC's host name for the bridge's `.local` name (read only while LAN is allowed).
+    pub local_name: LocalName,
+    /// Where "Allow phones on this network" is saved; None keeps it in memory (tests).
+    pub phone_network_path: Option<PathBuf>,
     /// The environment the bridge's is derived from (the app's own in production).
     pub base_env: Vec<(OsString, OsString)>,
     pub ready_timeout: Duration,
@@ -154,6 +183,11 @@ pub struct Snapshot {
     pub layout: Option<Layout>,
     /// Automatic restarts since the last stable run.
     pub restarts: u32,
+    /// "Allow phones on this network" as saved; each launch reads it (LANP-7).
+    pub allows_lan: bool,
+    /// The value the owned child was launched with; None while there is no child. A change
+    /// differing from it needs a restart (the Swift `launchedAllowsLAN`).
+    pub launched_allows_lan: Option<bool>,
 }
 
 impl Default for Snapshot {
@@ -167,6 +201,8 @@ impl Default for Snapshot {
             remote_endpoint: None,
             layout: None,
             restarts: 0,
+            allows_lan: true,
+            launched_allows_lan: None,
         }
     }
 }
@@ -226,10 +262,14 @@ const SETUP_NEEDS_ATTENTION: &str = "Setup needs attention";
 
 impl PointGuardService {
     pub fn new(config: Config) -> Self {
+        let snapshot = Snapshot {
+            allows_lan: super::phone_network::load(config.phone_network_path.as_deref()),
+            ..Snapshot::default()
+        };
         Self {
             inner: Arc::new(Inner {
                 config,
-                snapshot: Mutex::new(Snapshot::default()),
+                snapshot: Mutex::new(snapshot),
                 owned: Mutex::new(None),
                 control: Mutex::new(Control::default()),
                 epoch: AtomicU64::new(0),
@@ -257,6 +297,17 @@ impl PointGuardService {
         if let Some(listener) = lock(&self.inner.listener).as_ref() {
             listener(&snapshot);
         }
+    }
+
+    /// Save "Allow phones on this network"; the next launch passes it to the bridge. The page
+    /// decides whether the running bridge restarts (the Swift `setAllowsLAN`).
+    pub fn set_allows_lan(&self, allowed: bool) -> Result<(), String> {
+        if let Some(path) = &self.inner.config.phone_network_path {
+            super::phone_network::save(path, allowed)
+                .map_err(|e| format!("Could not save the phone network setting: {e}"))?;
+        }
+        self.update(|s| s.allows_lan = allowed);
+        Ok(())
     }
 
     /// Show an error from a UI-driven step (the Swift `error` setter).
@@ -339,12 +390,26 @@ impl PointGuardService {
         if self.canceled(epoch) {
             return Err(None);
         }
+        let allows_lan = self.snapshot().allows_lan;
+        let local_name = if allows_lan {
+            let local_name = config.local_name.clone();
+            tokio::task::spawn_blocking(move || local_name())
+                .await
+                .unwrap_or(None)
+        } else {
+            None
+        };
+        if self.canceled(epoch) {
+            return Err(None);
+        }
         let launch = Launch {
             state_dir: config.state_dir.clone(),
             home: config.home.clone(),
             instance_id: uuid::Uuid::new_v4().to_string(),
             cwd,
             tailnet,
+            allows_lan,
+            local_name,
         };
         let mut command = tokio::process::Command::from(pu_core::process::command(&runtime.node));
         command
@@ -380,6 +445,7 @@ impl PointGuardService {
             s.running = true;
             s.instance_id = Some(launch.instance_id.clone());
             s.layout = Some(runtime.layout);
+            s.launched_allows_lan = Some(launch.allows_lan);
         });
         let service = self.clone();
         tokio::spawn(async move {
@@ -521,6 +587,7 @@ impl PointGuardService {
             s.running = false;
             s.instance_id = None;
             s.remote_endpoint = None;
+            s.launched_allows_lan = None;
             // Startup reports its own error after observing the child's exit. Cleanup may
             // run before or after that report, so only a ready child gets a crash status here.
             if crashed_after_ready {
@@ -733,6 +800,7 @@ pub fn app_config(
     pu_dirs: Vec<PathBuf>,
     home: PathBuf,
     state_dir: PathBuf,
+    phone_network_path: Option<PathBuf>,
 ) -> Config {
     let dev = std::env::var(runtime::DEV_ENV).is_ok_and(|v| v == "1");
     let locate_home = home.clone();
@@ -743,6 +811,8 @@ pub fn app_config(
             runtime::locate(resource_dir.as_deref(), &pu_dirs, Some(&locate_home), dev)
         }),
         tailnet: Arc::new(super::tailnet::address),
+        local_name: Arc::new(super::phone_network::local_host_name),
+        phone_network_path,
         base_env: std::env::vars_os().collect(),
         ready_timeout: Duration::from_secs(30),
         stop_timeout: Duration::from_secs(10),
@@ -772,6 +842,7 @@ mod tests {
             vec![],
             dir.path().to_path_buf(),
             dir.path().to_path_buf(),
+            None,
         ));
         let descriptor = serde_json::from_value::<Descriptor>(serde_json::json!({
             "schemaVersion": 1,
@@ -818,6 +889,7 @@ mod tests {
             vec![],
             dir.path().to_path_buf(),
             dir.path().to_path_buf(),
+            None,
         ));
         let (_, exited) = watch::channel(Some(3));
         *lock(&service.inner.owned) = Some(Owned {
@@ -874,6 +946,9 @@ mod tests {
             ("pu_project_root", "r"),
             ("PI_MOBILE_TOKEN_FILE", "t"),
             ("PI_MOBILE_HOST", "1.2.3.4"),
+            ("PI_MOBILE_HOSTS", "1.2.3.4"),
+            ("PI_MOBILE_LAN", "off"),
+            ("pi_mobile_local_name", "evil"),
             ("NODE_OPTIONS", "--require evil"),
             ("NODE_PATH", "x"),
             ("NODE_DEBUG", "net"),
@@ -893,6 +968,8 @@ mod tests {
             instance_id: "id".into(),
             cwd: Some(r"C:\work".into()),
             tailnet: None,
+            allows_lan: true,
+            local_name: None,
         };
         let env = bridge_environment(&base, &runtime(), &launch);
         for gone in [
@@ -900,6 +977,9 @@ mod tests {
             "PU_PROJECT_ROOT",
             "PI_MOBILE_TOKEN_FILE",
             "PI_MOBILE_HOST",
+            "PI_MOBILE_HOSTS",
+            "PI_MOBILE_LAN",
+            "PI_MOBILE_LOCAL_NAME",
             "NODE_OPTIONS",
             "NODE_PATH",
             "NODE_DEBUG",
@@ -938,8 +1018,111 @@ mod tests {
             ..launch
         };
         let env = bridge_environment(&base, &runtime(), &tailnet);
-        assert_eq!(get(&env, "PI_MOBILE_HOST"), Some("100.100.1.2"));
+        assert_eq!(get(&env, "PI_MOBILE_HOSTS"), Some("100.100.1.2"));
+        assert_eq!(get(&env, "PI_MOBILE_HOST"), None);
         assert_eq!(get(&env, "PI_MOBILE_CWD"), None);
+    }
+
+    fn listener_launch(
+        tailnet: Option<&str>,
+        allows_lan: bool,
+        local_name: Option<&str>,
+    ) -> Launch {
+        Launch {
+            state_dir: r"C:\state".into(),
+            home: r"C:\Users\u".into(),
+            instance_id: "id".into(),
+            cwd: None,
+            tailnet: tailnet.map(Into::into),
+            allows_lan,
+            local_name: local_name.map(Into::into),
+        }
+    }
+
+    fn listener_env(launch: &Launch) -> Vec<(String, String)> {
+        let base: Vec<(OsString, OsString)> = [
+            ("PI_MOBILE_HOST", "10.0.0.9"),
+            ("PI_MOBILE_HOSTS", "10.0.0.9"),
+            ("PI_MOBILE_LAN", "on"),
+            ("PI_MOBILE_LOCAL_NAME", "inherited"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let mut env: Vec<(String, String)> = bridge_environment(&base, &runtime(), launch)
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .filter(|(k, _)| k.to_ascii_uppercase().starts_with("PI_MOBILE_"))
+            .collect();
+        env.sort();
+        env
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn given_lan_allowed_should_pass_the_tailnet_host_and_this_pcs_name() {
+        let env = listener_env(&listener_launch(Some("100.100.1.2"), true, Some("studio")));
+        assert_eq!(
+            env,
+            pairs(&[
+                ("PI_MOBILE_HOSTS", "100.100.1.2"),
+                ("PI_MOBILE_LOCAL_NAME", "studio")
+            ])
+        );
+    }
+
+    #[test]
+    fn given_lan_off_should_pass_lan_off_and_no_local_name() {
+        let env = listener_env(&listener_launch(Some("100.100.1.2"), false, Some("studio")));
+        assert_eq!(
+            env,
+            pairs(&[("PI_MOBILE_HOSTS", "100.100.1.2"), ("PI_MOBILE_LAN", "off")])
+        );
+        let env = listener_env(&listener_launch(None, false, None));
+        assert_eq!(env, pairs(&[("PI_MOBILE_LAN", "off")]));
+    }
+
+    #[test]
+    fn given_no_tailnet_or_name_should_drop_every_inherited_listener_setting() {
+        assert_eq!(listener_env(&listener_launch(None, true, None)), pairs(&[]));
+        assert_eq!(
+            listener_env(&listener_launch(Some("  "), true, Some(" "))),
+            pairs(&[])
+        );
+    }
+
+    #[test]
+    fn given_a_saved_lan_setting_should_report_it_and_persist_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::super::phone_network::path_in(dir.path());
+        let make = || {
+            PointGuardService::new(app_config(
+                None,
+                vec![],
+                dir.path().to_path_buf(),
+                dir.path().to_path_buf(),
+                Some(path.clone()),
+            ))
+        };
+        let service = make();
+        assert!(service.snapshot().allows_lan);
+        assert_eq!(service.snapshot().launched_allows_lan, None);
+        service.set_allows_lan(false).unwrap();
+        assert!(!service.snapshot().allows_lan);
+        assert!(!make().snapshot().allows_lan);
+        let json = serde_json::to_value(service.snapshot()).unwrap();
+        assert_eq!(json["allowsLan"], serde_json::json!(false));
+        assert_eq!(json["launchedAllowsLan"], serde_json::Value::Null);
     }
 
     #[test]

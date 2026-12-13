@@ -2,7 +2,7 @@
 
 | Folder | What's in it |
 |---|---|
-| [`guide/`](guide/) | User docs: getting started, CLI reference, configuration, workflows, troubleshooting, [Linux servers](guide/linux-server.md), [Windows](guide/windows.md) and [reliable machine connections](guide/reliable-machine-connections.md). Published at [purepoint.dev/docs](https://purepoint.dev/docs/guide/getting-started). |
+| [`guide/`](guide/) | User docs: getting started, CLI reference, configuration, workflows, troubleshooting, [Linux servers](guide/linux-server.md), [Windows](guide/windows.md), [reliable machine connections](guide/reliable-machine-connections.md) and [push notifications](guide/push-notifications.md). Published at [purepoint.dev/docs](https://purepoint.dev/docs/guide/getting-started). |
 | [`contributing/`](contributing/) | Building, testing, code style and architecture overview for contributors. |
 | [`product/`](product/) | Product specs, one per domain. Start with [`cross-reference-matrix.md`](product/cross-reference-matrix.md). |
 | [`architecture/`](architecture/) | Daemon, IPC, storage, agent execution and distribution design. |

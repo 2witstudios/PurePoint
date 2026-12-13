@@ -205,6 +205,7 @@ pub(super) fn prepare(
         version: "unknown".into(),
         state: Arc::new(LaunchState {
             reducer: Mutex::new(None),
+            previews: Mutex::default(),
             identity: Mutex::new(identity),
             native_snapshot: Mutex::new(None),
             macos_qualification: None,

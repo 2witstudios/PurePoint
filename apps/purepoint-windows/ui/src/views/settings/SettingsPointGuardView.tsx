@@ -1,6 +1,7 @@
 // Settings › Point Guard (WIN-8.11, WIN-9.5). The Mac pane is `PointGuardSetupView` (providers,
-// model, working folder, phone pairing); given the app's chat, this pane hosts it (WIN-9.5) beside
-// what Windows adds:
+// model, working folder, Allow phones on this network): agent options only; devices and their
+// access are in Settings › Devices (LANP-12/13, LANP-15), which `onOpenDevices` opens. Given the
+// app's chat, this pane hosts it (WIN-9.5) beside what Windows adds:
 // - the owned runtime's connection status, with Start / Stop / Restart (state/pointGuardService.ts);
 // - importing a pairing (a pasted pairing code, or an address and secret) through the
 //   `pointguard_pairing_import` command, which validates and saves it in Credential Manager
@@ -155,12 +156,15 @@ export function SettingsPointGuardView({
   service: injected,
   chat,
   onImport = importPairing,
+  onOpenDevices,
 }: {
   config: AgentConfigState;
   service?: PointGuardServiceState;
-  /** The app's chat: with it the pane hosts the setup view (provider, model, folder, phone). */
+  /** The app's chat: with it the pane hosts the setup view (provider, model, folder, phones). */
   chat?: PiChatModel;
   onImport?: (request: PairingImport) => Promise<string>;
+  /** Opens Settings › Devices. */
+  onOpenDevices?: () => void;
 }) {
   const service = useMemo(() => injected ?? new PointGuardServiceState(), [injected]);
   const pg = useStore(service.store);
@@ -223,9 +227,6 @@ export function SettingsPointGuardView({
             </button>
           )}
         </div>
-        {pg.remoteEndpoint !== null && (
-          <SettingsCaption>Phones reach this PC at {pg.remoteEndpoint}.</SettingsCaption>
-        )}
         <SettingsCaption>
           Point Guard is included with PurePoint and updated with the app. Your provider and
           conversations are saved on this PC.
@@ -237,7 +238,12 @@ export function SettingsPointGuardView({
 
       {chat !== undefined && (
         <SettingsGroup label="Setup">
-          <PointGuardSetupView service={service} chat={chat} embedded />
+          <PointGuardSetupView
+            service={service}
+            chat={chat}
+            embedded
+            {...(onOpenDevices === undefined ? {} : { onOpenDevices })}
+          />
         </SettingsGroup>
       )}
 

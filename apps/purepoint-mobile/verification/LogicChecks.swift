@@ -22,6 +22,8 @@ import Foundation
             precondition(PairingCode.parse("{\"type\":\"pi-mobile-pairing\",\"version\":1,\"endpoint\":\"ws://" + host + "/v1\",\"secret\":\"fixture-pairing-secret-0123456789abcdef\"}") == nil)
         }
         for host in ["100.64.0.1", "100.127.255.254"] { precondition(ConnectionAddress.url("ws://" + host + "/v1") != nil) }
+        for host in ["192.168.1.20", "10.0.0.1", "172.16.0.1", "studio.local", "[fd12:3456:789a::42]"] { precondition(ConnectionAddress.url("wss://" + host + ":8787/v1") != nil, "Accept private-network and .local hosts") }
+        for host in ["169.254.10.20", "[fe80::1]", "8.8.8.8", "a.b.local", "127.0.0.2"] { precondition(ConnectionAddress.url("wss://" + host + ":8787/v1") == nil, "Reject link-local, public and malformed hosts") }
         let pairing = "{\"type\":\"pi-mobile-pairing\",\"version\":1,\"endpoint\":\"wss://100.94.14.74:8787/v1\",\"hostId\":\"550e8400-e29b-41d4-a716-446655440000\",\"certificateSHA256\":\"" + String(repeating: "a", count: 64) + "\",\"enrollmentToken\":\"" + String(repeating: "b", count: 43) + "\",\"expiresAt\":" + String(Int64(Date().timeIntervalSince1970 * 1000) + 120000) + "}"
         precondition(PairingCode.parse(pairing)?.endpoint == "wss://100.94.14.74:8787/v1")
         precondition(PairingCode.parse(pairing.replacingOccurrences(of: "100.94.14.74", with: "example.com")) == nil)

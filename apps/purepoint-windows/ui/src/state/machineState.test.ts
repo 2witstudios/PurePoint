@@ -8,6 +8,7 @@ import { MachineConnection, WAITING_FOR_NETWORK, type MachineBackend } from '../
 import type { NetworkEvent } from '../model/machineConnectionPolicy';
 import type { NetworkMonitor } from '../services/networkMonitor';
 import { MemoryStorage } from '../model/sidebarFixtures';
+import { MachineCheckoutSnapshotStore } from './machineCheckoutSnapshotStore';
 import {
   LiveMachineState,
   type MachineConnectionLike,
@@ -46,6 +47,7 @@ class FakeDaemon {
   oldDaemon = false;
   partialInventory: string[] | null = null;
   healthAvailable = true;
+  protocol = 18;
   heldInventory: ((reply: Response) => void) | null = null;
   holdNextInventory = false;
   /** While set, file requests (layout saves) wait until released. */
@@ -83,7 +85,7 @@ class FakeDaemon {
                 type: 'health_report',
                 pid: 1,
                 uptime_seconds: 1,
-                protocol_version: 18,
+                protocol_version: this.protocol,
                 projects: this.roots,
                 agent_count: 0,
               }
@@ -158,10 +160,12 @@ function setup() {
   const storage = new MemoryStorage();
   const appState = owner();
   const subscriptions: string[] = [];
+  const projectsStream: string[] = [];
   const machine = new LiveMachineState({
     machine: MACHINE,
     owner: appState,
     storage,
+    snapshots: new MachineCheckoutSnapshotStore(storage),
     makeClient: () => ({ send: daemon.send }),
     makeConnection: (_machine, onState) => {
       connection.onState = onState;
@@ -178,8 +182,18 @@ function setup() {
     },
     resumeDelayMs: () => 0,
     now: () => clock.now,
+    projectsStream: {
+      start: (id) => {
+        projectsStream.push('start:' + id);
+        return Promise.resolve(true);
+      },
+      stop: (id) => {
+        projectsStream.push('stop:' + id);
+        return Promise.resolve(true);
+      },
+    },
   });
-  return { machine, daemon, connection, storage, appState, subscriptions };
+  return { machine, daemon, connection, storage, appState, subscriptions, projectsStream };
 }
 
 const clock = { now: 1_000_000 };
@@ -195,6 +209,133 @@ async function settle() {
 }
 
 describe('LiveMachineState', () => {
+  it('given its daemon pushes an identity change, should show the new upstream divergence at once (C16)', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual(['start:m1']);
+    expect(t.machine.projects[0]?.identity?.upstream).toBeUndefined();
+
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp'],
+      identities: [
+        {
+          project_root: '/srv/pp',
+          project_id: 'p-abcdefghijklmnop',
+          current_branch: 'main',
+          upstream: { upstream_ref: 'origin/main', ahead: 2, behind: 3, fetched_at_ms: 1 },
+        },
+      ],
+    });
+    expect(t.machine.projects[0]?.identity?.upstream).toEqual({
+      upstreamRef: 'origin/main',
+      ahead: 2,
+      behind: 3,
+      fetchedAtMs: 1,
+    });
+
+    // Pushed back to even: the divergence clears without waiting for the poll.
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp'],
+      identities: [
+        { project_root: '/srv/pp', project_id: 'p-abcdefghijklmnop', current_branch: 'main' },
+      ],
+    });
+    expect(t.machine.projects[0]?.identity?.upstream).toBeUndefined();
+
+    // A root the push adds appears.
+    t.machine.handleProjectsChanged({
+      machineId: 'm1',
+      projects: ['/srv/pp', '/srv/new'],
+      identities: [],
+    });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
+  });
+
+  it('given a push without identities (an older daemon), should read them from the inventory', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    const polls = () => t.daemon.requests.filter((r) => r.type === 'inventory').length;
+    const before = polls();
+    t.daemon.roots = ['/srv/pp', '/srv/new'];
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: ['/srv/pp', '/srv/new'] });
+    await settle();
+    expect(polls()).toBe(before + 1);
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp', '/srv/new']);
+  });
+
+  it('given a daemon below protocol 13, should not open the stream and stay on the poll', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.protocol = 12;
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual([]);
+    // The poll still lists the projects, and a stray push is ignored.
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given a daemon whose protocol is not known, should stay on the poll', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.healthAvailable = false;
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.projectsStream).toEqual([]);
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given a flapping link, should keep one stream open and close it only on disconnect', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    for (let flap = 0; flap < 3; flap++) {
+      t.connection.onState({ kind: 'offline', reason: 'ssh dropped' });
+      // While down, a late push is ignored.
+      t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+      expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+      t.connection.onState(RUNNING);
+      await settle();
+    }
+    // Never closed across the flaps; the backend's start is idempotent and backs off itself.
+    expect(t.projectsStream.filter((call) => call.startsWith('stop'))).toEqual([]);
+
+    t.machine.disconnect();
+    expect(t.projectsStream.at(-1)).toBe('stop:m1');
+    // After the disconnect, a push for this machine is ignored.
+    t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
+  });
+
+  it('given the machine is removed, should close its stream', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/pp'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ forgetting: true });
+    expect(t.projectsStream).toEqual(['start:m1', 'stop:m1']);
+  });
+
   it('given a running daemon, should list its projects and follow them on the machine', async () => {
     const t = setup();
     live.push(t.machine);
@@ -222,7 +363,19 @@ describe('LiveMachineState', () => {
     ]);
   });
 
-  it('given a stopped daemon, should drop its projects; offline keeps them', async () => {
+  it('given a running daemon, should keep the protocol its health reports until it stops', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.machine.connect();
+    expect(t.machine.daemonProtocol).toBeNull();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.daemonProtocol).toBe(18);
+    t.connection.onState(STOPPED);
+    expect(t.machine.daemonProtocol).toBeNull();
+  });
+
+  it('given a stopped daemon, should keep its projects greyed; offline keeps them too', async () => {
     const t = setup();
     live.push(t.machine);
     t.daemon.roots = ['/srv/app'];
@@ -233,9 +386,162 @@ describe('LiveMachineState', () => {
     expect(t.machine.projects).toHaveLength(1);
     expect(t.machine.snapshot().statusText).toBe('Offline');
     t.connection.onState(STOPPED);
-    expect(t.machine.projects).toHaveLength(0);
-    expect(t.appState.followed.size).toBe(0);
+    // MESH-TREE.1: never hidden. Kept, unwatched and unavailable, until the daemon is back.
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(t.machine.projects[0]?.isUnavailable).toBe(true);
     expect(t.machine.statusText).toBe('Daemon stopped');
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.projects[0]?.isUnavailable).toBe(false);
+  });
+
+  it('given a user disconnect, should keep its projects greyed; Remove Machine forgets them', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ remember: true });
+    expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(t.machine.projects[0]?.isUnavailable).toBe(true);
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')?.checkouts).toHaveLength(1);
+    t.machine.disconnect({ forgetting: true });
+    expect(t.machine.projects).toHaveLength(0);
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')).toBeNull();
+  });
+
+  it('given a relaunch, should seed the last report greyed until live inventory replaces it', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app', '/srv/gone'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    const app = t.machine.projects[0];
+    app?.applyIdentity({
+      projectId: 'p-app',
+      remoteKey: 'github.com/o/app',
+      remoteUrl: null,
+      defaultBranch: 'main',
+      currentBranch: 'main',
+      head: null,
+      gitIdentityError: null,
+    });
+    app?.restoreWorktrees([
+      {
+        id: 'wt-1',
+        name: 'wt-1',
+        path: '/srv/app/.wt/wt-1',
+        branch: 'feature/ios',
+        status: 'active',
+        agents: [],
+        baseBranch: null,
+        parentWorktreeId: null,
+      },
+    ]);
+    t.machine.saveCheckoutSnapshot();
+
+    // Relaunch over the same storage, unreachable.
+    const relaunched = new LiveMachineState({
+      machine: MACHINE,
+      owner: owner(),
+      storage: t.storage,
+      snapshots: new MachineCheckoutSnapshotStore(t.storage),
+      makeClient: () => ({ send: t.daemon.send }),
+      makeConnection: (_machine, onState) => {
+        t.connection.onState = onState;
+        return t.connection;
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 0,
+    });
+    live.push(relaunched);
+    expect(relaunched.showsSnapshot).toBe(true);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app', '/srv/gone']);
+    expect(relaunched.projects.every((p) => p.isUnavailable)).toBe(true);
+    const seeded = relaunched.projects[0];
+    expect(seeded?.identity?.projectId).toBe('p-app');
+    expect(seeded?.worktrees.map((w) => [w.id, w.branch])).toEqual([['wt-1', 'feature/ios']]);
+    expect(seeded?.worktrees[0]?.agents).toEqual([]);
+    expect(relaunched.snapshot().showsSnapshot).toBe(true);
+
+    // Live inventory replaces it: still-registered roots come back, gone ones go.
+    t.daemon.roots = ['/srv/app'];
+    relaunched.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(relaunched.showsSnapshot).toBe(false);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    expect(relaunched.projects[0]?.isUnavailable).toBe(false);
+  });
+
+  function relaunch(t: ReturnType<typeof setup>) {
+    const machine = new LiveMachineState({
+      machine: MACHINE,
+      owner: owner(),
+      storage: t.storage,
+      snapshots: new MachineCheckoutSnapshotStore(t.storage),
+      makeClient: () => ({ send: t.daemon.send }),
+      makeConnection: (_machine, onState) => {
+        t.connection.onState = onState;
+        return t.connection;
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 0,
+    });
+    live.push(machine);
+    return machine;
+  }
+
+  it('given an incomplete first report, should replace the snapshot without carrying seeded rows', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app', '/srv/gone'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect();
+
+    // Relaunch: the computer answers with a partial report and no membership check.
+    const relaunched = relaunch(t);
+    expect(relaunched.showsSnapshot).toBe(true);
+    t.daemon.roots = ['/srv/app'];
+    t.daemon.partialInventory = ['/srv/app'];
+    t.daemon.healthAvailable = false;
+    relaunched.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(relaunched.showsSnapshot).toBe(false);
+    expect(relaunched.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
+    // And the live report is what is saved for the next launch.
+    expect(
+      new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')?.checkouts.map((c) => c.root),
+    ).toEqual(['/srv/app']);
+  });
+
+  it('given Remove Machine, should never write its snapshot back', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/srv/app'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.machine.disconnect({ forgetting: true });
+    // A report still in flight, or a later save, must not bring the forgotten computer back.
+    t.machine.saveCheckoutSnapshot();
+    t.machine.disconnect();
+    expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')).toBeNull();
   });
 
   it('given open project, should register the folder and list it under the machine', async () => {
@@ -368,6 +674,7 @@ describe('LiveMachineState', () => {
       machine: MACHINE,
       owner: owner(),
       storage: new MemoryStorage(),
+      snapshots: MachineCheckoutSnapshotStore.inMemory(),
       makeClient: () => ({ send: daemon.send }),
       makeConnection: (_machine, report) => {
         onState = report;

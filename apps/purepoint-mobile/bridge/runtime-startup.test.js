@@ -35,6 +35,7 @@ test("given cancel during fresh owned startup should release lock and attribute 
       {
         env: {
           HOME: home,
+          PI_MOBILE_LAN: "off",
           PATH: "/no-external-tools",
           POINT_GUARD_STATE_DIR: state,
           POINT_GUARD_LOCK_HELPER_PATH:
@@ -84,6 +85,7 @@ test("given cancel during fresh owned startup should release lock and attribute 
       {
         env: {
           HOME: home,
+          PI_MOBILE_LAN: "off",
           PATH: "/no-external-tools",
           POINT_GUARD_STATE_DIR: state,
           POINT_GUARD_LOCK_HELPER_PATH:
@@ -127,6 +129,7 @@ test("given nonprivate owner capability should identify credential recovery rath
       {
         env: {
           HOME: folder,
+          PI_MOBILE_LAN: "off",
           PATH: "/no-external-tools",
           POINT_GUARD_STATE_DIR: state,
           POINT_GUARD_LOCK_HELPER_PATH:

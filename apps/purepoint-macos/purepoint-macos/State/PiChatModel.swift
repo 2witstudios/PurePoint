@@ -54,6 +54,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     /// Macs this iPad has paired with; `endpoint` follows the selected one (IPAD-011).
     @Published private(set) var pairedMacs = PiPairedMacs()
     @Published private(set) var pairing = false
+    /// Counts pairings that saved a Mac, so a view can close on success alone; a cancelled
+    /// or failed pairing (including one cancelled by backgrounding) never changes it.
+    @Published private(set) var pairingCompletions = 0
     @Published var pairingError: String?
     /// Set when the Mac revoked this iPad or its certificate changed; only a new QR clears it.
     @Published private(set) var repairRequired = false
@@ -298,7 +301,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     }
     func pair(endpoint: String, secret: String) {
         guard let url = PiConnectionAddress.url(endpoint) else {
-            error = "Enter a Tailscale address ending in /v1, such as ws://100.100.1.2:8787/v1."; return
+            error = "Enter a private-network or Tailscale address ending in /v1, such as ws://192.168.1.20:8787/v1."; return
         }
         guard secret.count >= 32, secret.utf8.count <= 1024, !secret.contains("\n"), !secret.contains("\r") else {
             error = "Enter the pairing secret from your Mac (at least 32 characters)."; return
@@ -428,7 +431,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     private func connectionLost(_ reason: String) {
         detach(); connectionStatus = "Connection lost · Point Guard continues on your Mac";
         #if os(iOS)
-        error = reason + " Check PurePoint on your Mac and Tailscale."
+        error = reason + " Check that PurePoint is running on your Mac and that this iPad is on the same Wi-Fi or Tailscale network."
         #else
         error =
             reason + " Check the Mac bridge, Tailscale, pairing secret, and the bridge address and pairing secret."
@@ -830,6 +833,12 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
 }
 
 #if os(iOS)
+/// One address of a paired Mac that completed the pinned TLS handshake.
+nonisolated struct PiPinnedRoute: Sendable {
+    let session: URLSession
+    let pin: PinnedHostSession
+}
+
 /// The iPad is a paired client of a Mac's bridge: QR enrollment, then pinned WSS with the
 /// device credential, exactly as the iPhone app connects (IPAD-011, REQ-IPAD-032–036).
 extension PiChatModel {
@@ -841,13 +850,35 @@ extension PiChatModel {
         let writer = trustWriter
         pairing = true; pairingError = nil
         pairingTask = Task { [weak self] in
-            let pin = PinnedHostSession(endpoint: code.endpoint, certificateSHA256: code.certificateSHA256)
-            let session = pin.makeSession()
-            defer { session.invalidateAndCancel() }
+            var session: URLSession?
             do {
-                let saved = try await bridge.enroll(code, session)
-                guard saved.valid, saved.endpoint == code.endpoint, saved.hostId == code.hostId,
-                    saved.certificateSHA256 == code.certificateSHA256
+                // Find an address of the Mac that completes the pinned handshake, then enroll only
+                // there: the one-time token never reaches more than one address.
+                let route = try await EndpointRace.first(
+                    of: code.allEndpoints,
+                    attempt: { candidate in
+                        let pin = PinnedHostSession(endpoint: candidate, certificateSHA256: code.certificateSHA256)
+                        let connection = pin.makeSession()
+                        do {
+                            try await bridge.probe(candidate, connection)
+                            return PiPinnedRoute(session: connection, pin: pin)
+                        } catch {
+                            connection.invalidateAndCancel()
+                            throw PiBridgeTrust.failure(error, endpoint: candidate, pin: pin)
+                        }
+                    }, discard: { $0.session.invalidateAndCancel() })
+                session = route.value.session
+                // A pairing cancelled during the race must not spend the one-time token.
+                guard !Task.isCancelled, attempt == self?.pairingGeneration else {
+                    session?.invalidateAndCancel(); return
+                }
+                let saved: TrustedHost
+                do { saved = try await bridge.enroll(code, route.endpoint, route.value.session) } catch {
+                    throw PiBridgeTrust.failure(error, endpoint: route.endpoint, pin: route.value.pin)
+                }
+                session?.invalidateAndCancel()
+                guard saved.valid, saved.endpoint == code.endpoint, saved.allEndpoints == code.allEndpoints,
+                    saved.hostId == code.hostId, saved.certificateSHA256 == code.certificateSHA256
                 else { throw TrustFailure("The Mac returned mismatched device trust. Scan a new QR code.") }
                 guard let self, !Task.isCancelled, attempt == self.pairingGeneration else { return }
                 try await writer.commit(saved, generation: attempt)
@@ -856,16 +887,26 @@ extension PiChatModel {
                 }
                 self.pairing = false; self.pairingTask = nil
                 self.pairedMacsUnavailable = false
-                let machine = self.pairedMacs.remember(hostId: saved.hostId, endpoint: saved.endpoint)
+                let machine = self.pairedMacs.remember(
+                    hostId: saved.hostId, endpoint: saved.endpoint, endpoints: saved.allEndpoints)
                 self.activate(machine)
+                self.pairingCompletions += 1
             } catch {
+                session?.invalidateAndCancel()
                 guard let self, attempt == self.pairingGeneration else { return }
-                self.pairing = false; self.pairingTask = nil
-                self.pairingError =
-                    pin.identityRejected
-                    ? "Mac certificate does not match this QR. Scan a new code deliberately."
-                    : "Pairing failed. " + error.localizedDescription
+                switch (error as? EndpointFailure)?.kind {
+                case .pinMismatch?:
+                    self.pairingError = "Mac certificate does not match this QR. Scan a new code deliberately."
+                case .unreachable?:
+                    self.pairingError =
+                        "Pairing failed. " + error.localizedDescription
+                        + " Keep this iPad on the same Wi-Fi or Tailscale network as your Mac, then create a new QR code."
+                default:
+                    self.pairingError =
+                        "Pairing failed. " + error.localizedDescription
                         + " Create a new Mac QR code; enrollment is never replayed."
+                }
+                self.pairing = false; self.pairingTask = nil
             }
         }
     }
@@ -917,7 +958,7 @@ extension PiChatModel {
     /// own, not even from a pending retry; pairing or choosing a Mac clears that state.
     fileprivate func connectPairedMac() {
         guard !pairedMacsUnavailable, !repairRequired, connectionTask == nil else { return }
-        guard let url = PiConnectionAddress.url(endpoint), url.scheme == "wss" else {
+        guard PiConnectionAddress.url(endpoint)?.scheme == "wss" else {
             if !endpoint.isEmpty { requirePairing("Saved Mac address is invalid. Scan a new Mac QR code.") }
             return
         }
@@ -932,7 +973,6 @@ extension PiChatModel {
             await self?.recoveryTask?.value
             await writer.drain()
             var session: URLSession?
-            var pin: PinnedHostSession?
             do {
                 let loaded = try await Task.detached(priority: .userInitiated) { try store.load(address) }.value
                 guard let saved = loaded else { throw TrustFailure("No saved device trust. Scan a new Mac QR code.") }
@@ -943,26 +983,46 @@ extension PiChatModel {
                 if let selected = self.pairedMacs.selected, selected.id != saved.hostId {
                     throw TrustFailure("Selected Mac identity changed. Scan a new QR code deliberately.")
                 }
-                let delegate = PinnedHostSession(endpoint: address, certificateSHA256: saved.certificateSHA256)
-                let connection = delegate.makeSession()
-                session = connection; pin = delegate
-                try await bridge.verify(saved, connection)
+                // Every saved address races (LANP-5); the first to pass the pin and verify this
+                // device wins, and the rest are cancelled.
+                let route = try await EndpointRace.first(
+                    of: saved.allEndpoints,
+                    pairedAt: saved.endpoint,
+                    attempt: { candidate in
+                        let pin = PinnedHostSession(endpoint: candidate, certificateSHA256: saved.certificateSHA256)
+                        let connection = pin.makeSession()
+                        do {
+                            try await bridge.verify(saved, candidate, connection)
+                            return PiPinnedRoute(session: connection, pin: pin)
+                        } catch {
+                            connection.invalidateAndCancel()
+                            throw PiBridgeTrust.failure(error, endpoint: candidate, pin: pin)
+                        }
+                    }, discard: { $0.session.invalidateAndCancel() })
+                let connection = route.value.session
+                session = connection
+                guard let url = PiConnectionAddress.url(route.endpoint) else {
+                    throw TrustFailure("Saved Mac trust is invalid. Scan a new QR code deliberately.")
+                }
                 guard !Task.isCancelled, current == self.generation, self.foreground, self.wantsConnection,
                     self.endpoint == address
                 else { connection.invalidateAndCancel(); return }
                 self.connectionTask = nil; self.clientId = saved.clientId
-                self.hostSession = connection; self.hostPin = delegate
+                self.hostSession = connection; self.hostPin = route.value.pin
                 self.startConnection(url: url, secret: saved.credential)
             } catch {
                 session?.invalidateAndCancel()
                 guard let self, !Task.isCancelled, current == self.generation else { return }
                 self.connectionTask = nil
-                if pin?.identityRejected == true {
-                    self.requirePairing("Mac certificate changed. Scan a new QR code deliberately.")
-                } else if error is TrustFailure {
-                    self.requirePairing(error.localizedDescription)
-                } else {
-                    self.connectionLost(error.localizedDescription)
+                switch (error as? EndpointFailure)?.kind {
+                case .pinMismatch?: self.requirePairing("Mac certificate changed. Scan a new QR code deliberately.")
+                case .trust?: self.requirePairing(error.localizedDescription)
+                default:
+                    if error is TrustFailure {
+                        self.requirePairing(error.localizedDescription)
+                    } else {
+                        self.connectionLost(error.localizedDescription)
+                    }
                 }
             }
         }

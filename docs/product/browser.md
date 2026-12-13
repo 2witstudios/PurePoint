@@ -13,11 +13,13 @@ Give agents and the person directing them one shared web browser per project, ru
 - **Browser pane** = a pane tab (`SurfaceContent.browser(tabId, url)`) showing one tab: a live screencast plus the person's input. The pane remembers the tab id and its last URL, so it reattaches after an app relaunch and reopens the page if the tab is gone.
 - **Driver** = who is in control of a tab: `agent` (default) or `human`. While a person drives, ops that act on the page from anywhere but a viewer stream are refused; reading the page still works.
 - **Viewer stream** = a `browser_attach` connection: frames and tab state out, viewer ops in.
+- **iPhone view** = the same viewer stream relayed by the mobile bridge. The phone watches a tab with View and drives it with Control (Agents and terminals grant); a workspace holding only browser tabs gets its own sidebar row.
 
 ```
 agent in a worktree ── pu browser click e3 ──┐
                                                ├─► machine's pu-engine ──DevTools pipe──► headless Chromium
-browser pane (Mac / iPad / Windows) ──────────┘        ▲                                              (profile per project)
+browser pane (Mac / iPad / Windows) ──────────┤        ▲
+iPhone ── mobile bridge ── browser_attach ─────┘        │                                              (profile per project)
    └── over the machine's existing daemon connection (local socket, ssh -L forward, or ssh relay)
 ```
 
@@ -50,6 +52,8 @@ Alternatives considered:
 ! [BROWSER-013] A project's browser that no op has used and no pane has watched for 30 minutes is stopped. Its panes reopen their last page when shown again, and agents open a new tab (`BROWSER_NO_TAB` tells them to).
 ! [BROWSER-012] The browser runs on macOS, Linux and Windows daemons. The create dialog and empty pane offer Browser for local and remote projects. A pane whose daemon answers `BROWSER_UNSUPPORTED` shows that the project’s daemon needs an update and restart.
 ! [BROWSER-014] A pane's attach stream acts only on the tab it attached to: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM` (a pane opens tabs with a plain `browser` request). At most 8 of a stream's replying ops (navigate, snapshot, click, …) may be running or waiting to be written; past that they are refused with `BROWSER_BUSY`. Acks, input and resizes are never refused, and only a stream's newest resize is applied.
+! [BROWSER-015] Passkey (WebAuthn) requests are refused at once with `NotAllowedError`, the error a site gets when a person cancels, so it offers another way to sign in. A headless browser has no window for Chromium's passkey dialog or the system's (iCloud Keychain, Windows Hello, security keys), so a request would otherwise hang until the site's timeout. A script installed in every page (`Page.addScriptToEvaluateOnNewDocument`) refuses `navigator.credentials.create/get` with `publicKey`, answers `false` to the platform-authenticator checks, and leaves conditional (autofill) requests pending. It reports each refusal through a `Runtime.addBinding` binding: the tab's `passkey_refused` names the site, every pane shows a dismissable banner, and the tab's console records a warning for agents. Cross-origin iframes run in their own targets and do not get the script yet. The sign-in window ([BROWSER-016]) does not refuse them: it has Chrome's own passkey prompt.
+! [BROWSER-016] A local project's browser can be restarted as a visible window on the same profile (`pu browser sign-in [url]`, or the key button in a Mac or Windows pane), for sites that refuse the headless browser (Google: a `HeadlessChrome` user agent or `navigator.webdriver`) or need the browser's own interface (passkeys, password managers, extensions). The window is launched without `--headless` and with `--disable-blink-features=AutomationControlled`; the DevTools pipe otherwise sets `navigator.webdriver` even in a window. The headless browser is closed gracefully first. While the window is open, its tabs report `sign_in`, panes watch them with a Done banner, agents' page actions and opens are refused with `BROWSER_SIGNING_IN`, and its session cookies are saved every 5 s. When the person closes the window, or uses Done or `pu browser sign-in --done`, the window's browser is closed gracefully, and the panes reopen their page in the headless browser, which has the same cookies and storage. On macOS every launch uses `--use-mock-keychain`, because headless and windowed Chrome otherwise encrypt cookies with different keys. On macOS the window is started with `posix_spawn` and the responsibility-disclaim attribute (the pipe stays on fds 3 and 4), so Chrome answers for its own Bluetooth permission instead of the daemon, which has none; without that, Chrome offers no phone-passkey QR code, only security keys. Refused with `BROWSER_NO_WINDOW` when the machine cannot show a window: no display on Linux, or only `chrome-headless-shell`. Panes offer it only for projects on this computer; the iPad and iPhone never do.
 
 ## Requirements
 
@@ -68,7 +72,14 @@ Alternatives considered:
 - REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome` or its Windows `chrome.exe` equivalent), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
 - REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
 - REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- REQ-BROWSER-035: Given a sign-in made just before the browser stops (its last tab closed, the idle stop, or the daemon stopping), should keep it: the browser is asked to close (`Browser.close`), which writes cookies and storage to the profile, and is killed only if it has not exited within 5 s. Chromium writes cookies to disk only about every 30 s, so a kill loses recent sign-ins.
+- REQ-BROWSER-036: Given a session cookie (no expiry), should keep it when the daemon stops and restarts the project's browser (idle stop, last tab closed, daemon restart). As it closes the browser, the daemon saves the session cookies (`Storage.getCookies`) to `.pu-session-cookies.json` in the profile, readable only by the user (0600 on Unix, the profile's private DACL on Windows). The next browser on that profile sets them (`Storage.setCookies`) before any tab opens and deletes the file. `--restore-last-session` is not used, because it would also reopen old tabs. A browser that is killed rather than closed keeps none.
 - REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
+- REQ-BROWSER-039: Given `pu browser sign-in URL` on a machine with a display, should close the headless browser gracefully, open URL in a visible window on the same profile with `navigator.webdriver` false and no `HeadlessChrome` user agent, mark its tabs `sign_in`, and refuse agents' page actions with `BROWSER_SIGNING_IN`.
+- REQ-BROWSER-040: Given the sign-in window is closed (by the person, or with `--done` or the pane's Done), should close it gracefully, and the next op or pane should get the headless browser with the cookies, including session cookies, and storage set in the window.
+- REQ-BROWSER-041: Given a sign-in window on macOS, should start it responsible for its own privacy permissions, in its own process group, with only stdin, stdout, stderr and the DevTools pipe inherited.
+- REQ-BROWSER-042: Given a page that asks for a passkey (`navigator.credentials.create` or `get` with `publicKey`), should reject it at once with `NotAllowedError`, set the tab's `passkey_refused` to the site, and log a console warning. A later page of the same origin keeps the notice; navigating to another origin clears it.
+- REQ-BROWSER-043: Given a tab with `passkey_refused`, every pane (Mac, iPad, Windows and iPhone) should show a banner naming the site and suggesting another way to sign in, until the person dismisses it. It returns for a different site.
 - REQ-BROWSER-027: Given `pu browser open URL` or `show URL` from an agent that already has a page open at that URL, should reload and return that page (`reused: true`) instead of opening another. Opens without an agent (`opener` unset) always open a new page.
 
 ### Panes
@@ -83,6 +94,16 @@ Alternatives considered:
 - REQ-BROWSER-024: Given `pu browser show` while the page is already in a pane of the workspace, should select that pane tab instead of opening another.
 - REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
 - REQ-BROWSER-026: Given an op on a pane's attach stream that names another tab, or an `open`, should refuse it and leave the other tab untouched.
+
+### iPhone
+- REQ-BROWSER-028: Given a browser tab selected on the iPhone with Agents and terminals: View, should show the page live with its title, host and who is driving, and let the person zoom and pan the picture without touching the page.
+- REQ-BROWSER-029: Given Agents and terminals: Control, should offer Take Control; while this phone drives, taps, drags, typing, back, forward, reload and the address field act on the page, and the page is resized to the phone's view.
+- REQ-BROWSER-030: Given View only, should explain that taking control needs Control, and the bridge should refuse every driving op.
+- REQ-BROWSER-031: Given the grant drops to View while the phone drives, should hand the tab back to agents; dropping to Off should close the stream.
+- REQ-BROWSER-032: Given a saved workspace that holds only browser tabs, should list it in the sidebar and open its browser tabs.
+- REQ-BROWSER-038: Given the phone drives a tab, the driving bar should offer Paste, which types the clipboard's text into the focused field (a copied password or code, without its trailing line break). It reads the clipboard only when tapped, with no system prompt; text over the bridge's 64 KiB limit is refused with a notice.
+- REQ-BROWSER-033: Given a bridge or daemon that predates browser streams, should say the computer needs an update instead of failing.
+- REQ-BROWSER-034: Given the app goes to the background or the screen is left, should close the stream, and reopen it on return.
 
 ## Sum Sheet
 
@@ -102,7 +123,7 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 - Protocol 20: `Request::Browser { project_root, op: BrowserOp }`, `Request::BrowserAttach { project_root, tab_id? }`; responses `browser_tab` (with `reused`), `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_eval_result`, `browser_attached`, `browser_frame`, `browser_tab_state`, `browser_tab_closed`; `BrowserOp::Open` carries `opener` (the calling agent), recorded on the tab; `WorkspaceCommand::ShowPage` places a page on screen. See [ipc-api.md](../reference/ipc-api.md#browser).
 - CLI: `pu browser open|show|tabs|close|goto|back|forward|reload|snapshot|click|type|press|scroll|screenshot|console|eval|wait|control`, with `--tab`, `--json` and the global `--machine`/`--project`. See [cli-reference.md](../guide/cli-reference.md#browser).
 - Files on the daemon's machine: `~/.pu/browser/profiles/`, `~/.pu/browser/screenshots/`, `~/.pu/browser/chromium.log`.
-- Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; Windows `apps/purepoint-windows`.
+- Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; shared iOS canvas `apps/shared/Browser/`; iPhone `apps/purepoint-mobile/PurePoint/PhoneBrowserView.swift` and bridge `apps/purepoint-mobile/bridge/browsers.js` (see the [bridge contract](../../apps/purepoint-mobile/docs/contract.md#browser-streams-iphone-browser-phbr)); Windows `apps/purepoint-windows`.
 
 Managed agents' [workspace context](configuration.md#inspecting-managed-workspace-context) includes basic `pu browser` commands, the shared workspace guidance (`pu workspace`, `pu browser show`, keeping the workspace usable) and a pointer to the design skill at `.pu/agent-context/design.md` when the daemon can locate a supported browser executable and has a profile directory. This check does not launch Chromium. Agents use the project browser through the CLI on their daemon host. ACP sessions continue to use the same CLI path.
 
@@ -116,6 +137,7 @@ Managed agents' [workspace context](configuration.md#inspecting-managed-workspac
 - **Keyboard shortcuts.** Cmd/Ctrl+C and +V are handled by the pane (clipboard on the viewing device); other chords are sent to the page with their modifiers, so editing shortcuts follow the browser's platform (Ctrl on a Linux machine). AltGr (Ctrl+Alt on Windows layouts) types its character.
 - **IME composition is not supported yet.** No pane is a text-input client (macOS has no `NSTextInputClient`, the iPad canvas is `UIKeyInput` without `UITextInput`, the Windows canvas is a non-editable element), so CJK and other composed input does not reach the page. Paste works as a workaround.
 - **No audio or video capture**, file pickers and downloads are not surfaced in v1.
+- **Passkeys** can't be used yet; see [BROWSER-015]. A person signs in another way, such as a password, a code or the phone prompt.
 
 ## Future Work
 

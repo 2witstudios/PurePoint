@@ -2,6 +2,8 @@ import Foundation
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general
+    /// Every computer, phone and tablet: listing, adding and access (LANP-12/13).
+    case devices
     case pointGuard
     case agents
     case hotkeys
@@ -16,6 +18,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "General"
+        case .devices: "Devices"
         case .pointGuard: "Point Guard"
         case .agents: "Agents"
         case .hotkeys: "Hotkeys"
@@ -29,6 +32,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: "gear"
+        case .devices: "laptopcomputer.and.iphone"
         case .pointGuard: "terminal"
         case .agents: "cpu"
         case .hotkeys: "keyboard"

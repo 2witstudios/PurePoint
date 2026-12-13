@@ -6,6 +6,7 @@ enum LaunchLog {
     static let logger = Logger(subsystem: "PurePoint", category: "Launch")
 }
 @main struct PurePointApp: App {
+    @UIApplicationDelegateAdaptor(PhonePushAppDelegate.self) private var pushDelegate
     init() { LaunchLog.logger.notice("SwiftUI App initialized") }
     var body: some Scene {
         WindowGroup {

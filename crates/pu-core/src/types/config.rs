@@ -179,6 +179,24 @@ pub struct Config {
     pub agents: IndexMap<String, AgentConfig>,
     #[serde(default = "default_env_files")]
     pub env_files: Vec<String>,
+    /// Stop a chat agent's process after it has had nothing to do for this
+    /// many minutes, to free its memory. Unset (the default) or 0 keeps the
+    /// process running between turns, so what the agent left running in the
+    /// background keeps running. An agent whose process still has processes
+    /// of its own running is never stopped for being idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub chat_idle_stop_minutes: Option<u32>,
+}
+
+impl Config {
+    /// How long a chat agent's process may sit idle before it is stopped;
+    /// `None` keeps it running.
+    pub fn chat_idle_stop(&self) -> Option<std::time::Duration> {
+        self.chat_idle_stop_minutes
+            .filter(|minutes| *minutes > 0)
+            .map(|minutes| std::time::Duration::from_secs(u64::from(minutes) * 60))
+    }
 }
 
 fn default_env_files() -> Vec<String> {
@@ -270,6 +288,7 @@ impl Default for Config {
             default_agent: crate::serde_defaults::default_agent(),
             agents: default_agents(),
             env_files: default_env_files(),
+            chat_idle_stop_minutes: None,
         }
     }
 }
@@ -315,6 +334,24 @@ mod tests {
         let parsed: Config = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(parsed.default_agent, "claude");
         assert!(parsed.agents.contains_key("claude"));
+    }
+
+    #[test]
+    fn given_no_chat_idle_stop_should_keep_chat_processes_running() {
+        assert_eq!(Config::default().chat_idle_stop(), None);
+        let config: Config = serde_yaml_ng::from_str("chatIdleStopMinutes: 0\n").unwrap();
+        assert_eq!(config.chat_idle_stop(), None);
+    }
+
+    #[test]
+    fn given_chat_idle_stop_minutes_should_stop_idle_chat_processes_after_them() {
+        let config: Config = serde_yaml_ng::from_str("chatIdleStopMinutes: 30\n").unwrap();
+        assert_eq!(
+            config.chat_idle_stop(),
+            Some(std::time::Duration::from_secs(30 * 60))
+        );
+        let yaml = serde_yaml_ng::to_string(&config).unwrap();
+        assert!(yaml.contains("chatIdleStopMinutes: 30"), "{yaml}");
     }
 
     // --- launch_args ---

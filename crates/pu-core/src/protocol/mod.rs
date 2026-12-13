@@ -2,6 +2,8 @@ mod browser;
 mod encoding;
 mod inventory;
 mod payloads;
+mod placement;
+mod push;
 mod targets;
 mod workspace;
 
@@ -12,6 +14,8 @@ pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, Channel
 pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
+pub use placement::*;
+pub use push::*;
 pub use targets::*;
 pub use workspace::*;
 
@@ -21,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -102,6 +106,20 @@ pub enum Request {
     ReorderProjects {
         project_roots: Vec<String>,
     },
+    /// Register (or update) an app install for push notifications.
+    PushRegister {
+        device: PushDeviceRegistration,
+    },
+    /// Stop pushing to a device.
+    PushUnregister {
+        device_id: String,
+    },
+    /// The devices this daemon pushes to.
+    PushDevices,
+    /// Send a test push to one device and report the relay's answer.
+    PushTest {
+        device_id: String,
+    },
     Health,
     /// Negotiate the authenticated daemon account's durable Home workspace.
     OpenMachineHome,
@@ -134,6 +152,35 @@ pub enum Request {
     },
     /// Stream the registered project roots: once now, then on every change.
     SubscribeProjects,
+    /// Add a remote to a registered project after `git ls-remote` reads it,
+    /// and optionally push the current branch (C4, protocol 24). Answers
+    /// `PublishProjectResult`, then pushes `ProjectsChanged`.
+    PublishProject {
+        project_root: String,
+        remote_url: String,
+        /// The remote's name; `origin` when left out.
+        #[serde(default)]
+        remote_name: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        push: bool,
+    },
+    /// Where `CloneProject` would put `remote_url` by default (C5, protocol 24).
+    SuggestCloneDir {
+        remote_url: String,
+    },
+    /// Clone `remote_url` into `dest_dir` and register it (C5, protocol 24).
+    /// Streams `CloneProgress`, then ends with `CloneProjectResult` or `Error`.
+    CloneProject {
+        request_id: String,
+        remote_url: String,
+        dest_dir: String,
+    },
+    /// Cancel a `CloneProject`. Answers `Ok` at once, also for an unknown or
+    /// finished `request_id`; the clone's own stream ends with `CANCELLED`.
+    CancelClone {
+        request_id: String,
+    },
     Spawn {
         project_root: String,
         prompt: String,
@@ -179,6 +226,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         prefer_chat: bool,
+        /// Fetch `base` from the identifying remote first and branch from the
+        /// remote-tracking ref (C6, protocol 24). A failed fetch answers
+        /// `WorktreeFetchFailed` and creates nothing.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        fetch_base: bool,
+        /// With `fetch_base`, the explicit "Use local <base>" choice after a
+        /// `WorktreeFetchFailed`: branch from the local base without fetching.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        allow_local_base: bool,
     },
     /// Local Point Guard bridge only. The inner request is an allowlisted conversation
     /// operation; it cannot resolve a manifest agent or another host.
@@ -518,6 +576,17 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         base: Option<String>,
+        /// Fetch `base` from the identifying remote first and branch from the
+        /// remote-tracking ref (C6, protocol 24). A failed fetch answers
+        /// `WorktreeFetchFailed` and creates nothing.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        fetch_base: bool,
+        /// With `fetch_base`, the explicit "Use local <base>" choice after a
+        /// `WorktreeFetchFailed`: branch from the local base without fetching.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        allow_local_base: bool,
     },
     /// Create a checkout under a managed worktree. Older daemons reject the
     /// operation instead of ignoring a parent field on a top-level request.
@@ -745,6 +814,70 @@ pub enum Request {
         input: crate::git_hook::GitHookInput,
     },
     Shutdown,
+    /// Settle an agent's `unknown` runs (C12, Rev 2.2.3; local admin only):
+    /// sweep each one again; a run the sweep confirms gone is marked
+    /// `interrupted` and frees its capacity. With `mark_interrupted` every
+    /// one is marked `interrupted` whatever the sweep found. Additive: an
+    /// older daemon answers `PARSE_ERROR`.
+    RecoverRun {
+        agent_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mark_interrupted: bool,
+    },
+    /// MESH-ROOT (C17–C20), local admin only. Additive: an older daemon
+    /// answers `PARSE_ERROR`. Make a mesh with this computer as its first
+    /// admin; the reply carries the paper recovery key, shown once.
+    MeshCreate {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// This computer's mesh membership and policy.
+    MeshStatus,
+    /// On an admin: check a join request and sign its certificate.
+    MeshSign {
+        request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// Without `bundle`, this computer's signed join request; with one, join
+    /// by pinning its root (the one local approval).
+    MeshJoin {
+        #[serde(default)]
+        bundle: Option<crate::mesh::join::JoinBundle>,
+    },
+    /// Forget this computer's certificate, pin and policy (the machine key
+    /// stays). A root holder must pass `forget_root`.
+    MeshLeave {
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        forget_root: bool,
+    },
+    /// Apply a signed policy (newer than the cached one); new revocations
+    /// take effect at once (C20).
+    MeshPolicyApply {
+        envelope: crate::mesh::policy::Envelope,
+    },
+    /// On an admin: add a grant, or mark a member an admin, and re-sign.
+    MeshGrant {
+        #[serde(default)]
+        grant: Option<crate::mesh::policy::Grant>,
+        #[serde(default)]
+        admin: Option<String>,
+    },
+    /// On an admin: revoke a member (by ID or name) and re-sign.
+    MeshRevoke {
+        member: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Take the mesh root (PKCS#8, base64), which must match the pin.
+    MeshAdminImport {
+        root_key_b64: String,
+    },
+    /// Take the mesh root from its paper recovery key; this computer becomes
+    /// an admin.
+    MeshRecover {
+        recovery_key: String,
+    },
     Diff {
         project_root: String,
         #[serde(default)]
@@ -879,6 +1012,14 @@ pub enum Response {
         protocol_version: u32,
         projects: Vec<String>,
         agent_count: usize,
+        /// This computer's machine ID (`m-…`, MESH-ID contract C9). Absent from
+        /// daemons without an identity, and from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_id: Option<String>,
+        /// Why this daemon has no machine identity (for example a lost key that
+        /// needs re-enrolment).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine_identity_error: Option<String>,
     },
     MachineHome {
         scope: String,
@@ -901,6 +1042,44 @@ pub enum Response {
     ProjectsSubscribed,
     ProjectsChanged {
         projects: Vec<String>,
+        /// Each root's git identity, in `projects` order (protocol 23). Sent
+        /// again whenever an identity changes, even when the roots do not.
+        /// Older daemons leave it out; clients then read
+        /// `inventory(kind: projects)` after each change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        identities: Option<Vec<ProjectIdentityEntry>>,
+    },
+    /// `PublishProject` added the remote (and pushed `pushed_branch`).
+    PublishProjectResult {
+        project_root: String,
+        identity: ProjectGitIdentity,
+        #[serde(default)]
+        pushed_branch: Option<String>,
+    },
+    SuggestedCloneDir {
+        path: String,
+    },
+    CloneProgress {
+        request_id: String,
+        phase: ClonePhase,
+        #[serde(default)]
+        percent: Option<u8>,
+    },
+    CloneProjectResult {
+        request_id: String,
+        project_root: String,
+        identity: ProjectGitIdentity,
+    },
+    /// A `fetch_base` worktree request could not fetch `base`; nothing was
+    /// created. `local_tip` is the local base's commit, for a retry with
+    /// `allow_local_base`.
+    WorktreeFetchFailed {
+        project_root: String,
+        base: String,
+        reason: String,
+        #[serde(default)]
+        local_tip: Option<String>,
     },
     SpawnResult {
         worktree_id: Option<String>,
@@ -1230,8 +1409,52 @@ pub enum Response {
         stderr_base64: String,
         truncated: bool,
     },
+    /// The devices this daemon pushes to.
+    PushDevices {
+        devices: Vec<PushDeviceSummary>,
+    },
+    /// A test push's outcome: `sent`, `gone` (the device was removed),
+    /// `retry` or `failed`, with the relay's reason when it gave one.
+    PushTestResult {
+        result: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     Ok,
     ShuttingDown,
+    /// This computer's mesh, after a `Mesh*` request that changes or reads
+    /// it. `recovery_key` only from `MeshCreate`, once.
+    MeshResult {
+        mesh: Option<crate::mesh::store::MeshSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        recovery_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        policy: Option<crate::mesh::policy::Policy>,
+    },
+    /// This computer's join request, signed by its machine key.
+    MeshJoinRequestResult {
+        request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// What an admin signed for a joiner.
+    MeshSigned {
+        bundle: crate::mesh::join::JoinBundle,
+        member_id: String,
+        name: String,
+    },
+    /// The policy now in force here, and the members it newly revoked.
+    MeshPolicyResult {
+        envelope: crate::mesh::policy::Envelope,
+        version: u64,
+        #[serde(default)]
+        revoked: Vec<String>,
+    },
+    /// What [`Request::RecoverRun`] did to each of the agent's `unknown` runs.
+    RecoverRunResult {
+        agent_id: String,
+        runs: Vec<RecoveredRun>,
+    },
     Error {
         code: String,
         message: String,
@@ -1250,6 +1473,7 @@ impl Request {
             | Self::AddProject { project_root, .. }
             | Self::Init { project_root, .. }
             | Self::ReopenProject { project_root, .. }
+            | Self::PublishProject { project_root, .. }
             | Self::Spawn { project_root, .. }
             | Self::Status { project_root, .. }
             | Self::Kill { project_root, .. }

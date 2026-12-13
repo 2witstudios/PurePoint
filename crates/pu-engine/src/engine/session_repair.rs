@@ -2,8 +2,6 @@ use std::collections::HashSet;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-use crate::pty_manager::{NativePtyHost, Pty};
-
 use super::Engine;
 
 impl Engine {
@@ -84,24 +82,6 @@ impl Engine {
             }
         }
     }
-}
-
-/// Inject prompt text into a PTY and submit with Enter via chunked typing.
-/// Returns `true` on success.
-pub(super) async fn inject_initial_prompt(
-    pty_host: &NativePtyHost,
-    pty: &Pty,
-    agent_id: &str,
-    prompt: &[u8],
-) -> bool {
-    if prompt.is_empty() {
-        return true;
-    }
-    if let Err(e) = pty_host.write_chunked_submit(pty, prompt).await {
-        tracing::warn!("failed to inject initial prompt for {}: {}", agent_id, e);
-        return false;
-    }
-    true
 }
 
 /// Repair a single Claude Code session JSONL file.

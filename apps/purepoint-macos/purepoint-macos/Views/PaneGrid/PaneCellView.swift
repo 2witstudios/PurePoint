@@ -119,7 +119,8 @@ struct PaneCellView: View {
                 // machine's browser through the same connection as its terminals.
                 BrowserPaneView(
                     workspaceId: workspaceId, surfaceId: surface.id, client: project.client,
-                    projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry, onFocus: focus
+                    projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry,
+                    isLocal: !project.isRemote, onFocus: focus
                 )
                 .id(surface.id)
             } else if let project = appState.projectState(forWorkspace: workspaceId, registry: registry),

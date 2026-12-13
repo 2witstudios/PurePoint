@@ -5,6 +5,7 @@ mod client;
 mod commands;
 mod daemon_ctrl;
 mod error;
+mod machine_identity;
 mod machine_target;
 mod output;
 mod phone;
@@ -75,6 +76,17 @@ enum Commands {
         /// Create a top-level worktree even when running in a managed worktree
         #[arg(long, conflicts_with_all = ["root", "worktree", "home"])]
         top_level: bool,
+        /// Fetch the base branch from the project's remote first and start the
+        /// new worktree from it (fails, creating nothing, if the fetch fails)
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
+        fetch: bool,
+        /// Start the new worktree from the local base as it is, without fetching
+        /// (the explicit choice after a failed --fetch)
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
+        allow_local_base: bool,
+        /// The computer to run on: the same as --machine
+        #[arg(long = "at", value_name = "MACHINE", conflicts_with_all = ["machine", "socket"])]
+        at: Option<String>,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -389,6 +401,25 @@ enum Commands {
         #[command(subcommand)]
         action: commands::phone::PhoneAction,
     },
+    /// The phones and iPads this machine sends push notifications to
+    Push {
+        #[command(subcommand)]
+        action: commands::push::PushAction,
+    },
+    /// Release an agent's runs left `unknown` by a daemon that died (C12)
+    ///
+    /// Sweeps each run again and marks the ones confirmed gone `interrupted`,
+    /// freeing their capacity. Local only.
+    Recover {
+        /// Agent ID
+        agent_id: String,
+        /// Mark every unknown run interrupted, whatever the sweep finds
+        #[arg(long)]
+        mark_interrupted: bool,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Check daemon health
     Health {
         /// Output as JSON
@@ -521,6 +552,11 @@ enum Commands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+    },
+    /// The mesh root, joining, grants and revocation (MESH-ROOT)
+    Mesh {
+        #[command(subcommand)]
+        action: commands::mesh::MeshAction,
     },
     /// Manage machines reachable over SSH (use with --machine)
     Machine {
@@ -741,6 +777,31 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Publish a local-only project: add a remote (checked with `git ls-remote`
+    /// on that machine) and optionally push the current branch
+    Publish {
+        /// The remote's URL; credentials in it stay on that machine
+        remote: String,
+        /// Also push the current branch and track it
+        #[arg(long)]
+        push: bool,
+        /// The remote's name (default: origin)
+        #[arg(long = "name", value_name = "REMOTE")]
+        remote_name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clone a repository onto this machine (or --machine) with that machine's
+    /// own git credentials, register it, and print its project ID
+    Clone {
+        /// The remote's URL
+        remote: String,
+        /// Destination folder (default: beside the most recent project, else
+        /// in Home, named after the repository)
+        dir: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project from this daemon on every device; its files are kept
     Remove {
         /// Project folder (default: --project, then the current directory)
@@ -941,7 +1002,11 @@ fn main() {
 }
 
 async fn async_main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // `pu spawn --at <machine>` is `--machine` (plan §9 C6).
+    if let Commands::Spawn { at: Some(at), .. } = &cli.command {
+        cli.machine = Some(at.clone());
+    }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
@@ -1059,6 +1124,9 @@ async fn async_main() {
             worktree,
             parent_worktree,
             top_level,
+            fetch,
+            allow_local_base,
+            at: _,
             template,
             file,
             command,
@@ -1100,6 +1168,10 @@ async fn async_main() {
                 trigger,
                 mode,
                 cli.home,
+                commands::spawn::FetchBase {
+                    fetch,
+                    allow_local_base,
+                },
                 json,
             )
             .await
@@ -1278,7 +1350,13 @@ async fn async_main() {
             tail,
             json,
         } => commands::logs::run(&socket, &agent_id, tail, json).await,
+        Commands::Recover {
+            agent_id,
+            mark_interrupted,
+            json,
+        } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
+        Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
         Commands::Phone { action } => commands::phone::run(action).await,
         Commands::Prompt { action } => match action {
@@ -1469,6 +1547,7 @@ async fn async_main() {
             json,
         } => commands::diff::run(&socket, worktree, stat, json).await,
         Commands::Watch { interval } => commands::watch::run(&socket, interval).await,
+        Commands::Mesh { action } => commands::mesh::run(&socket, action).await,
         Commands::Machine { action } => commands::machine::run(action).await,
         Commands::Browser { tab, json, action } => {
             commands::browser::run(&socket, action, tab, json).await
@@ -1551,6 +1630,7 @@ fn local_only_command(command: &Commands) -> Option<&'static str> {
         Commands::Channel { .. } => Some("channel"),
         Commands::Gate { .. } => Some("gate"),
         Commands::Machine { .. } => Some("machine"),
+        Commands::Mesh { .. } => Some("mesh"),
         _ => None,
     }
 }
@@ -1732,6 +1812,33 @@ mod tests {
 
         assert!(Cli::try_parse_from(["pu", "spawn", "--chat", "--terminal"]).is_err());
         assert!(Cli::try_parse_from(["pu", "spawn", "--root", "--plan-mode"]).is_ok());
+    }
+
+    #[test]
+    fn given_spawn_fetch_flags_and_at_should_parse_as_c6() {
+        let cli = Cli::try_parse_from([
+            "pu", "spawn", "--at", "mini", "--fetch", "--name", "x", "--base", "main",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Spawn { fetch: true, allow_local_base: false, at: Some(ref at), .. } if at == "mini"
+        ));
+        assert!(
+            Cli::try_parse_from(["pu", "spawn", "--at", "a", "--machine", "b"]).is_err(),
+            "--at and --machine name one computer"
+        );
+        let local =
+            Cli::try_parse_from(["pu", "spawn", "--allow-local-base", "--name", "x"]).unwrap();
+        assert!(matches!(
+            local.command,
+            Commands::Spawn {
+                allow_local_base: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["pu", "spawn", "--root", "--fetch"]).is_err());
+        assert!(Cli::try_parse_from(["pu", "spawn", "--worktree", "wt-1", "--fetch"]).is_err());
     }
 
     #[test]

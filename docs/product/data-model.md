@@ -154,6 +154,25 @@ GlobalAgentSettings (~/.pu/agent-settings.yaml):
 
 `AgentEntry.bare_launch` (manifest, default `false`) records a `--no-auto` spawn so resume also launches bare. Launch args resolve as `--no-auto` / `bare_launch` (bare) > project `launch_args` (when set, even empty) > machine `launch_args[agent]` > none. No agent type has built-in launch args.
 
+**Project identity (protocol 23, MESH-PROJ.1).** A project is a git repository, not a folder on one machine: every daemon reports, for each registered root, a `ProjectGitIdentity` (`pu-core/src/protocol/inventory.rs`), and clients group every checkout with the same `project_id` into one project.
+
+```
+ProjectGitIdentity (all optional; absent from daemons older than v23):
+  project_id: "p-" + base32(SHA-256(remote_key))[..16]
+              | "l-" + base32(SHA-256("<install id>\n<canonical root>"))[..16]  (no remote)
+              | "l-" + base32(SHA-256("<install id>\n<remote_key>"))[..16]  (local-path remote)
+  remote_key: normalized identifying remote, e.g. "github.com/2witstudios/purepoint"
+  remote_url: identifying remote URL, credentials stripped
+  default_branch, current_branch (None when detached), head (full SHA)
+  git_identity_error: why identity could not be read (project stays available)
+
+WorktreeInventoryEntry.project_id: the owning project's project_id
+```
+
+- **Checkout**: one working copy of a project in one location — a registered root or a worktree. Two clones of one repository on two machines are two checkouts of one project.
+- **Install ID** (`~/.pu/install-id`): random, created once per daemon home, never changed. Keys local-only projects so same-path folders on two machines never merge.
+- Changing `origin` re-keys the project (D-H17); adding a remote to a local-only project joins it to its repository's project.
+
 ## Open Questions
 
 ? [DM-001] Should sessions be explicit user-created boundaries, or implicit based on time gaps in activity?

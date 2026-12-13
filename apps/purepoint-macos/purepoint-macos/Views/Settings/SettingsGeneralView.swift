@@ -65,12 +65,16 @@ struct SettingsGeneralView: View {
                     Toggle("Error sound", isOn: $errorSound)
                     Toggle("Completion notifications", isOn: $completionNotifications)
                     Toggle("Completion sound", isOn: $completionSound)
-                    Text("Alerts become available for qualified agent signals. Permission and question alerts require a verified route to the exact request. iOS background push is not available.")
+                    Text("Alerts become available for qualified agent signals. Permission and question alerts require a verified route to the exact request. These alerts appear only while PurePoint is running.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
+
+            #if os(iOS)
+            PushSettingsGroup()
+            #endif
 
             GroupBox {
                 let items = paletteItems

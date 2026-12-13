@@ -11,16 +11,25 @@ import UIKit
 /// `pu browser`; "Take Control" stops them until the person hands it back.
 struct BrowserPaneView: View {
     let onFocus: () -> Void
+    /// The project runs on this machine, so a sign-in window can open on this screen.
+    private let canSignIn: Bool
     @State private var session: BrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
+    /// The site whose passkey banner the person closed; it returns for another site.
+    @State private var dismissedPasskeySite: String?
     private let startsBlank: Bool
 
     init(
         workspaceId: String, surfaceId: Int, client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
-        registry: WorkspaceRegistry, onFocus: @escaping () -> Void
+        registry: WorkspaceRegistry, isLocal: Bool = false, onFocus: @escaping () -> Void
     ) {
         self.onFocus = onFocus
+        #if os(macOS)
+        self.canSignIn = isLocal
+        #else
+        self.canSignIn = false
+        #endif
         self.startsBlank = tabId == nil && url == nil
         _session = State(
             initialValue: BrowserSession(
@@ -49,6 +58,11 @@ struct BrowserPaneView: View {
                 )
                 .background(Color.white)
                 overlay
+                if session.tab?.isSigningIn == true {
+                    signInBanner
+                } else if let tab = session.tab, let text = tab.passkeyNotice(dismissedSite: dismissedPasskeySite) {
+                    passkeyBanner(text) { dismissedPasskeySite = tab.passkeyRefused }
+                }
                 if let notice = session.notice {
                     Text(notice)
                         .font(.callout)
@@ -103,6 +117,12 @@ struct BrowserPaneView: View {
                     addressFocused = false
                 }
 
+            if canSignIn && session.tab?.isSigningIn != true {
+                Button(action: session.signIn) { Image(systemName: "person.badge.key") }
+                    .help("Sign in to this site in a browser window, with Google, a passkey or a password manager")
+                    .disabled(session.phase != .live)
+            }
+
             driverControl
         }
         .buttonStyle(.borderless)
@@ -129,6 +149,22 @@ struct BrowserPaneView: View {
         }
     }
 
+    /// The page is in a visible window while the person signs in; agents wait.
+    private var signInBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.badge.key").foregroundStyle(.secondary)
+            Text("Signing in, in a browser window. Close the window or click Done when you're finished. Agents wait until then.")
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Done", action: session.finishSignIn)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
     // MARK: - States
 
     @ViewBuilder
@@ -144,6 +180,27 @@ struct BrowserPaneView: View {
         default:
             EmptyView()
         }
+    }
+
+    /// Why a passkey sign-in did nothing: the browser is headless, with no window for the prompt.
+    private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "key")
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
     }
 
     private func message(_ text: String, action: String, perform: @escaping () -> Void) -> some View {

@@ -21,6 +21,7 @@ import {
   Stepper,
   TextInput,
   Toggle,
+  useSheetProjectRoot,
 } from './hubComponents.tsx';
 
 export function SwarmCreationSheet({
@@ -38,7 +39,7 @@ export function SwarmCreationSheet({
   const [roster, setRoster] = useState<SwarmRosterItem[]>([]);
   const [includeTerminal, setIncludeTerminal] = useState(true);
   const [scope, setScope] = useState<PromptScopeChoice>('global');
-  const [projectRoot, setProjectRoot] = useState(() => app.activeLocalProjectRoot ?? '');
+  const [projectRoot, setProjectRoot] = useSheetProjectRoot(app);
 
   const trimmedName = name.trim();
   const agentListId = 'hub-agent-def-names';

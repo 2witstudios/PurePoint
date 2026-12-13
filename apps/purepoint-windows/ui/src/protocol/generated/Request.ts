@@ -6,12 +6,17 @@ import type { BrowserOp } from './BrowserOp';
 import type { ChannelReference } from './ChannelReference';
 import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
+import type { Envelope } from './Envelope';
 import type { GitHookInput } from './GitHookInput';
+import type { Grant } from './Grant';
 import type { InventoryKind } from './InventoryKind';
+import type { JoinBundle } from './JoinBundle';
 import type { KillTarget } from './KillTarget';
 import type { Mention } from './Mention';
+import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
+import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -70,6 +75,10 @@ export type Request =
     }
   | { type: 'resolve_agent'; agent_id: string; project_root?: string | null }
   | { type: 'reorder_projects'; project_roots: Array<string> }
+  | { type: 'push_register'; device: PushDeviceRegistration }
+  | { type: 'push_unregister'; device_id: string }
+  | { type: 'push_devices' }
+  | { type: 'push_test'; device_id: string }
   | { type: 'health' }
   | { type: 'open_machine_home' }
   | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }
@@ -85,6 +94,19 @@ export type Request =
       suspend_agents?: boolean;
     }
   | { type: 'subscribe_projects' }
+  | {
+      type: 'publish_project';
+      project_root: string;
+      remote_url: string;
+      /**
+       * The remote's name; `origin` when left out.
+       */
+      remote_name?: string | null;
+      push?: boolean;
+    }
+  | { type: 'suggest_clone_dir'; remote_url: string }
+  | { type: 'clone_project'; request_id: string; remote_url: string; dest_dir: string }
+  | { type: 'cancel_clone'; request_id: string }
   | {
       type: 'spawn';
       project_root: string;
@@ -120,6 +142,17 @@ export type Request =
        * the same capability-based default even if the hint is absent.
        */
       prefer_chat?: boolean;
+      /**
+       * Fetch `base` from the identifying remote first and branch from the
+       * remote-tracking ref (C6, protocol 24). A failed fetch answers
+       * `WorktreeFetchFailed` and creates nothing.
+       */
+      fetch_base?: boolean;
+      /**
+       * With `fetch_base`, the explicit "Use local <base>" choice after a
+       * `WorktreeFetchFailed`: branch from the local base without fetching.
+       */
+      allow_local_base?: boolean;
     }
   | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
@@ -286,7 +319,23 @@ export type Request =
   | { type: 'browser_attach'; project_root: string; tab_id?: string | null }
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
   | { type: 'assign_trigger'; project_root: string; agent_id: string; trigger_name: string }
-  | { type: 'create_worktree'; project_root: string; name?: string | null; base?: string | null }
+  | {
+      type: 'create_worktree';
+      project_root: string;
+      name?: string | null;
+      base?: string | null;
+      /**
+       * Fetch `base` from the identifying remote first and branch from the
+       * remote-tracking ref (C6, protocol 24). A failed fetch answers
+       * `WorktreeFetchFailed` and creates nothing.
+       */
+      fetch_base?: boolean;
+      /**
+       * With `fetch_base`, the explicit "Use local <base>" choice after a
+       * `WorktreeFetchFailed`: branch from the local base without fetching.
+       */
+      allow_local_base?: boolean;
+    }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
   | { type: 'delete_worktree_local'; project_root: string; worktree_id: string }
@@ -415,6 +464,17 @@ export type Request =
       input: GitHookInput;
     }
   | { type: 'shutdown' }
+  | { type: 'recover_run'; agent_id: string; mark_interrupted?: boolean }
+  | { type: 'mesh_create'; name?: string | null }
+  | { type: 'mesh_status' }
+  | { type: 'mesh_sign'; request: SignedJoinRequest }
+  | { type: 'mesh_join'; bundle?: JoinBundle | null }
+  | { type: 'mesh_leave'; forget_root?: boolean }
+  | { type: 'mesh_policy_apply'; envelope: Envelope }
+  | { type: 'mesh_grant'; grant?: Grant | null; admin?: string | null }
+  | { type: 'mesh_revoke'; member: string; reason?: string | null }
+  | { type: 'mesh_admin_import'; root_key_b64: string }
+  | { type: 'mesh_recover'; recovery_key: string }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }
   | {

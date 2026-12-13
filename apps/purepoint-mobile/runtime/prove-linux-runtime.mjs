@@ -103,8 +103,9 @@ try {
     PI_SKIP_VERSION_CHECK: "1",
     PI_MOBILE_PORT: String(port),
     // No tailnet in CI: an explicit loopback listener stands in for the
-    // discovered tailnet address; discovery itself is unit-tested.
-    ...(remote ? { PI_MOBILE_HOST: "127.0.0.1" } : { POINT_GUARD_PHONE: "off" }),
+    // discovered tailnet address; discovery itself is unit-tested. LAN routes are
+    // off so the runner's own network address never becomes the endpoint (LANP-7).
+    ...(remote ? { PI_MOBILE_HOST: "127.0.0.1", PI_MOBILE_LAN: "off" } : { POINT_GUARD_PHONE: "off" }),
   });
   const puCli = (...argv) =>
     execFileSync(pu, ["phone", ...argv], {

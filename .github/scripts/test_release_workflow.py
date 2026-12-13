@@ -278,36 +278,82 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertRegex(plist, rf"<key>{key}</key>\s*<true/>")
 
-    def test_worktree_upgrade_notice_comes_from_the_tagged_changelog(self):
+    def run_notes_step(self, changelog, version="9.8.7"):
+        notes = next(step for step in steps(self.jobs["version"]) if step.get("id") == "notes")
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "CHANGELOG.md").write_text(changelog)
+            output = workspace / "output"
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", notes["run"]],
+                cwd=workspace, capture_output=True, text=True,
+                env={**os.environ, "GITHUB_OUTPUT": str(output), "RELEASE_VERSION": version},
+            )
+            return result, (output.read_text() if output.exists() else "")
+
+    def upgrade_notice(self):
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        start = changelog.index("## Upgrading from before v0.14.0")
+        return changelog[start:changelog.index("\n## ", start + 1) + 1]
+
+    def test_release_notes_come_from_the_tagged_changelog(self):
         version = self.jobs["version"]
-        checkout = next(step for step in steps(version) if step.get("name") == "Checkout release notes")
+        checkout = next(step for step in steps(version) if step.get("name") == "Checkout changelog")
         notes = next(step for step in steps(version) if step.get("id") == "notes")
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         self.assertEqual(checkout["if"], "github.event_name == 'push'")
         self.assertEqual(notes["if"], checkout["if"])
-        self.assertEqual(version["outputs"]["upgrade_notes"], "${{ steps.notes.outputs.upgrade_notes }}")
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", notes["run"]],
-                           check=True, cwd=ROOT, env={**os.environ, "GITHUB_OUTPUT": str(output)})
-            first, *body, last = output.read_text().splitlines()
-            self.assertEqual(first, f"upgrade_notes<<{last}")
-        self.assertEqual(body[0], "## Upgrading from before v0.14.0")
-        notice = "\n".join(body)
-        self.assertIn("`pu migrate-worktrees --all`", notice)
-        self.assertIn("`pu migrate-worktrees --all --apply`", notice)
-        self.assertIn("once after the entire", notice)
-        self.assertIn("any pending recovery from the earlier conversion", notice)
-        self.assertNotIn("## [Unreleased]", notice)
+        self.assertEqual(notes["env"]["RELEASE_VERSION"], "${{ steps.version.outputs.raw }}")
+        self.assertEqual(version["outputs"]["release_notes"], "${{ steps.notes.outputs.release_notes }}")
 
-    def test_all_release_surfaces_receive_the_same_upgrade_notice(self):
-        source = "${{ needs.version.outputs.upgrade_notes }}"
+        notice = self.upgrade_notice()
+        changelog = (
+            "# Changelog\n\n" + notice + "\n## [Unreleased]\n\n### Added\n- Not yet shipped.\n\n"
+            "## [9.8.7] — 2026-12-07\n\n### Added\n- Shipped in this release.\n\n"
+            "## [9.8.6] — 2026-12-01\n\n### Fixed\n- Shipped earlier.\n"
+        )
+        result, output = self.run_notes_step(changelog)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, *body, last = output.splitlines()
+        self.assertEqual(first, f"release_notes<<{last}")
+        notes_text = "\n".join(body)
+        self.assertTrue(notes_text.startswith("## What's new in v9.8.7\n\n### Added\n- Shipped in this release.\n\n"))
+        self.assertNotIn("Not yet shipped", notes_text)
+        self.assertNotIn("Shipped earlier", notes_text)
+        self.assertNotIn("## [", notes_text)
+        self.assertIn("## Upgrading from before v0.14.0", notes_text)
+        self.assertIn("`pu migrate-worktrees --all --apply`", notes_text)
+        self.assertIn("once after the entire", notes_text)
+        self.assertIn("any pending recovery from the earlier conversion", notes_text)
+
+    def test_a_tag_without_a_changelog_section_fails_before_building(self):
+        notice = self.upgrade_notice()
+        for changelog in (
+            "# Changelog\n\n" + notice + "\n## [Unreleased]\n\n### Added\n- Everything.\n",
+            "# Changelog\n\n" + notice + "\n## [9.8.7] — 2026-12-07\n\n## [9.8.6]\n\n- Older.\n",
+            "# Changelog\n\n" + notice + "\n## [9.8.70] — 2026-12-07\n\n- Other version.\n",
+        ):
+            with self.subTest(changelog=changelog[-60:]):
+                result, output = self.run_notes_step(changelog)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("no entries under '## [9.8.7]'", result.stdout)
+                self.assertEqual(output, "")
+
+    def test_the_migration_notice_stays_in_the_release_notes(self):
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [9.8.7]\n\n- Shipped.\n"
+        result, _ = self.run_notes_step(changelog)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing the worktree migration notice", result.stdout)
+
+    def test_all_release_surfaces_receive_the_same_release_notes(self):
+        source = "${{ needs.version.outputs.release_notes }}"
         publish = steps(self.jobs["publish"])
         create, upload = publish[-2:]
-        self.assertEqual(create["env"]["UPGRADE_NOTES"], source)
+        self.assertEqual(create["env"]["RELEASE_NOTES"], source)
         self.assertIn('gh release create "$TAG" dist/*', create["run"])
-        self.assertIn('--notes "$UPGRADE_NOTES"', create["run"])
-        self.assertIn("--generate-notes", create["run"])
+        self.assertIn('--notes "$(printf', create["run"])
+        self.assertIn('"$RELEASE_NOTES" "$GH_REPO" "$TAG"', create["run"])
+        self.assertNotIn("--generate-notes", create["run"])
         self.assertIn("gh release upload appcast", upload["run"])
 
         windows = next(step for step in steps(self.jobs["sign-windows"])
@@ -316,7 +362,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         macos = next(step for step in steps(self.jobs["sign-macos"])
                      if step.get("name") == "Generate and sign appcast")
-        self.assertEqual(macos["env"]["UPGRADE_NOTES"], source)
+        self.assertEqual(macos["env"]["RELEASE_NOTES"], source)
         notice = "## Upgrade\n\nRun `pu --project <folder> migrate-worktrees` after A & B."
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -331,7 +377,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", macos["run"]],
                 check=True, cwd=workspace, env={
-                    **os.environ, "UPGRADE_NOTES": notice, "RUNNER_TEMP": directory,
+                    **os.environ, "RELEASE_NOTES": notice, "RUNNER_TEMP": directory,
                     "VERSION": "0.14.0", "BUILD_NUMBER": "1400", "SPARKLE_ED25519_KEY": "stub-key",
                     "ED_SIGNATURE": "fixture-signature", "LENGTH": "123",
                 },

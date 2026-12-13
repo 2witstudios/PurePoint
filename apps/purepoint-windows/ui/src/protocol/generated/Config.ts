@@ -5,4 +5,12 @@ export type Config = {
   defaultAgent: string;
   agents: { [key in string]: AgentConfig };
   envFiles: Array<string>;
+  /**
+   * Stop a chat agent's process after it has had nothing to do for this
+   * many minutes, to free its memory. Unset (the default) or 0 keeps the
+   * process running between turns, so what the agent left running in the
+   * background keeps running. An agent whose process still has processes
+   * of its own running is never stopped for being idle.
+   */
+  chatIdleStopMinutes?: number;
 };

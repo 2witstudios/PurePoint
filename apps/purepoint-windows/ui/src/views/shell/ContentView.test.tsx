@@ -148,7 +148,7 @@ describe('ContentView', () => {
   it('keeps the rail when the title-bar control hides and shows the sidebar', () => {
     renderShell();
     fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize sidebar' }), { key: 'Home' });
-    expect(screen.getByRole('button', { name: 'Open Environments' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Projects' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Hide Sidebar' }));
     expect(screen.queryByRole('navigation', { name: 'Sidebar' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
@@ -156,7 +156,7 @@ describe('ContentView', () => {
       'aria-valuenow',
       '52',
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Open Environments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Projects' }));
     expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toHaveAttribute(
       'aria-valuenow',
       '240',

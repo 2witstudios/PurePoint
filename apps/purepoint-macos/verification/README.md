@@ -114,7 +114,7 @@ python3 apps/purepoint-macos/verification/check-bundle-seal.py
 
 `AppPerf` (`purepoint-macos/Utilities/AppPerf.swift`) emits the performance budgets' intervals at
 subsystem `dev.purepoint.perf`, category `PointsOfInterest`: `nav.switch`, `nav.terminal.firstPaint`,
-`nav.files.content`, `nav.worktree.review`, `launch.sidebar`, `launch.firstTerminal`,
+`nav.chat.content` (click to a chat's transcript drawn, PERF-NAV-7), `nav.files.content`, `nav.worktree.review`, `launch.sidebar`, `launch.firstTerminal`,
 `launch.pointGuard`, `launch.daemonHealthy`, and a `sidebar.reload` event per sidebar `reloadData()`.
 
 - **Instruments:** signposts are on in Debug. In Release set `PU_PERF_SIGNPOSTS=1` or

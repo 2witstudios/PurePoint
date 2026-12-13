@@ -67,7 +67,7 @@ async function agentRowIds(): Promise<string[]> {
 /** Project rows' names, top to bottom. */
 async function projectOrder(): Promise<string[]> {
   return browser.execute(() =>
-    Array.from(document.querySelectorAll<HTMLElement>('[data-kind="project"]'))
+    Array.from(document.querySelectorAll<HTMLElement>('[data-kind="projectGroup"]'))
       .sort((a, b) => a.offsetTop - b.offsetTop)
       .map((node) => (node.dataset.testid ?? '').replace('sidebar-row-project-', '')),
   );
@@ -108,12 +108,12 @@ describe('Sidebar menus', () => {
     await expect(disclosure).toHaveAttribute('aria-label', 'Collapse');
     await disclosure.click();
     await expect(row).toHaveAttribute('aria-expanded', 'false');
-    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agent');
+    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agent, Local');
     await expect($(agentRowSelector(first))).not.toBeExisting();
     await row.moveTo();
     await disclosure.click();
     await expect(row).toHaveAttribute('aria-expanded', 'true');
-    await expect(row).toHaveAttribute('aria-label', 'pu/menus');
+    await expect(row).toHaveAttribute('aria-label', 'pu/menus, Local');
     await expect(agentRow(first)).toBeExisting();
   });
 
@@ -181,10 +181,11 @@ describe('Sidebar menus', () => {
     await expect(projectRow('second-project')).toBeDisplayed({ wait: 30_000 });
     expect(await projectOrder()).toEqual(['e2e-project', 'second-project']);
 
-    // The menu offers the Mac's order entries: the top project cannot move up.
+    // The project row's menu offers the order entries: the top project cannot move up.
+    // The fixture repository has no remote, so Publish comes first (MESH-PROJ.3).
     await projectRow('e2e-project').click({ button: 'right' });
     const titles = await menuTitles();
-    expect(titles.slice(-4)).toEqual(['Move Up (off)', 'Move Down', '---', 'Remove Project…']);
+    expect(titles).toEqual(['Publish…', '---', 'Move Up (off)', 'Move Down']);
     await browser.keys(['Escape']);
     await expect(menu()).not.toBeExisting({ wait: 5000 });
 
@@ -221,7 +222,7 @@ describe('Sidebar menus', () => {
       async () => (await projectOrder()).join() === 'second-project,e2e-project',
       { timeout: 10_000, timeoutMsg: `the drop did not reorder: ${(await projectOrder()).join()}` },
     );
-    // The daemon kept the order: nothing snaps back once it has answered and pushed it.
+    // The order is this client's (by project ID): nothing snaps back when the daemon pushes.
     await delay(3000);
     expect(await projectOrder()).toEqual(['second-project', 'e2e-project']);
   });
