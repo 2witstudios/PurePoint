@@ -94,6 +94,7 @@ nonisolated struct AgentChatDisplayItem: Identifiable, Sendable {
             segments: [ChatMarkdownSegment], fullText: String, showCopyFooter: Bool
         )
         case compaction(ConversationItem)
+        case undo(AgentChatUndo, disabled: Bool)
         case request(ConversationRequest)
         case working(agentName: String)
         case banner(AgentChatBanner)
@@ -128,6 +129,8 @@ nonisolated struct AgentChatDisplayItem: Identifiable, Sendable {
         case .markdownChunk(_, _, _, let segments, _, let showCopy):
             body = Self.estimatedSegmentsHeight(segments, width: contentWidth) + (showCopy ? 28 : 0) + 14
         case .compaction:
+            body = 28
+        case .undo:
             body = 28
         case .request:
             body = 160
@@ -222,7 +225,12 @@ nonisolated enum AgentChatDisplayItemBuilder {
 
     static func build(
         rows: [AgentChatTranscriptRow],
+        undo: AgentChatUndo? = nil,
+        rewindSnapshot: ConversationSnapshot? = nil,
+        redoDisabled: Bool = false,
         requests: [ConversationRequest] = [],
+        answering: Set<String> = [],
+        canAct: Bool = true,
         showsWorkingIndicator: Bool = false,
         agentName: String = "",
         banner: AgentChatBanner? = nil
@@ -274,11 +282,26 @@ nonisolated enum AgentChatDisplayItemBuilder {
                 }
             }
 
+            if let undo, undo.isCurrent(in: rewindSnapshot) {
+                var hasher = Hasher()
+                hasher.combine(undo.count)
+                hasher.combine(undo.turnId)
+                hasher.combine(redoDisabled)
+                result.append(AgentChatDisplayItem(
+                    id: "undo", disclosureScopeId: "undo", revision: hasher.finalize(),
+                    topSpacing: result.isEmpty ? AgentChatTheme.space32 : AgentChatTheme.space28,
+                    bottomSpacing: 0, kind: .undo(undo, disabled: redoDisabled)))
+            }
+
             let pending = requests.filter { $0.status == "pending" }
             for request in pending {
+                var hasher = Hasher()
+                hasher.combine(request.status)
+                hasher.combine(answering.contains(request.id))
+                hasher.combine(canAct)
                 result.append(AgentChatDisplayItem(
                     id: "req:\(request.id)", disclosureScopeId: "req:\(request.id)",
-                    revision: request.status.hashValue,
+                    revision: hasher.finalize(),
                     topSpacing: result.isEmpty ? AgentChatTheme.space32 : AgentChatTheme.space28,
                     bottomSpacing: 0, kind: .request(request)))
             }
@@ -410,7 +433,11 @@ nonisolated enum AgentChatDisplayItemBuilder {
 nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
     private let lock = NSLock()
     private var lastRows: [AgentChatTranscriptRow]?
+    private var lastUndo: AgentChatUndo?
+    private var lastRedoDisabled = false
     private var lastRequests: [ConversationRequest] = []
+    private var lastAnswering: Set<String> = []
+    private var lastCanAct = true
     private var lastWorking = false
     private var lastAgentName = ""
     private var lastBanner: AgentChatBanner?
@@ -420,14 +447,25 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
 
     func items(
         rows: [AgentChatTranscriptRow],
+        undo: AgentChatUndo? = nil,
+        rewindSnapshot: ConversationSnapshot? = nil,
+        redoDisabled: Bool = false,
         requests: [ConversationRequest] = [],
+        answering: Set<String> = [],
+        canAct: Bool = true,
         showsWorkingIndicator: Bool = false,
         agentName: String = "",
         banner: AgentChatBanner? = nil
     ) -> [AgentChatDisplayItem] {
         lock.withLock {
+            // The row to draw, as the legacy transcript decides it: only while still redoable.
+            let shownUndo = undo.flatMap { $0.isCurrent(in: rewindSnapshot) ? $0 : nil }
             if let lastRows, lastRows == rows,
+                lastUndo == shownUndo,
+                lastRedoDisabled == redoDisabled,
                 lastRequests == requests,
+                lastAnswering == answering,
+                lastCanAct == canAct,
                 lastWorking == showsWorkingIndicator,
                 lastAgentName == agentName,
                 lastBanner == banner
@@ -435,10 +473,15 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
                 return cached
             }
             let built = AgentChatDisplayItemBuilder.build(
-                rows: rows, requests: requests, showsWorkingIndicator: showsWorkingIndicator,
-                agentName: agentName, banner: banner)
+                rows: rows, undo: shownUndo, rewindSnapshot: rewindSnapshot, redoDisabled: redoDisabled,
+                requests: requests, answering: answering, canAct: canAct,
+                showsWorkingIndicator: showsWorkingIndicator, agentName: agentName, banner: banner)
             lastRows = rows
+            lastUndo = shownUndo
+            lastRedoDisabled = redoDisabled
             lastRequests = requests
+            lastAnswering = answering
+            lastCanAct = canAct
             lastWorking = showsWorkingIndicator
             lastAgentName = agentName
             lastBanner = banner
@@ -601,13 +644,19 @@ struct AgentChatVirtualTranscript: View {
     @State private var follow = AgentChatFollowState()
     @State private var jumpTrigger = 0
     @State private var undo: AgentChatUndo?
+    @State private var redoing = false
 
     var body: some View {
         let rows = cache.rows(for: items, projectRoot: context.projectRoot)
         let firstUserItemId = cache.derived(for: items, projectRoot: context.projectRoot).firstUserItemId
         let displayItems = displayCache.items(
             rows: rows,
+            undo: undo,
+            rewindSnapshot: context.rewind?.snapshot,
+            redoDisabled: redoing || context.rewind?.snapshot?.isRunning == true,
             requests: requests,
+            answering: answering,
+            canAct: canAct,
             showsWorkingIndicator: showsWorkingIndicator,
             agentName: context.agentName,
             banner: banner)
@@ -632,7 +681,8 @@ struct AgentChatVirtualTranscript: View {
             codeHighlighter: codeHighlighter,
             follow: $follow,
             jumpTrigger: jumpTrigger,
-            undo: $undo
+            undo: $undo,
+            redoing: $redoing
         )
         .overlay(alignment: .bottom) {
             if follow.showsJumpToLatest {
@@ -676,6 +726,7 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
     @Binding var follow: AgentChatFollowState
     let jumpTrigger: Int
     @Binding var undo: AgentChatUndo?
+    @Binding var redoing: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -860,8 +911,14 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
             {
                 let oldCount = oldItems.count
                 setItems(newItems)
-                // Reconfigure last old item if its bottomSpacing or revision changed.
-                if oldCount > 0 { reconfigureVisibleRow(at: oldCount - 1) }
+                // Reconfigure any old row whose revision or spacing changed (e.g. an approval card's
+                // answering state or the former final row's bottom spacing).
+                for idx in 0..<oldCount where oldItems[idx].revision != newItems[idx].revision
+                    || oldItems[idx].topSpacing != newItems[idx].topSpacing
+                    || oldItems[idx].bottomSpacing != newItems[idx].bottomSpacing
+                {
+                    reconfigureVisibleRow(at: idx)
+                }
                 let inserted = IndexSet(oldCount..<newItems.count)
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0
@@ -892,7 +949,13 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
                         let newAnchorY = tableView.rect(ofRow: anchorRow + deltaCount).origin.y
                         setClipOriginY(newAnchorY + offsetWithinAnchor, clipView: clipView)
                     }
-                    reconfigureVisibleRow(at: deltaCount)
+                    for idx in 0..<oldItems.count where idx == 0
+                        || oldItems[idx].revision != newItems[idx + deltaCount].revision
+                        || oldItems[idx].topSpacing != newItems[idx + deltaCount].topSpacing
+                        || oldItems[idx].bottomSpacing != newItems[idx + deltaCount].bottomSpacing
+                    {
+                        reconfigureVisibleRow(at: idx + deltaCount)
+                    }
                     return
                 }
             }
@@ -1167,6 +1230,7 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
                 for: item.disclosureScopeId, onChange: context.onToolDisclosureChange)
             let live = self.liveContext
             let undo = parent.$undo
+            let redoing = parent.$redoing
             return VirtualTranscriptRowContent(
                 item: item,
                 context: context,
@@ -1179,6 +1243,9 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
                 onSignIn: parent.onSignIn,
                 onRewind: { target, option in
                     Self.performRewind(target, option, live: live, undo: undo)
+                },
+                onRedo: {
+                    Self.performRedo(live: live, undo: undo, redoing: redoing)
                 },
                 onFork: { fork in
                     Self.performFork(fork, live: live)
@@ -1204,6 +1271,19 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
                 if undone != nil { undo.wrappedValue = undone }
                 if AgentChatRewindMenu.restoresDraft(option), undone == nil { actions.restoreDraft(text) }
                 AgentChatAnnouncer.post(AgentChatRewindMenu.announcement(option, undo: undone))
+            }
+        }
+
+        private static func performRedo(
+            live: AgentChatTranscriptLiveContext, undo: Binding<AgentChatUndo?>, redoing: Binding<Bool>
+        ) {
+            guard !redoing.wrappedValue, let actions = live.context?.rewind else { return }
+            redoing.wrappedValue = true
+            Task {
+                defer { redoing.wrappedValue = false }
+                guard await actions.perform(.redo) != nil else { return }
+                undo.wrappedValue = nil
+                AgentChatAnnouncer.post(AgentChatUndo.redoneAnnouncement)
             }
         }
 
@@ -1329,6 +1409,7 @@ private struct VirtualTranscriptRowContent: View {
     let onRetry: (() -> Void)?
     let onSignIn: (() -> Void)?
     let onRewind: (ConversationItem, AgentChatRewindMenu.Option) -> Void
+    let onRedo: () -> Void
     let onFork: (AgentChatForkFromHere) -> Void
 
     var body: some View {
@@ -1364,6 +1445,20 @@ private struct VirtualTranscriptRowContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .compaction:
             AgentChatCompactionDivider()
+        case .undo(let undo, let disabled):
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.uturn.backward").font(.system(size: 12)).accessibilityHidden(true)
+                Text(undo.label)
+                Text("·").accessibilityHidden(true)
+                Button("Redo", action: onRedo)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AgentChatTheme.accentText)
+                    .disabled(disabled)
+            }
+            .font(AgentChatTheme.smallFont)
+            .foregroundStyle(AgentChatTheme.textTertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
         case .request(let request):
             AgentChatRequestCard(
                 request: request, items: allItems,

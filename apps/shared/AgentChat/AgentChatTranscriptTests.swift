@@ -2097,4 +2097,46 @@ final class AgentChatVirtualTranscriptModelTests: XCTestCase {
         XCTAssertEqual(store.revision(for: "s2"), 0)
         XCTAssertEqual(notified, ["s1"])
     }
+
+    func testGivenApprovalDecisionStateChangesShouldInvalidateRequestRowWithoutChangingId() throws {
+        let json = """
+            {"id":"r1","kind":"tool","title":"Allow Bash","detail":"","status":"pending","reason":null,"item_id":null,
+             "options":[{"id":"allow","label":"Allow","kind":"allow_once"},{"id":"deny","label":"Deny","kind":"deny"}]}
+            """
+        let request = try JSONDecoder().decode(ConversationRequest.self, from: Data(json.utf8))
+        let cache = AgentChatDisplayItemCache()
+
+        let idle = cache.items(rows: [], requests: [request], answering: [], canAct: true)
+        let answering = cache.items(rows: [], requests: [request], answering: ["r1"], canAct: true)
+        let readOnly = cache.items(rows: [], requests: [request], answering: [], canAct: false)
+        let recovered = cache.items(rows: [], requests: [request], answering: [], canAct: true)
+
+        XCTAssertEqual(idle.map(\.id), ["req:r1"])
+        XCTAssertEqual(answering.map(\.id), ["req:r1"])
+        XCTAssertEqual(readOnly.map(\.id), ["req:r1"])
+        XCTAssertNotEqual(idle[0].revision, answering[0].revision, "marking a request answering must refresh its mounted card")
+        XCTAssertNotEqual(idle[0].revision, readOnly[0].revision, "changing canAct must refresh the mounted card")
+        XCTAssertEqual(idle[0].revision, recovered[0].revision, "clearing answering restores the idle state")
+    }
+
+    func testGivenRedoableUndoShouldRenderUndoRowOnlyWhileCurrentAndReflectDisabledState() throws {
+        let snapshot = try JSONDecoder().decode(
+            ConversationSnapshot.self,
+            from: Data(
+                #"{"agent_id":"a1","revision":1,"thread":{"driver":"opencode"},"capabilities":{"rewind":true,"redo":true},"turn":{"id":"t1","status":"completed"},"items":[],"requests":[],"session":{}}"#.utf8))
+        let undo = AgentChatUndo(count: 2, turnId: "t1")
+        let cache = AgentChatDisplayItemCache()
+
+        let active: [AgentChatDisplayItem] = cache.items(rows: [], undo: undo, rewindSnapshot: snapshot, redoDisabled: false)
+        let redoing: [AgentChatDisplayItem] = cache.items(rows: [], undo: undo, rewindSnapshot: snapshot, redoDisabled: true)
+        XCTAssertEqual(active.map(\.id), ["undo"])
+        XCTAssertEqual(redoing.map(\.id), ["undo"])
+        XCTAssertNotEqual(active[0].revision, redoing[0].revision, "toggling redoDisabled must refresh the undo row")
+
+        var nextTurn = snapshot
+        nextTurn.apply(.turnStarted(turnId: "t3"))
+        let expired: [AgentChatDisplayItem] = cache.items(rows: [], undo: undo, rewindSnapshot: nextTurn, redoDisabled: false)
+        XCTAssertTrue(expired.isEmpty, "undo row disappears once a new turn starts")
+        XCTAssertTrue(cache.items(rows: [], undo: undo, rewindSnapshot: nil, redoDisabled: false).isEmpty)
+    }
 }

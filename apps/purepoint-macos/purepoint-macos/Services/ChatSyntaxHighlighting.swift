@@ -49,6 +49,7 @@ enum ChatSyntaxHighlighting {
     }
 
     /// Stage 2 (`@MainActor`): turns cached `SyntaxToken` ranges into colored `AttributedString`.
+    @MainActor
     static func attributed(_ code: String, tokens: [SyntaxToken]) -> AttributedString? {
         guard !tokens.isEmpty else { return nil }
         var result = AttributedString(code)
