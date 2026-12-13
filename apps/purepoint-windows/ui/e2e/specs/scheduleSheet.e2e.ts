@@ -35,8 +35,12 @@ let startTime = '';
 
 async function listSchedules(fixture: DaemonFixture): Promise<ListedSchedule[]> {
   const { stdout } = await fixture.pu(['schedule', 'list', '--json']);
-  const parsed = JSON.parse(stdout) as ListedSchedule[] | { schedules: ListedSchedule[] };
-  return Array.isArray(parsed) ? parsed : parsed.schedules;
+  const parsed = JSON.parse(stdout) as
+    | ListedSchedule[]
+    | { schedules?: ListedSchedule[]; projects?: { schedules?: ListedSchedule[] }[] };
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed.schedules) return parsed.schedules;
+  return parsed.projects?.[0]?.schedules ?? [];
 }
 
 async function listed(fixture: DaemonFixture): Promise<ListedSchedule | undefined> {
