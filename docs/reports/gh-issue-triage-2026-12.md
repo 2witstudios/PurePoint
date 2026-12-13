@@ -2,7 +2,7 @@
 
 All 22 open issues in `2witstudios/purepoint` were checked against `origin/main` at `30ceab16` on 2026-12-07.
 Four child agents did the triage, each in a nested worktree of `pu/gh-issue-triage`. The lead checked their evidence afterwards.
-**Status update (2026-12-08):** the four FIXED issues (#57, #67, #161, #162) were closed on GitHub, each with a comment citing its fixing commit. #58 is fixed on this branch (c9478de7, 11a8154c) and is awaiting review. 17 issues remain open.
+**Status update (2026-12-08):** the four FIXED issues (#57, #67, #161, #162) were closed on GitHub, each with a comment citing its fixing commit. #58 is fixed on this branch and is in PR #522. 17 issues remain open.
 
 | Batch | Issues | Result |
 |---|---|---|
@@ -55,7 +55,7 @@ The ranking puts high value for small effort first.
 
 | Issue | Fix |
 |---|---|
-| #58 Unify ISO8601 date parsing | c9478de7 adds `Utilities/DateParsing.swift` (`DateParsing.iso8601`, fractional seconds then plain) and uses it in `ClaudeConversationIndex` and `TranscriptParser`. This fixes a real bug: `TranscriptParser` replaced valid timestamps that had no fractional seconds with `Date()`. 11a8154c marks the helper `nonisolated` (the app defaults to MainActor). Tests: `DateParsingTests` and a `TranscriptParserTests` regression. It still needs an Xcode build and test run. |
+| #58 Unify ISO8601 date parsing | Adds `Utilities/DateParsing.swift` (`DateParsing.iso8601`, fractional seconds then plain, lock-guarded for concurrent indexers, `nonisolated` for MainActor default isolation) and uses it in `ClaudeConversationIndex` and `TranscriptParser`. This fixes a real bug: `TranscriptParser` replaced valid timestamps that had no fractional seconds with `Date()`. Covered by `DateParsingTests` and a `TranscriptParserTests` regression. |
 
 ## Partial (7)
 
