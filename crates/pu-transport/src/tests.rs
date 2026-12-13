@@ -295,3 +295,102 @@ async fn given_a_directory_at_the_socket_path_should_refuse_and_keep_it() {
     assert!(Listener::bind(&ep).is_err());
     assert!(ep.socket_path().join("inside").exists());
 }
+
+/// A socket file at `endpoint` that is bound but not listening, so every connect is
+/// refused, as a live daemon's full backlog refuses one. Returns its descriptor: calling
+/// `listen` on it later lets connects through.
+#[cfg(unix)]
+fn bind_refusing(endpoint: &Endpoint) -> std::os::fd::OwnedFd {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = endpoint.socket_path().as_os_str().as_bytes();
+    // SAFETY: plain socket calls on a zeroed `sockaddr_un` whose path is bounds-checked;
+    // the descriptor is owned by the returned OwnedFd.
+    unsafe {
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        assert!(bytes.len() < addr.sun_path.len());
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+            *dst = *src as libc::c_char;
+        }
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        let owned = std::os::fd::OwnedFd::from_raw_fd(fd);
+        let bound = libc::bind(
+            fd,
+            (&raw const addr).cast(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        );
+        assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+        owned
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_refused_with_no_pid_file_should_fail_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let _socket = bind_refusing(&ep);
+    let started = std::time::Instant::now();
+    let err = connect(&ep).await.err().expect("nothing listens");
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_refused_with_a_dead_daemon_pid_should_fail_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let _socket = bind_refusing(&ep);
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    std::fs::write(ep.pid_path(), dead.to_string()).unwrap();
+    let started = std::time::Instant::now();
+    let err = connect(&ep).await.err().expect("the daemon is gone");
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+}
+
+/// MESH-ISSUE.27: a live daemon whose backlog is full refuses; the client waits for room.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_refused_by_a_live_daemon_should_retry_until_it_accepts() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let socket = bind_refusing(&ep);
+    std::fs::write(ep.pid_path(), std::process::id().to_string()).unwrap();
+    // An OS thread: the test runtime has one thread, which the client's retry needs.
+    let opens = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // SAFETY: a valid, bound socket descriptor.
+        assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 16) }, 0);
+        let listener = std::os::unix::net::UnixListener::from(socket);
+        listener.accept().unwrap()
+    });
+    connect(&ep)
+        .await
+        .expect("the daemon made room within the budget");
+    opens.join().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_live_daemon_that_keeps_refusing_should_give_up_after_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let _socket = bind_refusing(&ep);
+    std::fs::write(ep.pid_path(), std::process::id().to_string()).unwrap();
+    let started = std::time::Instant::now();
+    let err = connect(&ep).await.err().expect("never accepts");
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    let waited = started.elapsed();
+    assert!(
+        waited >= std::time::Duration::from_millis(1900),
+        "{waited:?}"
+    );
+    assert!(waited < std::time::Duration::from_secs(4), "{waited:?}");
+}

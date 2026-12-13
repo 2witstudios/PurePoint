@@ -31,6 +31,8 @@ type ServeHandle = JoinHandle<Result<(), ServeError>>;
 fn spawn_daemon(dir: &tempfile::TempDir) -> Endpoint {
     let endpoint = Endpoint::for_socket(&dir.path().join("d.sock")).unwrap();
     let mut listener = Listener::bind(&endpoint).unwrap();
+    // As the real daemon does: clients wait out a full backlog only for a live daemon.
+    std::fs::write(endpoint.pid_path(), std::process::id().to_string()).unwrap();
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
