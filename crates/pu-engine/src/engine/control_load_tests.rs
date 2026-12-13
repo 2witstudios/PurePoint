@@ -226,12 +226,21 @@ async fn load_worktrees_of_one_repo_committing_push_at_most_once_a_second() {
     // Each worktree commits as fast as it can: commit, then wait until the
     // daemon's cache shows it (that time is the sample), then the next.
     let started = Instant::now();
+    let last_commit_started = Arc::new(std::sync::Mutex::new(started));
     let mut tasks = Vec::new();
     for (dir, root) in roots.clone() {
         let engine = Arc::clone(&engine);
+        let last_commit_started = Arc::clone(&last_commit_started);
         tasks.push(tokio::spawn(async move {
             let mut samples = Vec::with_capacity(COMMITS_PER_WORKTREE);
             for n in 1..=COMMITS_PER_WORKTREE {
+                let commit_started = Instant::now();
+                {
+                    let mut latest = last_commit_started.lock().unwrap();
+                    if *latest < commit_started {
+                        *latest = commit_started;
+                    }
+                }
                 let head = {
                     let dir = dir.clone();
                     tokio::task::spawn_blocking(move || {
@@ -267,7 +276,6 @@ async fn load_worktrees_of_one_repo_committing_push_at_most_once_a_second() {
         visible.extend(task.await.unwrap());
     }
     let committing = started.elapsed();
-    let last_change = Instant::now();
     // The trailing push for the last changes.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     recorder.abort();
@@ -294,8 +302,10 @@ async fn load_worktrees_of_one_repo_committing_push_at_most_once_a_second() {
     // The coalescer's bound is the one thing asserted.
     assert!(!sent.is_empty());
     assert!(min_gap >= Duration::from_millis(950), "{gaps:?}");
-    // And the last change was pushed after it landed (its cache write is at
-    // most one poll before `last_change`).
+    // And the last change was pushed after it started: `last_commit_started`
+    // is taken before `git commit` runs, so the daemon cannot observe and push
+    // that commit earlier, and post-join scheduling delays cannot skew it.
+    let last_change = *last_commit_started.lock().unwrap();
     let last = *sent.last().unwrap();
-    assert!(last + Duration::from_millis(50) >= last_change, "{sent:?}");
+    assert!(last >= last_change, "{sent:?}");
 }

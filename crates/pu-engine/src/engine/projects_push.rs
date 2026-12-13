@@ -53,8 +53,10 @@ impl ProjectsPush {
         let now = Instant::now();
         let due = state.last.map(|last| last + PUSH_INTERVAL);
         let Some(due) = due.filter(|due| *due > now) else {
-            state.last = Some(now);
             let _ = self.tx.send(());
+            // Measured from the completed send, so a thread paused between the
+            // two still leaves a whole interval before the next push.
+            state.last = Some(Instant::now());
             return;
         };
         state.trailing = true;
@@ -83,8 +85,8 @@ impl ProjectsPush {
     fn send_trailing(&self) {
         let mut state = self.state.lock().unwrap();
         state.trailing = false;
-        state.last = Some(Instant::now());
         let _ = self.tx.send(());
+        state.last = Some(Instant::now());
     }
 }
 
