@@ -148,8 +148,10 @@ describe('Agents hub', () => {
       { timeout: 30_000, timeoutMsg: `pu status never listed ${started.join(', ')}` },
     );
     const status = await puJson(['status']);
-    const worktrees = (status as { projects?: { worktrees?: { name: string; agents: object } }[] })
-      .projects?.flatMap((project) => project.worktrees ?? []) ?? [];
+    const worktrees =
+      (
+        status as { projects?: { worktrees?: { name: string; agents: object } }[] }
+      ).projects?.flatMap((project) => project.worktrees ?? []) ?? [];
     const worktree = worktrees
       .filter((wt) => started.some((id) => Object.hasOwn(wt.agents, id)))
       .map((wt) => wt.name);
