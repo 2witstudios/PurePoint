@@ -1,5 +1,5 @@
 use owo_colors::OwoColorize;
-use pu_core::protocol::{AgentStatusReport, Request, Response};
+use pu_core::protocol::{AgentInventoryEntry, AgentStatusReport, Request, Response};
 use pu_core::signals::{SignalActivity, SignalSnapshot};
 use pu_core::types::{AgentStatus, WorktreeEntry};
 
@@ -85,7 +85,13 @@ impl Section {
 
 async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
     let projects = machine_view::registered_projects(socket).await?;
-    if projects.is_empty() {
+    // Agents with no project ownership (machine Home agents, standalone
+    // shells) get their own section when any exist. A failure to list them
+    // only costs the section, never the board.
+    let standalone = machine_view::unowned_agents(socket)
+        .await
+        .unwrap_or_default();
+    if projects.is_empty() && standalone.is_empty() {
         if json {
             println!(
                 "{}",
@@ -166,6 +172,7 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "type": "machine_status",
                 "projects": list,
+                "standalone": serde_json::to_value(&standalone)?,
             }))?
         );
         return Ok(());
@@ -174,6 +181,9 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
     let mut totals = Totals::default();
     for (_, section) in &sections {
         section.tally(&mut totals);
+    }
+    for agent in &standalone {
+        totals.record_inventory(agent);
     }
     println!("{}", totals.header(projects.len()).bold());
 
@@ -195,7 +205,41 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
             }
         }
     }
+
+    if !standalone.is_empty() {
+        println!(
+            "\n{} {}",
+            "Home & standalone".bold(),
+            "(no project)".dimmed()
+        );
+        println!(
+            "{:<14} {:<16} {}",
+            "ID".bold(),
+            "NAME".bold(),
+            "STATUS".bold()
+        );
+        for agent in &standalone {
+            println!(
+                "{:<14} {:<16} {}",
+                agent.id.dimmed(),
+                agent.name,
+                inventory_state_colored(agent.state),
+            );
+        }
+    }
     Ok(())
+}
+
+/// The board's only place the coarse inventory state appears, for sessions
+/// that belong to no project: Home agents and standalone shells.
+fn inventory_state_colored(state: pu_core::protocol::AgentQueryState) -> String {
+    use owo_colors::OwoColorize as _;
+    match state {
+        pu_core::protocol::AgentQueryState::Running => "running".green().to_string(),
+        pu_core::protocol::AgentQueryState::Suspended => "suspended".yellow().to_string(),
+        pu_core::protocol::AgentQueryState::Broken => "broken".red().to_string(),
+        pu_core::protocol::AgentQueryState::Unknown => "unknown".dimmed().to_string(),
+    }
 }
 
 /// Machine-wide agent counts, matching the per-agent table's labels.
@@ -212,6 +256,19 @@ struct Totals {
 impl Totals {
     fn record_report(&mut self, agent: &AgentStatusReport) {
         self.record(agent.status, agent.suspended, agent.signal.as_deref());
+    }
+
+    /// Unowned agents (Home, standalone shells) report the coarse inventory
+    /// state instead of a live status; unknown counts toward nothing.
+    fn record_inventory(&mut self, agent: &AgentInventoryEntry) {
+        use pu_core::protocol::AgentQueryState;
+        self.agents += 1;
+        match agent.state {
+            AgentQueryState::Running => self.running += 1,
+            AgentQueryState::Suspended => self.suspended += 1,
+            AgentQueryState::Broken => self.broken += 1,
+            AgentQueryState::Unknown => {}
+        }
     }
 
     fn record_entry(&mut self, status: AgentStatus, suspended: bool) {

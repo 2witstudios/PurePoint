@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use crate::client;
-use crate::commands;
+use crate::commands::{self, machine_view};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::Request;
+use pu_core::protocol::{Request, Response};
 
 /// Parse comma-separated tags string into a `Vec<String>`.
 /// Empty string returns empty vec. Whitespace around each tag is trimmed.
@@ -19,8 +19,34 @@ fn parse_tags(tags: &str) -> Vec<String> {
         .collect()
 }
 
+fn render_agent_def_rows(entries: &[serde_json::Value]) {
+    if let Ok(agent_defs) = serde_json::from_value::<Vec<pu_core::protocol::AgentDefInfo>>(
+        serde_json::Value::Array(entries.to_vec()),
+    ) {
+        let _ = output::print_response(&Response::AgentDefList { agent_defs }, false);
+    }
+}
+
 pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    if commands::explicit_project().is_none() {
+        return machine_view::print_machine_definitions(
+            socket,
+            "agent_defs",
+            |root| Request::ListAgentDefs {
+                project_root: root.to_owned(),
+            },
+            |response| match response {
+                Response::AgentDefList { agent_defs } => serde_json::to_value(agent_defs).ok(),
+                _ => None,
+            },
+            "scope",
+            render_agent_def_rows,
+            "no agent definitions",
+            json,
+        )
+        .await;
+    }
     let project_root = commands::project_root_string()?;
     let resp = client::send_request(socket, &Request::ListAgentDefs { project_root }).await?;
     let resp = output::check_response(resp, json)?;
@@ -41,7 +67,11 @@ pub async fn run_create(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let tags_vec = parse_tags(tags);
     let resp = client::send_request(
         socket,
@@ -66,7 +96,7 @@ pub async fn run_create(
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::GetAgentDef {
@@ -87,7 +117,11 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let resp = client::send_request(
         socket,
         &Request::DeleteAgentDef {

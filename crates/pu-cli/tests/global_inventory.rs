@@ -862,6 +862,22 @@ async fn given_any_cwd_plain_status_should_show_the_machine_board_and_project_co
         "{routed_stderr}"
     );
 
+    // Machine pulse and diff cover both projects from an unrelated cwd.
+    let pulse = json(&socket, &outside, &["pulse", "--json"]).await;
+    assert_eq!(pulse["type"], "machine_pulse");
+    assert_eq!(pulse["projects"].as_array().unwrap().len(), 2);
+    let diff = json(&socket, &outside, &["diff", "--json"]).await;
+    assert_eq!(diff["type"], "machine_diff");
+    assert_eq!(diff["projects"].as_array().unwrap().len(), 2);
+
+    // Machine definition lists label each project's locals and hoist globals.
+    let templates = json(&socket, &outside, &["prompt", "list", "--json"]).await;
+    assert_eq!(templates["type"], "machine_templates");
+    assert!(templates["global"].is_array());
+    for section in templates["projects"].as_array().unwrap() {
+        assert_eq!(section["templates"], serde_json::json!([]));
+    }
+
     json(&socket, &outside, &["kill", "--agent", agent_id, "--json"]).await;
     wire(&socket, Request::Shutdown).await;
     handle.await.unwrap();

@@ -3,14 +3,40 @@ use std::path::Path;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 
 use crate::client;
-use crate::commands;
+use crate::commands::{self, machine_view};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::{Request, ScheduleTriggerPayload};
+use pu_core::protocol::{Request, Response, ScheduleTriggerPayload};
+
+fn render_schedule_rows(entries: &[serde_json::Value]) {
+    if let Ok(schedules) = serde_json::from_value::<Vec<pu_core::protocol::ScheduleInfo>>(
+        serde_json::Value::Array(entries.to_vec()),
+    ) {
+        let _ = output::print_response(&Response::ScheduleList { schedules }, false);
+    }
+}
 
 pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    if commands::explicit_project().is_none() {
+        return machine_view::print_machine_definitions(
+            socket,
+            "schedules",
+            |root| Request::ListSchedules {
+                project_root: root.to_owned(),
+            },
+            |response| match response {
+                Response::ScheduleList { schedules } => serde_json::to_value(schedules).ok(),
+                _ => None,
+            },
+            "scope",
+            render_schedule_rows,
+            "no schedules",
+            json,
+        )
+        .await;
+    }
     let project_root = commands::project_root_string()?;
     let resp = client::send_request(socket, &Request::ListSchedules { project_root }).await?;
     let resp = output::check_response(resp, json)?;
@@ -35,7 +61,11 @@ pub async fn run_create(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
 
     // Validate: --name is required when not --root, and mutually exclusive with --root
     if !root && agent_name.is_none() {
@@ -103,7 +133,7 @@ pub async fn run_create(
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::GetSchedule {
@@ -124,7 +154,11 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let resp = client::send_request(
         socket,
         &Request::DeleteSchedule {
@@ -141,7 +175,7 @@ pub async fn run_delete(
 
 pub async fn run_enable(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::EnableSchedule {
@@ -157,7 +191,7 @@ pub async fn run_enable(socket: &Path, name: &str, json: bool) -> Result<(), Cli
 
 pub async fn run_disable(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::DisableSchedule {

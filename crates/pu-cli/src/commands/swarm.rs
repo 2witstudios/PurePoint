@@ -1,14 +1,40 @@
 use std::path::Path;
 
 use crate::client;
-use crate::commands;
+use crate::commands::{self, machine_view};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::{Request, SwarmRosterEntryPayload};
+use pu_core::protocol::{Request, Response, SwarmRosterEntryPayload};
+
+fn render_swarm_def_rows(entries: &[serde_json::Value]) {
+    if let Ok(swarm_defs) = serde_json::from_value::<Vec<pu_core::protocol::SwarmDefInfo>>(
+        serde_json::Value::Array(entries.to_vec()),
+    ) {
+        let _ = output::print_response(&Response::SwarmDefList { swarm_defs }, false);
+    }
+}
 
 pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    if commands::explicit_project().is_none() {
+        return machine_view::print_machine_definitions(
+            socket,
+            "swarm_defs",
+            |root| Request::ListSwarmDefs {
+                project_root: root.to_owned(),
+            },
+            |response| match response {
+                Response::SwarmDefList { swarm_defs } => serde_json::to_value(swarm_defs).ok(),
+                _ => None,
+            },
+            "scope",
+            render_swarm_def_rows,
+            "no swarm definitions",
+            json,
+        )
+        .await;
+    }
     let project_root = commands::project_root_string()?;
     let resp = client::send_request(socket, &Request::ListSwarmDefs { project_root }).await?;
     let resp = output::check_response(resp, json)?;
@@ -28,7 +54,11 @@ pub async fn run_create(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let roster = parse_roster(&roster_args)?;
     let resp = client::send_request(
         socket,
@@ -77,7 +107,7 @@ fn parse_roster(entries: &[String]) -> Result<Vec<SwarmRosterEntryPayload>, CliE
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::GetSwarmDef {
@@ -98,7 +128,11 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let resp = client::send_request(
         socket,
         &Request::DeleteSwarmDef {
@@ -121,6 +155,9 @@ pub async fn run_run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     let project_root = commands::project_root_string()?;
+    if machine_view::root_is_cwd_fallback() {
+        machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let var_map = commands::parse_vars(&vars)?;
     let resp = client::send_request(
         socket,

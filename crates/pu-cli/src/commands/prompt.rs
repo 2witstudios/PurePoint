@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use crate::client;
-use crate::commands;
+use crate::commands::{self, machine_view};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::Request;
+use pu_core::protocol::{Request, Response};
 use pu_core::template;
 
 /// List templates via daemon. Falls back to local-only read if daemon is unavailable.
@@ -18,6 +18,24 @@ pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
         daemon_ctrl::check_daemon_health(socket).await?
     };
     if daemon_up {
+        if commands::explicit_project().is_none() {
+            return machine_view::print_machine_definitions(
+                socket,
+                "templates",
+                |root| Request::ListTemplates {
+                    project_root: root.to_owned(),
+                },
+                |response| match response {
+                    Response::TemplateList { templates } => serde_json::to_value(templates).ok(),
+                    _ => None,
+                },
+                "source",
+                render_template_rows,
+                "no templates",
+                json,
+            )
+            .await;
+        }
         let project_root = commands::project_root_string()?;
         let resp = client::send_request(socket, &Request::ListTemplates { project_root }).await?;
         let resp = output::check_response(resp, json)?;
@@ -27,6 +45,14 @@ pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
 
     // Fallback: read templates locally
     run_list_local(json)
+}
+
+fn render_template_rows(entries: &[serde_json::Value]) {
+    if let Ok(templates) = serde_json::from_value::<Vec<pu_core::protocol::TemplateInfo>>(
+        serde_json::Value::Array(entries.to_vec()),
+    ) {
+        let _ = output::print_response(&Response::TemplateList { templates }, false);
+    }
 }
 
 /// Local-only template listing (no daemon required).
@@ -66,7 +92,7 @@ fn run_list_local(json: bool) -> Result<(), CliError> {
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::lookup_root(socket).await?;
     let resp = client::send_request(
         socket,
         &Request::GetTemplate {
@@ -90,7 +116,12 @@ pub async fn run_create(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    // Global definitions live in ~/.pu, so their handler ignores the project.
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let resp = client::send_request(
         socket,
         &Request::SaveTemplate {
@@ -116,7 +147,11 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = if scope == "global" {
+        machine_view::global_scope_root(socket).await?
+    } else {
+        commands::project_root_string()?
+    };
     let resp = client::send_request(
         socket,
         &Request::DeleteTemplate {
