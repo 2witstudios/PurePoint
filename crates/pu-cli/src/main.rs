@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
+mod address;
 mod client;
 mod commands;
 mod daemon_ctrl;

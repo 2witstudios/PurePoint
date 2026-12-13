@@ -60,9 +60,36 @@ fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
+/// The machine name addresses use for "this computer" (C28, Rev 2.6
+/// ruling 2): never a roster name.
+pub const RESERVED_MEMBER_NAME: &str = "local";
+
+/// Whether `name` may be a roster name: printable and not empty; not
+/// `local` in any case (an address's word for this computer); and without
+/// `:`, which splits a `<machine>:<id>` address (C28).
+pub fn check_member_name(name: &str) -> Result<(), MeshError> {
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err(MeshError::Request(
+            "the name is empty or not printable".into(),
+        ));
+    }
+    if name.trim().eq_ignore_ascii_case(RESERVED_MEMBER_NAME) {
+        return Err(MeshError::Request(format!(
+            "the name {name:?} is reserved: `{RESERVED_MEMBER_NAME}:<id>` always means this computer; rename the computer"
+        )));
+    }
+    if name.contains(':') {
+        return Err(MeshError::Request(format!(
+            "the name {name:?} contains ':', which separates a machine from an ID in an address; rename the computer"
+        )));
+    }
+    Ok(())
+}
+
 impl MeshJoinRequest {
     /// A request for the key `spki`, issued `now`.
     pub fn new(kind: MemberKind, name: &str, spki: &[u8], now: i64) -> Result<Self, MeshError> {
+        check_member_name(name)?;
         let mut nonce = [0u8; 16];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -117,11 +144,7 @@ impl SignedJoinRequest {
                 "issued more than 10 minutes from this computer's clock".into(),
             ));
         }
-        if request.name.trim().is_empty() || request.name.chars().any(char::is_control) {
-            return Err(MeshError::Request(
-                "the name is empty or not printable".into(),
-            ));
-        }
+        check_member_name(&request.name)?;
         Ok((request.clone(), spki))
     }
 }
@@ -178,5 +201,26 @@ mod tests {
         let mut tampered = signed(&pair, request);
         tampered.request.name = "renamed".into();
         assert!(tampered.verify(0).is_err());
+    }
+
+    #[test]
+    fn given_a_reserved_or_unaddressable_name_should_refuse_it_on_both_sides() {
+        let (pair, spki) = key();
+        for name in ["local", "LOCAL", " Local ", "a:b", "", " ", "tab\t"] {
+            assert!(
+                MeshJoinRequest::new(MemberKind::Computer, name, &spki, 0).is_err(),
+                "joiner: {name:?}"
+            );
+            // A request built by hand still meets the signer's check.
+            let mut request = MeshJoinRequest::new(MemberKind::Computer, "ok", &spki, 0).unwrap();
+            request.name = name.into();
+            assert!(
+                signed(&pair, request).verify(0).is_err(),
+                "signer: {name:?}"
+            );
+        }
+        for name in ["localhost", "my-local", "mini.lan", "Studio 2"] {
+            assert!(check_member_name(name).is_ok(), "{name:?}");
+        }
     }
 }

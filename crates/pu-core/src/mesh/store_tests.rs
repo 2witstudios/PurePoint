@@ -455,3 +455,18 @@ fn given_an_existing_readable_audit_log_should_make_it_private() {
         "1 old line\n2 new line\n"
     );
 }
+
+#[test]
+fn given_a_computer_named_local_should_refuse_to_create_a_mesh() {
+    // `local:<id>` always means this computer (C28, Rev 2.6 ruling 2).
+    let admin = computer();
+    let error = admin
+        .store
+        .create(&admin.spki, "local", Some("home"), now())
+        .unwrap_err();
+    assert!(error.to_string().contains("reserved"), "{error}");
+    assert!(
+        admin.store.pinned_root().unwrap().is_none(),
+        "nothing written"
+    );
+}

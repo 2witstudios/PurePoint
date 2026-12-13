@@ -40,6 +40,7 @@ relaunch. If recovery already ran, you're done.
 - A machine can send push notifications straight to Apple with your own APNs key instead of through the relay. It is off by default; turn it on with `~/.pu/push/sender.yaml` ([guide](docs/guide/push-notifications.md#send-with-your-own-apns-key)).
 
 ### Changed
+- A computer named `local`, or with a `:` in its name, can no longer create or join a mesh. Agents on other computers will be addressed as `<computer>:<agent-id>`, where `local` always means this computer. Rename the computer first.
 - On macOS, the project browser now stores its cookies with a key of its own instead of your login keychain, so sign-ins carry between the sign-in window and the pane. Sites you signed in to in the browser pane before this update need one more sign-in.
 
 - Each project's identity now says how its branch stands against its upstream: the upstream (`origin/main`), commits ahead and behind, and when the remote was last fetched. The daemon reads this from local refs and never fetches for it. `pu status --json` and `pu projects list --json` include it as `upstream`, and apps are told when it changes, a fetch that moved nothing included (at most once a second in all, however many projects change at once). A slow or broken upstream read leaves the upstream out without affecting the rest of the project's identity. A branch whose upstream was deleted on the remote and pruned is reported as `gone` instead of as having no upstream. Older apps ignore it.
