@@ -66,6 +66,8 @@ export function upstreamStatus(value) {
     behind: value.behind,
     // How fresh the remote view is (FETCH_HEAD's mtime); null when never fetched or unreadable.
     fetchedAtMs: Number.isSafeInteger(fetched) && fetched >= 0 ? fetched : null,
+    // The configured upstream no longer exists (MESH-ISSUE.26); anything but true reads as false.
+    gone: value.gone === true,
   };
 }
 

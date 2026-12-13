@@ -1,5 +1,5 @@
 {
-  "about": "Project grouping and identity (MESH-ISSUE.17; plan §9 C1, C6, C7). One table, loaded by the macOS/iPad Swift tests (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts), the phone bridge tests (project-grouping-fixture.test.js) and the iPhone Swift tests (PhoneProjectGroupingFixtureTests). Each case lists computers (no Local: a phone has none) and each computer's registered checkouts in registry order. A checkout's `reports` are the identity fields its daemon sent, oldest first, in wire form (snake_case, as on an inventory entry or the projects_changed push); null is an entry with no identity fields (a daemon older than protocol 23). A computer's `protocol` is its daemon's health protocol, null when not known. `expect` is the projects in order, each checkout in order with what the client derives. `key` is the project ID, or null when the project is keyed by its single checkout (machine, root), as for an older daemon. Rules: a checkout groups by its project ID; a report with no project ID keeps the last identity that had one, carrying the report's git_identity_error (null when it has none) and dropping its upstream, whose counts may be stale; a project is titled by the repo_name of any checkout that reports one, else the remote_key's last component, else the checkout's folder name; checkouts are ordered by computer name; fetch-first (C6) needs a remote and protocol 24 or later. `upstream` (C16, Rev 2.3.1) is a second table: a checkout's wire `upstream` (null when absent), its branch and the branches of the project's other checkouts, then what every client derives: the decoded status (null when absent or rejected: an empty upstream_ref, or a missing, negative or non-integer count; a bad fetched_at_ms reads as never fetched), whether the branch is shared (a detached HEAD never is), the row's note (↑n ↓m when either count is non-zero, \"Up to date\" only on a shared branch, none without an upstream) and the summary for the tooltip and accessibility label, with a fixed date formatter that writes the Unix milliseconds. Notes use the quiet tone on every client.",
+  "about": "Project grouping and identity (MESH-ISSUE.17; plan §9 C1, C6, C7). One table, loaded by the macOS/iPad Swift tests (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts), the phone bridge tests (project-grouping-fixture.test.js) and the iPhone Swift tests (PhoneProjectGroupingFixtureTests). Each case lists computers (no Local: a phone has none) and each computer's registered checkouts in registry order. A checkout's `reports` are the identity fields its daemon sent, oldest first, in wire form (snake_case, as on an inventory entry or the projects_changed push); null is an entry with no identity fields (a daemon older than protocol 23). A computer's `protocol` is its daemon's health protocol, null when not known. `expect` is the projects in order, each checkout in order with what the client derives. `key` is the project ID, or null when the project is keyed by its single checkout (machine, root), as for an older daemon. Rules: a checkout groups by its project ID; a report with no project ID keeps the last identity that had one, carrying the report's git_identity_error (null when it has none) and dropping its upstream, whose counts may be stale; a project is titled by the repo_name of any checkout that reports one, else the remote_key's last component, else the checkout's folder name; checkouts are ordered by computer name; fetch-first (C6) needs a remote and protocol 24 or later. `upstream` (C16, Rev 2.3.2) is a second table: a checkout's wire `upstream` (null when absent), its branch and the branches of the project's other checkouts, then what every client derives: the decoded status (null when absent or rejected: an empty upstream_ref, or a missing, negative or non-integer count; a bad fetched_at_ms reads as never fetched; `gone` (MESH-ISSUE.26) is true only when the wire says true, false when absent or anything else), whether the branch is shared (a detached HEAD never is), the row's note (\"upstream gone\" when the upstream no longer exists, whatever the counts or branches; else ↑n ↓m when either count is non-zero, \"Up to date\" only on a shared branch, none without an upstream) and the summary for the tooltip and accessibility label (a gone upstream names its ref: \"Upstream REF is gone\"), with a fixed date formatter that writes the Unix milliseconds. Notes use the quiet tone on every client.",
   "cases": [
     {
       "name": "the same project ID on two computers is one project, titled by repo_name",
@@ -744,7 +744,8 @@
         "upstreamRef": "origin/main",
         "ahead": 2,
         "behind": 3,
-        "fetchedAtMs": 1765238400000
+        "fetchedAtMs": 1765238400000,
+        "gone": false
       },
       "sharesBranch": false,
       "note": "↑2 ↓3",
@@ -765,7 +766,8 @@
         "upstreamRef": "origin/feature",
         "ahead": 0,
         "behind": 1,
-        "fetchedAtMs": null
+        "fetchedAtMs": null,
+        "gone": false
       },
       "sharesBranch": false,
       "note": "↑0 ↓1",
@@ -787,7 +789,8 @@
         "upstreamRef": "origin/main",
         "ahead": 0,
         "behind": 0,
-        "fetchedAtMs": 1765238400000
+        "fetchedAtMs": 1765238400000,
+        "gone": false
       },
       "sharesBranch": false,
       "note": null,
@@ -810,7 +813,8 @@
         "upstreamRef": "origin/main",
         "ahead": 0,
         "behind": 0,
-        "fetchedAtMs": 1765238400000
+        "fetchedAtMs": 1765238400000,
+        "gone": false
       },
       "sharesBranch": true,
       "note": "Up to date",
@@ -895,11 +899,105 @@
         "upstreamRef": "origin/main",
         "ahead": 1,
         "behind": 0,
-        "fetchedAtMs": null
+        "fetchedAtMs": null,
+        "gone": false
       },
       "sharesBranch": false,
       "note": "↑1 ↓0",
       "summary": "1 ahead, 0 behind origin/main, not fetched yet"
+    },
+    {
+      "name": "a gone upstream: the note says so, the summary names the ref",
+      "wire": {
+        "upstream_ref": "origin/feature",
+        "ahead": 0,
+        "behind": 0,
+        "fetched_at_ms": 1765238400000,
+        "gone": true
+      },
+      "branch": "feature",
+      "otherBranches": [
+        "main"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/feature",
+        "ahead": 0,
+        "behind": 0,
+        "fetchedAtMs": 1765238400000,
+        "gone": true
+      },
+      "sharesBranch": false,
+      "note": "upstream gone",
+      "summary": "Upstream origin/feature is gone, as of 1765238400000"
+    },
+    {
+      "name": "a gone upstream on a shared branch still says gone, not Up to date",
+      "wire": {
+        "upstream_ref": "origin/feature",
+        "ahead": 0,
+        "behind": 0,
+        "gone": true
+      },
+      "branch": "feature",
+      "otherBranches": [
+        "feature"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/feature",
+        "ahead": 0,
+        "behind": 0,
+        "fetchedAtMs": null,
+        "gone": true
+      },
+      "sharesBranch": true,
+      "note": "upstream gone",
+      "summary": "Upstream origin/feature is gone, not fetched yet"
+    },
+    {
+      "name": "gone false is an ordinary upstream",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetched_at_ms": 1765238400000,
+        "gone": false
+      },
+      "branch": "main",
+      "otherBranches": [
+        "main"
+      ],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 0,
+        "behind": 0,
+        "fetchedAtMs": 1765238400000,
+        "gone": false
+      },
+      "sharesBranch": true,
+      "note": "Up to date",
+      "summary": "Up to date with origin/main, as of 1765238400000"
+    },
+    {
+      "name": "a gone that is not a boolean reads as not gone",
+      "wire": {
+        "upstream_ref": "origin/main",
+        "ahead": 1,
+        "behind": 2,
+        "fetched_at_ms": 1765238400000,
+        "gone": "yes"
+      },
+      "branch": "main",
+      "otherBranches": [],
+      "decoded": {
+        "upstreamRef": "origin/main",
+        "ahead": 1,
+        "behind": 2,
+        "fetchedAtMs": 1765238400000,
+        "gone": false
+      },
+      "sharesBranch": false,
+      "note": "↑1 ↓2",
+      "summary": "1 ahead, 2 behind origin/main, as of 1765238400000"
     }
   ]
 }

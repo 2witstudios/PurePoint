@@ -3,7 +3,8 @@
 /**
  * How a checkout's branch stands against its upstream, from local refs
  * only: the daemon never fetches for it, so `fetched_at_ms` says how fresh
- * the remote view is (C16).
+ * the remote view is (C16). A configured upstream whose tracking ref is
+ * gone is reported with `gone` (Rev 2.3.2).
  */
 export type UpstreamStatus = {
   /**
@@ -23,4 +24,12 @@ export type UpstreamStatus = {
    * time, Unix milliseconds); `None` when the checkout was never fetched.
    */
   fetched_at_ms?: number | null;
+  /**
+   * The branch names an upstream (`branch.<name>.merge` is set) whose
+   * tracking ref is missing: the remote branch was deleted and pruned,
+   * typically after a merge. `ahead` and `behind` are then 0 (C16 Rev
+   * 2.3.2, MESH-ISSUE.26). Absent means false, so there is no protocol
+   * bump and older daemons never report it.
+   */
+  gone?: boolean;
 };

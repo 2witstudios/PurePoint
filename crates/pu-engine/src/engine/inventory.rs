@@ -333,7 +333,7 @@ impl Engine {
                         write_registry(&path, &next)?;
                     }
                     *registry.lock().unwrap() = next;
-                    let _ = changed.send(());
+                    changed.notify();
                 }
             }
             Ok(result)

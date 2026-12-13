@@ -21,6 +21,12 @@ export interface UpstreamStatus {
    * null when the repository has never fetched.
    */
   readonly fetchedAtMs: number | null;
+  /**
+   * The configured upstream no longer exists (its remote-tracking ref is gone, e.g. the branch was
+   * deleted and pruned): the counts are 0 and mean nothing (MESH-ISSUE.26). False when the wire
+   * omits it.
+   */
+  readonly gone: boolean;
 }
 
 function count(value: unknown): number | null {
@@ -31,8 +37,9 @@ function count(value: unknown): number | null {
 
 /**
  * The `upstream` field as the wire carries it (`upstream_ref`, `ahead`, `behind`,
- * `fetched_at_ms`), or null. Lenient like the Mac's decoder: an empty ref or a bad count reads as
- * no upstream, a bad `fetched_at_ms` as never fetched.
+ * `fetched_at_ms`, `gone`), or null. Lenient like the Mac's decoder: an empty ref or a bad count
+ * reads as no upstream, a bad `fetched_at_ms` as never fetched, anything but `true` in `gone` as
+ * not gone.
  */
 export function upstreamFromWire(value: unknown): UpstreamStatus | null {
   if (typeof value !== 'object' || value === null) return null;
@@ -44,7 +51,7 @@ export function upstreamFromWire(value: unknown): UpstreamStatus | null {
   const fetched = wire.fetched_at_ms;
   const fetchedAtMs =
     typeof fetched === 'number' && Number.isSafeInteger(fetched) && fetched >= 0 ? fetched : null;
-  return { upstreamRef: ref, ahead, behind, fetchedAtMs };
+  return { upstreamRef: ref, ahead, behind, fetchedAtMs, gone: wire.gone === true };
 }
 
 export function isUpToDate(upstream: UpstreamStatus): boolean {
@@ -52,7 +59,8 @@ export function isUpToDate(upstream: UpstreamStatus): boolean {
 }
 
 /**
- * The row's note: `↑n ↓m` when either count is non-zero. A checkout whose branch is also checked
+ * The row's note: "upstream gone" when the upstream no longer exists; else `↑n ↓m` when either
+ * count is non-zero. A checkout whose branch is also checked
  * out at another location of its project (`showsUpToDate`) always shows its state, "Up to date"
  * included. Null when there is nothing to show.
  */
@@ -61,6 +69,7 @@ export function divergenceNote(
   showsUpToDate: boolean,
 ): string | null {
   if (upstream == null) return null;
+  if (upstream.gone) return 'upstream gone';
   if (!isUpToDate(upstream)) return `↑${String(upstream.ahead)} ↓${String(upstream.behind)}`;
   return showsUpToDate ? 'Up to date' : null;
 }
@@ -77,16 +86,18 @@ export function formatFetchedAt(ms: number): string {
 }
 
 /**
- * The tooltip line and accessibility phrase: the counts against the upstream ref, and how fresh
- * the remote view is ("as of" the last fetch).
+ * The tooltip line and accessibility phrase: the counts against the upstream ref (or that the ref
+ * is gone), and how fresh the remote view is ("as of" the last fetch).
  */
 export function divergenceSummary(
   upstream: UpstreamStatus,
   formatDate: (ms: number) => string = formatFetchedAt,
 ): string {
-  const state = isUpToDate(upstream)
-    ? `Up to date with ${upstream.upstreamRef}`
-    : `${String(upstream.ahead)} ahead, ${String(upstream.behind)} behind ${upstream.upstreamRef}`;
+  const state = upstream.gone
+    ? `Upstream ${upstream.upstreamRef} is gone`
+    : isUpToDate(upstream)
+      ? `Up to date with ${upstream.upstreamRef}`
+      : `${String(upstream.ahead)} ahead, ${String(upstream.behind)} behind ${upstream.upstreamRef}`;
   const freshness =
     upstream.fetchedAtMs === null ? 'not fetched yet' : 'as of ' + formatDate(upstream.fetchedAtMs);
   return state + ', ' + freshness;

@@ -164,7 +164,7 @@ impl Engine {
     ) -> pu_core::protocol::ProjectGitIdentity {
         let since = self.git_identity_generation();
         let (_, identity) = self.refresh_git_identity_since(root, since).await;
-        let _ = self.projects_changed.send(());
+        self.projects_changed.notify();
         identity
     }
 }

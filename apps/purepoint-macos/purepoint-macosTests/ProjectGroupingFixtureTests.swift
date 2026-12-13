@@ -149,7 +149,7 @@ struct ProjectGroupingFixtureTests {
             let decoded: Any = upstream.map { status -> [String: Any] in
                 [
                     "upstreamRef": status.upstreamRef, "ahead": status.ahead, "behind": status.behind,
-                    "fetchedAtMs": status.fetchedAtMs.map { $0 as Any } ?? NSNull(),
+                    "fetchedAtMs": status.fetchedAtMs.map { $0 as Any } ?? NSNull(), "gone": status.gone,
                 ]
             } ?? NSNull()
             let actual: [String: Any] = [
