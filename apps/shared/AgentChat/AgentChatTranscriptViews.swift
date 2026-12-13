@@ -803,7 +803,9 @@ struct AgentChatUserBubble: View {
     @ViewBuilder
     private func rewindButton(_ rewind: AgentChatRewindMenu) -> some View {
         let shown = hovering || rewindFocused || forkFocused
-        if shown {
+        // Keep the control focusable when there is no adjacent Fork button to receive Tab focus
+        // (e.g. the first user message).
+        if shown || forkFromHere == nil {
             Menu {
                 Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
             } label: {
@@ -817,6 +819,7 @@ struct AgentChatUserBubble: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .fixedSize()
+            .opacity(shown ? 1 : 0)
             .focused($rewindFocused)
             .help(AgentChatRewindMenu.buttonLabel)
             .accessibilityLabel(AgentChatRewindMenu.buttonLabel)

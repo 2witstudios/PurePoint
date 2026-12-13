@@ -211,8 +211,13 @@ nonisolated struct ChatComposerMentionStyleDiff: Equatable, Sendable {
             if let edit = clampedEdit,
                 clampedPrevious.contains(where: { touches($0, edit) })
             {
+                // Any unchanged mention overlapping the edited range (e.g. a whole-text
+                // replacement or paste over existing mentions) must be re-applied after clearing.
+                let overlapping = clampedCurrent.filter { overlaps(edit, $0) }
                 let needsClear = !clampedCurrent.contains(where: { contains($0, edit) })
-                return ChatComposerMentionStyleDiff(clear: needsClear ? [edit] : [], apply: [])
+                return ChatComposerMentionStyleDiff(
+                    clear: needsClear ? [edit] : [],
+                    apply: overlapping)
             }
             return ChatComposerMentionStyleDiff(clear: [], apply: [])
         }

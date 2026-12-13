@@ -1856,6 +1856,17 @@ final class ChatComposerMentionStyleDiffTests: XCTestCase {
             previous: [first], current: [first, second], textLength: 50, editedRange: second)
         XCTAssertEqual(diff.apply, [second])
     }
+
+    func testGivenWholeTextReplacementWithUnchangedMentionRangeShouldReapplyMention() {
+        // Accepting a slash/skill completion replaces the entire draft while keeping an
+        // earlier @mention at the same range; clearing the whole range must re-apply it.
+        let mention = NSRange(location: 4, length: 12)
+        let whole = NSRange(location: 0, length: 24)
+        let diff = ChatComposerMentionStyleDiff.compute(
+            previous: [mention], current: [mention], textLength: 24, editedRange: whole)
+        XCTAssertEqual(diff.clear, [whole])
+        XCTAssertEqual(diff.apply, [mention])
+    }
 }
 
 final class AgentChatComposerChipsStateTests: XCTestCase {

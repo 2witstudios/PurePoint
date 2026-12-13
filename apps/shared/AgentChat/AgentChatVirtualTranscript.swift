@@ -297,6 +297,19 @@ nonisolated enum AgentChatDisplayItemBuilder {
             for request in pending {
                 var hasher = Hasher()
                 hasher.combine(request.status)
+                hasher.combine(request.title)
+                hasher.combine(request.detail)
+                hasher.combine(request.reason)
+                hasher.combine(request.options.count)
+                for option in request.options {
+                    hasher.combine(option.id)
+                    hasher.combine(option.label)
+                }
+                hasher.combine(request.questions.count)
+                for question in request.questions {
+                    hasher.combine(question.id)
+                    hasher.combine(question.question)
+                }
                 hasher.combine(answering.contains(request.id))
                 hasher.combine(canAct)
                 result.append(AgentChatDisplayItem(
@@ -786,11 +799,38 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var lastJumpTrigger = 0
         private var lastFollowKey = -1
+        private var lastContextKey: ContextKey?
         private var lastColumnWidth: CGFloat = AgentChatTheme.transcriptWidth
         private var historyPaging = AgentChatHistoryPaging()
         private var historyTask: Task<Void, Never>?
-        private var pendingHeightUpdates: [Int: CGFloat] = [:]
+        private var pendingHeightUpdates: [String: CGFloat] = [:]
         private var heightFlushScheduled = false
+
+        private struct ContextKey: Equatable {
+            let agentName: String
+            let projectRoot: String?
+            let agentNames: [String: String]
+            let deliveries: [String: ConversationDelivery]
+            let turn: ConversationTurn?
+            let runningReviewId: String?
+            let rewindIsRunning: Bool?
+            let rewindEnabled: Bool?
+            let forkEnabled: Bool?
+            let firstUserItemId: String?
+
+            init(_ parent: AgentChatVirtualTranscriptRepresentable) {
+                self.agentName = parent.context.agentName
+                self.projectRoot = parent.context.projectRoot
+                self.agentNames = parent.context.agentNames
+                self.deliveries = parent.context.deliveriesByMessage
+                self.turn = parent.context.turn
+                self.runningReviewId = parent.context.runningReviewId
+                self.rewindIsRunning = parent.context.rewind?.snapshot?.isRunning
+                self.rewindEnabled = parent.context.rewind?.snapshot?.capabilities.rewind
+                self.forkEnabled = parent.context.rewind?.snapshot?.capabilities.fork
+                self.firstUserItemId = parent.firstUserItemId
+            }
+        }
         private var scrollToBottomScheduled = false
         private var isApplyingProgrammaticScroll = false
         private var hasDoneInitialBottomPin = false
@@ -866,10 +906,13 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
         func apply(parent: AgentChatVirtualTranscriptRepresentable, initial: Bool) {
             let oldItems = self.displayItems
             let oldFollowKey = self.lastFollowKey
+            let newContextKey = ContextKey(parent)
+            let contextChanged = self.lastContextKey != nil && self.lastContextKey != newContextKey
             let jumped = parent.jumpTrigger != self.lastJumpTrigger
             self.parent = parent
             self.lastJumpTrigger = parent.jumpTrigger
             self.lastFollowKey = parent.followKey
+            self.lastContextKey = newContextKey
             self.liveContext.context = parent.context
             parent.disclosureStore.onScopeChanged = { [weak self] scopeId in
                 self?.remeasureRows(inScope: scopeId)
@@ -898,7 +941,16 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
                 {
                     changedRows.append(idx)
                 }
-                for row in changedRows { reconfigureVisibleRow(at: row) }
+                if contextChanged {
+                    let visible = tableView.rows(in: tableView.visibleRect)
+                    if visible.length > 0 {
+                        for row in visible.location..<(visible.location + visible.length) {
+                            reconfigureVisibleRow(at: row)
+                        }
+                    }
+                } else {
+                    for row in changedRows { reconfigureVisibleRow(at: row) }
+                }
                 if jumped || (!changedRows.isEmpty && parent.follow.shouldFollowNewOutput) {
                     scheduleScrollToBottom(force: jumped)
                 }
@@ -1045,7 +1097,7 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
             let width = effectiveColumnWidth
             let key = geometryKey(for: item, width: width)
             if let delta = parent.heightCache.record(measuredHeight: measured, for: item, key: key, columnWidth: width) {
-                pendingHeightUpdates[row, default: 0] += delta
+                pendingHeightUpdates[itemId, default: 0] += delta
                 scheduleHeightFlush()
             }
         }
@@ -1071,8 +1123,10 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
             let offsetWithinAnchor = anchorRow.map { clipView.bounds.origin.y - tableView.rect(ofRow: $0).origin.y }
             var indexes = IndexSet()
 
-            for (row, _) in updates where row >= 0 && row < displayItems.count {
-                indexes.insert(row)
+            for (itemId, _) in updates {
+                if let row = indexById[itemId], row >= 0 && row < displayItems.count {
+                    indexes.insert(row)
+                }
             }
             guard !indexes.isEmpty else { return }
 

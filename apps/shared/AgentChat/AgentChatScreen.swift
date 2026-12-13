@@ -204,18 +204,18 @@ nonisolated struct AgentChatDraftHandle: Sendable {
 /// File-scoped (not nested in generic `AgentChatScreenContent<Transcript>`) so `@Sendable`
 /// geometry closures never capture a non-`Sendable` `Transcript.Type` metatype.
 private nonisolated struct AgentChatScreenGeometryMetrics: Equatable, Sendable {
-    var showsPlanBeside = false
+    var wideEnoughForPlan = false
     var composerMaxHeight: CGFloat = 256
     var queueMaxHeight: CGFloat = 188
 
     init() {}
 
-    init(size: CGSize, hasPlan: Bool, hasQueue: Bool, phoneLayout: Bool, isCompact: Bool) {
-        showsPlanBeside = hasPlan && !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width)
+    init(size: CGSize) {
+        wideEnoughForPlan = AgentChatLayout.showsPlanBeside(width: size.width)
         let rawComposer = max(20, size.height / 3)
         // Quantize to 64pt bands so small height shifts do not re-evaluate the whole screen.
         composerMaxHeight = max(64, (rawComposer / 64).rounded() * 64)
-        queueMaxHeight = hasQueue ? max(52, min(188, (size.height / 4 / 32).rounded() * 32)) : 188
+        queueMaxHeight = max(52, min(188, (size.height / 4 / 32).rounded() * 32))
     }
 }
 
@@ -315,7 +315,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
         guard let items = snapshot?.items else { return nil }
         return planMemo.value(for: items) { AgentChatPlanProgress(items: $0) }
     }
-    private var showsPlanBeside: Bool { geometryMetrics.showsPlanBeside }
+    private var showsPlanBeside: Bool {
+        plan != nil && !phoneLayout && !isCompact && geometryMetrics.wideEnoughForPlan
+    }
 
     var body: some View {
         ChatPerf.measure("AgentChatScreenContent.body") { screen }
@@ -324,10 +326,6 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @ViewBuilder
     private var screen: some View {
         let plan = self.plan
-        let hasPlan = plan != nil
-        let hasQueue = (snapshot?.queueCount ?? 0) > 0
-        let isPhone = phoneLayout
-        let compact = isCompact
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
             if showsHeader {
@@ -374,9 +372,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
         }
         .onGeometryChange(for: AgentChatScreenGeometryMetrics.self, of: { proxy in
-            AgentChatScreenGeometryMetrics(
-                size: proxy.size, hasPlan: hasPlan, hasQueue: hasQueue,
-                phoneLayout: isPhone, isCompact: compact)
+            AgentChatScreenGeometryMetrics(size: proxy.size)
         }) { updated in
             if geometryMetrics != updated { geometryMetrics = updated }
         }

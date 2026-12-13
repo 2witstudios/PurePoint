@@ -467,6 +467,7 @@ extension ChatComposerTextView: NSViewRepresentable {
             // Through the text system, so the edit can be undone like typing.
             if textView.shouldChangeText(in: whole, replacementString: text) {
                 textView.replaceCharacters(in: whole, with: text)
+                noteProgrammaticTextChange()
                 textView.didChangeText()
             }
             textView.setSelectedRange(NSRange(location: cursor, length: 0))
@@ -866,7 +867,10 @@ extension ChatComposerTextView: UIViewRepresentable {
             let result = trigger.applying(replacement, to: textView.text)
             let whole = textView.textRange(from: textView.beginningOfDocument, to: textView.endOfDocument)
             // Through the text input system, so the edit can be undone like typing.
-            if let whole { textView.replace(whole, withText: result.text) }
+            if let whole {
+                textView.replace(whole, withText: result.text)
+                noteProgrammaticTextChange()
+            }
             if let position = textView.position(from: textView.beginningOfDocument, offset: result.cursor) {
                 textView.selectedTextRange = textView.textRange(from: position, to: position)
             }
