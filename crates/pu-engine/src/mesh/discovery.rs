@@ -9,15 +9,17 @@
 //!   the roster in force only (review #6): each resolution replaces the
 //!   member's addresses (at most [`MAX_ADDRESSES`]), at most
 //!   [`MAX_MEMBERS`] members in all, and addresses are forgotten when their
-//!   instance goes away or [`LAST_SEEN_TTL`] after they were last seen. On
-//!   macOS an instance outside the roster is not even resolved.
+//!   instance goes away (or resolves with no valid addresses). Both
+//!   responders (`mDNSResponder` on macOS and `mdns-sd` elsewhere) expire
+//!   records natively and emit `Removed` without re-emitting `Resolved` on
+//!   steady-state TTL renewals. On macOS an instance outside the roster is
+//!   not even resolved.
 //! - The responder is the system's on macOS (`dns_sd`, mDNSResponder owns
 //!   port 5353 there) and `mdns-sd` on Windows and Linux (ruling 3).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -36,9 +38,6 @@ pub const TXT_VERSION: &str = "1";
 pub const MAX_ADDRESSES: usize = 8;
 /// Members kept in all (the roster bounds them first).
 pub const MAX_MEMBERS: usize = 256;
-/// An address not seen again for this long is forgotten (DNS-SD's PTR
-/// TTL, 4500 s): a member that left without a goodbye.
-pub const LAST_SEEN_TTL: Duration = Duration::from_secs(4500);
 
 /// Whether a member ID is in the roster in force (read at each use).
 pub type Admit = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -94,10 +93,9 @@ pub enum Seen {
     Removed { instance: String },
 }
 
-/// The members a browse has found, by member ID, with when each address
-/// was last seen.
+/// The members a browse has found, by member ID.
 pub struct Found {
-    members: Mutex<HashMap<String, Vec<(SocketAddr, Instant)>>>,
+    members: Mutex<HashMap<String, Vec<SocketAddr>>>,
     admit: Admit,
 }
 
@@ -113,10 +111,6 @@ impl Found {
     /// mesh, another TXT version, whose `m=` is not its name, or not in
     /// the roster is ignored; so are addresses outside the LANP rule.
     pub fn take(&self, hash: &str, seen: Seen) {
-        self.take_at(hash, seen, Instant::now());
-    }
-
-    pub(crate) fn take_at(&self, hash: &str, seen: Seen, now: Instant) {
         let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
         match seen {
             Seen::Resolved {
@@ -137,13 +131,14 @@ impl Found {
                 addresses.sort();
                 addresses.dedup();
                 if addresses.is_empty() {
+                    // If the instance dropped its last usable address, forget
+                    // the stale ones instead of keeping dead candidates.
+                    members.remove(&instance);
                     return;
                 }
                 if !members.contains_key(&instance) && members.len() >= MAX_MEMBERS {
-                    members.retain(|_, known| {
-                        known.retain(|(_, seen)| now.duration_since(*seen) < LAST_SEEN_TTL);
-                        !known.is_empty()
-                    });
+                    // Drop any member that has since left the roster first.
+                    members.retain(|member_id, _| (self.admit)(member_id));
                     if members.len() >= MAX_MEMBERS {
                         return;
                     }
@@ -152,15 +147,9 @@ impl Found {
                 // (both responders report every interface's addresses):
                 // it replaces what was known, so an address the instance
                 // dropped (a DHCP change) is not dialled first (code
-                // review #5). An address never seen again ages out.
+                // review #5).
                 addresses.truncate(MAX_ADDRESSES);
-                members.insert(
-                    instance,
-                    addresses
-                        .into_iter()
-                        .map(|address| (address, now))
-                        .collect(),
-                );
+                members.insert(instance, addresses);
             }
             Seen::Removed { instance } => {
                 members.remove(&instance);
@@ -170,10 +159,6 @@ impl Found {
 
     /// The addresses found for `member_id`, while it is in the roster.
     pub fn candidates(&self, member_id: &str) -> Vec<SocketAddr> {
-        self.candidates_at(member_id, Instant::now())
-    }
-
-    pub(crate) fn candidates_at(&self, member_id: &str, now: Instant) -> Vec<SocketAddr> {
         if !(self.admit)(member_id) {
             return Vec::new();
         }
@@ -181,13 +166,7 @@ impl Found {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(member_id)
-            .map(|known| {
-                known
-                    .iter()
-                    .filter(|(_, seen)| now.duration_since(*seen) < LAST_SEEN_TTL)
-                    .map(|(address, _)| *address)
-                    .collect()
-            })
+            .cloned()
             .unwrap_or_default()
     }
 }

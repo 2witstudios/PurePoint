@@ -150,40 +150,37 @@ fn given_a_new_resolution_should_replace_the_addresses_and_cap_them() {
     assert_eq!(found.candidates("m-b").len(), MAX_ADDRESSES);
 }
 
-/// Review #6: an address not seen again within the TTL is forgotten (a
-/// member gone without a goodbye); seeing it again keeps it.
+/// Empty address resolution clears stale addresses instead of keeping dead ones.
 #[test]
-fn given_an_address_not_seen_within_the_ttl_should_forget_it() {
+fn given_an_empty_resolution_should_forget_stale_addresses() {
     let found = Found::new(Arc::new(|_: &str| true));
-    let start = Instant::now();
-    found.take_at("aaaaaaaa", ours("m-b", &["10.0.0.5:47950"]), start);
-    found.take_at("aaaaaaaa", ours("m-c", &["10.0.0.6:47950"]), start);
-    let later = start + LAST_SEEN_TTL - Duration::from_secs(1);
-    found.take_at("aaaaaaaa", ours("m-c", &["10.0.0.6:47950"]), later);
-
-    let after = start + LAST_SEEN_TTL + Duration::from_secs(1);
-    assert!(found.candidates_at("m-b", after).is_empty());
-    assert_eq!(found.candidates_at("m-c", after).len(), 1);
+    found.take("aaaaaaaa", ours("m-b", &["10.0.0.5:47950"]));
+    assert_eq!(found.candidates("m-b").len(), 1);
+    found.take("aaaaaaaa", ours("m-b", &[]));
+    assert!(found.candidates("m-b").is_empty());
 }
 
-/// Review #6: at most MAX_MEMBERS members, expired ones making room.
+/// Review #6: at most MAX_MEMBERS members; departing roster members make room.
 #[test]
-fn given_more_members_than_the_cap_should_refuse_new_ones_until_some_expire() {
-    let found = Found::new(Arc::new(|_: &str| true));
-    let start = Instant::now();
+fn given_more_members_than_the_cap_should_refuse_new_ones_until_some_leave_roster() {
+    let departed = Arc::new(Mutex::new(false));
+    let flag = departed.clone();
+    let found = Found::new(Arc::new(move |id: &str| {
+        if id == "m-0" {
+            !*flag.lock().unwrap()
+        } else {
+            true
+        }
+    }));
     for i in 0..MAX_MEMBERS {
-        found.take_at(
-            "aaaaaaaa",
-            ours(&format!("m-{i}"), &["10.0.0.5:47950"]),
-            start,
-        );
+        found.take("aaaaaaaa", ours(&format!("m-{i}"), &["10.0.0.5:47950"]));
     }
-    found.take_at("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]), start);
-    assert!(found.candidates_at("m-late", start).is_empty());
+    found.take("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]));
+    assert!(found.candidates("m-late").is_empty());
 
-    let after = start + LAST_SEEN_TTL + Duration::from_secs(1);
-    found.take_at("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]), after);
-    assert_eq!(found.candidates_at("m-late", after).len(), 1);
+    *departed.lock().unwrap() = true;
+    found.take("aaaaaaaa", ours("m-late", &["10.0.0.7:47950"]));
+    assert_eq!(found.candidates("m-late").len(), 1);
 }
 
 /// Wait until `check` holds, up to `limit`.

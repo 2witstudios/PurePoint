@@ -146,6 +146,8 @@ impl Engine {
         }
         if !self.sessions.lock().await.contains_key(agent_id)
             && let Ok(session) = self.chat(agent_id).await
+            && (project_root.is_empty()
+                || pu_core::canon::same_path(&session.project_root, Path::new(project_root)))
         {
             return self.read_chat(&session, since, limit).await;
         }

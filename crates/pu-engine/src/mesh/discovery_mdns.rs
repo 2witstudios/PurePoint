@@ -104,10 +104,17 @@ impl Responder {
             };
             let fullname = info.get_fullname().to_string();
             let advertised = ServiceDaemon::new().and_then(|daemon| {
-                daemon.disable_interface(IfKind::All)?;
-                daemon.enable_interface(advert_interfaces(&ips))?;
-                daemon.register(info)?;
-                Ok(daemon)
+                let setup = daemon
+                    .disable_interface(IfKind::All)
+                    .and_then(|()| daemon.enable_interface(advert_interfaces(&ips)))
+                    .and_then(|()| daemon.register(info));
+                match setup {
+                    Ok(()) => Ok(daemon),
+                    Err(error) => {
+                        let _ = daemon.shutdown();
+                        Err(error)
+                    }
+                }
             });
             match advertised {
                 Ok(daemon) => registered.push((daemon, fullname)),

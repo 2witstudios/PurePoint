@@ -809,7 +809,10 @@ impl Engine {
                 .filter_map(|id| {
                     let _ =
                         std::fs::remove_file(Self::chat_recovery_path(Path::new(project_root), id));
-                    chats.remove(id)
+                    let matches = chats.get(id).is_some_and(|session| {
+                        pu_core::canon::same_path(&session.project_root, Path::new(project_root))
+                    });
+                    matches.then(|| chats.remove(id)).flatten()
                 })
                 .collect()
         };

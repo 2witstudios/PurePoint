@@ -166,8 +166,7 @@ impl Engine {
     /// it cannot be read; the request itself was checked against the
     /// verified policy).
     pub(crate) fn mesh_policy_version(&self) -> Option<u64> {
-        let envelope = self.mesh.get()?.envelope().ok()??;
-        envelope.policy.get("version")?.as_u64()
+        Some(self.mesh.get()?.policy().ok()??.version)
     }
 
     /// Start the mesh listener if this computer is in a mesh (daemon start;
@@ -508,6 +507,12 @@ impl Engine {
                     message: "this computer is not in a mesh".into(),
                 })
             })?;
+        if policy.mesh_id != cert.mesh_id {
+            return Err(Box::new(Response::Error {
+                code: crate::engine_state::codes::PEER_IDENTITY.into(),
+                message: "this member certificate belongs to another mesh".into(),
+            }));
+        }
         if policy
             .revoked
             .iter()
@@ -611,24 +616,45 @@ impl Engine {
     /// confinement). One that names a project this computer cannot identify
     /// is [`ResolvedProject::Unknown`].
     pub(crate) async fn project_of(&self, request: &Request) -> ResolvedProject {
-        match request.project_root() {
-            Some(root) if !root.is_empty() => return self.project_at(root).await,
-            _ => {}
-        }
+        let non_empty_root = request.project_root().filter(|root| !root.is_empty());
         if let Some(agent) = addressed_agent(request) {
-            return match self.resolve_agent(agent, None).await {
-                Ok((Some(root), _)) => self.project_at(&root).await,
-                _ => ResolvedProject::Unknown,
+            let owned_root = if let Some(chat) = self.live_chat(agent) {
+                Some(chat.project_root.clone())
+            } else {
+                self.resolve_agent(agent, None)
+                    .await
+                    .ok()
+                    .and_then(|(root, _)| root)
+            };
+            let owned = match owned_root {
+                Some(root) => self.project_at(&root).await,
+                None => ResolvedProject::Unknown,
+            };
+            // When the caller also supplies a project_root (e.g. Read or Kill
+            // targeting a chat agent), both must resolve to the same project:
+            // a spoofed allowed root cannot authorize access to a denied agent.
+            return match non_empty_root {
+                Some(root) => match (owned, self.project_at(root).await) {
+                    (ResolvedProject::Id(a), ResolvedProject::Id(b)) if a == b => {
+                        ResolvedProject::Id(a)
+                    }
+                    _ => ResolvedProject::Unknown,
+                },
+                None => owned,
             };
         }
+        if let Some(root) = non_empty_root {
+            return self.project_at(root).await;
+        }
         if let Some(path) = addressed_path(request) {
+            let follow_leaf = !matches!(request, Request::FsDelete { .. });
             let (path, projects, home) = (
                 path.to_string(),
                 self.registered_projects(),
                 self.home.clone(),
             );
             let root = tokio::task::spawn_blocking(move || {
-                super::fs_ops::containing_project(&path, &projects, home.as_deref())
+                super::fs_ops::containing_project(&path, &projects, home.as_deref(), follow_leaf)
             })
             .await
             .ok()

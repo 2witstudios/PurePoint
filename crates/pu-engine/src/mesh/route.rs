@@ -354,12 +354,15 @@ pub async fn dial(
     candidates: &[SocketAddr],
     limits: DialLimits,
 ) -> Result<Outbound, PeerError> {
+    // Take the ticket before loading identity and racing dials so a
+    // revocation or leave+rejoin while dialling cannot register the stale
+    // connection.
+    let ticket = engine.mesh_sessions().ticket(member_id);
     let identity = engine.mesh_identity().map_err(refusal)?;
     let reached = race(&identity, member_id, candidates, limits).await?;
-    // The client runs the server checks too: a revoked server or
-    // certificate gets no session. A revocation or leave that lands after
-    // this check still wins: the registration refuses (review #4).
-    let ticket = engine.mesh_sessions().ticket(member_id);
+    // The client runs the server checks too: a revoked server, another mesh's
+    // certificate, or a revoked certificate gets no session. A revocation or
+    // leave that lands before or after this check still wins at registration.
     engine.admit_peer(&reached.cert).map_err(refusal)?;
     let guard = engine
         .mesh_sessions()

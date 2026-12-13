@@ -60,6 +60,15 @@ pub struct Ticket {
     all: u64,
 }
 
+impl Ticket {
+    /// Keep an earlier global close generation (e.g. taken before a TLS
+    /// handshake so a leave+rejoin mid-handshake still rejects registration).
+    pub(crate) fn with_all(mut self, earlier: Ticket) -> Self {
+        self.all = earlier.all;
+        self
+    }
+}
+
 /// The caps a registration checks; `None` checks nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Caps {

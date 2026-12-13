@@ -211,16 +211,27 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
 /// The registered project `path` is in (MACH-007's confinement, review
 /// #1): the most specific project whose root, or one of whose trusted
 /// worktrees, contains the canonical path. `None` outside every project.
+/// With `follow_leaf == false` (matching `fs_delete`), a symlink leaf is
+/// resolved in its parent directory rather than through its target.
 pub(crate) fn containing_project(
     path: &str,
     projects: &[String],
     home: Option<&Path>,
+    follow_leaf: bool,
 ) -> Option<String> {
     let input = Path::new(path);
     if !input.is_absolute() {
         return None;
     }
-    let resolved = resolve_existing_prefix(input).ok()?;
+    let resolved = if follow_leaf {
+        resolve_existing_prefix(input).ok()?
+    } else {
+        let Component::Normal(name) = input.components().next_back()? else {
+            return None;
+        };
+        let parent = input.parent()?;
+        resolve_existing_prefix(parent).ok()?.join(name)
+    };
     projects
         .iter()
         .filter_map(|project| {

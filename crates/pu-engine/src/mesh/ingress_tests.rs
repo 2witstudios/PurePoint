@@ -841,3 +841,117 @@ async fn given_a_project_grant_should_cover_an_agent_id_and_a_trailing_slash() {
         assert!(line.contains(" project=p-one "), "{line}");
     }
 }
+
+/// Delta review: a spoofed allowed `project_root` on Read or Kill targeting an
+/// agent in a denied project cannot bypass a project-scoped deny, and FsDelete
+/// on a symlink inside a denied project pointing into an allowed project is
+/// judged against the symlink's own project (not its target).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_spoofed_root_or_symlink_delete_in_denied_project_should_refuse() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["read", "kill", "fs_delete"]);
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let canonical = |dir: &tempfile::TempDir| {
+        pu_core::canon::CanonicalPath::canonical(dir.path())
+            .unwrap()
+            .display()
+            .to_string()
+    };
+    let (secret, open) = (canonical(&dirs.0), canonical(&dirs.1));
+    for (root, id) in [(&secret, "p-secret"), (&open, "p-open")] {
+        a.engine
+            .handle_request(Request::Init {
+                project_root: root.clone(),
+            })
+            .await;
+        a.engine.set_project_id_for_test(root, id);
+    }
+    let spawned = a
+        .engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": secret, "agent": "terminal",
+                "prompt": "", "root": true,
+                "command": if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" },
+            }))
+            .unwrap(),
+        )
+        .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}")
+    };
+    let deny = serde_json::json!({ "deny": [
+        { "from": b.member_id, "projects": ["p-secret"] }
+    ]});
+    pu_core::private_fs::write_private_file(
+        &pu_core::mesh::store::mesh_dir(&a.home).join("local.json"),
+        deny.to_string().as_bytes(),
+    )
+    .unwrap();
+
+    // Spoofing `open` as project_root while addressing `agent_id` in `secret`
+    // must fail closed for both Read and Kill.
+    let spoofed_read = call(
+        &session,
+        &Request::Read {
+            project_root: open.clone(),
+            agent_id: agent_id.clone(),
+            limit: 10,
+            since: None,
+            session_id: None,
+        },
+    )
+    .await;
+    let spoofed_kill = call(
+        &session,
+        &Request::Kill {
+            project_root: open.clone(),
+            target: KillTarget::Agent(agent_id),
+            exclude: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(code(&spoofed_read), Some(NOT_GRANTED), "{spoofed_read:?}");
+    assert_eq!(code(&spoofed_kill), Some(NOT_GRANTED), "{spoofed_kill:?}");
+
+    #[cfg(unix)]
+    {
+        let target = std::path::Path::new(&open).join("target.txt");
+        let link = std::path::Path::new(&secret).join("link.txt");
+        std::fs::write(&target, "open").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let delete = call(
+            &session,
+            &Request::FsDelete {
+                path: link.display().to_string(),
+            },
+        )
+        .await;
+        assert_eq!(code(&delete), Some(NOT_GRANTED), "{delete:?}");
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "denied project's symlink must survive"
+        );
+    }
+}
+
+/// Delta review: `admit_peer` refuses a certificate whose `mesh_id` does not
+/// match the policy in force (guards a leave+rejoin race).
+#[tokio::test]
+async fn given_a_certificate_from_another_mesh_admit_peer_should_refuse() {
+    let a = MeshComputer::create();
+    let other = MeshComputer::create();
+    let foreign_cert = other.store.own_member(super::unix_now()).unwrap().unwrap();
+    let refused = a.engine.admit_peer(&foreign_cert).unwrap_err();
+    assert_eq!(
+        code(&refused),
+        Some(crate::engine_state::codes::PEER_IDENTITY),
+        "{refused:?}"
+    );
+}

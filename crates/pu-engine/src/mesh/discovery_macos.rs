@@ -451,7 +451,7 @@ unsafe extern "C" fn on_resolve(
         return;
     }
     let entry = unsafe { &mut *(context as *mut Instance) };
-    let state = unsafe { &mut *entry.state };
+    let main = unsafe { (*entry.state).main };
     entry.port = u16::from_be(port_be);
     entry.txt = if txt.is_null() {
         HashMap::new()
@@ -464,7 +464,7 @@ unsafe extern "C" fn on_resolve(
         entry.lookup = std::ptr::null_mut();
     }
     entry.addresses.clear();
-    let mut lookup = state.main;
+    let mut lookup = main;
     let code = unsafe {
         DNSServiceGetAddrInfo(
             &mut lookup,
@@ -507,8 +507,11 @@ unsafe extern "C" fn on_address(
         entry.addresses.retain(|known| *known != socket);
     }
     if flags & FLAG_MORE_COMING == 0 {
-        let state = unsafe { &*entry.state };
-        state.emit(&entry.name);
+        // End the `&mut Instance` borrow before calling `State::emit`, which
+        // borrows `&self.instances` (containing this `Instance`).
+        let state = entry.state;
+        let name = entry.name.clone();
+        unsafe { &*state }.emit(&name);
     }
 }
 

@@ -648,6 +648,10 @@ async fn accept_one(
 ) {
     let _ = tcp.set_nodelay(true);
     let engine = &shared.engine;
+    // Snapshot the global close generation before reading the mesh identity,
+    // so a leave + rejoin during the TLS handshake cannot register under the
+    // new mesh.
+    let pre_handshake = engine.mesh_sessions().ticket("");
     // Read once and kept until the mesh state changes (review #3).
     let Ok((identity, config)) = engine.mesh_edge() else {
         return;
@@ -703,8 +707,12 @@ async fn accept_one(
         return;
     }
     // Step 4: the policy in force. A revocation or leave landing after this
-    // check still wins at the registration (review #4).
-    let ticket = engine.mesh_sessions().ticket(&member);
+    // check still wins at the registration (review #4); use the pre-handshake
+    // global close generation so a leave+rejoin mid-handshake also loses.
+    let ticket = engine
+        .mesh_sessions()
+        .ticket(&member)
+        .with_all(pre_handshake);
     if let Err(refusal) = engine.admit_peer(&cert) {
         let code = match *refusal {
             pu_core::protocol::Response::Error { code, .. } => code,
