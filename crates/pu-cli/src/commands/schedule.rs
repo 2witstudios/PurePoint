@@ -61,7 +61,10 @@ pub async fn run_create(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = if scope == "global" {
+    // An explicit --project keeps its root even for global scope; only a
+    // global write with no selected project borrows a served root, which the
+    // daemon ignores for global storage.
+    let project_root = if scope == "global" && commands::explicit_project().is_none() {
         machine_view::global_scope_root(socket).await?
     } else {
         commands::project_root_string()?
@@ -133,7 +136,7 @@ pub async fn run_create(
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = machine_view::lookup_root(socket).await?;
+    let project_root = commands::project_root_string()?;
     let resp = client::send_request(
         socket,
         &Request::GetSchedule {
@@ -154,7 +157,10 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = if scope == "global" {
+    // An explicit --project keeps its root even for global scope; only a
+    // global write with no selected project borrows a served root, which the
+    // daemon ignores for global storage.
+    let project_root = if scope == "global" && commands::explicit_project().is_none() {
         machine_view::global_scope_root(socket).await?
     } else {
         commands::project_root_string()?
@@ -175,7 +181,12 @@ pub async fn run_delete(
 
 pub async fn run_enable(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = machine_view::lookup_root(socket).await?;
+    let project_root = commands::project_root_string()?;
+    // Enable and disable write a local-scope override into the resolved
+    // project, so a cwd that no daemon serves must not pick one silently.
+    if machine_view::root_is_cwd_fallback() {
+        machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let resp = client::send_request(
         socket,
         &Request::EnableSchedule {
@@ -191,7 +202,12 @@ pub async fn run_enable(socket: &Path, name: &str, json: bool) -> Result<(), Cli
 
 pub async fn run_disable(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = machine_view::lookup_root(socket).await?;
+    let project_root = commands::project_root_string()?;
+    // Enable and disable write a local-scope override into the resolved
+    // project, so a cwd that no daemon serves must not pick one silently.
+    if machine_view::root_is_cwd_fallback() {
+        machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let resp = client::send_request(
         socket,
         &Request::DisableSchedule {

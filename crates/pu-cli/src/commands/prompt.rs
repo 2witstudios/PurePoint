@@ -92,7 +92,7 @@ fn run_list_local(json: bool) -> Result<(), CliError> {
 
 pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = machine_view::lookup_root(socket).await?;
+    let project_root = commands::project_root_string()?;
     let resp = client::send_request(
         socket,
         &Request::GetTemplate {
@@ -117,7 +117,10 @@ pub async fn run_create(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     // Global definitions live in ~/.pu, so their handler ignores the project.
-    let project_root = if scope == "global" {
+    // An explicit --project keeps its root even for global scope; only a
+    // global write with no selected project borrows a served root, which the
+    // daemon ignores for global storage.
+    let project_root = if scope == "global" && commands::explicit_project().is_none() {
         machine_view::global_scope_root(socket).await?
     } else {
         commands::project_root_string()?
@@ -147,7 +150,10 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = if scope == "global" {
+    // An explicit --project keeps its root even for global scope; only a
+    // global write with no selected project borrows a served root, which the
+    // daemon ignores for global storage.
+    let project_root = if scope == "global" && commands::explicit_project().is_none() {
         machine_view::global_scope_root(socket).await?
     } else {
         commands::project_root_string()?

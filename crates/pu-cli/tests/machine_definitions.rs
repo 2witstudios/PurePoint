@@ -1,7 +1,9 @@
 // Machine-first definition commands: `--scope global` works without a
-// project, from any cwd. HOME is isolated to a temp dir because global
-// definitions live in the daemon account's real ~/.pu; this file holds a
-// single test so the process-wide HOME change races with nothing.
+// project, from any cwd. Unix-only: talks to the daemon over its Unix
+// socket, like global_inventory. HOME is isolated to a temp dir because
+// global definitions live in the daemon account's real ~/.pu; this file
+// holds a single test so the process-wide HOME change races with nothing.
+#![cfg(unix)]
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
@@ -93,7 +95,18 @@ async fn given_any_cwd_global_scope_definitions_should_work_without_a_project() 
     .await;
 
     // Machine list hoists it into the global section.
-    let list = ok_json(&socket, &outside, &["prompt", "list", "--json"]).await;
+    let global_dir = home.path().join(".pu/templates");
+    eprintln!(
+        "GLOBAL DIR exists={} files={:?}",
+        global_dir.exists(),
+        std::fs::read_dir(&global_dir).map(|d| d
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>())
+    );
+    let raw = cli(&socket, &outside, &["prompt", "list", "--json"]).await;
+    eprintln!("CHILD STDERR: {}", String::from_utf8_lossy(&raw.stderr));
+    let list: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
     assert_eq!(list["type"], "machine_templates");
     let global = list["global"].as_array().unwrap();
     assert!(
@@ -132,6 +145,102 @@ async fn given_any_cwd_global_scope_definitions_should_work_without_a_project() 
     )
     .await;
     assert!(!rejected.status.success());
+
+    let second = tmp.path().join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    let second_s = second.canonical().unwrap().to_str().unwrap().to_string();
+    let result = ok_json(
+        &socket,
+        &outside,
+        &["--project", &second_s, "init", "--json"],
+    )
+    .await;
+    assert_eq!(result["created"], true);
+
+    // Global storage scope, but the explicitly selected project stays the
+    // execution root (registry order must not reorder it).
+    ok_json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            &second_s,
+            "schedule",
+            "create",
+            "mguard-exec-root",
+            "--start-at",
+            "2026-12-20T08:00:00",
+            "--trigger",
+            "inline-prompt",
+            "--trigger-prompt",
+            "check",
+            "--scope",
+            "global",
+            "--root",
+            "--json",
+        ],
+    )
+    .await;
+    let shown = ok_json(
+        &socket,
+        &outside,
+        &["schedule", "show", "mguard-exec-root", "--json"],
+    )
+    .await;
+    assert_eq!(shown["project_root"], second_s.as_str());
+
+    // Enable and disable from an unserved cwd refuse instead of writing a
+    // local override into the registry's first project.
+    let rejected = cli(
+        &socket,
+        &outside,
+        &["schedule", "enable", "mguard-exec-root", "--json"],
+    )
+    .await;
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("not a project this daemon serves"),
+        "{stderr}"
+    );
+    // With a project selected, the mutation proceeds.
+    ok_json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            &first_s,
+            "schedule",
+            "disable",
+            "mguard-exec-root",
+            "--json",
+        ],
+    )
+    .await;
+    // The disable wrote first's local override (the daemon's shadow
+    // semantics); the global definition itself stays enabled, which an
+    // unserved-cwd show reads.
+    let first_show = ok_json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            &first_s,
+            "schedule",
+            "show",
+            "mguard-exec-root",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(first_show["enabled"], false);
+    let global_show = ok_json(
+        &socket,
+        &outside,
+        &["schedule", "show", "mguard-exec-root", "--json"],
+    )
+    .await;
+    assert_eq!(global_show["enabled"], true);
 
     tokio::time::timeout(Duration::from_secs(5), async {
         wire(&socket, Request::Shutdown).await;

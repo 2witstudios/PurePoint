@@ -767,12 +767,6 @@ async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_any_cwd_plain_status_should_show_the_machine_board_and_project_commands_should_ask_for_one()
  {
-/// MESH-PROJ.1: `pu projects list` (human and JSON), `pu status --json` and
-/// the project push show a project's git identity, and never the token in
-/// its remote URL (D-H21).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_token() {
-    const TOKEN: &str = "ghp_CLITESTSECRET0123456789";
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("test.sock");
     let registry = pu_core::paths::project_registry_path(&socket);
@@ -876,6 +870,76 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
     assert_eq!(diff["type"], "machine_diff");
     assert_eq!(diff["projects"].as_array().unwrap().len(), 2);
 
+    // A worktree target resolves across the machine: the owning project's
+    // section renders, projects without it stay out of the report as healthy
+    // nonmatches, and a target nobody owns is an error, not a success.
+    git(&first, &["init", "-b", "main"]).await;
+    git(
+        &first,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )
+    .await;
+    let lane = json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            first_s,
+            "spawn",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "diff-lane",
+            "--json",
+        ],
+    )
+    .await;
+    let wt_target = lane["worktree_id"].as_str().unwrap().to_owned();
+    let targeted = json(
+        &socket,
+        &outside,
+        &["diff", "--worktree", &wt_target, "--json"],
+    )
+    .await;
+    assert_eq!(targeted["type"], "machine_diff");
+    let targeted_projects = targeted["projects"].as_array().unwrap();
+    assert_eq!(targeted_projects.len(), 1, "{targeted}");
+    assert_eq!(targeted_projects[0]["project_root"], first_s);
+    let missing = cli(
+        &socket,
+        &outside,
+        &["diff", "--worktree", "wt-nowhere", "--json"],
+    )
+    .await;
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("not found on any registered project"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    json(
+        &socket,
+        &outside,
+        &[
+            "kill",
+            "--agent",
+            lane["agent_id"].as_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+
     // Machine definition lists label each project's locals and hoist globals.
     let templates = json(&socket, &outside, &["prompt", "list", "--json"]).await;
     assert_eq!(templates["type"], "machine_templates");
@@ -887,6 +951,19 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
     json(&socket, &outside, &["kill", "--agent", agent_id, "--json"]).await;
     wire(&socket, Request::Shutdown).await;
     handle.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_token() {
+    const TOKEN: &str = "ghp_CLITESTSECRET0123456789";
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let engine = pu_engine::engine::Engine::with_project_registry(registry).unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let handle = tokio::spawn(async move {
+        server.run().await.unwrap();
+    });
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let root = repo.canonical().unwrap();
@@ -945,8 +1022,6 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
     handle.abort();
 }
 
-/// MESH-DIVERGE (C16): `pu status --json` shows the checkout's branch
-/// against its upstream, from local refs only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_branch_ahead_of_its_upstream_status_json_should_show_it() {
     let tmp = tempfile::TempDir::new().unwrap();

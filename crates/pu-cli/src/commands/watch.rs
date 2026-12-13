@@ -99,6 +99,8 @@ pub async fn run(socket: &Path, interval: Option<u64>) -> Result<(), CliError> {
 /// One project's slice of the machine dashboard.
 struct MachineGroup {
     name: String,
+    /// Why this project has no report (unreadable manifest, failed reply).
+    unavailable: Option<String>,
     worktrees: Vec<WorktreeEntry>,
     agents: Vec<AgentStatusReport>,
 }
@@ -118,13 +120,30 @@ async fn fetch_machine_groups(socket: &Path) -> Result<Vec<MachineGroup>, CliErr
         results.into_iter().collect();
     let mut groups = Vec::new();
     for project in &projects {
-        if let Some(Ok(Response::StatusReport { worktrees, agents })) = reports.get(&project.root) {
-            groups.push(MachineGroup {
+        // An unreadable manifest stays visible as an unavailable group, so a
+        // registry of dead projects never masquerades as an empty machine.
+        let group = match reports.get(&project.root) {
+            Some(Ok(Response::StatusReport { worktrees, agents })) => MachineGroup {
                 name: project.name.clone(),
+                unavailable: None,
                 worktrees: worktrees.clone(),
                 agents: agents.clone(),
-            });
-        }
+            },
+            other => MachineGroup {
+                name: project.name.clone(),
+                unavailable: Some(match other {
+                    Some(Err(error)) => error.to_string(),
+                    Some(Ok(_)) => "unexpected daemon reply".into(),
+                    _ => project
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "project unavailable".into()),
+                }),
+                worktrees: Vec::new(),
+                agents: Vec::new(),
+            },
+        };
+        groups.push(group);
     }
     Ok(groups)
 }
@@ -219,8 +238,21 @@ fn render_machine_dashboard(
             &mut broken,
         );
     }
+    let unavailable = groups
+        .iter()
+        .filter(|group| group.unavailable.is_some())
+        .count();
 
-    // Summary bar across every project
+    // Summary bar across every project; partial when some could not report.
+    let scope = if unavailable > 0 {
+        format!(
+            "{} projects, {} unavailable — totals partial",
+            groups.len(),
+            unavailable
+        )
+    } else {
+        format!("{} projects", groups.len())
+    };
     buf.push_str(&format!(
         " {} agents  {}  {}  {}  {}\n\n",
         (running + done + broken).to_string().bold(),
@@ -235,10 +267,10 @@ fn render_machine_dashboard(
         } else {
             format!("{broken} broken").dimmed().to_string()
         },
-        format!("{} projects", groups.len()).dimmed(),
+        scope.dimmed(),
     ));
 
-    if running + done + broken == 0 {
+    if running + done + broken == 0 && unavailable == 0 {
         buf.push_str(&format!(
             " {}\n",
             "No agents running anywhere. Use `pu spawn` to start one.".dimmed()
@@ -266,6 +298,9 @@ fn render_machine_dashboard(
                 String::new()
             },
         ));
+        if let Some(error) = &group.unavailable {
+            buf.push_str(&format!("   {} {error}\n", "unavailable:".red().bold()));
+        }
 
         if !group.agents.is_empty() {
             buf.push_str(&format!(" {}\n", "Root agents".bold().underline()));
@@ -349,7 +384,6 @@ fn render_summary_and_agents(
             " {}\n",
             "No agents running. Use `pu spawn` to start one.".dimmed()
         ));
-        return;
     }
 
     if !root_agents.is_empty() {

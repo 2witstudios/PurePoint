@@ -115,17 +115,19 @@ pub(crate) async fn unowned_agents(socket: &Path) -> Result<Vec<AgentInventoryEn
 }
 
 /// A valid project root for scope=global requests, whose handler ignores it:
-/// the first readable registered project, or the cwd when nothing is
-/// registered. Lets `--scope global` definition commands run from anywhere.
+/// the first readable registered project, or the current directory when no
+/// project can serve (registry empty or every project unavailable). Lets
+/// `--scope global` definition commands run from anywhere.
 pub(crate) async fn global_scope_root(socket: &Path) -> Result<String, CliError> {
-    let projects = registered_projects(socket).await?;
+    global_scope_root_for(&registered_projects(socket).await?)
+}
+
+/// The pure core of [`global_scope_root`], over an already-fetched registry.
+fn global_scope_root_for(projects: &[MachineProject]) -> Result<String, CliError> {
     if let Some(first) = projects.iter().find(|p| p.available) {
         return Ok(first.root.clone());
     }
-    if projects.is_empty() {
-        return commands::cwd_string();
-    }
-    Err(commands::remote_project_required("this daemon"))
+    commands::cwd_string()
 }
 
 /// One definition family's reply for a project, in registry order.
@@ -160,7 +162,7 @@ pub(crate) fn split_scoped(
 
 /// Machine-wide definition listing: fan the List request across every
 /// registered project, show each project's local entries under its name and
-/// the global entries once, from the first reply that carries them.
+/// the global entries once, read independently of the projects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn print_machine_definitions(
     socket: &Path,
@@ -173,68 +175,100 @@ pub(crate) async fn print_machine_definitions(
     json: bool,
 ) -> Result<(), CliError> {
     let projects = registered_projects(socket).await?;
-    if projects.is_empty() {
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "type": format!("machine_{label}"),
-                    "global": [],
-                    "projects": [],
-                }))?
-            );
-        } else {
-            println!(
-                "No registered projects — global definitions live in ~/.pu; add a project with `pu projects add`"
-            );
-        }
-        return Ok(());
-    }
+
+    // The global inventory comes from its own scoped request, so a local
+    // definition shadowing a global name in one project cannot hide that
+    // global from the machine list, and a machine with no registered
+    // projects still lists its globals. A failed probe falls back to the
+    // project replies' globals, unioned across projects.
+    // The probe runs first so the request builder is free for the fan-out.
+    let probed_globals = request_globals(socket, &request_for, extract, scope_key).await;
     let fetchable: Vec<MachineProject> = projects.iter().filter(|p| p.available).cloned().collect();
     let results = fan_out(socket, &fetchable, request_for).await;
     let replies: std::collections::HashMap<String, Result<Response, CliError>> =
         results.into_iter().collect();
-
-    let mut sections = Vec::new();
-    let mut global: Option<Vec<serde_json::Value>> = None;
-    for project in &projects {
-        let section = match replies.get(&project.root) {
-            Some(Ok(response)) => match extract(response).and_then(|v| v.as_array().cloned()) {
-                Some(entries) => {
-                    if global.is_none() {
-                        let (_, globals) = split_scoped(&entries, scope_key);
-                        if !globals.is_empty() {
-                            global = Some(globals);
-                        }
-                    }
-                    let (locals, _) = split_scoped(&entries, scope_key);
-                    DefinitionSection {
-                        project: project.clone(),
-                        entries: Some(locals),
-                        error: None,
+    let mut global = probed_globals.unwrap_or_else(|| {
+        let mut union: Vec<serde_json::Value> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for reply in replies.values() {
+            if let Ok(response) = reply
+                && let Some(entries) = extract(response)
+                && let Some(list) = entries.as_array()
+            {
+                let (_, reply_globals) = split_scoped(list, scope_key);
+                for entry in reply_globals {
+                    if let Some(name) = entry.get("name").and_then(|n| n.as_str())
+                        && seen.insert(name.to_owned())
+                    {
+                        union.push(entry);
                     }
                 }
+            }
+        }
+        union
+    });
+    eprintln!("DEBUG after-unwrap global_len={}", global.len());
+    global.sort_by(|a, b| {
+        let a = a.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+        let b = b.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+        a.cmp(b)
+    });
+
+    let mut sections = Vec::new();
+    for project in &projects {
+        let section = if !project.available {
+            DefinitionSection {
+                project: project.clone(),
+                entries: None,
+                error: Some(
+                    project
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "project unavailable".into()),
+                ),
+            }
+        } else {
+            match replies.get(&project.root) {
+                Some(Ok(response)) => match extract(response).and_then(|v| v.as_array().cloned()) {
+                    Some(entries) => {
+                        let (locals, _) = split_scoped(&entries, scope_key);
+                        DefinitionSection {
+                            project: project.clone(),
+                            entries: Some(locals),
+                            error: None,
+                        }
+                    }
+                    None => DefinitionSection {
+                        project: project.clone(),
+                        entries: None,
+                        error: Some("unexpected daemon reply".into()),
+                    },
+                },
+                Some(Err(error)) => DefinitionSection {
+                    project: project.clone(),
+                    entries: None,
+                    error: Some(error.to_string()),
+                },
                 None => DefinitionSection {
                     project: project.clone(),
                     entries: None,
-                    error: Some("unexpected daemon reply".into()),
+                    error: Some("no daemon reply".into()),
                 },
-            },
-            Some(Err(error)) => DefinitionSection {
-                project: project.clone(),
-                entries: None,
-                error: Some(error.to_string()),
-            },
-            None => DefinitionSection {
-                project: project.clone(),
-                entries: None,
-                error: Some("no daemon reply".into()),
-            },
+            }
         };
         sections.push(section);
     }
 
     if json {
+        eprintln!(
+            "DEBUG machine_definitions json global_len={} probed={:?} replies={}",
+            global.len(),
+            {
+                // reconstruct what the probe gave us
+                "see probe line"
+            },
+            replies.len()
+        );
         let mut list = Vec::new();
         for section in &sections {
             let mut entry = serde_json::json!({
@@ -256,20 +290,19 @@ pub(crate) async fn print_machine_definitions(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "type": format!("machine_{label}"),
-                "global": global.clone().unwrap_or_default(),
+                "global": global,
                 "projects": list,
             }))?
         );
         return Ok(());
     }
 
-    match &global {
-        Some(globals) if !globals.is_empty() => {
-            println!("{}", "Global — usable in every project".bold());
-            render_all(globals);
-            println!();
-        }
-        _ => println!("{} {}", "Global".bold(), format!("({empty_note})").dimmed()),
+    if !global.is_empty() {
+        println!("{}", "Global — usable in every project".bold());
+        render_all(&global);
+        println!();
+    } else {
+        println!("{} {}", "Global".bold(), format!("({empty_note})").dimmed());
     }
     for section in &sections {
         println!(
@@ -334,21 +367,66 @@ pub(crate) async fn ensure_registered_project(socket: &Path, root: &str) -> Resu
     Err(CliError::Other(message))
 }
 
+/// The machine Home workspace's agents, when this daemon has restored a Home
+/// (a machine that never opened Home has none, and older daemons do not
+/// expose the scope). Global inventory excludes Home sessions by design, so
+/// they are fetched with a Home-scoped query instead. Home never shows as an
+/// error here: an uninitialized or refused Home simply means no section.
+pub(crate) async fn home_agents(
+    socket: &Path,
+) -> Result<Option<Vec<AgentInventoryEntry>>, CliError> {
+    let Response::HealthReport { home_scope, .. } =
+        client::send_request(socket, &Request::Health).await?
+    else {
+        return Ok(None);
+    };
+    let Some(scope) = home_scope else {
+        return Ok(None);
+    };
+    let response = client::send_request(
+        socket,
+        &Request::Inventory {
+            project_root: Some(scope),
+            kind: InventoryKind::Agents,
+            state: None,
+        },
+    )
+    .await;
+    match response {
+        Ok(Response::Inventory(report)) => Ok(Some(report.agents)),
+        // An uninitialized or refused Home (older daemon, HOME_SCOPE_REQUIRED)
+        // is no section, not a failure of the board.
+        Ok(Response::Error { .. }) => Ok(None),
+        Ok(_) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Read a definition family's global entries through the daemon, independent
+/// of any project: the request goes to a project-root that cannot have local
+/// definitions, so the daemon's local-then-global merge answers with globals
+/// alone. Works over `--machine` too, where the CLI cannot read files.
+async fn request_globals(
+    socket: &Path,
+    request_for: impl Fn(&str) -> Request,
+    extract: fn(&Response) -> Option<serde_json::Value>,
+    scope_key: &str,
+) -> Option<Vec<serde_json::Value>> {
+    // Unique per invocation, never created: the daemon's local scan finds no
+    // directory, so only the global definitions remain.
+    let probe = std::env::temp_dir().join(format!("pu-globals-probe-{}", std::process::id()));
+    let response = client::send_request(socket, &request_for(&probe.to_string_lossy())).await;
+    let response = response.ok()?;
+    let values = extract(&response)?.as_array()?.clone();
+    // split_scoped answers (locals, globals); the probe has no locals, but
+    // bind both so the global list cannot be mistaken for the first element.
+    let (_, globals) = split_scoped(&values, scope_key);
+    Some(globals)
+}
+
 /// Root for scope-less definition lookups (`show`, `enable`, `disable`): the
 /// cwd's project when the cwd is served, otherwise the global scope root —
 /// so a definition visible machine-wide can be shown from anywhere.
-pub(crate) async fn lookup_root(socket: &Path) -> Result<String, CliError> {
-    if root_is_cwd_fallback() {
-        let cwd = commands::cwd_string()?;
-        let projects = registered_projects(socket).await?;
-        if !projects.is_empty() && !is_served(&projects, &cwd) {
-            return global_scope_root(socket).await;
-        }
-        return Ok(cwd);
-    }
-    commands::project_root_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,12 +447,54 @@ mod tests {
                 error: None,
             },
         ];
-        let mut results = vec![
+        let mut results = [
             ("/b".to_string(), Ok::<_, CliError>(Response::Resync)),
             ("/a".to_string(), Ok(Response::Resync)),
         ];
         results.sort_by_key(|(root, _)| projects.iter().position(|p| p.root == *root));
         let roots: Vec<_> = results.iter().map(|(root, _)| root.as_str()).collect();
         assert_eq!(roots, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn given_a_registry_with_no_available_projects_global_scope_root_should_fall_back_to_the_cwd() {
+        let unavailable = [MachineProject {
+            root: "/gone".into(),
+            name: "gone".into(),
+            available: false,
+            error: Some("missing".into()),
+        }];
+        let chosen = global_scope_root_for(&unavailable).unwrap();
+        assert_eq!(chosen, commands::cwd_string().unwrap());
+
+        let empty: [MachineProject; 0] = [];
+        assert_eq!(global_scope_root_for(&empty).unwrap(), chosen);
+
+        let available = [MachineProject {
+            root: "/served".into(),
+            name: "served".into(),
+            available: true,
+            error: None,
+        }];
+        assert_eq!(global_scope_root_for(&available).unwrap(), "/served");
+    }
+
+    #[test]
+    fn given_scoped_entries_split_should_sort_them_by_their_scope_field() {
+        let entries = [
+            serde_json::json!({"name": "a", "source": "local"}),
+            serde_json::json!({"name": "g", "source": "global"}),
+            serde_json::json!({"name": "t", "scope": "global"}),
+        ];
+        // Templates key on `source`: t has no source, so it counts local.
+        let (locals, globals) = split_scoped(&entries, "source");
+        assert_eq!(locals.len(), 2);
+        assert_eq!(globals.len(), 1);
+        assert_eq!(globals[0]["name"], "g");
+        // Other families key on `scope`: a has no scope, so it counts local.
+        let (locals, globals) = split_scoped(&entries, "scope");
+        assert_eq!(locals.len(), 2);
+        assert_eq!(globals.len(), 1);
+        assert_eq!(globals[0]["name"], "t");
     }
 }

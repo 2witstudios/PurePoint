@@ -76,6 +76,61 @@ fn engine_for(state: &Path, home: &Path) -> Engine {
     engine
 }
 
+/// MGUARD-1 review fix: machine views discover Home through health and list
+/// its sessions with a Home-scoped inventory query. Health never provisions,
+/// and the scoped inventory answers instead of refusing with
+/// HOME_SCOPE_REQUIRED once the Home exists.
+#[tokio::test]
+async fn given_a_restored_home_health_should_expose_its_scope_and_scoped_inventory_should_list_its_sessions()
+ {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+
+    // No Home state yet: health does not provision, so no scope is exposed
+    // and machine views never query one.
+    let health = serde_json::to_value(request(&engine, json!({"type":"health"})).await).unwrap();
+    assert_eq!(health["home_scope"], serde_json::Value::Null);
+
+    // After Home opens (as `pu --home` does), health exposes the scope.
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = info["scope"].as_str().unwrap().to_owned();
+    let health = serde_json::to_value(request(&engine, json!({"type":"health"})).await).unwrap();
+    assert_eq!(health["home_scope"], json!(scope));
+
+    // The Home-scoped inventory answers, instead of HOME_SCOPE_REQUIRED.
+    let launch = json!({
+        "type":"spawn_machine_home", "scope":scope, "request_id":"home-scope-probe",
+        "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal"}
+    });
+    let spawned = serde_json::to_value(request(&engine, launch).await).unwrap();
+    let inventory = serde_json::to_value(
+        request(
+            &engine,
+            json!({"type":"inventory", "project_root":scope, "kind":"agents"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(inventory["type"], "inventory");
+    let ids: Vec<&str> = inventory["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [spawned["agent_id"].as_str().unwrap()]);
+
+    engine
+        .shutdown(
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+}
+
 #[tokio::test]
 async fn given_a_selected_folder_should_prepare_its_first_worktree_without_staging_files() {
     let sandbox = TempDir::new().unwrap();

@@ -65,6 +65,7 @@ impl Env {
 
 fn health_report() -> Response {
     Response::HealthReport {
+        home_scope: None,
         pid: 4242,
         uptime_seconds: 7,
         protocol_version: PROTOCOL_VERSION,

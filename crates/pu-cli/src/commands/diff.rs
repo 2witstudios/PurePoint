@@ -75,6 +75,7 @@ async fn machine_diff(
         results.into_iter().collect();
 
     let mut sections = Vec::new();
+    let mut nonmatches = 0usize;
     for project in &projects {
         let section = if !project.available {
             Section::Unavailable(
@@ -88,12 +89,26 @@ async fn machine_diff(
                 Some(Ok(pu_core::protocol::Response::DiffResult { diffs })) => {
                     Section::Diffs(diffs.clone())
                 }
+                // With an explicit worktree target, a healthy project that
+                // does not own it is a nonmatch, not an availability failure.
+                Some(Ok(pu_core::protocol::Response::Error { code, .. }))
+                    if worktree.is_some() && code == "NOT_FOUND" =>
+                {
+                    nonmatches += 1;
+                    continue;
+                }
                 Some(Err(error)) => Section::Unavailable(error.to_string()),
                 Some(other) => Section::Unavailable(format!("unexpected daemon reply: {other:?}")),
                 None => Section::Unavailable("no daemon reply".into()),
             }
         };
         sections.push((project, section));
+    }
+    if worktree.is_some() && nonmatches > 0 && sections.is_empty() {
+        return Err(CliError::Other(format!(
+            "worktree '{}' was not found on any registered project",
+            worktree.clone().unwrap_or_default()
+        )));
     }
 
     if json {

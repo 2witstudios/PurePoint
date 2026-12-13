@@ -98,8 +98,8 @@ enum Section {
 
 impl Section {
     /// Add every agent in the section — root plus each worktree's roster —
-    /// to the machine totals. Worktree entries carry manifest agents (no live
-    /// signal), matching what the per-project table prints for them.
+    /// to the machine totals. Worktree entries carry the same live signal
+    /// root agents do, so pending attention counts identically.
     fn tally(&self, totals: &mut Totals) {
         if let Section::Agents { worktrees, agents } = self {
             for agent in agents {
@@ -107,7 +107,7 @@ impl Section {
             }
             for worktree in worktrees {
                 for agent in worktree.agents.values() {
-                    totals.record_entry(agent.status, agent.suspended);
+                    totals.record_entry(agent.status, agent.suspended, agent.signal.as_ref());
                 }
             }
         }
@@ -116,13 +116,24 @@ impl Section {
 
 async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
     let projects = machine_view::registered_projects(socket).await?;
-    // Agents with no project ownership (machine Home agents, standalone
-    // shells) get their own section when any exist. A failure to list them
-    // only costs the section, never the board.
-    let standalone = machine_view::unowned_agents(socket)
-        .await
-        .unwrap_or_default();
-    if projects.is_empty() && standalone.is_empty() {
+    // Agents with no project ownership — standalone shells — come from the
+    // global inventory; machine Home agents come from a Home-scoped query
+    // (global inventory excludes them by design). A failed lookup keeps the
+    // section marked unavailable instead of passing as empty.
+    let mut standalone = Vec::new();
+    let mut standalone_error: Option<String> = None;
+    match machine_view::unowned_agents(socket).await {
+        Ok(mut agents) => standalone.append(&mut agents),
+        Err(error) => standalone_error = Some(error.to_string()),
+    }
+    match machine_view::home_agents(socket).await {
+        Ok(Some(mut agents)) => standalone.append(&mut agents),
+        Ok(None) => {}
+        Err(error) => {
+            standalone_error.get_or_insert_with(|| error.to_string());
+        }
+    }
+    if projects.is_empty() && standalone.is_empty() && standalone_error.is_none() {
         if json {
             println!(
                 "{}",
@@ -204,6 +215,7 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
                 "type": "machine_status",
                 "projects": list,
                 "standalone": serde_json::to_value(&standalone)?,
+                "standalone_error": standalone_error,
             }))?
         );
         return Ok(());
@@ -237,6 +249,13 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
         }
     }
 
+    if let Some(error) = &standalone_error {
+        println!(
+            "\n{} {}",
+            "Home & standalone:".dimmed(),
+            format!("unavailable ({error})").yellow()
+        );
+    }
     if !standalone.is_empty() {
         println!(
             "\n{} {}",
@@ -302,8 +321,13 @@ impl Totals {
         }
     }
 
-    fn record_entry(&mut self, status: AgentStatus, suspended: bool) {
-        self.record(status, suspended, None);
+    fn record_entry(
+        &mut self,
+        status: AgentStatus,
+        suspended: bool,
+        signal: Option<&SignalSnapshot>,
+    ) {
+        self.record(status, suspended, signal);
     }
 
     fn record(&mut self, status: AgentStatus, suspended: bool, signal: Option<&SignalSnapshot>) {
@@ -441,70 +465,5 @@ mod tests {
 
         let plain = status_json(&response, None).unwrap();
         assert!(plain.get("project_id").is_none());
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pu_core::protocol::AgentStatusReport;
-
-    fn agent(status: AgentStatus, suspended: bool) -> AgentStatusReport {
-        AgentStatusReport {
-            mode: Default::default(),
-            signal: None,
-            id: "ag-1".into(),
-            name: "agent".into(),
-            agent_type: "claude".into(),
-            status,
-            pid: Some(1234),
-            exit_code: None,
-            idle_seconds: None,
-            worktree_id: None,
-            started_at: chrono::Utc::now(),
-            session_id: None,
-            prompt: None,
-            suspended,
-            trigger_seq_index: None,
-            trigger_state: None,
-            trigger_unsupported: false,
-            trigger_total: None,
-            placement: None,
-        }
-    }
-
-    #[test]
-    fn given_only_idle_running_agents_header_should_say_so() {
-        let mut totals = Totals::default();
-        totals.record_report(&agent(AgentStatus::Running, false));
-        totals.record_report(&agent(AgentStatus::Running, false));
-        assert_eq!(
-            totals.header(3),
-            "3 projects · 2 agents · 2 running (2 idle)"
-        );
-    }
-
-    #[test]
-    fn given_suspended_and_broken_agents_header_should_split_them() {
-        let mut totals = Totals::default();
-        totals.record_report(&agent(AgentStatus::Running, true));
-        totals.record_report(&agent(AgentStatus::Running, false));
-        totals.record_report(&agent(AgentStatus::Broken, false));
-        assert_eq!(
-            totals.header(1),
-            "1 projects · 3 agents · 1 running (1 idle) · 1 suspended · 1 broken"
-        );
-    }
-
-    #[test]
-    fn given_worktree_manifest_agents_tally_should_count_them_without_signals() {
-        let mut totals = Totals::default();
-        totals.record_entry(AgentStatus::Running, false);
-        totals.record_entry(AgentStatus::Running, true);
-        assert_eq!(totals.agents, 2);
-        assert_eq!(totals.running, 1);
-        assert_eq!(totals.suspended, 1);
-        assert_eq!(totals.working + totals.waiting, 0);
     }
 }
