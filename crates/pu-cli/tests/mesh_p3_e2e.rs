@@ -170,7 +170,7 @@ fn member_id(result: &Value) -> String {
 /// on `daemon`, with a terminal agent running `cat`.
 async fn project_with_agent(daemon: &Daemon) -> (TempDir, String, String, String) {
     let dir = TempDir::new().unwrap();
-    let root = std::fs::canonicalize(dir.path())
+    let root = pu_core::canon::canonicalize(dir.path())
         .unwrap()
         .to_string_lossy()
         .to_string();
