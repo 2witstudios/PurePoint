@@ -955,3 +955,39 @@ async fn given_a_certificate_from_another_mesh_admit_peer_should_refuse() {
         "{refused:?}"
     );
 }
+
+/// MESH-ISSUE.29: a peer request's project is resolved once, for its
+/// authorization (checked before and after preparation) and its audit line.
+#[tokio::test]
+async fn given_a_project_scoped_grant_should_resolve_the_project_once_per_request() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a, Limits::default()).await;
+    let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let project = pu_core::canon::CanonicalPath::canonical(dir.path()).unwrap();
+    a.engine
+        .set_project_id_for_test(&project.display().to_string(), "p-one");
+    a.store
+        .grant(kill_grant(&b, &a, "p-one"), super::unix_now())
+        .unwrap();
+    let before = a
+        .engine
+        .project_resolutions
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    let allowed = call(&session, &kill(&project)).await;
+
+    assert_ne!(code(&allowed), Some(NOT_GRANTED), "{allowed:?}");
+    let log = audit_lines(&a, |text| text.contains(" op=kill ")).await;
+    assert!(log.contains(" op=kill project=p-one "), "{log}");
+    assert_eq!(
+        a.engine
+            .project_resolutions
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - before,
+        1
+    );
+}

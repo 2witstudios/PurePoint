@@ -495,7 +495,7 @@ impl Engine {
     /// (a stale roster here) is admitted with default reads only and
     /// marked [`Roster::Absent`] (A5). Unreadable mesh state refuses.
     pub(crate) fn admit_peer(&self, cert: &MemberCert) -> Result<Roster, Refusal> {
-        let principal = Principal::Peer(crate::principal::PeerContext { cert: cert.clone() });
+        let principal = Principal::Peer(crate::principal::PeerContext::new(cert.clone()));
         self.refuse_revoked(&principal)?;
         let policy = self
             .mesh_store()?
@@ -573,14 +573,17 @@ impl Engine {
         request: &Request,
     ) -> Result<(), Refusal> {
         self.refuse_revoked(principal)?;
-        let Principal::Peer(_) = principal else {
+        let Principal::Peer(peer) = principal else {
             return Ok(());
         };
         let grants = self.peer_grants();
-        // The project matters only to a grant or deny that names projects.
-        let project = match &grants {
-            Some(grants) if grants.scoped_by_project() => self.project_of(request).await,
-            _ => ResolvedProject::None,
+        // The project matters only to a grant or deny that names projects;
+        // a peer channel has resolved it already (MESH-ISSUE.29).
+        let project = match (&grants, &peer.project) {
+            (Some(grants), _) if !grants.scoped_by_project() => ResolvedProject::None,
+            (_, Some(resolved)) => resolved.clone(),
+            (Some(_), None) => self.project_of(request).await,
+            (None, _) => ResolvedProject::None,
         };
         principal
             .authorize(request, grants.as_ref(), project.scope())
@@ -616,6 +619,9 @@ impl Engine {
     /// confinement). One that names a project this computer cannot identify
     /// is [`ResolvedProject::Unknown`].
     pub(crate) async fn project_of(&self, request: &Request) -> ResolvedProject {
+        #[cfg(test)]
+        self.project_resolutions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let non_empty_root = request.project_root().filter(|root| !root.is_empty());
         if let Some(agent) = addressed_agent(request) {
             let owned_root = if let Some(chat) = self.live_chat(agent) {

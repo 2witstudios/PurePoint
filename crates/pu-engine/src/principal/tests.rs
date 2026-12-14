@@ -188,7 +188,7 @@ fn granted(ops: &[&str]) -> Grants {
 }
 
 fn peer() -> Principal {
-    Principal::Peer(PeerContext { cert: cert(PEER) })
+    Principal::Peer(PeerContext::new(cert(PEER)))
 }
 
 /// `peer()` asking for `request` under a policy granting it `ops`.
@@ -476,7 +476,7 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
     // another mesh.
     let mut stale = cert(PEER);
     stale.serial = "s-old".into();
-    let as_peer = |cert: MemberCert| Principal::Peer(PeerContext { cert });
+    let as_peer = |cert: MemberCert| Principal::Peer(PeerContext::new(cert));
     assert_eq!(
         as_peer(stale).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
         Err(Denied::NotGranted)

@@ -455,3 +455,50 @@ fn given_an_existing_readable_audit_log_should_make_it_private() {
         "1 old line\n2 new line\n"
     );
 }
+
+/// MESH-ISSUE.29: a peer request's reads of the policy, this computer's
+/// certificate and the local denies are stats only while the files are
+/// unchanged; a file changed outside the store, a removed one, and one the
+/// store writes are all read again.
+#[test]
+fn given_unchanged_files_should_stat_them_and_read_nothing() {
+    let (admin, _member, _) = mesh();
+    let store = &admin.store;
+    let read_all = || {
+        (
+            store.policy().unwrap().unwrap(),
+            store.own_member(now()).unwrap().unwrap(),
+            store.local().unwrap(),
+        )
+    };
+    let first = read_all();
+    let reads = store.reads();
+
+    let again = read_all();
+    assert_eq!(store.reads(), reads, "a cache hit reads no file");
+    assert_eq!(again, first);
+
+    // Changed outside the store: read again.
+    let local = mesh_dir(admin._home.path()).join("local.json");
+    crate::private_fs::write_private_file(&local, br#"{"deny":[{"ops":["spawn"]}]}"#).unwrap();
+    assert_eq!(store.local().unwrap().deny.len(), 1);
+    assert!(store.reads() > reads);
+    std::fs::remove_file(&local).unwrap();
+    assert!(store.local().unwrap().deny.is_empty());
+
+    // Written by the store: the next read sees the new policy.
+    let version = store.policy().unwrap().unwrap().version;
+    store
+        .grant(
+            crate::mesh::policy::Grant {
+                from: crate::mesh::policy::ALL_COMPUTERS.into(),
+                to: crate::mesh::policy::ALL_COMPUTERS.into(),
+                ops: vec!["status".into()],
+                projects: None,
+                expires_at: None,
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(store.policy().unwrap().unwrap().version, version + 1);
+}
