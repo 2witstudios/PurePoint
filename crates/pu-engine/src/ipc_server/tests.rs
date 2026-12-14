@@ -1,4 +1,5 @@
 use super::*;
+use crate::ipc_server::conn::IntoConn as _;
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{KillTarget, Request, Response};
 use tempfile::TempDir;
@@ -46,7 +47,7 @@ async fn given_health_request_should_respond_with_report() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     // Send health request
@@ -86,7 +87,7 @@ async fn given_init_request_should_create_manifest() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     let req = serde_json::to_string(&Request::Init {
@@ -125,7 +126,7 @@ async fn given_shutdown_request_should_respond_and_stop() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     let req = serde_json::to_string(&Request::Shutdown).unwrap();
@@ -200,7 +201,7 @@ async fn given_attach_request_should_stream_output_continuously() {
     .expect("controlled PTY did not produce replay bytes");
     let server_handle = tokio::spawn(async move { server.run().await });
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let req = serde_json::to_string(&Request::Attach {
         agent_id: agent_id.clone(),
@@ -276,7 +277,7 @@ async fn given_attach_with_input_should_forward_to_pty() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     // Attach
@@ -316,7 +317,7 @@ async fn given_attach_with_input_should_forward_to_pty() {
 
     // Health check on a new connection
     let stream = dial(&sock_path).await.unwrap();
-    let (reader2, mut writer2) = stream.into_split();
+    let (reader2, mut writer2) = stream.into_conn();
     let mut reader2 = BufReader::new(reader2);
 
     let health_req = serde_json::to_string(&Request::Health).unwrap();
@@ -341,7 +342,7 @@ async fn given_attach_with_resize_should_update_pty_size() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     // Attach
@@ -387,7 +388,7 @@ async fn given_killed_agent_attach_should_return_error() {
 
     // Kill the agent via IPC
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     let kill_req = serde_json::to_string(&Request::Kill {
@@ -413,7 +414,7 @@ async fn given_killed_agent_attach_should_return_error() {
 
     // Now attempt to attach — agent session is gone, should get AGENT_NOT_FOUND
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     let attach_req = serde_json::to_string(&Request::Attach {
@@ -448,7 +449,7 @@ async fn given_attach_disconnect_should_not_crash_server() {
     // Attach and immediately disconnect
     {
         let stream = dial(&sock_path).await.unwrap();
-        let (reader, mut writer) = stream.into_split();
+        let (reader, mut writer) = stream.into_conn();
         let mut reader = BufReader::new(reader);
 
         let req = serde_json::to_string(&Request::Attach {
@@ -471,7 +472,7 @@ async fn given_attach_disconnect_should_not_crash_server() {
 
     // Server should still work — connect again and do a health check
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
 
     let req = serde_json::to_string(&Request::Health).unwrap();
@@ -492,7 +493,7 @@ async fn given_attach_disconnect_should_not_crash_server() {
 }
 
 async fn send_health(stream: Stream) -> Option<Response> {
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let req = serde_json::to_string(&Request::Health).unwrap();
     writer.write_all(format!("{req}\n").as_bytes()).await.ok()?;
@@ -517,7 +518,7 @@ async fn given_connection_limit_reached_should_reject_new_connection_promptly() 
     let mut held = Vec::new();
     for _ in 0..2 {
         let stream = dial(&sock_path).await.unwrap();
-        let (reader, mut writer) = stream.into_split();
+        let (reader, mut writer) = stream.into_conn();
         let mut reader = BufReader::new(reader);
         let req = serde_json::to_string(&Request::Health).unwrap();
         writer
@@ -535,7 +536,7 @@ async fn given_connection_limit_reached_should_reject_new_connection_promptly() 
 
     // One more is rejected promptly: BUSY error or EOF, never left hanging.
     let extra = dial(&sock_path).await.unwrap();
-    let (reader, _writer) = extra.into_split();
+    let (reader, _writer) = extra.into_conn();
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
     let read = tokio::time::timeout(
@@ -592,7 +593,7 @@ async fn given_subscribe_fs_should_stream_coalesced_file_events() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let req = serde_json::to_string(&Request::SubscribeFs {
         root: project_root.to_string_lossy().into(),
@@ -650,7 +651,7 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let req = serde_json::to_string(&Request::SubscribeProjects).unwrap();
     writer
@@ -670,7 +671,7 @@ async fn given_subscribe_projects_should_push_the_list_on_add_and_remove() {
         let sock_path = sock_path.clone();
         async move {
             let stream = dial(&sock_path).await.unwrap();
-            let (reader, mut writer) = stream.into_split();
+            let (reader, mut writer) = stream.into_conn();
             let json = serde_json::to_string(&request).unwrap();
             writer
                 .write_all(format!("{json}\n").as_bytes())
@@ -723,7 +724,7 @@ async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_orde
         let sock_path = sock_path.clone();
         async move {
             let stream = dial(&sock_path).await.unwrap();
-            let (reader, mut writer) = stream.into_split();
+            let (reader, mut writer) = stream.into_conn();
             let json = serde_json::to_string(&request).unwrap();
             writer
                 .write_all(format!("{json}\n").as_bytes())
@@ -738,7 +739,7 @@ async fn given_a_reorder_before_a_project_registers_the_next_push_keeps_the_orde
     .await;
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let req = serde_json::to_string(&Request::SubscribeProjects).unwrap();
     writer
@@ -784,7 +785,7 @@ async fn attachment_pair(
     client_id: Option<&str>,
 ) -> (IpcReader, IpcWriter, tokio::task::JoinHandle<()>) {
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
+    let (read, mut write) = server.into_conn();
     let client_id = client_id.map(str::to_owned);
     let task = tokio::spawn(async move {
         streams::handle_attach_stream(
@@ -799,7 +800,7 @@ async fn attachment_pair(
         )
         .await;
     });
-    let (read, write) = client.into_split();
+    let (read, write) = client.into_conn();
     (BufReader::new(read), write, task)
 }
 
@@ -954,8 +955,8 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
     let engine = std::sync::Arc::new(engine);
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
-    let (client_read, client_write) = client.into_split();
+    let (read, mut write) = server.into_conn();
+    let (client_read, client_write) = client.into_conn();
     let request = serde_json::to_string(&Request::Input {
         agent_id: id,
         data: vec![b'x'; 20000],
@@ -1036,9 +1037,9 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
     let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
+    let (read, mut write) = server.into_conn();
     // Half-close: the Unix socket's EOF is visible before dispatch.
-    let (_client_read, mut client_write) = client.into_split();
+    let (_client_read, mut client_write) = client.into_conn();
     client_write.shutdown().await.unwrap();
     let request = serde_json::to_string(&Request::Input {
         agent_id: id,
@@ -1084,7 +1085,7 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
     // an echoing terminal would show any byte that was typed.
     crate::test_helpers::wait_for_echo(&engine, &id, b"pu-startup-done").await;
     let (server, client) = pair().await;
-    let (read, mut write) = server.into_split();
+    let (read, mut write) = server.into_conn();
     // EOF is already visible before the request is dispatched. (Dropping a
     // Windows pipe client with a read in flight closes its handle only once
     // the runtime has reaped that read; a real client process's exit closes
@@ -1166,8 +1167,8 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
     assert_eq!(cursor.offset, snapshot_offset);
     let replay_bytes = update.data.len();
     let (server, client) = pair().await;
-    let (_, mut writer) = server.into_split();
-    let (read, _) = client.into_split();
+    let (_, mut writer) = server.into_conn();
+    let (read, _) = client.into_conn();
     let mut reader = BufReader::new(read);
     streams::write_attachment_update(&mut writer, &id, update)
         .await
@@ -1262,7 +1263,7 @@ type Subscribe = (Request, fn(&Response) -> bool);
 /// `FRAME_TOO_LARGE` before the daemon closes the connection.
 async fn assert_oversized_frame_closes(sock_path: &std::path::Path, subscribe: Option<Subscribe>) {
     let stream = dial(sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     if let Some((request, subscribed)) = subscribe {
         write_line(&mut writer, &request).await;
@@ -1370,7 +1371,7 @@ async fn given_line_split_across_writes_in_attach_stream_should_not_lose_bytes()
     let handle = tokio::spawn(async move { server.run().await });
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     write_line(
         &mut writer,
@@ -1438,7 +1439,7 @@ async fn given_connection_without_request_should_be_closed_after_first_line_time
     let handle = tokio::spawn(async move { server.run().await });
 
     let idle = dial(&sock_path).await.unwrap();
-    let (reader, _writer) = idle.into_split();
+    let (reader, _writer) = idle.into_conn();
     let mut reader = BufReader::new(reader);
     assert!(responses_until_close(&mut reader).await.is_empty());
 
@@ -1528,7 +1529,7 @@ async fn given_line_still_arriving_when_attach_ends_should_finish_in_request_mod
     let handle = tokio::spawn(async move { server.run().await });
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     write_line(
         &mut writer,
@@ -1605,7 +1606,7 @@ async fn given_request_without_trailing_newline_at_eof_should_still_be_answered(
     let handle = tokio::spawn(async move { server.run().await });
 
     let stream = dial(&sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let request = serde_json::to_string(&Request::Health).unwrap();
     writer.write_all(request.as_bytes()).await.unwrap();
@@ -1622,7 +1623,7 @@ async fn given_request_without_trailing_newline_at_eof_should_still_be_answered(
 /// request: the stream must close the connection without running it.
 async fn assert_invalid_bytes_close_stream(sock_path: &std::path::Path, subscribe: Subscribe) {
     let stream = dial(sock_path).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = stream.into_conn();
     let mut reader = BufReader::new(reader);
     let (request, subscribed) = subscribe;
     write_line(&mut writer, &request).await;
@@ -1678,7 +1679,7 @@ fn answer(
 
 /// Subscribes an app to `project_root`'s workspace stream.
 async fn workspace_app(sock_path: &std::path::Path, project_root: &str) -> (IpcReader, IpcWriter) {
-    let (reader, mut writer) = dial(sock_path).await.unwrap().into_split();
+    let (reader, mut writer) = dial(sock_path).await.unwrap().into_conn();
     let mut reader = BufReader::new(reader);
     write_line(
         &mut writer,
@@ -1696,7 +1697,7 @@ async fn workspace_app(sock_path: &std::path::Path, project_root: &str) -> (IpcR
 
 /// Sends one request on its own connection and reads the reply.
 async fn one_shot(sock_path: &std::path::Path, request: Request) -> Response {
-    let (reader, mut writer) = dial(sock_path).await.unwrap().into_split();
+    let (reader, mut writer) = dial(sock_path).await.unwrap().into_conn();
     let mut reader = BufReader::new(reader);
     write_line(&mut writer, &request).await;
     read_response(&mut reader).await

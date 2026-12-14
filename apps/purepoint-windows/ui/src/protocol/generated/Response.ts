@@ -17,7 +17,9 @@ import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { JoinBundle } from './JoinBundle';
+import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { PeerHint } from './PeerHint';
 import type { Policy } from './Policy';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
@@ -378,9 +380,25 @@ export type Response =
   | { type: 'push_test_result'; result: string; reason: string | null }
   | { type: 'ok' }
   | { type: 'shutting_down' }
-  | { type: 'mesh_result'; mesh: MeshSummary | null; recovery_key?: string; policy?: Policy }
+  | {
+      type: 'mesh_result';
+      mesh: MeshSummary | null;
+      recovery_key?: string;
+      policy?: Policy;
+      /**
+       * The live mesh sessions (`MeshStatus` only, C22).
+       */
+      sessions?: Array<MeshSession>;
+      /**
+       * The addresses the mesh listener is bound to, `address:port`
+       * (`MeshStatus` only, C21).
+       */
+      listening?: Array<string>;
+    }
+  | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
+  | { type: 'mesh_root_key'; root_key_b64: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | { type: 'error'; code: string; message: string };

@@ -42,6 +42,24 @@ impl Default for ServerConfig {
     }
 }
 
+/// A channel `connect` refused on purpose, with the `open_fail` reason to
+/// send (for example [`frame::REASON_TOO_MANY_CHANNELS`] for a caller over
+/// its in-flight limit). Return it as `io::Error::other(OpenRefusal { .. })`;
+/// any other connect error is `open_fail` reason 1 (no daemon).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRefusal {
+    pub reason: u8,
+    pub message: String,
+}
+
+impl fmt::Display for OpenRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OpenRefusal {}
+
 /// Why [`serve`] ended other than by input EOF.
 #[derive(Debug)]
 pub enum ServeError {
@@ -342,10 +360,18 @@ async fn channel_task<Fut, S>(
         Ok(stream) => stream,
         Err(e) => {
             if session.finish(id) {
-                session.out.send(Frame::OpenFail {
-                    id,
-                    reason: frame::REASON_NO_DAEMON,
-                    message: format!("cannot connect to the daemon ({e})"),
+                let refusal = e.get_ref().and_then(|e| e.downcast_ref::<OpenRefusal>());
+                session.out.send(match refusal {
+                    Some(refusal) => Frame::OpenFail {
+                        id,
+                        reason: refusal.reason,
+                        message: refusal.message.clone(),
+                    },
+                    None => Frame::OpenFail {
+                        id,
+                        reason: frame::REASON_NO_DAEMON,
+                        message: format!("cannot connect to the daemon ({e})"),
+                    },
                 });
             }
             return;
@@ -391,9 +417,13 @@ async fn channel_task<Fut, S>(
             }
         }
     };
+    tokio::pin!(download);
     let daemon_eof = tokio::select! {
-        eof = download => eof,
-        () = upload => false,
+        eof = &mut download => eof,
+        // The daemon stopped reading (it refused the request, say), but what
+        // it already wrote, and anything it still writes, goes out before
+        // the channel closes. A client closing the channel ends this task.
+        () = upload => download.await,
     };
     if session.finish(id) {
         if daemon_eof {

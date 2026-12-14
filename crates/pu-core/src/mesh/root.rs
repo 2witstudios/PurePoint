@@ -38,6 +38,8 @@ pub enum MeshError {
     Request(String),
     #[error("policy: {0}")]
     Policy(String),
+    #[error("mesh peer: {0}")]
+    Peer(String),
 }
 
 /// A computer (`m-…`) or a device (`d-…`).
@@ -361,6 +363,37 @@ pub fn verify_member(
         spki,
         expires_at: cert.validity().not_after.timestamp(),
     })
+}
+
+/// How long before its `not_before` a session certificate is accepted, for
+/// clock skew between members (C21 Rev 2.5 A2). Expiry gets none.
+pub const NOT_BEFORE_LEEWAY: i64 = 5 * 60;
+
+/// [`verify_member`] for a session (C21): a certificate up to
+/// [`NOT_BEFORE_LEEWAY`] before its `not_before` is accepted, one at or past
+/// its `not_after` never is. A validity failure names the skew.
+pub fn verify_session_member(
+    root_der: &[u8],
+    member_der: &[u8],
+    mesh_id: &str,
+    now: i64,
+) -> Result<MemberCert, MeshError> {
+    let (_, cert) = x509_parser::parse_x509_certificate(member_der).map_err(cert_error)?;
+    let not_before = cert.validity().not_before.timestamp();
+    let not_after = cert.validity().not_after.timestamp();
+    if now >= not_after {
+        return Err(MeshError::Certificate(format!(
+            "the certificate expired {} s ago",
+            now - not_after
+        )));
+    }
+    if now + NOT_BEFORE_LEEWAY < not_before {
+        return Err(MeshError::Certificate(format!(
+            "the certificate is not valid for another {} s: check this computer's clock",
+            not_before - now
+        )));
+    }
+    verify_member(root_der, member_der, mesh_id, now.max(not_before))
 }
 
 /// The mesh ID a root certificate names (from its key).

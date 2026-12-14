@@ -1206,6 +1206,14 @@ impl Engine {
                 format!("agent '{id}' has a live session owned by another scope"),
             ));
         }
+        if let Some(chat) = self.live_chat(id)
+            && !same_path(&chat.project_root, Path::new(root))
+        {
+            return Err(Self::inventory_error(
+                "AGENT_OWNERSHIP_CONFLICT",
+                format!("agent '{id}' has a live chat owned by another scope"),
+            ));
+        }
         Ok(())
     }
 
@@ -1215,7 +1223,7 @@ impl Engine {
         project_root: Option<String>,
     ) -> Result<(Option<String>, Option<String>), Response> {
         let _perf = crate::perf::span("resolve_agent");
-        // A live session is authoritative for ownership: route by it before
+        // A live session (PTY or chat) is authoritative for ownership: route by it before
         // reading any manifest. The inventory scan is for agents not running.
         let live = self
             .sessions

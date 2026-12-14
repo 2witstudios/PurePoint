@@ -2,25 +2,30 @@
 //!
 //! Every request reaches dispatch with a [`Principal`]: who is asking. Local IPC
 //! (the owner-only socket or pipe) is [`Principal::Local`] and may call anything.
-//! A future mesh peer is [`Principal::Peer`] and may call only the operations
-//! classified [`RequestClass::Operation`] that its grants cover; admin requests,
-//! and operations outside its grants, answer `not_granted`.
+//! A mesh peer is [`Principal::Peer`]: it may call only the operations classified
+//! [`RequestClass::Operation`], and each call is authorized against the signed
+//! policy in force at that moment (C19, MESH-ISSUE.24): its certificate's
+//! roster entry, the grants for the operation and project, their expiry and the
+//! local denies, all through `pu_core::mesh::policy::authorize`. When the
+//! policy cannot be read, a peer may call nothing. Admin requests, and
+//! operations outside its grants, answer `not_granted`.
 //!
 //! The classification is one list per class, expanded into an exhaustive
 //! `match` with no wildcard arm: a new `Request` variant does not compile until
 //! it is placed in one of them. The record of the split lives in
 //! `docs/architecture/ipc-api.md` (IPC-006).
 
-use std::collections::BTreeSet;
-
+use pu_core::mesh::policy::{self, Decision, LocalRestrictions, Policy, ProjectScope};
+use pu_core::mesh::root::MemberCert;
 use pu_core::protocol::{Request, Response};
 
-/// Who is asking. Local is the only principal today.
+/// Who is asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     /// A client on this computer's owner-only socket or pipe.
     Local,
-    /// A remote mesh principal (reserved for MESH-INGRESS; nothing constructs it yet).
+    /// A mesh member calling over a session (MESH-INGRESS builds it from the
+    /// session's verified certificate).
     Peer(PeerContext),
 }
 
@@ -30,7 +35,7 @@ impl Principal {
     pub fn key(&self) -> String {
         match self {
             Self::Local => "local".into(),
-            Self::Peer(peer) => peer_key(&peer.machine_id),
+            Self::Peer(peer) => peer_key(&peer.cert.member_id),
         }
     }
 }
@@ -40,33 +45,37 @@ pub fn peer_key(member_id: &str) -> String {
     format!("peer:{member_id}")
 }
 
-/// What the engine knows about a remote caller: the calling machine and the
-/// operations its grants cover (C19), by MESH-OPS operation name (the request's
-/// wire tag, such as `status`). An empty set denies every operation (P0 gate
-/// A6). [`ALL_PLAIN_OPERATIONS`] covers every operation except those that need
-/// an explicit grant ([`EXPLICIT_GRANT_OPERATIONS`]), which are covered only by
-/// their own name.
-///
-/// MESH-ISSUE.24 (before MESH-INGRESS constructs any `Principal::Peer`): carry
-/// the verified `MemberCert` here instead, and authorize each request with
-/// `pu_core::mesh::policy::authorize` against the signed policy (project
-/// scope, expiry, local deny, roster serial; fail closed when unreadable),
-/// deleting or mapping the `*` wildcard.
+/// A remote caller: its mesh certificate, already verified against the
+/// pinned root. What it may do is never stored here; it is read from the
+/// signed policy for every request (MESH-ISSUE.24).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
-    pub machine_id: String,
-    pub grants: BTreeSet<String>,
+    pub cert: MemberCert,
 }
 
-/// The grant entry that covers every operation not needing an explicit grant.
-pub const ALL_PLAIN_OPERATIONS: &str = "*";
-
 impl PeerContext {
-    /// Whether this peer's grants cover `request`, an operation.
-    fn granted(&self, request: &Request) -> bool {
-        let name = operation_name(request);
-        self.grants.contains(&name)
-            || (!needs_explicit_grant(request) && self.grants.contains(ALL_PLAIN_OPERATIONS))
+    pub fn member_id(&self) -> &str {
+        &self.cert.member_id
+    }
+}
+
+/// What a peer's request is authorized against, read when it arrives: the
+/// policy in force, the local denies, this computer's member ID and the time
+/// (unix seconds).
+#[derive(Debug, Clone)]
+pub struct Grants {
+    pub policy: Policy,
+    pub local: LocalRestrictions,
+    pub me: String,
+    pub now: i64,
+}
+
+impl Grants {
+    /// Whether any grant or local deny names projects: only then does a
+    /// request's project need resolving.
+    pub fn scoped_by_project(&self) -> bool {
+        self.policy.grants.iter().any(|g| g.projects.is_some())
+            || self.local.deny.iter().any(|d| d.projects.is_some())
     }
 }
 
@@ -77,8 +86,8 @@ pub enum RequestClass {
     /// configuration and saved definitions, devices and credentials, machine Home,
     /// unbound shells and local-only integrations. Local IPC only.
     Admin,
-    /// Project, worktree and agent operations. Allowlisted for a peer, which grants
-    /// can narrow further.
+    /// Project, worktree and agent operations. Allowlisted for a peer, which
+    /// may call one when the signed policy grants it.
     Operation,
 }
 
@@ -118,8 +127,9 @@ macro_rules! request_classes {
         pub const ADMIN_REQUESTS: &[&str] = &[$(stringify!($admin)),*];
         /// The variant names a non-local principal may call: the peer allowlist.
         pub const PEER_OPERATIONS: &[&str] = &[$(stringify!($op),)* $(stringify!($explicit)),*];
-        /// The peer operations that need an explicit grant: they change disk or
-        /// the registry on the target (C8).
+        /// The peer operations that change disk or the registry on the
+        /// target (C8): recorded so a policy author knows which grants are
+        /// mutations. No grant covers them but one naming each.
         pub const EXPLICIT_GRANT_OPERATIONS: &[&str] = &[$(stringify!($explicit)),*];
     };
 }
@@ -158,6 +168,13 @@ request_classes! {
         MeshRevoke,
         MeshAdminImport,
         MeshRecover,
+        MeshPolicyGet,
+        MeshAdminExport,
+        // Explicit peer addresses and relayed calls (C23, P2).
+        MeshPeerAdd,
+        MeshPeerRemove,
+        MeshPeers,
+        MeshPeerCall,
         // Project registry edits.
         AddProject,
         Init,
@@ -295,42 +312,111 @@ request_classes! {
 }
 
 impl Principal {
-    /// Whether this principal may call `request`. A nested request (a nested
-    /// worktree's creation) is checked as well as its wrapper.
-    pub fn may_call(&self, request: &Request) -> bool {
-        match self {
-            Principal::Local => true,
-            Principal::Peer(peer) => {
-                classify(request) == RequestClass::Operation
-                    && peer.granted(request)
-                    && match request {
-                        Request::NestedWorktree { request, .. } => self.may_call(request),
-                        _ => true,
-                    }
-            }
+    /// `Ok` when this principal may call `request` on `project` (as this
+    /// computer resolved it: see [`ProjectScope`]). A peer is checked
+    /// against `grants`, the signed policy in force; `None` (the policy could
+    /// not be read) refuses it. A nested request (a nested worktree's
+    /// creation) is checked as well as its wrapper.
+    pub fn authorize(
+        &self,
+        request: &Request,
+        grants: Option<&Grants>,
+        project: ProjectScope<'_>,
+    ) -> Result<(), Denied> {
+        let Principal::Peer(peer) = self else {
+            return Ok(());
+        };
+        if classify(request) != RequestClass::Operation {
+            return Err(Denied::NotGranted);
         }
-    }
-
-    /// `Ok` when this principal may call `request`; otherwise [`NotGranted`].
-    pub fn authorize(&self, request: &Request) -> Result<(), NotGranted> {
-        if self.may_call(request) {
-            Ok(())
-        } else {
-            Err(NotGranted)
+        let Some(grants) = grants else {
+            return Err(Denied::PolicyUnavailable);
+        };
+        let cert = &peer.cert;
+        if cert.mesh_id != grants.policy.mesh_id {
+            return Err(Denied::NotGranted);
+        }
+        if grants.now >= cert.expires_at {
+            return Err(Denied::CertExpired);
+        }
+        match policy::authorize(
+            &grants.policy,
+            &grants.local,
+            cert,
+            &grants.me,
+            &operation_name(request),
+            project,
+            grants.now,
+        ) {
+            Decision::Allowed => {}
+            Decision::Revoked => return Err(Denied::Revoked),
+            Decision::NotGranted => return Err(Denied::NotGranted),
+        }
+        match request {
+            Request::NestedWorktree { request, .. } => {
+                self.authorize(request, Some(grants), project)
+            }
+            _ => Ok(()),
         }
     }
 }
 
-/// A principal asked for a request outside what it may call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotGranted;
+/// A request's project as this computer resolved it (owned
+/// [`ProjectScope`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedProject {
+    None,
+    Unknown,
+    Id(String),
+}
 
-impl NotGranted {
-    /// The reply: `Error { code: "not_granted" }`.
+impl ResolvedProject {
+    pub fn scope(&self) -> ProjectScope<'_> {
+        match self {
+            Self::None => ProjectScope::None,
+            Self::Unknown => ProjectScope::Unknown,
+            Self::Id(id) => ProjectScope::Id(id),
+        }
+    }
+}
+
+/// Why a principal may not call a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denied {
+    /// Outside what it may call.
+    NotGranted,
+    /// Its certificate is revoked in the policy in force.
+    Revoked,
+    /// The policy could not be read, so nothing is allowed (fail closed).
+    PolicyUnavailable,
+    /// Its certificate has expired (C25 `CERT_EXPIRED`).
+    CertExpired,
+}
+
+impl Denied {
+    /// The reply: `not_granted`, `REVOKED` (C20) or `CERT_EXPIRED` (C25).
     pub fn into_response(self) -> Response {
+        let (code, message) = match self {
+            Self::NotGranted => (
+                NOT_GRANTED,
+                "this operation is available only to local clients or with a grant",
+            ),
+            Self::Revoked => (
+                crate::engine_state::codes::REVOKED,
+                "this member's mesh certificate is revoked",
+            ),
+            Self::PolicyUnavailable => (
+                NOT_GRANTED,
+                "this computer's mesh policy cannot be read, so no peer operation is allowed",
+            ),
+            Self::CertExpired => (
+                crate::engine_state::codes::CERT_EXPIRED,
+                "this member's mesh certificate has expired",
+            ),
+        };
         Response::Error {
-            code: NOT_GRANTED.into(),
-            message: "this operation is available only to local clients or with a grant".into(),
+            code: code.into(),
+            message: message.into(),
         }
     }
 }

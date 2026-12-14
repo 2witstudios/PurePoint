@@ -1001,7 +1001,8 @@ mod watch_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn given_client_not_reading_should_time_out_fs_event_write() {
         let (ours, _theirs) = crate::ipc_server::tests::pair().await;
-        let (_reader, mut writer) = ours.into_split();
+        use crate::ipc_server::conn::IntoConn as _;
+        let (_reader, mut writer) = ours.into_conn();
         // Far more than the socket buffers hold, and nobody reads `_theirs`.
         let resp = Response::FsEvent {
             root: "/r".into(),

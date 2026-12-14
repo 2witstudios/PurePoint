@@ -152,6 +152,27 @@ impl Policy {
         self.members.iter().find(|member| member.id == id)
     }
 
+    /// The roster entry `member` names: its ID, or else its name when one
+    /// member alone has it. `verb` words the error ("revoke one by ID").
+    pub fn resolve_member(&self, member: &str, verb: &str) -> Result<&RosterEntry, MeshError> {
+        if let Some(entry) = self.member(member) {
+            return Ok(entry);
+        }
+        let named: Vec<&RosterEntry> = self.members.iter().filter(|m| m.name == member).collect();
+        match named.as_slice() {
+            [] => Err(MeshError::Policy(format!("no member {member}"))),
+            [entry] => Ok(entry),
+            several => {
+                let ids: Vec<&str> = several.iter().map(|m| m.id.as_str()).collect();
+                Err(MeshError::Policy(format!(
+                    "{} members are named {member:?}: {verb} one by ID ({})",
+                    ids.len(),
+                    ids.join(", ")
+                )))
+            }
+        }
+    }
+
     /// Whether the certificate is revoked, by member ID or serial.
     pub fn is_revoked(&self, member_id: &str, serial: &str) -> bool {
         self.revoked.iter().any(|entry| {
@@ -235,6 +256,32 @@ pub enum Decision {
     NotGranted,
 }
 
+/// The project a request is for, as the computer it calls resolved it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectScope<'a> {
+    /// The operation is about no project.
+    None,
+    /// It is about a project this computer cannot identify (an unregistered
+    /// root, a path outside every registered project, an agent it cannot
+    /// place): a project-scoped grant does not cover it, and a deny naming
+    /// projects matches it (fail closed).
+    Unknown,
+    /// The project with this ID.
+    Id(&'a str),
+}
+
+impl ProjectScope<'_> {
+    /// Whether a grant or deny listing `projects` names this scope.
+    /// `unknown` is the answer for [`ProjectScope::Unknown`].
+    fn named_by(self, projects: &[String], unknown: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::Unknown => unknown,
+            Self::Id(id) => projects.iter().any(|p| p == id),
+        }
+    }
+}
+
 /// Whether `peer` (its certificate already verified) may call `op` on
 /// `me` (a computer), for `project` where the op has one, at `now`: not
 /// revoked; in the roster with the same certificate, or else only the
@@ -246,7 +293,7 @@ pub fn authorize(
     peer: &MemberCert,
     me: &str,
     op: &str,
-    project: Option<&str>,
+    project: ProjectScope<'_>,
     now: i64,
 ) -> Decision {
     if policy.is_revoked(&peer.member_id, &peer.serial) {
@@ -263,7 +310,7 @@ pub fn authorize(
             && deny
                 .projects
                 .as_ref()
-                .is_none_or(|projects| project.is_some_and(|p| projects.iter().any(|x| x == p)))
+                .is_none_or(|projects| project.named_by(projects, true))
     });
     if denied {
         return Decision::NotGranted;
@@ -291,7 +338,7 @@ pub fn authorize(
             && grant
                 .projects
                 .as_ref()
-                .is_none_or(|projects| project.is_some_and(|p| projects.iter().any(|x| x == p)))
+                .is_none_or(|projects| project.named_by(projects, false))
             && grant.expires_at.is_none_or(|at| now < at)
     });
     if granted {

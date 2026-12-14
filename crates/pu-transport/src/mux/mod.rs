@@ -29,7 +29,7 @@ mod tests;
 pub use client::{
     ClientConfig, CloseReason, HandshakeError, MuxClient, MuxReader, MuxWriter, OpenError,
 };
-pub use server::{ServeError, ServerConfig, serve};
+pub use server::{OpenRefusal, ServeError, ServerConfig, serve};
 
 use std::io;
 

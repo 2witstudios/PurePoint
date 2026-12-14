@@ -128,6 +128,21 @@ pub struct Engine {
     /// never edit the policy at once (P1 gate A2; the store's file lock
     /// covers the CLI).
     mesh_edits: tokio::sync::Mutex<()>,
+    /// Live mesh sessions, both directions (C22).
+    mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
+    /// Outbound mesh sessions, one per member (C22).
+    mesh_routes: crate::mesh::route::Routes,
+    /// The mesh listener while this computer is in a mesh (C21).
+    mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// This computer's session identity and TLS server configuration, read
+    /// once and kept until the mesh state changes or the certificate
+    /// expires (review #3).
+    mesh_edge: std::sync::Mutex<Option<crate::mesh::EdgeState>>,
+    /// DNS-SD browsing (and advertising, through the listener) while this
+    /// computer is in a mesh (C23).
+    mesh_discovery: std::sync::Mutex<Option<Arc<crate::mesh::discovery::Discovery>>>,
+    /// This engine, for the listener started by a create or join.
+    mesh_self: std::sync::OnceLock<std::sync::Weak<Engine>>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -345,6 +360,12 @@ impl Engine {
             mesh: std::sync::OnceLock::new(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
+            mesh_sessions: crate::mesh::sessions::Sessions::new(),
+            mesh_routes: Default::default(),
+            mesh_listener: std::sync::Mutex::new(None),
+            mesh_edge: std::sync::Mutex::new(None),
+            mesh_discovery: std::sync::Mutex::new(None),
+            mesh_self: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
@@ -682,14 +703,10 @@ impl Engine {
     /// Handles a request on behalf of `principal`, which must be allowed to call it
     /// (see [`crate::principal`]); otherwise the reply is `not_granted`.
     pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
-        // REVOKED wins over not_granted (C20): a revoked peer gets REVOKED for
-        // everything. Per-request authorization against the signed policy is
-        // MESH-ISSUE.24.
-        if let Err(revoked) = self.refuse_revoked(principal) {
-            return *revoked;
-        }
-        if let Err(denied) = principal.authorize(&request) {
-            return denied.into_response();
+        // REVOKED wins over not_granted (C20); a peer is then checked against
+        // the signed policy in force (MESH-ISSUE.24).
+        if let Err(refusal) = self.authorize_request(principal, &request).await {
+            return *refusal;
         }
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
@@ -713,11 +730,8 @@ impl Engine {
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
-        if let Err(revoked) = self.refuse_revoked(principal) {
-            return *revoked;
-        }
-        if let Err(denied) = principal.authorize(&request) {
-            return denied.into_response();
+        if let Err(refusal) = self.authorize_request(principal, &request).await {
+            return *refusal;
         }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
@@ -890,7 +904,17 @@ impl Engine {
             | Request::MeshGrant { .. }
             | Request::MeshRevoke { .. }
             | Request::MeshAdminImport { .. }
-            | Request::MeshRecover { .. }) => self.handle_mesh(request).await,
+            | Request::MeshRecover { .. }
+            | Request::MeshPolicyGet
+            | Request::MeshAdminExport
+            | Request::MeshPeerAdd { .. }
+            | Request::MeshPeerRemove { .. }
+            | Request::MeshPeers) => self.handle_mesh(request).await,
+            // Relayed by the connection that sent it (ipc_server).
+            Request::MeshPeerCall { .. } => Response::Error {
+                code: "INVALID_ARGUMENT".into(),
+                message: "MeshPeerCall is relayed over a daemon connection".into(),
+            },
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

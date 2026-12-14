@@ -114,3 +114,24 @@ fn given_a_stored_root_should_load_it_and_refuse_a_mismatched_certificate() {
     let pem = root.cert_pem();
     assert_eq!(from_pem("CERTIFICATE", &pem).unwrap(), root.cert_der());
 }
+
+/// C21 Rev 2.5 A2: a session certificate gets 5 minutes of leeway before its
+/// `not_before` and none at its `not_after`.
+#[test]
+fn given_clock_skew_should_allow_five_minutes_before_validity_and_none_after() {
+    let root = MeshRoot::generate().unwrap();
+    let (_, spki) = member_key();
+    let der = root.issue(MemberKind::Computer, &spki).unwrap();
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+    let (not_before, not_after) = (
+        cert.validity().not_before.timestamp(),
+        cert.validity().not_after.timestamp(),
+    );
+    let check = |now| verify_session_member(root.cert_der(), &der, root.mesh_id(), now);
+    assert!(check(not_before - NOT_BEFORE_LEEWAY + 1).is_ok());
+    let early = check(not_before - NOT_BEFORE_LEEWAY - 60).unwrap_err();
+    assert!(early.to_string().contains("clock"), "{early}");
+    assert!(check(not_after - 1).is_ok());
+    let late = check(not_after).unwrap_err();
+    assert!(late.to_string().contains("expired"), "{late}");
+}
