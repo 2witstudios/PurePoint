@@ -223,19 +223,36 @@
 
 /* MARK: Header */
 
+/*
+ * One row at every width (Swift AgentChatHeaderBar): items shorten by the header's width (its
+ * data-tier) and then move into ⋯; only the title truncates.
+ */
 .agent-chat-header {
+  position: relative;
+  z-index: 3;
   display: flex;
   flex: none;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 12px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--ac-border);
 }
 
+.agent-chat-header[data-tier='tight'],
+.agent-chat-header[data-tier='minimal'] {
+  padding: 12px 16px;
+}
+
+/* The context line draws the bottom border. */
+.agent-chat-header[data-context-line] {
+  border-bottom-color: transparent;
+}
+
 .agent-chat-header-title {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 48px;
+  overflow: hidden;
 }
 
 .agent-chat-title {
@@ -256,13 +273,95 @@
 
 .agent-chat-header-controls {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
 }
 
+.agent-chat-header-controls > *,
+.agent-chat-header-controls .agent-chat-context,
+.agent-chat-usage-anchor > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The context line: a 2px track filled with the share in use, a red mark where it compacts. */
+.agent-chat-context-line {
+  position: absolute;
+  right: 0;
+  bottom: -5px;
+  left: 0;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.agent-chat-context-line-track,
+.agent-chat-context-line-fill {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 2px;
+}
+
+.agent-chat-context-line-track {
+  right: 0;
+  background: var(--ac-border);
+}
+
+.agent-chat-context-line-fill {
+  background: var(--ac-text-3);
+  transition: width 0.3s ease;
+}
+
+.agent-chat-context-line[data-tone='room'] .agent-chat-context-line-fill {
+  background: var(--ac-add);
+}
+
+.agent-chat-context-line[data-tone='near'] .agent-chat-context-line-fill {
+  background: var(--ac-warning);
+}
+
+.agent-chat-context-line[data-tone='critical'] .agent-chat-context-line-fill {
+  background: var(--ac-error);
+}
+
+.agent-chat-context-line[data-tone='compacting'] .agent-chat-context-line-fill {
+  background: var(--ac-accent);
+  animation: agent-chat-context-pulse 1.6s ease-in-out infinite;
+}
+
+.agent-chat-context-line-mark {
+  position: absolute;
+  top: 1px;
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--ac-error);
+}
+
+@keyframes agent-chat-context-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-context-line[data-tone='compacting'] .agent-chat-context-line-fill {
+    animation: none;
+  }
+
+  .agent-chat-context-line-fill {
+    transition: none;
+  }
+}
+
 .agent-chat-status {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
@@ -274,7 +373,12 @@
   white-space: nowrap;
 }
 
+.agent-chat-status[data-dot-only] {
+  padding: 6px 9px;
+}
+
 .agent-chat-status-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -316,9 +420,12 @@
 }
 
 .agent-chat-cost {
+  flex: none;
   padding: 0 4px;
   color: var(--ac-text-3);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* MARK: Menus and popovers */
@@ -387,6 +494,13 @@
   color: var(--ac-text-3);
   font-size: 12px;
   text-overflow: ellipsis;
+}
+
+.agent-chat-menu-separator {
+  flex: none;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--ac-border);
 }
 
 .agent-chat-popover {
@@ -893,6 +1007,60 @@ button.agent-chat-tool-line:focus-visible {
   flex: 1 1 auto;
   height: 1px;
   background: var(--ac-border-strong);
+}
+
+.agent-chat-divider-text {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* While the agent compacts: in place of a long silence, what it is doing and for how long. */
+.agent-chat-compaction-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ac-accent) 22%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ac-accent) 7%, transparent);
+}
+
+.agent-chat-compaction-spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border: 2px solid var(--ac-accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: agent-chat-spin 1s linear infinite;
+}
+
+.agent-chat-compaction-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-chat-compaction-title {
+  color: var(--ac-text);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-chat-compaction-detail {
+  color: var(--ac-text-3);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-compaction-spinner {
+    animation-duration: 3s;
+  }
 }
 
 .agent-chat-notice {

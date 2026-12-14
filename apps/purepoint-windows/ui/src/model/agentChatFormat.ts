@@ -43,11 +43,16 @@ function trimmed(value: number): string {
   return fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed;
 }
 
-/** Token counts: exact below 1000, then "48.2k", "200k", "1.2M". */
+/**
+ * Token counts: exact below 1000, one decimal below 100k ("48.2k"), whole thousands below a
+ * million ("165k", "200k"), then "1.2M" (Swift `AgentChatFormat.tokens`).
+ */
 export function formatTokens(count: number): string {
   const n = Math.max(0, Math.round(count));
   if (n < 1000) return String(n);
-  if (n < 999_950) return `${trimmed(n / 1000)}k`;
+  if (n < 100_000) return `${trimmed(n / 1000)}k`;
+  const thousands = Math.round(n / 1000);
+  if (thousands < 1000) return `${String(thousands)}k`;
   return `${trimmed(n / 1_000_000)}M`;
 }
 

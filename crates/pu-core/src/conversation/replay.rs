@@ -103,7 +103,9 @@ impl Replay {
                         if frame["type"] == "control_request"
                             && matches!(
                                 frame["request"]["subtype"].as_str(),
-                                Some("get_settings" | "generate_session_title")
+                                Some(
+                                    "get_settings" | "generate_session_title" | "get_context_usage"
+                                )
                             )
                         {
                             self.writes.push(frame);
@@ -1008,9 +1010,10 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
 /// closes, and the turn's usage.
 fn protocol_17_turn() -> Vec<Event> {
     use super::{
-        Account, CommandKind, Cost, EffortOption, FileChange, FileChangeKind, Hunk, Item,
-        McpServer, McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
-        RateLimitStatus, SessionCommand, SessionInfoUpdate, TokenCounts, Usage, WebResult,
+        Account, CommandKind, CompactionStats, CompactionTrigger, Cost, EffortOption, FileChange,
+        FileChangeKind, Hunk, Item, McpServer, McpServerStatus, ModeOption, ModelOption,
+        QueueState, QueuedMessage, RateLimit, RateLimitStatus, SessionCommand, SessionInfoUpdate,
+        TokenCounts, Usage, WebResult,
     };
     let turn = || Some("turn-v17".to_owned());
     let item = |id: &str, status, body| Event::Item {
@@ -1111,6 +1114,7 @@ fn protocol_17_turn() -> Vec<Event> {
         last: Some(counts(input / 4, output / 4)),
         context_used: used,
         context_window: Some(200_000),
+        compact_at: Some(167_000),
         cost: Some(Cost {
             amount: cost,
             currency: "USD".into(),
@@ -1251,6 +1255,12 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemStatus::Completed,
             ItemBody::Compaction {
                 summary: Some("Parser work so far".into()),
+                stats: Some(CompactionStats {
+                    trigger: Some(CompactionTrigger::Auto),
+                    tokens_before: Some(165_200),
+                    tokens_after: Some(13_600),
+                    duration_ms: Some(24_000),
+                }),
             },
         ),
         item(

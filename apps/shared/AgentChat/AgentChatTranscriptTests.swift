@@ -2008,6 +2008,30 @@ final class AgentChatVirtualTranscriptModelTests: XCTestCase {
         XCTAssertEqual(display.last?.bottomSpacing, AgentChatTheme.space16)
     }
 
+    func testGivenACompactionInProgressShouldEndWithTheCompactionRowInPlaceOfTheTypingDots() {
+        let compacting = AgentChatCompacting(sinceMs: 1_000, contextUsed: 165_000)
+        let display = AgentChatDisplayItemBuilder.build(
+            rows: [], showsWorkingIndicator: true, compacting: compacting, agentName: "Claude")
+        XCTAssertEqual(display.map(\.id), ["compacting"])
+        guard case .compacting(let name, let shown) = display.last?.kind else {
+            return XCTFail("Expected the compaction row")
+        }
+        XCTAssertEqual(name, "Claude")
+        XCTAssertEqual(shown, compacting)
+
+        let working = AgentChatDisplayItemBuilder.build(rows: [], showsWorkingIndicator: true, agentName: "Claude")
+        XCTAssertEqual(working.map(\.id), ["working"], "without a compaction the typing dots stay")
+    }
+
+    func testGivenTheDisplayCacheShouldRebuildWhenACompactionStartsOrEnds() {
+        let cache = AgentChatDisplayItemCache()
+        XCTAssertEqual(cache.items(rows: [], showsWorkingIndicator: true).map(\.id), ["working"])
+        XCTAssertEqual(
+            cache.items(rows: [], showsWorkingIndicator: true, compacting: AgentChatCompacting(sinceMs: 1))
+                .map(\.id), ["compacting"])
+        XCTAssertEqual(cache.items(rows: [], showsWorkingIndicator: true).map(\.id), ["working"])
+    }
+
     func testGivenHugeMarkdownReplyAndOversizedTableShouldSegmentIntoBoundedChunks() {
         var tableLines = ["| Col A | Col B |", "|---|---|"]
         for r in 1...65 { tableLines.append("| Row \(r) | Value \(r) |") }

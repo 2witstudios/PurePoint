@@ -45,6 +45,14 @@ describe('formatTokens', () => {
     expect(formatTokens(200_000)).toBe('200k');
     expect(formatTokens(1_200_000)).toBe('1.2M');
     expect(formatTokens(999_999)).toBe('1M');
+    expect(formatTokens(999_700)).toBe('1M');
+  });
+
+  it('given 100k or more should round to whole thousands, as Swift does', () => {
+    expect(formatTokens(165_200)).toBe('165k');
+    expect(formatTokens(258_400)).toBe('258k');
+    expect(formatTokens(99_960)).toBe('100k');
+    expect(formatTokens(13_557)).toBe('13.6k');
   });
 });
 

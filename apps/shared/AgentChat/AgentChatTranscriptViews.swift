@@ -275,8 +275,12 @@ struct AgentChatTranscriptRowView: View, Equatable {
                 forkFromHere: menus.fork, onFork: onFork)
         case .agent(_, let blocks):
             AgentChatAgentSection(blocks: blocks, context: context)
-        case .compaction:
-            AgentChatCompactionDivider()
+        case .compaction(let item):
+            if case .compaction(_, let stats) = item.body {
+                AgentChatCompactionDivider(stats: stats)
+            } else {
+                AgentChatCompactionDivider()
+            }
         }
     }
 }
@@ -953,6 +957,22 @@ struct AgentChatWorkingIndicator: View {
             .frame(height: AgentChatTheme.space24)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(agentName) is working")
+    }
+}
+
+/// The transcript's last row while a turn runs: the compaction row when the agent is compacting,
+/// else the typing dots when the host says the turn is working and nothing live already shows it.
+struct AgentChatActivityIndicator: View {
+    let agentName: String
+    let compacting: AgentChatCompacting?
+    let showsWorking: Bool
+
+    var body: some View {
+        if let compacting {
+            AgentChatCompactionRow(agentName: agentName, sinceMs: compacting.sinceMs, contextUsed: compacting.contextUsed)
+        } else if showsWorking {
+            AgentChatWorkingIndicator(agentName: agentName)
+        }
     }
 }
 
@@ -1956,18 +1976,57 @@ private struct AgentChatSubagentTool: View {
 
 // MARK: - Dividers
 
-/// "Earlier messages summarized" between two rules (REQ-CHATUI-015).
+/// "Compacted automatically · 165.2k → 13.6k tokens · 0:24" between two rules, or "Earlier
+/// messages summarized" when the agent says nothing about it (REQ-CHATUI-015).
 struct AgentChatCompactionDivider: View {
+    var stats: ConversationCompactionStats? = nil
+
     var body: some View {
         HStack(spacing: AgentChatTheme.space12) {
             Rectangle().fill(AgentChatTheme.border).frame(height: 1)
-            Text("Earlier messages summarized")
+            Text(AgentChatCompactionText.divider(stats))
                 .font(AgentChatTheme.captionFont)
                 .foregroundStyle(AgentChatTheme.textMuted)
-                .fixedSize()
+                .monospacedDigit()
+                .lineLimit(1)
+                .layoutPriority(1)
             Rectangle().fill(AgentChatTheme.border).frame(height: 1)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(AgentChatCompactionText.dividerAccessibilityLabel(stats))
+    }
+}
+
+/// While the agent compacts: what is happening and for how long, where the typing dots would be,
+/// so a compaction does not look like a long call.
+struct AgentChatCompactionRow: View {
+    let agentName: String
+    let sinceMs: Int64
+    var contextUsed: Int? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = max(0, Int((Int64(context.date.timeIntervalSince1970 * 1000) - sinceMs) / 1000))
+            HStack(alignment: .top, spacing: AgentChatTheme.space12) {
+                ProgressView().controlSize(.small).tint(AgentChatTheme.accent).frame(width: 16, height: 16)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(AgentChatCompactionText.liveTitle(seconds: seconds))
+                        .font(AgentChatTheme.cardTitleFont).foregroundStyle(AgentChatTheme.textPrimary)
+                        .monospacedDigit()
+                    Text(AgentChatCompactionText.liveDetail(agentName: agentName, contextUsed: contextUsed))
+                        .font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AgentChatTheme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            .overlay {
+                RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent.opacity(0.22))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(agentName) is compacting the conversation")
     }
 }
 

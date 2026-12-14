@@ -131,6 +131,8 @@ nonisolated enum AgentChatStatus: Equatable, Sendable {
 nonisolated struct AgentChatContextUsage: Equatable, Sendable {
     let used: Int
     let window: Int?
+    /// Where the agent compacts by itself, when it says.
+    var compactAt: Int? = nil
 
     init?(usage: ConversationUsage?) {
         guard let usage else { return nil }
@@ -138,6 +140,12 @@ nonisolated struct AgentChatContextUsage: Equatable, Sendable {
         guard usage.contextUsed > 0 || window != nil else { return nil }
         used = max(0, usage.contextUsed)
         self.window = window
+        compactAt = usage.compactAt.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// The popover's line under the summary: "context used · compacts at 167k".
+    var caption: String {
+        compactAt.map { "context used · compacts at \(AgentChatFormat.tokens($0))" } ?? "context used"
     }
 
     /// 0–100, nil without a window (no ring).
@@ -718,5 +726,218 @@ enum AgentChatCommands {
     /// Implement plan on the plan card.
     static func implementPlan(itemId: String, perform: Perform) async -> Bool {
         await perform(.implementPlan(itemId: itemId)) != nil
+    }
+}
+
+// MARK: - Header that never wraps, and the context line
+
+/// How much of the header row fits, from the header's own width. Every item keeps one line at
+/// its own width; as the pane narrows, items shorten in a fixed order and then move into ⋯. The
+/// title is the only thing that truncates.
+nonisolated enum AgentChatHeaderTier: Int, Comparable, Sendable, CaseIterable {
+    /// Below 320: the Limit chip is its icon alone.
+    case minimal
+    /// Below 440: status is its dot; cost, plan and shells move into ⋯.
+    case tight
+    /// Below 600: status keeps only its timer, "Limit 87%" becomes "87%", plan and shells shorten.
+    case compact
+    /// 600 and up: every item with its words.
+    case full
+
+    static let fullMinWidth: CGFloat = 600
+    static let compactMinWidth: CGFloat = 440
+    static let tightMinWidth: CGFloat = 320
+
+    static func of(width: CGFloat) -> AgentChatHeaderTier {
+        if width >= fullMinWidth { return .full }
+        if width >= compactMinWidth { return .compact }
+        if width >= tightMinWidth { return .tight }
+        return .minimal
+    }
+
+    static func < (a: AgentChatHeaderTier, b: AgentChatHeaderTier) -> Bool { a.rawValue < b.rawValue }
+
+    /// Cost, the plan chip and the shells chip stay in the row; below, they are ⋯ menu items.
+    var showsSecondaryChips: Bool { self >= .compact }
+}
+
+extension AgentChatStatus {
+    /// The pill's words at a width; nil leaves the dot (or spinner) alone. Running states keep
+    /// their timer to the compact width; Compacting keeps its word to the tight width, since a
+    /// compaction otherwise looks like a long call.
+    nonisolated func label(tier: AgentChatHeaderTier) -> String? {
+        switch tier {
+        case .full: return label
+        case .compact:
+            switch self {
+            case .working(let s), .reviewing(let s): return AgentChatFormat.clock(s)
+            case .retrying(_, _, let s): return AgentChatFormat.clock(s)
+            case .compacting(let s): return "Compacting · \(AgentChatFormat.clock(s))"
+            default: return nil
+            }
+        case .tight:
+            if case .compacting = self { return "Compacting" }
+            return nil
+        case .minimal: return nil
+        }
+    }
+}
+
+extension AgentChatLimits {
+    /// The Limit chip's words at a width: "Limit 87%", then "87%", then the icon alone.
+    nonisolated func chipText(tier: AgentChatHeaderTier) -> String? {
+        switch tier {
+        case .full: return chipText
+        case .compact, .tight: return chipPercent.map { "\($0)%" } ?? "Limit"
+        case .minimal: return nil
+        }
+    }
+}
+
+extension AgentChatPlanProgress {
+    /// The compact plan chip: "3/5".
+    nonisolated var shortChipText: String { "\(done)/\(total)" }
+}
+
+extension AgentChatShells {
+    /// The compact shells chip: "2".
+    nonisolated var shortChipText: String? { rows.isEmpty ? nil : "\(rows.count)" }
+}
+
+/// The context line: the header's bottom border, filled left to right with the share of the
+/// context in use, with a mark where the agent compacts when the agent says where that is.
+nonisolated struct AgentChatContextLine: Equatable, Sendable {
+    /// The fill's colour: green with room, amber from 75% of the way to the mark, red from 95%;
+    /// neutral without a mark (the agent does not say where it compacts); accent while compacting.
+    nonisolated enum Tone: Equatable, Sendable { case room, near, critical, neutral, compacting }
+
+    /// Share of the window in use, 0–1.
+    let fraction: Double
+    /// Where the agent compacts, as a share of the window; nil when the agent does not say.
+    let mark: Double?
+    let tone: Tone
+    let used: Int
+    let window: Int
+    let compactAt: Int?
+
+    static let nearAt = 0.75
+    static let criticalAt = 0.95
+
+    /// Nil without a context window: the border stays a plain rule.
+    init?(usage: ConversationUsage?, compacting: Bool = false) {
+        guard let usage, let window = usage.contextWindow, window > 0 else { return nil }
+        let used = max(0, usage.contextUsed)
+        self.used = used
+        self.window = window
+        fraction = min(1, Double(used) / Double(window))
+        let compactAt = usage.compactAt.flatMap { $0 > 0 && $0 <= window ? $0 : nil }
+        self.compactAt = compactAt
+        mark = compactAt.map { Double($0) / Double(window) }
+        if compacting {
+            tone = .compacting
+        } else if let compactAt {
+            let toMark = Double(used) / Double(compactAt)
+            tone = toMark >= Self.criticalAt ? .critical : toMark >= Self.nearAt ? .near : .room
+        } else {
+            tone = .neutral
+        }
+    }
+
+    /// The hover text: "110k of 200k · compacts at 167k (57k left)".
+    var helpText: String {
+        let base = "\(AgentChatFormat.tokens(used)) of \(AgentChatFormat.tokens(window))"
+        guard let compactAt else { return base }
+        return base + " · compacts at \(AgentChatFormat.tokens(compactAt)) (\(AgentChatFormat.tokens(max(0, compactAt - used))) left)"
+    }
+
+    /// "Context used: 35 percent of 200k tokens. Compacts at 167k."
+    var accessibilityLabel: String {
+        let percent = Int((fraction * 100).rounded())
+        let base = "Context used: \(percent) percent of \(AgentChatFormat.tokens(window)) tokens."
+        guard let compactAt else { return base }
+        return base + " Compacts at \(AgentChatFormat.tokens(compactAt))."
+    }
+}
+
+/// What the ⋯ menu adds at the tight width, for the items the row no longer has room for.
+nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
+    nonisolated enum Kind: String, Equatable, Sendable { case usage, plan, shells }
+
+    nonisolated struct Item: Equatable, Sendable, Identifiable {
+        let kind: Kind
+        let title: String
+        /// The value on the right: "35% · $47.96", "3 of 5", "2".
+        let detail: String?
+        var id: String { kind.rawValue }
+        var accessibilityLabel: String { [title, detail].compactMap { $0 }.joined(separator: ", ") }
+    }
+
+    let items: [Item]
+
+    init(
+        tier: AgentChatHeaderTier, context: AgentChatContextUsage?, cost: String?, plan: AgentChatPlanProgress?,
+        shells: AgentChatShells?
+    ) {
+        guard !tier.showsSecondaryChips else {
+            items = []
+            return
+        }
+        var items = [Item]()
+        let usage = [context?.percent.map { "\($0)%" }, cost].compactMap { $0 }.joined(separator: " · ")
+        items.append(Item(kind: .usage, title: "Usage…", detail: usage.isEmpty ? nil : usage))
+        if let plan { items.append(Item(kind: .plan, title: "Plan", detail: plan.countText)) }
+        if let count = shells?.shortChipText { items.append(Item(kind: .shells, title: "Background shells", detail: count)) }
+        self.items = items
+    }
+}
+
+/// Compaction, said plainly: the live row while it runs, the divider once it is done.
+nonisolated enum AgentChatCompactionText {
+    /// The live row's title: "Compacting the conversation · 0:21".
+    static func liveTitle(seconds: Int) -> String {
+        "Compacting the conversation · \(AgentChatFormat.clock(seconds))"
+    }
+
+    /// "Claude is summarizing earlier messages (165k tokens) to free its context. It carries on
+    /// when it's done."
+    static func liveDetail(agentName: String, contextUsed: Int?) -> String {
+        let tokens = contextUsed.flatMap { $0 > 0 ? " (\(AgentChatFormat.tokens($0)) tokens)" : nil } ?? ""
+        return "\(agentName) is summarizing earlier messages\(tokens) to free its context. It carries on when it's done."
+    }
+
+    /// "Compacted automatically · 165.2k → 13.6k tokens · 0:24", "Compacted · 38.6k → 13.6k tokens ·
+    /// 0:05"; "Earlier messages summarized" when the agent says nothing about it.
+    static func divider(_ stats: ConversationCompactionStats?) -> String {
+        guard let stats else { return "Earlier messages summarized" }
+        var parts = [stats.trigger == "auto" ? "Compacted automatically" : "Compacted"]
+        if let before = stats.tokensBefore, let after = stats.tokensAfter {
+            parts.append("\(AgentChatFormat.tokens(before)) → \(AgentChatFormat.tokens(after)) tokens")
+        }
+        if let ms = stats.durationMs { parts.append(AgentChatFormat.clock(Int((ms + 500) / 1000))) }
+        return parts.count == 1 && stats.trigger == nil ? "Earlier messages summarized" : parts.joined(separator: " · ")
+    }
+
+    /// The divider read in full: "Compacted automatically, 165.2k to 13.6k tokens, 24 seconds".
+    static func dividerAccessibilityLabel(_ stats: ConversationCompactionStats?) -> String {
+        divider(stats).replacingOccurrences(of: " → ", with: " to ").replacingOccurrences(of: " · ", with: ", ")
+    }
+
+    /// The live compaction, from the session's activity; nil when the agent is not compacting.
+    static func compactingSince(_ activity: ConversationActivity?) -> Int64? {
+        guard let activity, activity.kind == "compacting" else { return nil }
+        return activity.sinceMs
+    }
+}
+
+/// A compaction in progress: when it started and how much context it is summarizing.
+nonisolated struct AgentChatCompacting: Equatable, Hashable, Sendable {
+    let sinceMs: Int64
+    var contextUsed: Int? = nil
+
+    /// The snapshot's live compaction; nil when the agent is not compacting.
+    static func from(_ snapshot: ConversationSnapshot?) -> AgentChatCompacting? {
+        AgentChatCompactionText.compactingSince(snapshot?.session.activity).map {
+            AgentChatCompacting(sinceMs: $0, contextUsed: snapshot?.session.usage?.contextUsed)
+        }
     }
 }

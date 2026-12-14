@@ -23,6 +23,12 @@ export type Usage = {
    */
   context_window?: number;
   /**
+   * The tokens in the context at which the agent compacts by itself, as
+   * the agent reports it (Claude `autoCompactThreshold`). Absent when the
+   * agent does not say or auto-compaction is off: never estimated.
+   */
+  compact_at?: number;
+  /**
    * What the session has cost so far, only when the agent reports cost
    * (`Capabilities::cost`).
    */
