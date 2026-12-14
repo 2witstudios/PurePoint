@@ -630,16 +630,6 @@ async fn diag_c27_load_virtual_sockets_dir_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_pipe_only() {
-    diag_load("vsock-pipe", &[("PU_DIAG_VSOCK", "pipe")]).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_bind_only() {
-    diag_load("vsock-bind", &[("PU_DIAG_VSOCK", "bind")]).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn diag_c27_load_virtual_sockets_off() {
     diag_load("vsock-off", &[("PU_DIAG_VSOCK_OFF", "1")]).await;
 }

@@ -456,6 +456,32 @@ fn given_an_existing_readable_audit_log_should_make_it_private() {
     );
 }
 
+/// MESH-ISSUE.46: every peer request writes an audit line, so a line never
+/// re-applies the directory's permissions (on Windows a protected DACL,
+/// which Windows carries down the whole mesh tree each time); a missing
+/// directory is still created private.
+#[cfg(unix)]
+#[test]
+fn given_an_audit_line_should_make_only_a_missing_directory_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let store = MeshStore::new(home.path());
+    let dir = mesh_dir(home.path());
+
+    store.audit(1, "first");
+    let created = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+    store.audit(2, "second");
+    let kept = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+
+    assert_eq!(created, 0o700, "a missing directory is created private");
+    assert_eq!(kept, 0o750, "an existing one is left as it is");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("audit.log")).unwrap(),
+        "1 first\n2 second\n"
+    );
+}
+
 /// MESH-ISSUE.29: a peer request's reads of the policy, this computer's
 /// certificate and the local denies are stats only while the files are
 /// unchanged; a file changed outside the store, a removed one, and one the

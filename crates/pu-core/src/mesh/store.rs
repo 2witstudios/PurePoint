@@ -299,7 +299,13 @@ impl MeshStore {
         // an append.
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        create_private_dir(&self.dir)?;
+        // The directory is made private once, when it is missing: never per
+        // line. On Windows that sets a protected DACL, which Windows carries
+        // down the whole mesh tree on every call, and every peer request
+        // writes a line (MESH-ISSUE.46).
+        if !self.dir.is_dir() {
+            create_private_dir(&self.dir)?;
+        }
         let path = self.path("audit.log");
         if std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= AUDIT_ROTATE_BYTES) {
             for n in (1..AUDIT_KEEP).rev() {
