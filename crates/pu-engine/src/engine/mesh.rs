@@ -89,6 +89,10 @@ impl Engine {
     /// finishes their side effects once the engine state is open.
     pub fn init_mesh(&self, pu_dir: &Path) {
         let store = MeshStore::new(pu_dir);
+        // Once per start, never per write (MESH-ISSUE.46).
+        if let Err(error) = store.secure_dir() {
+            tracing::warn!(%error, "the mesh directory cannot be made private");
+        }
         match store.policy() {
             Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
             Ok(None) => {}

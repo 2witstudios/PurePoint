@@ -404,6 +404,19 @@ impl MeshStore {
         &self.dir
     }
 
+    /// Check and repair the mesh directory's privacy (on Windows its
+    /// protected DACL), when there is one: once at daemon start. A line of
+    /// the audit never does it (MESH-ISSUE.46), and every mutation does it
+    /// under [`Self::lock`] (create and join among them), so a directory an
+    /// older build, a restore or tampering left loose is private again from
+    /// the next start. Nothing is created when this computer holds no mesh.
+    pub fn secure_dir(&self) -> io::Result<()> {
+        if !self.dir.is_dir() {
+            return Ok(());
+        }
+        create_private_dir(&self.dir)
+    }
+
     /// Whether this computer keeps the root key (an admin), without
     /// reading or unsealing it.
     pub fn holds_root(&self) -> bool {

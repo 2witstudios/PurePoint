@@ -507,3 +507,20 @@ async fn given_an_ambiguous_name_peer_remove_should_refuse_and_keep_the_peer() {
         "{listed:?}"
     );
 }
+
+/// MESH-ISSUE.46: daemon start makes a loose existing mesh directory private
+/// again (on Windows its protected DACL), once; the audit never does.
+#[cfg(unix)]
+#[test]
+fn given_a_loose_mesh_directory_should_make_it_private_at_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = pu_core::mesh::store::mesh_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    Engine::new().init_mesh(home.path());
+
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}

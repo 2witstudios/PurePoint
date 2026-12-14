@@ -482,6 +482,46 @@ fn given_an_audit_line_should_make_only_a_missing_directory_private() {
     );
 }
 
+/// MESH-ISSUE.46: a mesh directory left loose (an older build, a restore,
+/// tampering) is private again at the next start, and after create or join;
+/// a computer with no mesh gets no directory.
+#[cfg(unix)]
+#[test]
+fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+    let loosen = |dir: &std::path::Path| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap()
+    };
+
+    let empty = tempfile::TempDir::new().unwrap();
+    MeshStore::new(empty.path()).secure_dir().unwrap();
+    assert!(!mesh_dir(empty.path()).exists(), "no mesh, no directory");
+
+    let admin = computer();
+    let member = computer();
+    for computer in [&admin, &member] {
+        std::fs::create_dir_all(computer.store.dir()).unwrap();
+        loosen(computer.store.dir());
+    }
+    admin.store.secure_dir().unwrap();
+    assert_eq!(mode(admin.store.dir()), 0o700, "at start");
+
+    loosen(admin.store.dir());
+    admin
+        .store
+        .create(&admin.spki, "admin", Some("home"), now())
+        .unwrap();
+    assert_eq!(mode(admin.store.dir()), 0o700, "after create");
+
+    let (bundle, _) = admin
+        .store
+        .sign_join(&member.request("member"), now())
+        .unwrap();
+    member.store.join(&bundle, &member.spki, now()).unwrap();
+    assert_eq!(mode(member.store.dir()), 0o700, "after join");
+}
+
 /// MESH-ISSUE.29: a peer request's reads of the policy, this computer's
 /// certificate and the local denies are stats only while the files are
 /// unchanged; a file changed outside the store, a removed one, and one the
