@@ -1903,6 +1903,27 @@ mod tests {
         assert_eq!(addressed_elsewhere(args(&["pu", "stop", "ag-1"])), None);
     }
 
+    /// C42: a preset stands in for `--ops`; one of them is needed.
+    #[test]
+    fn given_mesh_grant_should_take_a_preset_or_ops() {
+        use commands::mesh::MeshAction;
+        let grant = |args: &[&str]| {
+            let mut argv = vec!["pu", "mesh", "grant", "--from", "m-a", "--to", "m-b"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv)
+        };
+        let cli = grant(&["--preset", "control"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh {
+                action: MeshAction::Grant { ref preset, ref ops, .. }
+            } if preset.as_deref() == Some("control") && ops.is_empty()
+        ));
+        assert!(grant(&["--ops", "input"]).is_ok());
+        assert!(grant(&[]).is_err(), "neither ops nor a preset");
+        assert!(grant(&["--preset", "admin"]).is_err(), "not a preset");
+    }
+
     #[test]
     fn given_status_mesh_should_take_a_timeout_and_refuse_other_targets() {
         let cli =

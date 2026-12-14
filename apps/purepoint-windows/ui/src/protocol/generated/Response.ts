@@ -13,7 +13,9 @@ import type { ChannelMessage } from './ChannelMessage';
 import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
+import type { EffectiveOp } from './EffectiveOp';
 import type { Envelope } from './Envelope';
+import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
@@ -96,6 +98,11 @@ export type Response =
        * daemons; machine views use it to scope Home sessions.
        */
       home_scope?: string | null;
+      /**
+       * The daemon's release version (C44's `daemon_version`). Absent
+       * from older daemons.
+       */
+      daemon_version?: string | null;
     }
   | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }
@@ -414,6 +421,12 @@ export type Response =
        */
       hub?: MeshHubStatus;
     }
+  | {
+      type: 'mesh_effective_grants_result';
+      member_id: string;
+      all?: boolean;
+      ops: Array<EffectiveOp>;
+    }
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
@@ -421,4 +434,15 @@ export type Response =
   | { type: 'mesh_root_key'; root_key_b64: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
-  | { type: 'error'; code: string; message: string };
+  | {
+      type: 'error';
+      code: string;
+      message: string;
+      /**
+       * What was refused and where (C43, Rev 2.8 rulings 7 and 8): on
+       * `not_granted`, `REVOKED`, `PEER_*`, `CERT_EXPIRED` and
+       * `NOT_IN_MESH` from a mesh call. Absent from every other error and
+       * from older daemons, whose clients fall back to the code.
+       */
+      detail?: ErrorDetail;
+    };

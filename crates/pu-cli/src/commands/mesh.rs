@@ -71,8 +71,12 @@ pub enum MeshAction {
         #[arg(long)]
         to: String,
         /// Operation names, comma-separated (e.g. spawn,kill)
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',', required_unless_present = "preset")]
         ops: Vec<String>,
+        /// A preset's operations: view, control or manage (C42); with
+        /// --ops, both
+        #[arg(long, value_parser = ["view", "control", "manage"])]
+        preset: Option<String>,
         /// Project IDs the grant is limited to, comma-separated
         #[arg(long, value_delimiter = ',')]
         projects: Option<Vec<String>>,
@@ -382,11 +386,19 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         MeshAction::Grant {
             from,
             to,
-            ops,
+            mut ops,
+            preset,
             projects,
             expires_at,
             json,
         } => {
+            if let Some(preset) = preset.as_deref() {
+                for op in pu_core::mesh::policy::presets::ops(preset).unwrap_or_default() {
+                    if !ops.contains(&op) {
+                        ops.push(op);
+                    }
+                }
+            }
             let grant = Grant {
                 from,
                 to,

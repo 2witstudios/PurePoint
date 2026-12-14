@@ -7,4 +7,10 @@ export type RosterEntry = {
   name: string;
   cert_serial: string;
   admin: boolean;
+  /**
+   * When the member's certificate expires, Unix seconds (C17 signs it;
+   * Rev 2.8.1 ruling 8). Absent from entries signed before P5; an older
+   * member ignores it.
+   */
+  cert_not_after?: number;
 };
