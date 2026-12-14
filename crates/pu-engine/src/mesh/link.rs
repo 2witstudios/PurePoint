@@ -136,6 +136,7 @@ pub struct LinkState {
 #[derive(Default, Clone)]
 struct LinkInner {
     hub: Option<String>,
+    address: Option<SocketAddr>,
     since: Option<i64>,
     presence: Vec<PresenceEntry>,
     key: Option<SpliceKey>,
@@ -158,9 +159,11 @@ impl LinkState {
         self.lock().presence.clone()
     }
 
-    /// The current link's splice key.
-    pub fn key(&self) -> Option<SpliceKey> {
-        self.lock().key
+    /// What a dial-back needs (C34): the hub's member ID, the address the
+    /// link reached it at, and the link's splice key.
+    pub fn dial_back_target(&self) -> Option<(String, SocketAddr, SpliceKey)> {
+        let inner = self.lock();
+        Some((inner.hub.clone()?, inner.address?, inner.key?))
     }
 
     /// Send `control` to the hub over the current link.
@@ -177,9 +180,10 @@ impl LinkState {
         }
     }
 
-    fn up(&self, hub: &str, key: SpliceKey, sender: mpsc::Sender<Control>) {
+    fn up(&self, hub: &str, address: SocketAddr, key: SpliceKey, sender: mpsc::Sender<Control>) {
         *self.lock() = LinkInner {
             hub: Some(hub.to_string()),
+            address: Some(address),
             since: Some(super::unix_now()),
             presence: Vec::new(),
             key: Some(key),
@@ -315,6 +319,7 @@ struct Opened {
     mux: MuxClient,
     hub: MemberCert,
     key: SpliceKey,
+    address: SocketAddr,
 }
 
 async fn open(
@@ -374,6 +379,7 @@ async fn open(
         mux,
         hub: cert,
         key,
+        address,
     })
 }
 
@@ -382,7 +388,12 @@ async fn serve_member(
     identity: &super::Identity,
     link: Opened,
 ) -> Result<(), PeerError> {
-    let Opened { mux, hub, key } = link;
+    let Opened {
+        mux,
+        hub,
+        key,
+        address,
+    } = link;
     let unreachable = |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, e.to_string());
     let (read, mut write) = mux.open().await.map_err(|e| unreachable(&e))?;
     let mut read = BufReader::new(read);
@@ -398,7 +409,7 @@ async fn serve_member(
         .map_err(|e| PeerError::new(PEER_VERSION, format!("not a hub hello: {e}")))?;
     let hub_version = agree(&ours, &theirs, &hub)?;
     let (tx, mut rx) = mpsc::channel::<Control>(64);
-    engine.mesh_link().up(&hub.member_id, key, tx);
+    engine.mesh_link().up(&hub.member_id, address, key, tx);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
     let mut changed = engine.mesh_changes();
     let mut reported = Vec::new();

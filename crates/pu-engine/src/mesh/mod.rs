@@ -14,6 +14,7 @@ pub mod link;
 pub mod peer;
 #[cfg(test)]
 mod peer_tests;
+pub mod prefixed;
 pub mod route;
 #[cfg(test)]
 mod session_tests;

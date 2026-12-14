@@ -481,14 +481,76 @@ impl Engine {
             .is_ok_and(|identity| identity.me.member_id == hub)
     }
 
-    /// The hub asked this computer to connect back for a splice (C34).
+    /// The hub asked this computer to connect back for a splice (C34):
+    /// admit it under this edge's C25 caps by the client's address (ruling
+    /// 7), connect to the hub, prove the link with the preamble, then
+    /// answer the client's handshake as a server.
     pub(crate) fn dial_back(self: &Arc<Self>, splice: String, source: String) {
-        tracing::debug!(%splice, %source, "a dial-back request (splicing comes in C34)");
+        let engine = self.clone();
+        tokio::spawn(async move {
+            use crate::engine_state::codes::{PEER_BUSY, PEER_UNREACHABLE};
+            use crate::mesh::link::Control;
+            let refuse = |code: &str| {
+                let _ = engine.mesh_link.send(Control::DialBackRefused {
+                    splice: splice.clone(),
+                    code: code.to_string(),
+                });
+            };
+            let Ok(source) = source.parse::<std::net::SocketAddr>() else {
+                return;
+            };
+            let accepting = self_accepting(&engine);
+            let Some(accepting) = accepting else {
+                refuse(PEER_UNREACHABLE);
+                return;
+            };
+            let handshake = match accepting.admit_dial_back(source) {
+                Ok(handshake) => handshake,
+                Err(why) => {
+                    engine.mesh_audit(format!(
+                        "session=- event=refuse peer=- address={source} alpn=- outcome=error:PEER_BUSY:{why}"
+                    ));
+                    refuse(PEER_BUSY);
+                    return;
+                }
+            };
+            let (Some((hub, address, key)), Ok(identity)) =
+                (engine.mesh_link.dial_back_target(), engine.mesh_identity())
+            else {
+                return;
+            };
+            let connect = tokio::time::timeout(
+                crate::mesh::edge::FRONT_DOOR_DEADLINE,
+                tokio::net::TcpStream::connect(address),
+            )
+            .await;
+            let Ok(Ok(mut tcp)) = connect else {
+                return;
+            };
+            let line = crate::mesh::hub::splice::preamble(
+                &key,
+                &splice,
+                &identity.me.member_id,
+                &identity.trust.mesh_id,
+            );
+            use tokio::io::AsyncWriteExt as _;
+            if tcp.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+            crate::mesh::edge::serve_spliced(tcp, source, hub, accepting, handshake).await;
+        });
     }
 
-    /// A target refused a dial-back under its C25 caps (ruling 7).
+    /// A target refused a dial-back under its C25 caps (ruling 7): its
+    /// client is closed with nothing sent.
     pub(crate) fn splice_refused(&self, splice: &str, code: &str) {
         tracing::debug!(%splice, %code, "a dial-back was refused");
+        self.mesh_splices.refused(splice);
+    }
+
+    /// The splices waiting for a dial-back, and the live ones (C34).
+    pub(crate) fn mesh_splices(&self) -> &crate::mesh::hub::Splices {
+        &self.mesh_splices
     }
 
     /// Keep `listener` as this daemon's mesh listener (tests start their
@@ -1323,4 +1385,14 @@ fn configured_hub_addresses() -> Vec<String> {
     pu_core::config::load_global_agent_settings()
         .map(|config| config.hub_addresses)
         .unwrap_or_default()
+}
+
+/// This daemon's listener admission state, for a dial-back (ruling 7).
+fn self_accepting(engine: &Engine) -> Option<Arc<crate::mesh::edge::Accepting>> {
+    engine
+        .mesh_listener
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(crate::mesh::edge::Listener::accepting)
 }

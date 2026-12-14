@@ -285,3 +285,152 @@ fn given_reported_addresses_should_dial_only_lanp_ones() {
         ]
     );
 }
+
+/// C34: B reaches A only through the hub H: the session is spliced by
+/// server name, end to end between B and A, marked `hub` on A and audited
+/// with the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_session_through_the_hub_should_splice_it_end_to_end() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    listen(&a).await;
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    start_link(&a);
+    until("a links", || {
+        hub.engine.mesh_hub_links().is_linked(&a.member_id)
+    })
+    .await;
+
+    // B dials A at the hub's address: only the hub route exists.
+    let session = crate::mesh::route::dial(
+        &b.engine,
+        &a.member_id,
+        &[hub_address],
+        crate::mesh::route::DialLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        session.peer.member_id, a.member_id,
+        "A answered, end to end"
+    );
+    let (read, mut write) = session.open().await.unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    write.write_all(b"{\"type\":\"health\"}\n").await.unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(read)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert!(line.contains("health_report"), "{line}");
+
+    let sessions = a.engine.mesh_sessions().list();
+    let spliced = sessions
+        .iter()
+        .find(|s| s.member_id == b.member_id)
+        .expect("B's session on A");
+    assert_eq!(spliced.route, crate::mesh::sessions::RouteKind::Hub);
+    assert_eq!(hub.engine.mesh_splices().live(), 1);
+    let audit = std::fs::read_to_string(a.home.join("mesh/audit.log")).unwrap_or_default();
+    assert!(
+        audit.contains(&format!("via_hub={}", hub.member_id)),
+        "{audit}"
+    );
+}
+
+/// C34: a name the hub can't route (not linked, not a member, the hub's
+/// own name over the splice path) closes with nothing sent, as
+/// PEER_UNREACHABLE at the client; and a dial-back nobody asked for is
+/// closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_unroutable_name_or_an_unasked_dial_back_should_close_with_nothing_sent() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    // A is not linked.
+    let refused = crate::mesh::route::dial(
+        &b.engine,
+        &a.member_id,
+        &[hub_address],
+        crate::mesh::route::DialLimits::default(),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        refused.code,
+        crate::engine_state::codes::PEER_UNREACHABLE,
+        "{refused}"
+    );
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stray = tokio::net::TcpStream::connect(hub_address).await.unwrap();
+    stray
+        .write_all(b"PUSPLICE 1 00000000000000000000000000000000 m-x 00\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(5), stray.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(n, 0, "closed with nothing sent");
+}
+
+/// Ruling 7: a dial-back counts under the target's C25 caps. With A full,
+/// it is refused there, and the client is closed with nothing sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_target_at_its_session_cap_should_refuse_the_dial_back() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    let full = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits {
+                sessions: 0,
+                ..Limits::default()
+            },
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    full.bound().await;
+    a.engine.set_mesh_listener_for_test(full);
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    start_link(&a);
+    until("a links", || {
+        hub.engine.mesh_hub_links().is_linked(&a.member_id)
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    let refused = crate::mesh::route::dial(
+        &b.engine,
+        &a.member_id,
+        &[hub_address],
+        crate::mesh::route::DialLimits::default(),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        refused.code,
+        crate::engine_state::codes::PEER_UNREACHABLE,
+        "{refused}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "refused, not waited out"
+    );
+    let read_audit = || std::fs::read_to_string(a.home.join("mesh/audit.log")).unwrap_or_default();
+    until("A audits the refusal", || {
+        read_audit().contains("PEER_BUSY")
+    })
+    .await;
+}

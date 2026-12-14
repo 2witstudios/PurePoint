@@ -1,0 +1,456 @@
+//! Splicing a session by server name (C34, C37, Rev 2.7 rulings 3, 7, 9).
+//!
+//! - The hub read the client's ClientHello at the front door. If it names
+//!   a linked computer of this mesh, the hub asks that computer, over its
+//!   link, to connect back (`dial_back`), waits at most [`DIAL_BACK_WAIT`]
+//!   for it, hands it the bytes it read, and copies bytes both ways.
+//! - A dial-back starts with one plain line, `PUSPLICE 1 <splice> <member>
+//!   <hmac>`. The HMAC-SHA-256 is keyed by the target's link (its TLS
+//!   exporter, ruling 3) over the splice ID, the member ID and the mesh ID,
+//!   and compared in constant time. A splice ID is single use and bound to
+//!   its member and link; anything wrong closes with nothing sent.
+//! - Nothing here holds a TLS configuration or answers on TLS (ruling 9):
+//!   the session is end to end between client and target, and the splice
+//!   only copies bytes, or closes both sides together.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ring::hmac;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+
+use crate::engine::Engine;
+use crate::mesh::link::{Control, SpliceKey};
+
+/// The start of a dial-back connection.
+pub const PREAMBLE: &[u8] = b"PUSPLICE 1 ";
+/// The longest preamble line read.
+const PREAMBLE_LIMIT: u64 = 256;
+/// How long a client waits for its target's dial-back (C34).
+pub const DIAL_BACK_WAIT: Duration = Duration::from_secs(10);
+/// A splice with no bytes either way this long is closed (C37).
+pub const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// The hub's splice limits (C37 starting values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpliceLimits {
+    pub splices: usize,
+    pub per_target: usize,
+    pub per_source: usize,
+    pub pending: usize,
+}
+
+impl Default for SpliceLimits {
+    fn default() -> Self {
+        Self {
+            splices: 64,
+            per_target: 8,
+            per_source: 8,
+            pending: 32,
+        }
+    }
+}
+
+struct Pending {
+    member: String,
+    generation: u64,
+    deliver: oneshot::Sender<TcpStream>,
+}
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<String, Pending>,
+    /// Live splices: id → (target member, source IP, its task).
+    live: HashMap<u64, (String, IpAddr, tokio::task::AbortHandle)>,
+    next: u64,
+}
+
+/// The splices waiting for a dial-back, and the live ones (C34, C37).
+#[derive(Default)]
+pub struct Splices {
+    state: Mutex<State>,
+    limits: Mutex<SpliceLimits>,
+}
+
+impl Splices {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn limits(&self) -> SpliceLimits {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Set the limits (daemon config, tests).
+    pub fn set_limits(&self, limits: SpliceLimits) {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = limits;
+    }
+
+    /// End every splice to `member_id`, and forget its pending ones
+    /// (revocation, C36).
+    pub fn close_member(&self, member_id: &str) {
+        let mut state = self.lock();
+        state
+            .pending
+            .retain(|_, pending| pending.member != member_id);
+        state.live.retain(|_, (member, _, task)| {
+            let keep = member != member_id;
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+    }
+
+    /// A target refused its dial-back (ruling 7): the client is closed
+    /// with nothing sent.
+    pub fn refused(&self, splice: &str) {
+        self.lock().pending.remove(splice);
+    }
+
+    /// How many splices are live now.
+    pub fn live(&self) -> usize {
+        self.lock().live.len()
+    }
+
+    /// Room for a splice from `source` to `member` (C37)?
+    fn room(&self, member: &str, source: IpAddr) -> bool {
+        let limits = self.limits();
+        let state = self.lock();
+        state.live.len() + state.pending.len() < limits.splices
+            && state.pending.len() < limits.pending
+            && state.live.values().filter(|(m, _, _)| m == member).count()
+                + state
+                    .pending
+                    .values()
+                    .filter(|p| p.member == member)
+                    .count()
+                < limits.per_target
+            && state
+                .live
+                .values()
+                .filter(|(_, ip, _)| *ip == source)
+                .count()
+                < limits.per_source
+    }
+}
+
+/// The dial-back line's MAC: splice, member and mesh (ruling 3).
+fn mac(key: &SpliceKey, splice: &str, member: &str, mesh_id: &str) -> hmac::Tag {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    hmac::sign(&key, format!("{splice} {member} {mesh_id}").as_bytes())
+}
+
+/// The dial-back preamble line a target sends.
+pub fn preamble(key: &SpliceKey, splice: &str, member: &str, mesh_id: &str) -> String {
+    let tag = mac(key, splice, member, mesh_id);
+    let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    format!("PUSPLICE 1 {splice} {member} {hex}\n")
+}
+
+/// Check a preamble line, in constant time over the MAC.
+fn verify_line(line: &str, key: &SpliceKey, splice: &str, member: &str, mesh_id: &str) -> bool {
+    let Some(rest) = line.strip_suffix('\n') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split(' ').collect();
+    let [_, "1", got_splice, got_member, hex] = parts.as_slice() else {
+        return false;
+    };
+    if *got_splice != splice || *got_member != member || hex.len() != 64 {
+        return false;
+    }
+    let Some(tag) = (0..32)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()
+    else {
+        return false;
+    };
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    hmac::verify(
+        &key,
+        format!("{splice} {member} {mesh_id}").as_bytes(),
+        &tag,
+    )
+    .is_ok()
+}
+
+/// The member a server name routes to: `<member-id>.mesh.pu`.
+fn member_of(name: &str) -> Option<&str> {
+    let member = name.strip_suffix(".mesh.pu")?;
+    (member.starts_with("m-") && !member.contains('.')).then_some(member)
+}
+
+/// A random splice ID: 128 bits, hex.
+fn splice_id() -> String {
+    let bytes: [u8; 16] = rand::random();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Splice a client whose ClientHello named `name` (C34). Every failure
+/// closes the client with nothing sent; the router then sees
+/// `PEER_UNREACHABLE`.
+pub async fn splice_client(
+    engine: Arc<Engine>,
+    client: TcpStream,
+    read: Vec<u8>,
+    source: SocketAddr,
+    name: &str,
+) {
+    let Some(member) = member_of(name) else {
+        return;
+    };
+    // A linked computer of this mesh, not revoked (C34).
+    let admitted = engine.mesh_policy().is_some_and(|policy| {
+        policy.member(member).is_some_and(|entry| {
+            entry.kind == pu_core::mesh::root::MemberKind::Computer
+                && !policy.is_revoked(&entry.id, &entry.cert_serial)
+        })
+    });
+    let Some((link, _, generation)) = engine.mesh_hub_links().dial_back_to(member) else {
+        return;
+    };
+    let splices = engine.mesh_splices();
+    if !admitted || !splices.room(member, source.ip()) {
+        audit(&engine, member, source, "error:PEER_BUSY");
+        return;
+    }
+    let splice = splice_id();
+    let (deliver, delivered) = oneshot::channel();
+    splices.lock().pending.insert(
+        splice.clone(),
+        Pending {
+            member: member.to_string(),
+            generation,
+            deliver,
+        },
+    );
+    let asked = link.try_send(Control::DialBack {
+        splice: splice.clone(),
+        source: source.to_string(),
+    });
+    let target = match asked {
+        Ok(()) => tokio::time::timeout(DIAL_BACK_WAIT, delivered).await,
+        Err(_) => {
+            splices.lock().pending.remove(&splice);
+            return;
+        }
+    };
+    splices.lock().pending.remove(&splice);
+    let Ok(Ok(mut target)) = target else {
+        audit(&engine, member, source, "error:no_dial_back");
+        return;
+    };
+    // The client's first bytes, then bytes both ways and nothing else.
+    if target.write_all(&read).await.is_err() {
+        return;
+    }
+    let id = {
+        let mut state = splices.lock();
+        state.next += 1;
+        state.next
+    };
+    let copy = tokio::spawn(copy_both(client, target));
+    splices
+        .lock()
+        .live
+        .insert(id, (member.to_string(), source.ip(), copy.abort_handle()));
+    audit(&engine, member, source, "ok");
+    let _ = copy.await;
+    splices.lock().live.remove(&id);
+}
+
+/// Copy bytes both ways until either side closes, or neither sends for
+/// [`IDLE`]; then close both together.
+async fn copy_both(mut client: TcpStream, mut target: TcpStream) {
+    let _ = client.set_nodelay(true);
+    let _ = target.set_nodelay(true);
+    let (mut client_read, mut client_write) = client.split();
+    let (mut target_read, mut target_write) = target.split();
+    let last = std::sync::Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
+    let up = pump(&mut client_read, &mut target_write, last.clone());
+    let down = pump(&mut target_read, &mut client_write, last.clone());
+    let idle = async {
+        loop {
+            let since = *last.lock().unwrap_or_else(|e| e.into_inner());
+            if since.elapsed() >= IDLE {
+                return;
+            }
+            tokio::time::sleep_until(since + IDLE).await;
+        }
+    };
+    tokio::select! {
+        () = up => {}
+        () = down => {}
+        () = idle => {}
+    }
+}
+
+/// Copy `from` to `to`, noting the time of every chunk.
+async fn pump<R, W>(from: &mut R, to: &mut W, last: Arc<std::sync::Mutex<tokio::time::Instant>>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        *last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        if to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A dial-back connection at the hub's front door (C34): match its
+/// preamble to a pending splice, or close it with nothing sent.
+pub async fn accept_dial_back(engine: Arc<Engine>, tcp: TcpStream, address: SocketAddr) {
+    let mut reader = BufReader::new(tcp);
+    let mut line = String::new();
+    let read = tokio::time::timeout(
+        crate::mesh::edge::FRONT_DOOR_DEADLINE,
+        (&mut reader).take(PREAMBLE_LIMIT).read_line(&mut line),
+    )
+    .await;
+    if !matches!(read, Ok(Ok(n)) if n > 0) {
+        return;
+    }
+    let Some(splice) = line
+        .strip_prefix(std::str::from_utf8(PREAMBLE).unwrap_or_default())
+        .and_then(|rest| rest.split(' ').next())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    // Single use: taken whether or not it matches.
+    let Some(pending) = engine.mesh_splices().lock().pending.remove(&splice) else {
+        return;
+    };
+    let Some(mesh_id) = engine.mesh_policy().map(|policy| policy.mesh_id) else {
+        return;
+    };
+    // The key of the link the splice was asked on, if that link is still up.
+    let Some(key) = engine
+        .mesh_hub_links()
+        .key_of(&pending.member, pending.generation)
+    else {
+        return;
+    };
+    if !verify_line(&line, &key, &splice, &pending.member, &mesh_id) {
+        tracing::debug!(%address, "a dial-back preamble did not verify");
+        return;
+    }
+    // Nothing was read past the line: a target sends nothing more until it
+    // has the client's hello.
+    if !reader.buffer().is_empty() {
+        return;
+    }
+    let _ = pending.deliver.send(reader.into_inner());
+}
+
+fn audit(engine: &Engine, member: &str, source: SocketAddr, outcome: &str) {
+    engine.mesh_audit(format!(
+        "session=- event=splice peer={} address={} alpn=- outcome={}",
+        crate::mesh::ingress::field(member),
+        crate::mesh::ingress::field(&source.to_string()),
+        crate::mesh::ingress::field(outcome),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_preamble_should_verify_only_its_own_splice_member_mesh_and_key() {
+        let key = [7u8; 32];
+        let line = preamble(&key, "s1", "m-a", "x-mesh");
+        assert!(line.starts_with("PUSPLICE 1 s1 m-a "));
+        assert!(verify_line(&line, &key, "s1", "m-a", "x-mesh"));
+        assert!(
+            !verify_line(&line, &[8u8; 32], "s1", "m-a", "x-mesh"),
+            "another link's key"
+        );
+        assert!(
+            !verify_line(&line, &key, "s2", "m-a", "x-mesh"),
+            "another splice"
+        );
+        assert!(
+            !verify_line(&line, &key, "s1", "m-b", "x-mesh"),
+            "another member"
+        );
+        assert!(
+            !verify_line(&line, &key, "s1", "m-a", "x-other"),
+            "another mesh"
+        );
+        let mut flipped = line.clone().into_bytes();
+        let at = flipped.len() - 3;
+        flipped[at] = if flipped[at] == b'0' { b'1' } else { b'0' };
+        assert!(!verify_line(
+            std::str::from_utf8(&flipped).unwrap(),
+            &key,
+            "s1",
+            "m-a",
+            "x-mesh"
+        ));
+        assert!(
+            !verify_line(line.trim_end(), &key, "s1", "m-a", "x-mesh"),
+            "no newline"
+        );
+    }
+
+    #[test]
+    fn given_server_names_should_route_only_member_names() {
+        assert_eq!(member_of("m-abc.mesh.pu"), Some("m-abc"));
+        for name in [
+            "m-abc.mesh.pu.evil",
+            "d-phone.mesh.pu",
+            "a.m-abc.mesh.pu",
+            "mesh.pu",
+            "x",
+        ] {
+            assert_eq!(member_of(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn given_splice_limits_should_count_live_and_pending_per_target_and_source() {
+        let splices = Splices::default();
+        splices.set_limits(SpliceLimits {
+            splices: 3,
+            per_target: 2,
+            per_source: 1,
+            pending: 2,
+        });
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let pending = |member: &str| Pending {
+            member: member.into(),
+            generation: 1,
+            deliver: oneshot::channel().0,
+        };
+        assert!(splices.room("m-a", ip));
+        splices.lock().pending.insert("1".into(), pending("m-a"));
+        splices.lock().pending.insert("2".into(), pending("m-a"));
+        assert!(!splices.room("m-a", ip), "per target, and pending");
+        splices.lock().pending.remove("2");
+        assert!(splices.room("m-b", ip));
+        let task = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .spawn(async {})
+            .abort_handle();
+        splices.lock().live.insert(9, ("m-b".into(), ip, task));
+        assert!(!splices.room("m-c", ip), "per source");
+        splices.close_member("m-b");
+        assert_eq!(splices.live(), 0);
+        splices.close_member("m-a");
+        assert!(splices.lock().pending.is_empty());
+    }
+}

@@ -416,6 +416,7 @@ pub struct Listener {
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     task: tokio::task::JoinHandle<()>,
     advertising: Option<Advertising>,
+    shared: Arc<Accepting>,
 }
 
 /// What the listener advertises over DNS-SD (C23): its member ID and mesh
@@ -463,8 +464,16 @@ impl Listener {
         advertising: Option<Advertising>,
     ) -> Self {
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let task = tokio::spawn(rebind_loop(
+        let shared = Arc::new(Accepting {
             engine,
+            limits: config.limits,
+            per_ip: RateLimit::new(config.limits.new_per_minute),
+            per_member: RateLimit::new(config.limits.new_per_minute),
+            refusal_lines: RateLimit::new(1),
+            handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
+        });
+        let task = tokio::spawn(rebind_loop(
+            shared.clone(),
             config,
             listening.clone(),
             advertising.clone(),
@@ -473,7 +482,14 @@ impl Listener {
             listening,
             task,
             advertising,
+            shared,
         }
+    }
+
+    /// This listener's admission state, for a session that arrives by
+    /// dial-back (C34): it counts under the same C25 caps (ruling 7).
+    pub(crate) fn accepting(&self) -> Arc<Accepting> {
+        self.shared.clone()
     }
 
     /// The addresses being listened on now.
@@ -518,19 +534,11 @@ impl Drop for Bound {
 }
 
 async fn rebind_loop(
-    engine: Arc<crate::engine::Engine>,
+    shared: Arc<Accepting>,
     config: ListenConfig,
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     advertising: Option<Advertising>,
 ) {
-    let shared = Arc::new(Accepting {
-        engine,
-        limits: config.limits,
-        per_ip: RateLimit::new(config.limits.new_per_minute),
-        per_member: RateLimit::new(config.limits.new_per_minute),
-        refusal_lines: RateLimit::new(1),
-        handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
-    });
     let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
     let mut failures = BindFailures::default();
     loop {
@@ -603,7 +611,7 @@ impl BindFailures {
     }
 }
 
-struct Accepting {
+pub(crate) struct Accepting {
     engine: Arc<crate::engine::Engine>,
     limits: Limits,
     per_ip: RateLimit,
@@ -649,18 +657,125 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) 
             shared.refused_before_tls(address, "error:PEER_BUSY:handshakes");
             continue;
         };
-        tokio::spawn(accept_one(tcp, address, shared.clone(), handshake));
+        tokio::spawn(front_door(tcp, address, shared.clone(), handshake));
     }
 }
 
-/// C22 steps 2–6 for one connection.
-async fn accept_one(
-    tcp: tokio::net::TcpStream,
+/// Where an inbound session's bytes came from.
+#[derive(Debug, Clone)]
+pub(crate) enum Origin {
+    /// A TCP connection from the peer.
+    Direct,
+    /// Spliced by the hub `hub` for a client at `source` (C34). C25 counts
+    /// it by `source`, never the hub's address (ruling 7).
+    Hub { hub: String },
+}
+
+/// How long the front door waits for a connection's first message (C34).
+pub(crate) const FRONT_DOOR_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The front door (C33, C34): read the first message, then hand the
+/// connection to this computer's edge (its own name), to the hub's
+/// splice (another member's name, on the hub), or to the hub's dial-back
+/// matching (`PUSPLICE`). Anything else closes with nothing sent.
+async fn front_door(
+    mut tcp: tokio::net::TcpStream,
     address: SocketAddr,
     shared: Arc<Accepting>,
     handshake: tokio::sync::OwnedSemaphorePermit,
 ) {
     let _ = tcp.set_nodelay(true);
+    let mut first = [0u8; 1];
+    match tokio::time::timeout(FRONT_DOOR_DEADLINE, tcp.peek(&mut first)).await {
+        Ok(Ok(1)) => {}
+        _ => return,
+    }
+    if first[0] == super::hub::splice::PREAMBLE[0] {
+        drop(handshake);
+        if shared.engine.is_mesh_hub() {
+            super::hub::splice::accept_dial_back(shared.engine.clone(), tcp, address).await;
+        }
+        return;
+    }
+    let (hello, read) = match super::hub::hello::read(&mut tcp, FRONT_DOOR_DEADLINE).await {
+        Ok(read) => read,
+        Err(refused) => {
+            shared.refused_before_tls(address, &format!("error:hello:{refused:?}"));
+            return;
+        }
+    };
+    let Ok(identity) = shared.engine.mesh_identity() else {
+        return;
+    };
+    let own = super::server_name(&identity.me.member_id);
+    match hello.server_name {
+        // Another member's name, at the hub: a session to splice (C34).
+        Some(name) if name != own && shared.engine.is_mesh_hub() => {
+            drop(handshake);
+            super::hub::splice::splice_client(shared.engine.clone(), tcp, read, address, &name)
+                .await;
+        }
+        // This computer's own edge. A name that isn't its own, at a
+        // computer that isn't the hub, still meets TLS, which answers
+        // `access_denied` as P2 does (C21 Rev 2.5.2: PEER_IDENTITY).
+        Some(_) => {
+            serve_tls(
+                super::prefixed::Prefixed::new(read, tcp),
+                address,
+                Origin::Direct,
+                shared,
+                handshake,
+            )
+            .await
+        }
+        None => shared.refused_before_tls(address, "error:server_name"),
+    }
+}
+
+/// A session the hub spliced: this computer connected back to the hub
+/// over `tcp` and now answers the client's handshake as a server (C34),
+/// admitted under the same C25 caps as a direct one (ruling 7).
+pub(crate) async fn serve_spliced(
+    tcp: tokio::net::TcpStream,
+    source: SocketAddr,
+    hub: String,
+    shared: Arc<Accepting>,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+) {
+    let _ = tcp.set_nodelay(true);
+    serve_tls(tcp, source, Origin::Hub { hub }, shared, handshake).await;
+}
+
+impl Accepting {
+    /// C22 step 1 and C25's source rate for a dial-back from `source`
+    /// (ruling 7): a handshake slot, or `PEER_BUSY` with nothing dialled.
+    pub(crate) fn admit_dial_back(
+        &self,
+        source: SocketAddr,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, &'static str> {
+        if self.engine.mesh_sessions().inbound() >= self.limits.sessions {
+            return Err("sessions");
+        }
+        if !self.per_ip.allow(&source.ip().to_string()) {
+            return Err("rate");
+        }
+        self.handshakes
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "handshakes")
+    }
+}
+
+/// C22 steps 2–6 for one connection.
+async fn serve_tls<S>(
+    tcp: S,
+    address: SocketAddr,
+    origin: Origin,
+    shared: Arc<Accepting>,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let engine = &shared.engine;
     // Snapshot the global close generation before reading the mesh identity,
     // so a leave + rejoin during the TLS handshake cannot register under the
@@ -700,9 +815,13 @@ async fn accept_one(
         || "-".to_string(),
         |alpn| String::from_utf8_lossy(alpn).into_owned(),
     );
+    let via = match &origin {
+        Origin::Direct => String::new(),
+        Origin::Hub { hub } => format!(" via_hub={}", super::ingress::field(hub)),
+    };
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
-            "session={} event=open peer={} address={} alpn={} outcome={}",
+            "session={} event=open peer={} address={} alpn={} outcome={}{via}",
             super::ingress::field(session),
             super::ingress::field(&member),
             super::ingress::field(&address.to_string()),
@@ -739,7 +858,7 @@ async fn accept_one(
     // A link to the hub (C35): only the computer the policy names, and
     // it holds no session-registry entry (C37 bounds links on their own).
     if link {
-        if !engine.is_mesh_hub() {
+        if !engine.is_mesh_hub() || matches!(origin, Origin::Hub { .. }) {
             audit(
                 "-",
                 &format!("error:{}", crate::engine_state::codes::NOT_THE_HUB),
@@ -789,6 +908,11 @@ async fn accept_one(
     match registered {
         Ok(guard) => {
             audit(&guard.id.to_string(), "ok");
+            if matches!(origin, Origin::Hub { .. }) {
+                engine
+                    .mesh_sessions()
+                    .set_route(guard.id, super::sessions::RouteKind::Hub);
+            }
             // Step 6, the hello, runs inside the session.
             super::peer::serve_inbound(engine.clone(), tls, peer, ours, Some(guard), inbound, None)
                 .await;
