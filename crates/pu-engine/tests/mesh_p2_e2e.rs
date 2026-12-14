@@ -625,8 +625,13 @@ async fn diag_c27_load_virtual_sockets_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_watch_only() {
-    diag_load("vsock-watch", &[("PU_DIAG_VSOCK", "watch")]).await;
+async fn diag_c27_load_virtual_sockets_dir_only() {
+    diag_load("vsock-dir", &[("PU_DIAG_VSOCK", "dir")]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn diag_c27_load_virtual_sockets_pipe_only() {
+    diag_load("vsock-pipe", &[("PU_DIAG_VSOCK", "pipe")]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

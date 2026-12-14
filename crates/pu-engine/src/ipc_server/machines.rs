@@ -182,10 +182,20 @@ fn reconcile(
             continue;
         }
         let path = socket_path(&mesh_dir, &id);
-        match bind(&path) {
+        if diag == "dir" {
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            continue;
+        }
+        let bound = if diag == "pipe" {
+            pu_transport::Endpoint::for_socket(&mesh_dir.join(format!("vs-{id}.sock")))
+                .and_then(|endpoint| Listener::bind(&endpoint))
+        } else {
+            bind(&path)
+        };
+        match bound {
             Ok(listener) => {
                 let (close, closed) = watch::channel(None);
-                let accept = if diag == "bind" {
+                let accept = if diag == "bind" || diag == "pipe" {
                     tokio::spawn(async move {
                         let _held = (listener, closed);
                         std::future::pending::<()>().await;
