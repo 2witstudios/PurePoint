@@ -74,14 +74,17 @@ pub(super) async fn relay(
     request: &Request,
     carry: Carry,
 ) -> bool {
-    let detail = Detail::of(engine, member, request);
+    // Built only for a refusal: a relayed answer reads no mesh state.
+    let detail = || Detail::of(engine, member, request);
     if let Some(refusal) = refuse_locally(request) {
-        return write_response(writer, &detail.fill(refusal)).await.is_ok();
+        return write_response(writer, &detail().fill(refusal))
+            .await
+            .is_ok();
     }
     let route = match engine.mesh_route(member).await {
         Ok(route) => route,
         Err(error) => {
-            return write_response(writer, &detail.fill(error.into_response()))
+            return write_response(writer, &detail().fill(error.into_response()))
                 .await
                 .is_ok();
         }
@@ -89,7 +92,7 @@ pub(super) async fn relay(
     let (remote_read, mut remote_write, _in_use) = match route.open().await {
         Ok(channel) => channel,
         Err(error) => {
-            return write_response(writer, &detail.fill(error.into_response()))
+            return write_response(writer, &detail().fill(error.into_response()))
                 .await
                 .is_ok();
         }
@@ -117,8 +120,9 @@ pub(super) async fn relay(
     if remote_write.write_all(&line).await.is_err() {
         return false;
     }
-    let health_of = (carry == Carry::Socket && matches!(request, Request::Health))
-        .then_some(detail.member_id.as_str());
+    // A socket's endpoint is named by member ID already.
+    let health_of =
+        (carry == Carry::Socket && matches!(request, Request::Health)).then_some(member);
     let mut answered = false;
     let download = async {
         let mut remote = BufReader::new(remote_read);
@@ -136,7 +140,13 @@ pub(super) async fn relay(
             failed = true;
         }
         if !first.is_empty() {
-            let first = detail.complete_line(first, health_of);
+            // Parsed only when it may change: a socket's `Health`, always
+            // (C41), and otherwise a refusal (C43).
+            let first = if completes(&first, health_of) {
+                detail().complete_line(first, health_of)
+            } else {
+                first
+            };
             if writer.write_all(&first).await.is_err() {
                 return;
             }
@@ -175,7 +185,7 @@ pub(super) async fn relay(
                 code.clone(),
                 format!("the session to {member} closed: {code}"),
             );
-            let _ = write_response(writer, &detail.fill(ended)).await;
+            let _ = write_response(writer, &detail().fill(ended)).await;
             answered = false;
         }
         let _ = writer.flush().await;
@@ -216,6 +226,16 @@ pub(super) async fn handle_peer_call(
         Carry::Call,
     )
     .await
+}
+
+/// How every `Error` line starts: the daemon writes the tag first, compact.
+pub(super) const ERROR_LINE: &[u8] = b"{\"type\":\"error\"";
+
+/// Whether a member's first line is parsed and maybe completed: always
+/// for a socket's `Health` (C41), whatever it looks like, and otherwise
+/// only a refusal (C43), so an answer costs the relay no mesh state.
+pub(super) fn completes(first: &[u8], health_of: Option<&str>) -> bool {
+    health_of.is_some() || first.starts_with(ERROR_LINE)
 }
 
 /// What this side knows to put in a refusal's detail (C43).

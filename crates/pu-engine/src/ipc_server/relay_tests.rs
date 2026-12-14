@@ -127,6 +127,62 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
     assert_eq!(outbound.len(), 1);
 }
 
+/// C43, ruling 7: a relay on a computer holding the root key completes the
+/// member's refusal with the grant that would allow it.
+#[tokio::test]
+async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    // B holds the root key (as a second admin's computer does) while the
+    // policy grants it nothing on A: A refuses, B may sign the grant.
+    std::fs::copy(
+        a.store.dir().join("root.key"),
+        b.store.dir().join("root.key"),
+    )
+    .unwrap();
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    b.store
+        .add_peer(&a.member_id, &address.to_string())
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+
+    let kill = call(
+        &b.engine,
+        &a.member_id,
+        Request::Kill {
+            project_root: project.path().display().to_string(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: Vec::new(),
+        },
+    )
+    .await;
+
+    assert_eq!(code(&kill), Some(NOT_GRANTED), "{kill:?}");
+    let detail = detail(&kill);
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    assert_eq!(
+        detail.grant_hint.as_deref(),
+        Some(
+            format!(
+                "pu mesh grant --from {} --to {} --ops kill",
+                b.member_id, a.member_id
+            )
+            .as_str()
+        ),
+        "{detail:?}"
+    );
+}
+
 #[tokio::test]
 async fn given_no_address_for_a_member_should_answer_peer_unreachable() {
     let a = MeshComputer::create();
@@ -412,7 +468,37 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
 mod detail {
     use pu_core::protocol::{ErrorDetail, Response};
 
-    use super::super::relay::Detail;
+    use super::super::relay::{Detail, ERROR_LINE, completes};
+
+    #[test]
+    fn given_a_first_line_should_complete_only_a_refusal_or_a_socket_health() {
+        let error = br#"{"type":"error","code":"not_granted","message":"m"}"#;
+        let status = br#"{"type":"status_report","worktrees":[],"agents":[]}"#;
+        // Whatever a member's health answer looks like, it is checked.
+        let health = br#"{ "machine_id": "m-other", "type": "health_report" }"#;
+        assert!(completes(error, None));
+        assert!(!completes(status, None));
+        assert!(completes(health, Some("m-a")));
+        assert!(completes(status, Some("m-a")));
+    }
+
+    /// The relay completes only lines that start as an `Error` does, so
+    /// every refusal a daemon writes must start that way.
+    #[test]
+    fn given_any_refusal_should_start_as_the_relay_expects() {
+        let detailed = Response::error("not_granted", "m").with_detail(ErrorDetail {
+            op: Some("input".into()),
+            ..Default::default()
+        });
+        for refusal in [Response::error("PEER_BUSY", "m"), detailed] {
+            let line = serde_json::to_vec(&refusal).unwrap();
+            assert!(
+                line.starts_with(ERROR_LINE),
+                "{}",
+                String::from_utf8_lossy(&line)
+            );
+        }
+    }
 
     fn refused(detail: &Detail, code: &str, sent: Option<ErrorDetail>) -> ErrorDetail {
         match detail.fill(Response::Error {
