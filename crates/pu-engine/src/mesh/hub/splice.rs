@@ -14,7 +14,7 @@
 //!   only copies bytes, or closes both sides together.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -138,7 +138,9 @@ struct Pending {
 /// finds it at either stage.
 struct Slot {
     member: String,
-    source: IpAddr,
+    /// The client's source key: its IP, or its IPv6 /64 on the hub's
+    /// public face (MESH-ISSUE.40), as the front door's rate counts it.
+    source: String,
     live: bool,
     task: Option<tokio::task::AbortHandle>,
 }
@@ -223,7 +225,7 @@ impl Splices {
 
     /// Admit a splice from `source` to `member` and hold its place, if the
     /// caps allow (C37), checked and taken under one lock (ruling e).
-    fn reserve(&self, member: &str, source: IpAddr) -> Option<u64> {
+    fn reserve(&self, member: &str, source: &str) -> Option<u64> {
         let limits = self.limits();
         let mut state = self.lock();
         let slots = state.slots.values();
@@ -247,7 +249,7 @@ impl Splices {
             id,
             Slot {
                 member: member.to_string(),
-                source,
+                source: source.to_string(),
                 live: false,
                 task: None,
             },
@@ -324,6 +326,7 @@ pub async fn splice_client(
     client: TcpStream,
     read: Vec<u8>,
     source: SocketAddr,
+    source_key: &str,
     name: &str,
 ) {
     let Some(member) = member_of(name) else {
@@ -341,7 +344,7 @@ pub async fn splice_client(
     };
     let splices = engine.mesh_splices();
     let Some(slot) = admitted
-        .then(|| splices.reserve(member, source.ip()))
+        .then(|| splices.reserve(member, source_key))
         .flatten()
     else {
         audit(&engine, member, source, "error:PEER_BUSY");
@@ -620,8 +623,7 @@ mod tests {
             pending: 2,
             ..SpliceLimits::default()
         });
-        let one: IpAddr = "10.0.0.1".parse().unwrap();
-        let two: IpAddr = "10.0.0.2".parse().unwrap();
+        let (one, two) = ("10.0.0.1", "10.0.0.2");
         let a = splices.reserve("m-a", one).unwrap();
         splices.reserve("m-a", two).unwrap();
         assert!(splices.reserve("m-a", two).is_none(), "per target");
@@ -643,6 +645,33 @@ mod tests {
         assert!(splices.lock().slots.is_empty());
     }
 
+    /// MESH-ISSUE.40: on the hub face one IPv6 /64 is one source, so a host
+    /// rotating addresses in its /64 meets the per-source cap.
+    #[test]
+    fn given_one_ipv6_64_on_the_hub_face_should_count_as_one_source() {
+        let splices = Splices::default();
+        splices.set_limits(SpliceLimits {
+            per_source: 2,
+            ..SpliceLimits::default()
+        });
+        let key = |ip: &str| crate::mesh::edge::rate_key(ip.parse().unwrap(), true);
+        assert!(splices.reserve("m-a", &key("2001:db8:1:2::1")).is_some());
+        assert!(splices.reserve("m-a", &key("2001:db8:1:2::ffff")).is_some());
+        assert!(
+            splices
+                .reserve("m-a", &key("2001:db8:1:2:abcd::9"))
+                .is_none(),
+            "same /64"
+        );
+        assert!(
+            splices.reserve("m-a", &key("2001:db8:1:3::1")).is_some(),
+            "another /64"
+        );
+        // Off the hub face, each address is its own source.
+        let lan = |ip: &str| crate::mesh::edge::rate_key(ip.parse().unwrap(), false);
+        assert_ne!(lan("fd00::1"), lan("fd00::2"));
+    }
+
     #[test]
     fn given_concurrent_reserves_should_never_pass_the_caps() {
         let splices = std::sync::Arc::new(Splices::default());
@@ -656,10 +685,7 @@ mod tests {
         let threads: Vec<_> = (0..32)
             .map(|i| {
                 let splices = splices.clone();
-                std::thread::spawn(move || {
-                    let ip: IpAddr = format!("10.0.0.{i}").parse().unwrap();
-                    splices.reserve("m-a", ip).is_some()
-                })
+                std::thread::spawn(move || splices.reserve("m-a", &format!("10.0.0.{i}")).is_some())
             })
             .collect();
         let won = threads
