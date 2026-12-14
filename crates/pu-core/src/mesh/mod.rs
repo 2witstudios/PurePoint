@@ -4,6 +4,7 @@
 pub mod address;
 pub mod jcs;
 pub mod join;
+pub mod machine_address;
 pub mod policy;
 pub mod root;
 pub mod store;

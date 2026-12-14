@@ -1,0 +1,76 @@
+{
+  "about": "The machine:id address (C28, MESH-ADDR; MESH-ISSUE.31). One table for every implementation of the grammar and the resolution order: pu-core's mesh::machine_address (which the CLI uses) loads it now, and the desktop, iPhone and bridge clients load it when they take addresses (P5, MESH-APP). `parse`: each `accept` argument is an address, split at its first colon into `machine` and `id`, with `kind` agent (ag-) or worktree (wt-); each `reject` argument is not an address and is used as it is. `resolve`: each place is this computer's member ID (`me`, null outside a mesh), its mesh roster (null outside a mesh) and the names of its registered SSH machines; each case resolves `machine` there to `local` (this computer), `mesh` (a roster computer: member_id, name, and whether an SSH machine of the same name was shadowed), `ssh` (the SSH machine of that name), or an error with its code, parts the message must contain and parts it must not. Rules: `local` always means this computer; roster names and member IDs match exactly (no case folding); only computers are targets, never devices; a roster computer wins over an SSH machine of the same name; a name two roster computers share is refused, naming their member IDs. `flag`: --machine beside an address is allowed only when both name the same computer.",
+  "parse": {
+    "accept": [
+      { "arg": "mini:ag-9ljmf7hw", "machine": "mini", "id": "ag-9ljmf7hw", "kind": "agent" },
+      { "arg": "m-abc:wt-8j7wento", "machine": "m-abc", "id": "wt-8j7wento", "kind": "worktree" },
+      { "arg": "local:ag-x_y-z", "machine": "local", "id": "ag-x_y-z", "kind": "agent" },
+      { "arg": "Studio.lan:wt-1", "machine": "Studio.lan", "id": "wt-1", "kind": "worktree" }
+    ],
+    "reject": [
+      { "arg": "C:\\Users\\me\\repo", "why": "a Windows drive letter" },
+      { "arg": "C:/Users/me/repo", "why": "a Windows drive letter" },
+      { "arg": "/Users/me/repo", "why": "a path" },
+      { "arg": "./ag-x", "why": "a path" },
+      { "arg": "ag-9ljmf7hw", "why": "no machine" },
+      { "arg": "wt-8j7wento", "why": "no machine" },
+      { "arg": "mini:", "why": "no ID" },
+      { "arg": ":ag-x", "why": "an empty machine" },
+      { "arg": "mini:ag-", "why": "an empty ID after its prefix" },
+      { "arg": "mini:ag-x/y", "why": "a character an ID never has" },
+      { "arg": "mini:ag-x:y", "why": "a second colon in the ID" },
+      { "arg": "a:b:ag-x", "why": "split at the first colon, the rest is not an ID" },
+      { "arg": "mini:pt-x", "why": "neither an agent nor a worktree ID" },
+      { "arg": "mini:AG-x", "why": "prefixes are lower case" },
+      { "arg": "my mini:ag-x", "why": "whitespace in the machine" },
+      { "arg": "https://host:ag-x", "why": "a URL" }
+    ]
+  },
+  "resolve": {
+    "places": {
+      "in_a_mesh": {
+        "me": "m-me",
+        "roster": [
+          { "id": "m-me", "kind": "computer", "name": "laptop" },
+          { "id": "m-mini", "kind": "computer", "name": "mini" },
+          { "id": "m-studio", "kind": "computer", "name": "studio" },
+          { "id": "d-phone", "kind": "device", "name": "phone" }
+        ],
+        "ssh": ["buildbox", "studio"]
+      },
+      "alone": { "me": null, "roster": null, "ssh": ["buildbox"] },
+      "twins": {
+        "me": "m-me",
+        "roster": [
+          { "id": "m-me", "kind": "computer", "name": "laptop" },
+          { "id": "m-a", "kind": "computer", "name": "twin" },
+          { "id": "m-b", "kind": "computer", "name": "twin" }
+        ],
+        "ssh": []
+      },
+      "nothing": { "me": null, "roster": null, "ssh": [] }
+    },
+    "cases": [
+      { "name": "local is this computer", "places": "in_a_mesh", "machine": "local", "expect": { "target": "local" } },
+      { "name": "local is this computer outside a mesh", "places": "nothing", "machine": "local", "expect": { "target": "local" } },
+      { "name": "this computer's member ID", "places": "in_a_mesh", "machine": "m-me", "expect": { "target": "local" } },
+      { "name": "this computer's roster name", "places": "in_a_mesh", "machine": "laptop", "expect": { "target": "local" } },
+      { "name": "a roster computer by name", "places": "in_a_mesh", "machine": "mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini", "shadows_ssh": false } },
+      { "name": "a roster computer by member ID", "places": "in_a_mesh", "machine": "m-mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini", "shadows_ssh": false } },
+      { "name": "a roster name in another case", "places": "in_a_mesh", "machine": "Mini", "expect": { "error": "UNKNOWN_MACHINE" } },
+      { "name": "a device by name is no target", "places": "in_a_mesh", "machine": "phone", "expect": { "error": "UNKNOWN_MACHINE" } },
+      { "name": "a device by member ID is no target", "places": "in_a_mesh", "machine": "d-phone", "expect": { "error": "UNKNOWN_MACHINE" } },
+      { "name": "an SSH machine in a mesh", "places": "in_a_mesh", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
+      { "name": "an SSH machine outside a mesh", "places": "alone", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
+      { "name": "a roster computer shadows an SSH machine", "places": "in_a_mesh", "machine": "studio", "expect": { "target": "mesh", "member_id": "m-studio", "name": "studio", "shadows_ssh": true } },
+      { "name": "an unknown name says where it looked", "places": "in_a_mesh", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["\"nowhere\"", "laptop, mini, studio", "buildbox", "`local`"], "excludes": ["phone"] } },
+      { "name": "an unknown name outside a mesh", "places": "nothing", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["not in one", "(none)"] } },
+      { "name": "a name two roster computers share", "places": "twins", "machine": "twin", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["m-a, m-b"] } },
+      { "name": "one of the twins by member ID", "places": "twins", "machine": "m-b", "expect": { "target": "mesh", "member_id": "m-b", "name": "twin", "shadows_ssh": false } }
+    ]
+  },
+  "flag": [
+    { "flag": "mini", "address": "mini:ag-x", "ok": true },
+    { "flag": "studio", "address": "mini:ag-x", "ok": false }
+  ]
+}
