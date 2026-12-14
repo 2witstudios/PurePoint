@@ -273,7 +273,7 @@ fn render_machine_dashboard(
     if running + done + broken == 0 && unavailable == 0 {
         buf.push_str(&format!(
             " {}\n",
-            "No agents running anywhere. Use `pu spawn` to start one.".dimmed()
+            "No agents in registered projects. Use `pu spawn` to start one.".dimmed()
         ));
     }
 

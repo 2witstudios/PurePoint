@@ -70,14 +70,7 @@ pub struct CreateTriggerParams {
 
 pub async fn run_create(socket: &Path, params: CreateTriggerParams) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    // An explicit --project keeps its root even for global scope; only a
-    // global write with no selected project borrows a served root, which the
-    // daemon ignores for global storage.
-    let project_root = if params.scope == "global" && commands::explicit_project().is_none() {
-        machine_view::global_scope_root(socket).await?
-    } else {
-        commands::project_root_string()?
-    };
+    let project_root = machine_view::execution_root(socket, &params.scope).await?;
 
     // Build sequence from --inject and --gate flags
     let mut sequence: Vec<TriggerActionPayload> = Vec::new();
@@ -130,14 +123,7 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    // An explicit --project keeps its root even for global scope; only a
-    // global write with no selected project borrows a served root, which the
-    // daemon ignores for global storage.
-    let project_root = if scope == "global" && commands::explicit_project().is_none() {
-        machine_view::global_scope_root(socket).await?
-    } else {
-        commands::project_root_string()?
-    };
+    let project_root = machine_view::execution_root(socket, scope).await?;
     let resp = client::send_request(
         socket,
         &Request::DeleteTrigger {

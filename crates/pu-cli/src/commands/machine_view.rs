@@ -80,10 +80,20 @@ pub(crate) async fn fan_out(
     results
 }
 
-/// Agents with no project ownership: machine Home agents and standalone
-/// shells. Only sessions the daemon knows about appear, so an empty result
-/// simply means the board omits the section.
-pub(crate) async fn unowned_agents(socket: &Path) -> Result<Vec<AgentInventoryEntry>, CliError> {
+/// Live agents the machine board's per-project reports cannot show:
+/// standalone shells (no project, including agents in unregistered
+/// folders) and live sessions of projects whose reports failed. Home
+/// agents are excluded from the global inventory by design and fetched
+/// with a Home-scoped query instead.
+pub(crate) struct InventoryExtras {
+    pub standalone: Vec<AgentInventoryEntry>,
+    pub by_unavailable_root: std::collections::HashMap<String, Vec<AgentInventoryEntry>>,
+}
+
+pub(crate) async fn inventory_extras(
+    socket: &Path,
+    projects: &[MachineProject],
+) -> Result<InventoryExtras, CliError> {
     let response = client::send_request(
         socket,
         &Request::Inventory {
@@ -97,21 +107,37 @@ pub(crate) async fn unowned_agents(socket: &Path) -> Result<Vec<AgentInventoryEn
     let Response::Inventory(report) = response else {
         return Err(CliError::Other("daemon returned no inventory".into()));
     };
-    let served: HashSet<&str> = report
-        .projects
+    let available: HashSet<&str> = projects
         .iter()
-        .map(|p| p.project_root.as_str())
+        .filter(|p| p.available)
+        .map(|p| p.root.as_str())
         .collect();
-    Ok(report
-        .agents
-        .into_iter()
-        .filter(|agent| {
-            agent
-                .project_root
-                .as_deref()
-                .is_none_or(|root| !served.contains(root))
-        })
-        .collect())
+    let unavailable: HashSet<&str> = projects
+        .iter()
+        .filter(|p| !p.available)
+        .map(|p| p.root.as_str())
+        .collect();
+    let mut extras = InventoryExtras {
+        standalone: Vec::new(),
+        by_unavailable_root: std::collections::HashMap::new(),
+    };
+    for agent in report.agents {
+        match agent.project_root.as_deref() {
+            // Agents of available projects come from their per-project
+            // reports; unavailable projects' live sessions are kept here so
+            // a stalled manifest cannot hide a running agent.
+            Some(root) if unavailable.contains(root) => {
+                extras
+                    .by_unavailable_root
+                    .entry(root.to_owned())
+                    .or_default()
+                    .push(agent);
+            }
+            Some(root) if available.contains(root) => {}
+            _ => extras.standalone.push(agent),
+        }
+    }
+    Ok(extras)
 }
 
 /// A valid project root for scope=global requests, whose handler ignores it:
@@ -128,6 +154,22 @@ fn global_scope_root_for(projects: &[MachineProject]) -> Result<String, CliError
         return Ok(first.root.clone());
     }
     commands::cwd_string()
+}
+
+/// Execution root for a definition write: the caller's resolved project —
+/// explicit `--project`, `PU_PROJECT_ROOT`, or the cwd's project, in that
+/// order. A `--scope global` write from an unserved cwd borrows a served
+/// root instead, which global storage ignores: the caller named no
+/// execution project to preserve.
+pub(crate) async fn execution_root(socket: &Path, scope: &str) -> Result<String, CliError> {
+    let resolved = commands::project_root_string()?;
+    if scope == "global"
+        && root_is_cwd_fallback()
+        && !is_served(&registered_projects(socket).await?, &resolved)
+    {
+        return global_scope_root(socket).await;
+    }
+    Ok(resolved)
 }
 
 /// One definition family's reply for a project, in registry order.
@@ -182,32 +224,36 @@ pub(crate) async fn print_machine_definitions(
     // projects still lists its globals. A failed probe falls back to the
     // project replies' globals, unioned across projects.
     // The probe runs first so the request builder is free for the fan-out.
-    let probed_globals = request_globals(socket, &request_for, extract, scope_key).await;
     let fetchable: Vec<MachineProject> = projects.iter().filter(|p| p.available).cloned().collect();
+    let probed_globals = request_globals(socket, &request_for, extract, scope_key).await;
     let results = fan_out(socket, &fetchable, request_for).await;
     let replies: std::collections::HashMap<String, Result<Response, CliError>> =
         results.into_iter().collect();
-    let mut global = probed_globals.unwrap_or_else(|| {
-        let mut union: Vec<serde_json::Value> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for reply in replies.values() {
-            if let Ok(response) = reply
-                && let Some(entries) = extract(response)
-                && let Some(list) = entries.as_array()
-            {
-                let (_, reply_globals) = split_scoped(list, scope_key);
-                for entry in reply_globals {
-                    if let Some(name) = entry.get("name").and_then(|n| n.as_str())
-                        && seen.insert(name.to_owned())
-                    {
-                        union.push(entry);
+    let mut global = match probed_globals {
+        Ok(Some(globals)) => globals,
+        Ok(None) => Vec::new(),
+        Err(_) if !fetchable.is_empty() => {
+            let mut union: Vec<serde_json::Value> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for reply in replies.values() {
+                if let Ok(response) = reply
+                    && let Some(entries) = extract(response)
+                    && let Some(list) = entries.as_array()
+                {
+                    let (_, reply_globals) = split_scoped(list, scope_key);
+                    for entry in reply_globals {
+                        if let Some(name) = entry.get("name").and_then(|n| n.as_str())
+                            && seen.insert(name.to_owned())
+                        {
+                            union.push(entry);
+                        }
                     }
                 }
             }
+            union
         }
-        union
-    });
-    eprintln!("DEBUG after-unwrap global_len={}", global.len());
+        Err(probe_error) => return Err(probe_error),
+    };
     global.sort_by(|a, b| {
         let a = a.get("name").and_then(|n| n.as_str()).unwrap_or_default();
         let b = b.get("name").and_then(|n| n.as_str()).unwrap_or_default();
@@ -260,15 +306,6 @@ pub(crate) async fn print_machine_definitions(
     }
 
     if json {
-        eprintln!(
-            "DEBUG machine_definitions json global_len={} probed={:?} replies={}",
-            global.len(),
-            {
-                // reconstruct what the probe gave us
-                "see probe line"
-            },
-            replies.len()
-        );
         let mut list = Vec::new();
         for section in &sections {
             let mut entry = serde_json::json!({
@@ -391,14 +428,33 @@ pub(crate) async fn home_agents(
             state: None,
         },
     )
-    .await;
+    .await?;
     match response {
-        Ok(Response::Inventory(report)) => Ok(Some(report.agents)),
+        Response::Inventory(report) => {
+            // A failed Home manifest read must not read as an empty Home:
+            // surface it so the board can mark the section unavailable.
+            if let Some(project) = report.projects.first()
+                && !project.available
+            {
+                return Err(CliError::Other(
+                    project
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Home inventory failed".into()),
+                ));
+            }
+            Ok(Some(report.agents))
+        }
         // An uninitialized or refused Home (older daemon, HOME_SCOPE_REQUIRED)
         // is no section, not a failure of the board.
-        Ok(Response::Error { .. }) => Ok(None),
-        Ok(_) => Ok(None),
-        Err(error) => Err(error),
+        Response::Error { code, message: _ }
+            if code == "HOME_SCOPE_REQUIRED" || code == "NOT_INITIALIZED" =>
+        {
+            Ok(None)
+        }
+        // Anything else (BUSY, IO, …) is a real failure to observe Home.
+        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        _ => Ok(None),
     }
 }
 
@@ -411,17 +467,22 @@ async fn request_globals(
     request_for: impl Fn(&str) -> Request,
     extract: fn(&Response) -> Option<serde_json::Value>,
     scope_key: &str,
-) -> Option<Vec<serde_json::Value>> {
+) -> Result<Option<Vec<serde_json::Value>>, CliError> {
     // Unique per invocation, never created: the daemon's local scan finds no
     // directory, so only the global definitions remain.
     let probe = std::env::temp_dir().join(format!("pu-globals-probe-{}", std::process::id()));
-    let response = client::send_request(socket, &request_for(&probe.to_string_lossy())).await;
-    let response = response.ok()?;
-    let values = extract(&response)?.as_array()?.clone();
+    let response = client::send_request(socket, &request_for(&probe.to_string_lossy())).await?;
     // split_scoped answers (locals, globals); the probe has no locals, but
     // bind both so the global list cannot be mistaken for the first element.
-    let (_, globals) = split_scoped(&values, scope_key);
-    Some(globals)
+    let Some(values) = extract(&response) else {
+        // The daemon refused or answered oddly: the caller falls back.
+        return Ok(None);
+    };
+    let Some(values) = values.as_array() else {
+        return Ok(None);
+    };
+    let (_, globals) = split_scoped(values, scope_key);
+    Ok(Some(globals))
 }
 
 /// Root for scope-less definition lookups (`show`, `enable`, `disable`): the

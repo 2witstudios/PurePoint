@@ -189,6 +189,36 @@ async fn given_any_cwd_global_scope_definitions_should_work_without_a_project() 
     .await;
     assert_eq!(shown["project_root"], second_s.as_str());
 
+    // Creating from inside a served project (no flags) keeps that project as
+    // the execution root too — the registry's first project must not win.
+    ok_json(
+        &socket,
+        &second,
+        &[
+            "schedule",
+            "create",
+            "mguard-exec-root-2",
+            "--start-at",
+            "2099-01-01T00:00:00Z",
+            "--trigger",
+            "inline-prompt",
+            "--trigger-prompt",
+            "check",
+            "--scope",
+            "global",
+            "--root",
+            "--json",
+        ],
+    )
+    .await;
+    let shown = ok_json(
+        &socket,
+        &outside,
+        &["schedule", "show", "mguard-exec-root-2", "--json"],
+    )
+    .await;
+    assert_eq!(shown["project_root"], second_s.as_str());
+
     // Enable and disable from an unserved cwd refuse instead of writing a
     // local override into the registry's first project.
     let rejected = cli(

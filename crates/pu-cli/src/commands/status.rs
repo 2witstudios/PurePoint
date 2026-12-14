@@ -116,14 +116,20 @@ impl Section {
 
 async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
     let projects = machine_view::registered_projects(socket).await?;
-    // Agents with no project ownership — standalone shells — come from the
-    // global inventory; machine Home agents come from a Home-scoped query
-    // (global inventory excludes them by design). A failed lookup keeps the
-    // section marked unavailable instead of passing as empty.
+    // Agents the per-project reports cannot show: standalone shells come
+    // from the global inventory, machine Home agents from a Home-scoped
+    // query (global inventory excludes them by design), and live sessions
+    // of unavailable projects are kept beside those projects' errors. A
+    // failed lookup keeps the section marked unavailable instead of
+    // passing as empty.
     let mut standalone = Vec::new();
+    let mut by_unavailable_root: HashMap<String, Vec<AgentInventoryEntry>> = HashMap::new();
     let mut standalone_error: Option<String> = None;
-    match machine_view::unowned_agents(socket).await {
-        Ok(mut agents) => standalone.append(&mut agents),
+    match machine_view::inventory_extras(socket, &projects).await {
+        Ok(mut extras) => {
+            standalone.append(&mut extras.standalone);
+            by_unavailable_root = extras.by_unavailable_root;
+        }
         Err(error) => standalone_error = Some(error.to_string()),
     }
     match machine_view::home_agents(socket).await {
@@ -207,6 +213,9 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
                     entry["error"] = serde_json::Value::String(error.clone());
                 }
             }
+            if let Some(live) = by_unavailable_root.get(&project.root) {
+                entry["live_agents"] = serde_json::to_value(live)?;
+            }
             list.push(entry);
         }
         println!(
@@ -228,6 +237,11 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
     for agent in &standalone {
         totals.record_inventory(agent);
     }
+    for agents in by_unavailable_root.values() {
+        for agent in agents {
+            totals.record_inventory(agent);
+        }
+    }
     println!("{}", totals.header(projects.len()).bold());
 
     for (project, section) in &sections {
@@ -245,6 +259,22 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
             Section::Empty => println!("{}", "no agents".dimmed()),
             Section::Unavailable(error) => {
                 println!("{} {error}", "unavailable:".red().bold());
+                if let Some(live) = by_unavailable_root.get(&project.root) {
+                    println!(
+                        "{:<14} {:<16} {}",
+                        "ID".bold(),
+                        "NAME".bold(),
+                        "STATUS".bold()
+                    );
+                    for agent in live {
+                        println!(
+                            "{:<14} {:<16} {}",
+                            agent.id.dimmed(),
+                            agent.name,
+                            inventory_state_colored(agent.state),
+                        );
+                    }
+                }
             }
         }
     }
