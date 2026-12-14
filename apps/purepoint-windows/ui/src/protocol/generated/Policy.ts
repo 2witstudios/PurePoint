@@ -15,6 +15,13 @@ export type Policy = {
    */
   issued_at: number;
   hub: string | null;
+  /**
+   * Where members link to the hub (C33, Rev 2.7 R3): `host:port`,
+   * signed so a member can't be pointed at another hub by local
+   * tampering. Absent before P4; an older member ignores it, and the
+   * signature covers the raw policy, so it still verifies there.
+   */
+  hub_addresses?: Array<string>;
   members: Array<RosterEntry>;
   revoked: Array<Revoked>;
   grants: Array<Grant>;

@@ -897,6 +897,18 @@ pub enum Request {
     },
     /// The addresses kept for members (`MeshPeersResult`).
     MeshPeers,
+    /// On an admin: name the hub and where members link to it, sign the
+    /// policy and apply it (C33 Rev 2.7). `member: None` turns hub mode off.
+    /// The new policy reaches members through the current hub's links.
+    MeshHubSet {
+        #[serde(default)]
+        member: Option<String>,
+        #[serde(default)]
+        addresses: Vec<String>,
+    },
+    /// Who the hub reports online, and where (C36). `HUB_UNREACHABLE`
+    /// without a link to the hub.
+    MeshPresence,
     /// Send `request` to `member` over this computer's session to it, and
     /// relay its response lines (and stream, if it opens one) back on this
     /// connection. Errors before the relay starts are this daemon's own:
@@ -1017,6 +1029,43 @@ pub struct MeshSession {
     pub address: String,
     /// Unix seconds.
     pub opened_at: i64,
+    /// `direct` or `hub` (C38 Rev 2.7). Absent before P4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub route: Option<String>,
+}
+
+/// This computer's link to the hub (C35), in `MeshStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshHubStatus {
+    /// The hub the policy in force names.
+    pub member_id: String,
+    /// This computer is the hub.
+    pub is_hub: bool,
+    /// A link to the hub is up (always false on the hub itself).
+    pub linked: bool,
+    /// Unix seconds since the link came up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub since: Option<i64>,
+}
+
+/// One member as the hub reports it (C36). Addresses are hints, never
+/// trust anchors; `observed` is for display only and never dialled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PresenceEntry {
+    pub member_id: String,
+    pub online: bool,
+    /// What the member reported as its edge addresses, `ip:port`.
+    pub addresses: Vec<String>,
+    /// The source address the hub saw the link from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub observed: Option<String>,
+    /// Unix seconds.
+    pub last_seen: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1493,6 +1542,15 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         listening: Option<Vec<String>>,
+        /// The hub and this computer's link to it (`MeshStatus` only, C35).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        hub: Option<MeshHubStatus>,
+    },
+    /// Who the hub reports online (C36).
+    MeshPresenceResult {
+        hub: String,
+        members: Vec<PresenceEntry>,
     },
     /// The addresses kept for members (C23).
     MeshPeersResult {

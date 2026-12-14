@@ -63,6 +63,13 @@ pub struct Policy {
     /// Unix seconds.
     pub issued_at: i64,
     pub hub: Option<String>,
+    /// Where members link to the hub (C33, Rev 2.7 R3): `host:port`,
+    /// signed so a member can't be pointed at another hub by local
+    /// tampering. Absent before P4; an older member ignores it, and the
+    /// signature covers the raw policy, so it still verifies there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub hub_addresses: Vec<String>,
     pub members: Vec<RosterEntry>,
     pub revoked: Vec<Revoked>,
     pub grants: Vec<Grant>,
@@ -136,6 +143,7 @@ impl Policy {
             version: 1,
             issued_at: now,
             hub: None,
+            hub_addresses: Vec::new(),
             members: vec![creator],
             revoked: Vec::new(),
             grants: vec![Grant {

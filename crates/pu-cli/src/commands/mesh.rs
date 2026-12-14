@@ -115,6 +115,11 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: PeerAction,
     },
+    /// The mesh hub: name it, turn it off, or see who it reports online
+    Hub {
+        #[command(subcommand)]
+        action: HubAction,
+    },
     /// Send one request (IPC JSON) to a member over the mesh and print each
     /// line it answers with, until it ends (plumbing)
     #[command(hide = true)]
@@ -123,6 +128,39 @@ pub enum MeshAction {
         member: String,
         /// The request, as one IPC JSON object
         request: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum HubAction {
+    /// On an admin: make this computer the hub, reached at --address (or
+    /// the daemon's hubAddresses)
+    On {
+        /// Where members reach this hub, host:port (repeatable)
+        #[arg(long = "address", value_name = "HOST:PORT")]
+        addresses: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: make another computer the hub
+    Set {
+        /// A member ID or roster name
+        member: String,
+        /// Where members reach that hub, host:port (repeatable)
+        #[arg(long = "address", value_name = "HOST:PORT", required = true)]
+        addresses: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: no hub
+    Off {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Who the hub reports online, and where
+    Presence {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -215,6 +253,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     policy,
                     sessions,
                     listening,
+                    hub,
                     ..
                 } => {
                     print_summary(mesh);
@@ -235,10 +274,26 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                             println!("  listening         {}", addresses.join(", "))
                         }
                     }
+                    if let Some(hub) = hub {
+                        let state = if hub.is_hub {
+                            "this computer".to_string()
+                        } else if hub.linked {
+                            "linked".to_string()
+                        } else {
+                            crate::commands::mesh::HUB_UNREACHABLE_NOTE.to_string()
+                        };
+                        println!("  hub               {}  {state}", hub.member_id);
+                    }
                     for session in sessions.as_deref().unwrap_or_default() {
                         println!(
-                            "  session  {}  {}  {}",
-                            session.member_id, session.direction, session.address
+                            "  session  {}  {}  {}{}",
+                            session.member_id,
+                            session.direction,
+                            session.address,
+                            session
+                                .route
+                                .as_deref()
+                                .map_or(String::new(), |r| format!("  {r}"))
                         );
                     }
                 }
@@ -458,6 +513,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             Ok(())
         }
+        MeshAction::Hub { action } => hub(socket, action).await,
         MeshAction::Call { member, request } => call(socket, member, &request).await,
         MeshAction::Recover { json } => {
             // One line, not echoed on a terminal.
@@ -483,6 +539,74 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             Ok(())
         }
     }
+}
+
+/// How `pu mesh status` shows a hub it has no link to (C37 Rev 2.7 ruling 8).
+pub const HUB_UNREACHABLE_NOTE: &str = "not linked (HUB_UNREACHABLE)";
+
+/// `pu mesh hub` (C33, C36).
+async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
+    let (request, json) = match action {
+        HubAction::On { addresses, json } => {
+            let me = match send(socket, Request::MeshStatus, json).await? {
+                Response::MeshResult {
+                    mesh: Some(mesh), ..
+                } => mesh.member_id,
+                _ => return Err(CliError::Other("this computer is not in a mesh".into())),
+            };
+            (
+                Request::MeshHubSet {
+                    member: Some(me),
+                    addresses,
+                },
+                json,
+            )
+        }
+        HubAction::Set {
+            member,
+            addresses,
+            json,
+        } => (
+            Request::MeshHubSet {
+                member: Some(member),
+                addresses,
+            },
+            json,
+        ),
+        HubAction::Off { json } => (
+            Request::MeshHubSet {
+                member: None,
+                addresses: Vec::new(),
+            },
+            json,
+        ),
+        HubAction::Presence { json } => {
+            let reply = send(socket, Request::MeshPresence, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            if let Response::MeshPresenceResult { hub, members } = &reply {
+                println!("Hub {hub}");
+                if members.is_empty() {
+                    println!("  no member is linked");
+                }
+                for member in members {
+                    println!(
+                        "  {}  {}",
+                        member.member_id,
+                        if member.addresses.is_empty() {
+                            "-".to_string()
+                        } else {
+                            member.addresses.join(", ")
+                        }
+                    );
+                }
+            }
+            return Ok(());
+        }
+    };
+    let reply = send(socket, request, json).await?;
+    print_policy(&reply, json)
 }
 
 /// `pu mesh call`: relay one request to `member` and print every line the

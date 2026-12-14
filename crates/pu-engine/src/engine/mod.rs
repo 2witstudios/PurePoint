@@ -1,4 +1,5 @@
 mod agent_lifecycle;
+pub(crate) use mesh::configured_hub_addresses;
 mod attach_file;
 mod build_cache;
 mod channel;
@@ -146,6 +147,19 @@ pub struct Engine {
     mesh_discovery: std::sync::Mutex<Option<Arc<crate::mesh::discovery::Discovery>>>,
     /// This engine, for the listener started by a create or join.
     mesh_self: std::sync::OnceLock<std::sync::Weak<Engine>>,
+    /// Bumped on every change of the mesh state (policy, membership), for
+    /// the link and the hub to react (C35, C36).
+    mesh_changed: tokio::sync::watch::Sender<u64>,
+    /// This member's link to the hub (C35).
+    mesh_link: crate::mesh::link::LinkState,
+    /// The links this computer holds while it is the hub (C35).
+    mesh_hub_links: crate::mesh::link::HubLinks,
+    /// The splices waiting for a dial-back (C34).
+    mesh_splices: crate::mesh::hub::Splices,
+    /// The link and handover tasks run once per engine.
+    mesh_link_task: std::sync::OnceLock<()>,
+    /// Dial-back admission while no listener runs (C34).
+    mesh_dial_back: std::sync::OnceLock<Arc<crate::mesh::edge::Accepting>>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -371,6 +385,12 @@ impl Engine {
             mesh_edge: std::sync::Mutex::new(None),
             mesh_discovery: std::sync::Mutex::new(None),
             mesh_self: std::sync::OnceLock::new(),
+            mesh_changed: tokio::sync::watch::channel(0).0,
+            mesh_link: Default::default(),
+            mesh_hub_links: Default::default(),
+            mesh_splices: Default::default(),
+            mesh_link_task: std::sync::OnceLock::new(),
+            mesh_dial_back: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),
@@ -929,7 +949,9 @@ impl Engine {
             | Request::MeshAdminExport
             | Request::MeshPeerAdd { .. }
             | Request::MeshPeerRemove { .. }
-            | Request::MeshPeers) => self.handle_mesh(request).await,
+            | Request::MeshPeers
+            | Request::MeshHubSet { .. }
+            | Request::MeshPresence) => self.handle_mesh(request).await,
             // Relayed by the connection that sent it (ipc_server).
             Request::MeshPeerCall { .. } => Response::Error {
                 code: "INVALID_ARGUMENT".into(),

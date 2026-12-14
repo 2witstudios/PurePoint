@@ -680,6 +680,65 @@ impl MeshStore {
         })
     }
 
+    /// `pu mesh hub set|on|off` on an admin (C33 Rev 2.7): the next policy
+    /// naming `member` (an ID, or a name one computer alone has) the hub and
+    /// `addresses` where members link to it, applied here. `None` turns hub
+    /// mode off and clears the addresses.
+    pub fn set_hub(
+        &self,
+        member: Option<&str>,
+        addresses: Vec<String>,
+        now: i64,
+    ) -> Result<Envelope, MeshError> {
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let mut policy = self.current_policy()?.next(now);
+        let hub = match member {
+            None => None,
+            Some(member) => {
+                let matches: Vec<&RosterEntry> = policy
+                    .members
+                    .iter()
+                    .filter(|entry| entry.id == member || entry.name == member)
+                    .collect();
+                let entry = match matches.as_slice() {
+                    [entry] => *entry,
+                    [] => {
+                        return Err(MeshError::Policy(format!("no member is called {member:?}")));
+                    }
+                    _ => {
+                        return Err(MeshError::Policy(format!(
+                            "{member:?} names more than one member; use its ID"
+                        )));
+                    }
+                };
+                if entry.kind != MemberKind::Computer {
+                    return Err(MeshError::Policy("only a computer can be the hub".into()));
+                }
+                if policy.is_revoked(&entry.id, &entry.cert_serial) {
+                    return Err(MeshError::Policy(
+                        "a revoked member cannot be the hub".into(),
+                    ));
+                }
+                Some(entry.id.clone())
+            }
+        };
+        let addresses = match &hub {
+            None => Vec::new(),
+            Some(_) => check_hub_addresses(addresses)?,
+        };
+        self.audit(
+            now,
+            &format!(
+                "hub member={} addresses={addresses:?}",
+                hub.as_deref().unwrap_or("-")
+            ),
+        );
+        policy.hub = hub;
+        policy.hub_addresses = addresses;
+        self.publish(&root, &policy)
+    }
+
     /// `pu mesh grant` on an admin.
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
@@ -958,3 +1017,35 @@ mod dpapi {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+/// At most this many hub addresses are signed (C33).
+pub const MAX_HUB_ADDRESSES: usize = 8;
+
+/// `host:port` each, with a port, no scheme and no space; at least one and
+/// at most [`MAX_HUB_ADDRESSES`] (C33).
+fn check_hub_addresses(addresses: Vec<String>) -> Result<Vec<String>, MeshError> {
+    if addresses.is_empty() {
+        return Err(MeshError::Policy(
+            "the hub needs at least one address members can reach (`host:port`)".into(),
+        ));
+    }
+    if addresses.len() > MAX_HUB_ADDRESSES {
+        return Err(MeshError::Policy(format!(
+            "at most {MAX_HUB_ADDRESSES} hub addresses"
+        )));
+    }
+    for address in &addresses {
+        let valid = address.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty()
+                && port.parse::<u16>().is_ok_and(|port| port != 0)
+                && !host.contains("://")
+                && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+        });
+        if !valid {
+            return Err(MeshError::Policy(format!(
+                "{address:?} is not a hub address: use host:port"
+            )));
+        }
+    }
+    Ok(addresses)
+}

@@ -48,7 +48,7 @@ impl fmt::Debug for Credentials {
 }
 
 impl Credentials {
-    fn certified_key(&self) -> Arc<CertifiedKey> {
+    pub(crate) fn certified_key(&self) -> Arc<CertifiedKey> {
         Arc::new(CertifiedKey::new(
             vec![CertificateDer::from(self.cert_der.clone())],
             Arc::new(MachineKey(self.key.clone())),
@@ -137,7 +137,7 @@ impl ResolvesClientCert for OwnCert {
 /// which is what its provider's deprecation notes; the key exchanges are
 /// named here anyway.)
 #[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     use rustls::crypto::ring as r;
     Arc::new(CryptoProvider {
         cipher_suites: vec![
@@ -187,7 +187,11 @@ pub fn server_config(
             name: super::server_name(&me.member_id),
             key: me.certified_key(),
         }));
-    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    // `pu-hub/1` is accepted here and refused after the handshake by a
+    // computer that isn't the hub (C35): the refusal is audited as
+    // NOT_THE_HUB and the connection closed; the linking member sees the
+    // link fail and keeps retrying.
+    config.alpn_protocols = vec![super::ALPN_PEER.to_vec(), super::ALPN_HUB.to_vec()];
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
@@ -205,6 +209,17 @@ pub fn client_config(
     expected: &str,
     clock: Arc<dyn TimeProvider>,
 ) -> Result<rustls::ClientConfig, Error> {
+    client_config_for(trust, me, expected, clock, super::ALPN_PEER)
+}
+
+/// [`client_config`] offering `alpn` only (`pu-hub/1` for a link, C35).
+pub fn client_config_for(
+    trust: &Trust,
+    me: &Credentials,
+    expected: &str,
+    clock: Arc<dyn TimeProvider>,
+    alpn: &[u8],
+) -> Result<rustls::ClientConfig, Error> {
     let mut config = rustls::ClientConfig::builder_with_details(provider(), clock)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -213,7 +228,7 @@ pub fn client_config(
             expected: expected.to_string(),
         }))
         .with_client_cert_resolver(Arc::new(OwnCert(me.certified_key())));
-    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     config.resumption = Resumption::disabled();
     config.enable_early_data = false;
     config.enable_secret_extraction = false;
@@ -337,6 +352,47 @@ pub fn parse_hosts(text: &str) -> Result<Vec<IpAddr>, String> {
     Ok(hosts)
 }
 
+/// The local sockets a hub binds for `hubAddresses` (`host:port`): each
+/// address's IPs that are on this computer's interfaces, of any class (a
+/// hub may be public, ruling 2), never a wildcard. A name or an IP that
+/// isn't local (a router forwarding to this computer) binds nothing here.
+pub async fn hub_sockets(
+    addresses: &[String],
+    remembered: &mut HashMap<String, Vec<SocketAddr>>,
+) -> Vec<SocketAddr> {
+    let local: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .map(|interfaces| interfaces.into_iter().map(|i| i.ip()).collect())
+        .unwrap_or_default();
+    remembered.retain(|address, _| addresses.contains(address));
+    let mut sockets = Vec::new();
+    for address in addresses {
+        // A slow or failed lookup keeps what this name resolved to last, so
+        // a DNS hiccup never unbinds a working hub socket (P4 gate).
+        let found = match tokio::time::timeout(
+            super::link::LOOKUP_DEADLINE,
+            tokio::net::lookup_host(address.as_str()),
+        )
+        .await
+        {
+            Ok(Ok(found)) => {
+                let found: Vec<SocketAddr> = found.collect();
+                remembered.insert(address.clone(), found.clone());
+                found
+            }
+            _ => remembered.get(address).cloned().unwrap_or_default(),
+        };
+        for socket in found {
+            if !socket.ip().is_unspecified()
+                && local.contains(&socket.ip())
+                && !sockets.contains(&socket)
+            {
+                sockets.push(socket);
+            }
+        }
+    }
+    sockets
+}
+
 /// This computer's addresses the listener binds by default: private IPv4
 /// and the tailnet, as the bridge does (C21 P2).
 pub fn interface_addresses() -> Vec<IpAddr> {
@@ -402,6 +458,7 @@ pub struct Listener {
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     task: tokio::task::JoinHandle<()>,
     advertising: Option<Advertising>,
+    shared: Arc<Accepting>,
 }
 
 /// What the listener advertises over DNS-SD (C23): its member ID and mesh
@@ -449,8 +506,16 @@ impl Listener {
         advertising: Option<Advertising>,
     ) -> Self {
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let task = tokio::spawn(rebind_loop(
+        let shared = Arc::new(Accepting {
             engine,
+            limits: config.limits,
+            per_ip: RateLimit::new(config.limits.new_per_minute),
+            per_member: RateLimit::new(config.limits.new_per_minute),
+            refusal_lines: RateLimit::new(1),
+            handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
+        });
+        let task = tokio::spawn(rebind_loop(
+            shared.clone(),
             config,
             listening.clone(),
             advertising.clone(),
@@ -459,7 +524,14 @@ impl Listener {
             listening,
             task,
             advertising,
+            shared,
         }
+    }
+
+    /// This listener's admission state, for a session that arrives by
+    /// dial-back (C34): it counts under the same C25 caps (ruling 7).
+    pub(crate) fn accepting(&self) -> Arc<Accepting> {
+        self.shared.clone()
     }
 
     /// The addresses being listened on now.
@@ -504,38 +576,74 @@ impl Drop for Bound {
 }
 
 async fn rebind_loop(
-    engine: Arc<crate::engine::Engine>,
+    shared: Arc<Accepting>,
     config: ListenConfig,
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     advertising: Option<Advertising>,
 ) {
-    let shared = Arc::new(Accepting {
-        engine,
-        limits: config.limits,
-        per_ip: RateLimit::new(config.limits.new_per_minute),
-        per_member: RateLimit::new(config.limits.new_per_minute),
-        refusal_lines: RateLimit::new(1),
-        handshakes: Arc::new(tokio::sync::Semaphore::new(config.limits.sessions.max(1))),
-    });
-    let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
+    let mut bound: HashMap<SocketAddr, Bound> = HashMap::new();
     let mut failures = BindFailures::default();
+    let mut ignored_hub_addresses = false;
+    let mut remembered = HashMap::new();
+    let mut changes = shared.engine.mesh_changes();
+    let mut first = true;
     loop {
-        let wanted = config.hosts.clone().unwrap_or_else(interface_addresses);
-        bound.retain(|ip, _| wanted.contains(ip));
-        failures.keep(&wanted);
-        for ip in wanted {
-            if bound.contains_key(&ip) {
+        if !first {
+            // The next rescan, or at once on a mesh change: a hub turned off
+            // stops serving its public face without waiting (P4 gate).
+            tokio::select! {
+                () = tokio::time::sleep(config.rescan) => {}
+                _ = changes.changed() => {}
+            }
+        }
+        first = false;
+        let ips = config.hosts.clone().unwrap_or_else(interface_addresses);
+        let mut wanted: Vec<SocketAddr> = ips
+            .iter()
+            .map(|&ip| SocketAddr::new(ip, config.port))
+            .collect();
+        let lan = wanted.clone();
+        // The hub's own front door (C33 Rev 2.7 ruling 2): only the computer
+        // the policy names binds `hubAddresses` and the signed hub
+        // addresses, which may be public. Its front-door limits are the same
+        // accept loop's, before TLS.
+        let configured = crate::engine::configured_hub_addresses();
+        if shared.engine.is_mesh_hub() {
+            let mut names = configured.clone();
+            if let Some(policy) = shared.engine.mesh_policy() {
+                for address in &policy.hub_addresses {
+                    if !names.contains(address) {
+                        names.push(address.clone());
+                    }
+                }
+            }
+            for address in hub_sockets(&names, &mut remembered).await {
+                if !wanted.contains(&address) {
+                    wanted.push(address);
+                }
+            }
+            ignored_hub_addresses = false;
+        } else if !configured.is_empty() && !ignored_hub_addresses {
+            tracing::info!(
+                "hubAddresses is set, but the mesh policy doesn't name this computer the hub: ignored"
+            );
+            ignored_hub_addresses = true;
+        }
+        bound.retain(|address, _| wanted.contains(address));
+        failures.keep(&wanted.iter().map(SocketAddr::ip).collect::<Vec<_>>());
+        for wanted_address in wanted {
+            if bound.contains_key(&wanted_address) {
                 continue;
             }
-            match tokio::net::TcpListener::bind((ip, config.port)).await {
+            let ip = wanted_address.ip();
+            match tokio::net::TcpListener::bind(wanted_address).await {
                 Ok(listener) => {
-                    let address = listener
-                        .local_addr()
-                        .unwrap_or(SocketAddr::new(ip, config.port));
+                    let address = listener.local_addr().unwrap_or(wanted_address);
                     tracing::info!(%address, "mesh listener bound");
                     failures.bound(ip);
-                    let task = tokio::spawn(accept_loop(listener, shared.clone()));
-                    bound.insert(ip, Bound { address, task });
+                    let hub_face = !lan.contains(&wanted_address);
+                    let task = tokio::spawn(accept_loop(listener, shared.clone(), hub_face));
+                    bound.insert(wanted_address, Bound { address, task });
                 }
                 // Loud once per address and kind of failure, then quiet
                 // until it changes (every rescan retries).
@@ -544,7 +652,7 @@ async fn rebind_loop(
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => tracing::error!(
                     %ip,
-                    port = config.port,
+                    port = wanted_address.port(),
                     "the mesh port is in use; set meshPort in the daemon config to another port"
                 ),
                 Err(error) => {
@@ -563,7 +671,6 @@ async fn rebind_loop(
         if changed && let Some(advertising) = &advertising {
             advertising.update(&addresses);
         }
-        tokio::time::sleep(config.rescan).await;
     }
 }
 
@@ -589,7 +696,7 @@ impl BindFailures {
     }
 }
 
-struct Accepting {
+pub(crate) struct Accepting {
     engine: Arc<crate::engine::Engine>,
     limits: Limits,
     per_ip: RateLimit,
@@ -612,7 +719,19 @@ impl Accepting {
     }
 }
 
-async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) {
+/// The key a source is rate-limited by: its address, or on the hub's
+/// public face its IPv6 /64, which one host can fill (P4 gate, ruling c).
+fn rate_key(ip: IpAddr, hub_face: bool) -> String {
+    match ip {
+        IpAddr::V6(v6) if hub_face => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        ip => ip.to_string(),
+    }
+}
+
+async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>, hub_face: bool) {
     loop {
         let (tcp, address) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -627,7 +746,7 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) 
             shared.refused_before_tls(address, "error:PEER_BUSY:sessions");
             continue;
         }
-        if !shared.per_ip.allow(&address.ip().to_string()) {
+        if !shared.per_ip.allow(&rate_key(address.ip(), hub_face)) {
             shared.refused_before_tls(address, "error:PEER_BUSY:rate");
             continue;
         }
@@ -635,18 +754,141 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) 
             shared.refused_before_tls(address, "error:PEER_BUSY:handshakes");
             continue;
         };
-        tokio::spawn(accept_one(tcp, address, shared.clone(), handshake));
+        tokio::spawn(front_door(tcp, address, shared.clone(), handshake));
     }
 }
 
-/// C22 steps 2–6 for one connection.
-async fn accept_one(
-    tcp: tokio::net::TcpStream,
+/// Where an inbound session's bytes came from.
+#[derive(Debug, Clone)]
+pub(crate) enum Origin {
+    /// A TCP connection from the peer.
+    Direct,
+    /// Spliced by the hub `hub` for a client at `source` (C34). C25 counts
+    /// it by `source`, never the hub's address (ruling 7).
+    Hub { hub: String },
+}
+
+/// How long the front door waits for a connection's first message (C34).
+pub(crate) const FRONT_DOOR_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The front door (C33, C34): read the first message, then hand the
+/// connection to this computer's edge (its own name), to the hub's
+/// splice (another member's name, on the hub), or to the hub's dial-back
+/// matching (`PUSPLICE`). Anything else closes with nothing sent.
+async fn front_door(
+    mut tcp: tokio::net::TcpStream,
     address: SocketAddr,
     shared: Arc<Accepting>,
     handshake: tokio::sync::OwnedSemaphorePermit,
 ) {
     let _ = tcp.set_nodelay(true);
+    let mut first = [0u8; 1];
+    match tokio::time::timeout(FRONT_DOOR_DEADLINE, tcp.peek(&mut first)).await {
+        Ok(Ok(1)) => {}
+        _ => return,
+    }
+    if first[0] == super::hub::splice::PREAMBLE[0] {
+        // The front-door slot is held until the preamble is matched (ruling
+        // c), so unfinished preambles count against the pending reads.
+        if shared.engine.is_mesh_hub() {
+            super::hub::splice::accept_dial_back(shared.engine.clone(), tcp, address, handshake)
+                .await;
+        }
+        return;
+    }
+    let (hello, read) = match super::hub::hello::read(&mut tcp, FRONT_DOOR_DEADLINE).await {
+        Ok(read) => read,
+        Err(refused) => {
+            shared.refused_before_tls(address, &format!("error:hello:{refused:?}"));
+            return;
+        }
+    };
+    let Ok(identity) = shared.engine.mesh_identity() else {
+        return;
+    };
+    let own = super::server_name(&identity.me.member_id);
+    match hello.server_name {
+        // Another member's name, at the hub: a session to splice (C34).
+        Some(name) if name != own && shared.engine.is_mesh_hub() => {
+            drop(handshake);
+            super::hub::splice::splice_client(shared.engine.clone(), tcp, read, address, &name)
+                .await;
+        }
+        // This computer's own edge. A name that isn't its own, at a
+        // computer that isn't the hub, still meets TLS, which answers
+        // `access_denied` as P2 does (C21 Rev 2.5.2: PEER_IDENTITY).
+        Some(_) => {
+            serve_tls(
+                super::prefixed::Prefixed::new(read, tcp),
+                address,
+                Origin::Direct,
+                shared,
+                handshake,
+            )
+            .await
+        }
+        None => shared.refused_before_tls(address, "error:server_name"),
+    }
+}
+
+/// A session the hub spliced: this computer connected back to the hub
+/// over `tcp` and now answers the client's handshake as a server (C34),
+/// admitted under the same C25 caps as a direct one (ruling 7).
+pub(crate) async fn serve_spliced(
+    tcp: tokio::net::TcpStream,
+    source: SocketAddr,
+    hub: String,
+    shared: Arc<Accepting>,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+) {
+    let _ = tcp.set_nodelay(true);
+    serve_tls(tcp, source, Origin::Hub { hub }, shared, handshake).await;
+}
+
+impl Accepting {
+    /// Admission state with `limits` and no listener: a member with its
+    /// listener off still answers dial-backs (C34; it is reached only
+    /// through the hub).
+    pub(crate) fn new(engine: Arc<crate::engine::Engine>, limits: Limits) -> Arc<Self> {
+        Arc::new(Self {
+            engine,
+            limits,
+            per_ip: RateLimit::new(limits.new_per_minute),
+            per_member: RateLimit::new(limits.new_per_minute),
+            refusal_lines: RateLimit::new(1),
+            handshakes: Arc::new(tokio::sync::Semaphore::new(limits.sessions.max(1))),
+        })
+    }
+
+    /// C22 step 1 and C25's source rate for a dial-back from `source`
+    /// (ruling 7): a handshake slot, or `PEER_BUSY` with nothing dialled.
+    pub(crate) fn admit_dial_back(
+        &self,
+        source: SocketAddr,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, &'static str> {
+        if self.engine.mesh_sessions().inbound() >= self.limits.sessions {
+            return Err("sessions");
+        }
+        if !self.per_ip.allow(&source.ip().to_string()) {
+            return Err("rate");
+        }
+        self.handshakes
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "handshakes")
+    }
+}
+
+/// C22 steps 2–6 for one connection.
+async fn serve_tls<S>(
+    tcp: S,
+    address: SocketAddr,
+    origin: Origin,
+    shared: Arc<Accepting>,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let engine = &shared.engine;
     // Snapshot the global close generation before reading the mesh identity,
     // so a leave + rejoin during the TLS handshake cannot register under the
@@ -686,9 +928,13 @@ async fn accept_one(
         || "-".to_string(),
         |alpn| String::from_utf8_lossy(alpn).into_owned(),
     );
+    let via = match &origin {
+        Origin::Direct => String::new(),
+        Origin::Hub { hub } => format!(" via_hub={}", super::ingress::field(hub)),
+    };
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
-            "session={} event=open peer={} address={} alpn={} outcome={}",
+            "session={} event=open peer={} address={} alpn={} outcome={}{via}",
             super::ingress::field(session),
             super::ingress::field(&member),
             super::ingress::field(&address.to_string()),
@@ -698,7 +944,8 @@ async fn accept_one(
     };
     // C21: nothing falls back to a default protocol, and `pu-peer/1` is
     // between computers (a device waits for `pu-device/1`, MESH-PHONE).
-    if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
+    let link = tls.get_ref().1.alpn_protocol() == Some(super::ALPN_HUB);
+    if !link && tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
         audit("-", "error:alpn");
         return;
     }
@@ -719,6 +966,25 @@ async fn accept_one(
             _ => "refused".into(),
         };
         audit("-", &format!("error:{code}"));
+        return;
+    }
+    // A link to the hub (C35): only the computer the policy names, and
+    // it holds no session-registry entry (C37 bounds links on their own).
+    if link {
+        if !engine.is_mesh_hub() || matches!(origin, Origin::Hub { .. }) {
+            audit(
+                "-",
+                &format!("error:{}", crate::engine_state::codes::NOT_THE_HUB),
+            );
+            return;
+        }
+        let Ok(key) =
+            super::link::exported::<rustls::server::ServerConnectionData>(tls.get_ref().1)
+        else {
+            return;
+        };
+        drop(handshake);
+        super::link::serve_hub(engine.clone(), tls, key, cert, address).await;
         return;
     }
     let ours = super::peer::Hello::ours(&identity);
@@ -755,6 +1021,11 @@ async fn accept_one(
     match registered {
         Ok(guard) => {
             audit(&guard.id.to_string(), "ok");
+            if matches!(origin, Origin::Hub { .. }) {
+                engine
+                    .mesh_sessions()
+                    .set_route(guard.id, super::sessions::RouteKind::Hub);
+            }
             // Step 6, the hello, runs inside the session.
             super::peer::serve_inbound(engine.clone(), tls, peer, ours, Some(guard), inbound, None)
                 .await;

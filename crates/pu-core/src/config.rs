@@ -35,6 +35,45 @@ pub struct GlobalAgentSettings {
     /// The mesh ingress limits (C25 Rev 2.5), read when the daemon starts.
     #[serde(default, skip_serializing_if = "MeshLimits::is_unset")]
     pub mesh_limits: MeshLimits,
+    /// Where this computer answers as the mesh hub, `host:port` (C33 Rev
+    /// 2.7). Bound only while the signed policy names this computer the
+    /// hub; may be public (ruling 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hub_addresses: Vec<String>,
+    /// The hub's limits (C37 Rev 2.7), read when the daemon starts.
+    #[serde(default, skip_serializing_if = "MeshHubLimits::is_unset")]
+    pub mesh_hub_limits: MeshHubLimits,
+}
+
+/// The hub's limits (C37 Rev 2.7, starting values). An unset or zero value
+/// keeps the daemon's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshHubLimits {
+    /// Splices in flight in all (default 64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splices: Option<u32>,
+    /// Splices in flight to one member (default 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_splices: Option<u32>,
+    /// Splices in flight from one source address (default 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_splices: Option<u32>,
+    /// Splices waiting for a dial-back (default 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<u32>,
+    /// MiB a second per splice (default 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splice_mib_per_second: Option<u32>,
+    /// MiB a second across one member's splices (default 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_mib_per_second: Option<u32>,
+}
+
+impl MeshHubLimits {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The mesh ingress limits (C25 Rev 2.5). An unset or zero value keeps the
@@ -134,6 +173,8 @@ impl Default for GlobalAgentSettings {
             daemon_limits: DaemonLimits::default(),
             mesh_port: None,
             mesh_limits: MeshLimits::default(),
+            hub_addresses: Vec::new(),
+            mesh_hub_limits: MeshHubLimits::default(),
         }
     }
 }
