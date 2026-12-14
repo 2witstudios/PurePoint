@@ -121,11 +121,21 @@ async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by
         !path(&b, &b.member_id).exists(),
         "no socket for this computer"
     );
+    // The transport binds, then makes the socket owner-only (its directory
+    // is 0700 from the start), so wait for the mode rather than read it once.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&to_a).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "owner-only");
+        until("A's socket is owner-only", || {
+            std::fs::metadata(&to_a).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o600)
+        })
+        .await;
+        let dir = std::fs::metadata(to_a.parent().unwrap()).unwrap();
+        assert_eq!(
+            dir.permissions().mode() & 0o777,
+            0o700,
+            "owner-only directory"
+        );
     }
 
     let mut client = Client::connect(&to_a).await;
