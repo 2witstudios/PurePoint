@@ -423,7 +423,7 @@ pub async fn accept_dial_back(engine: Arc<Engine>, tcp: TcpStream, address: Sock
     let Some(pending) = engine.mesh_splices().lock().pending.remove(&splice) else {
         return;
     };
-    let Some(mesh_id) = engine.mesh_policy().map(|policy| policy.mesh_id) else {
+    let Some(mesh_id) = engine.mesh_policy().map(|policy| policy.mesh_id.clone()) else {
         return;
     };
     // The key of the link the splice was asked on, if that link is still up.

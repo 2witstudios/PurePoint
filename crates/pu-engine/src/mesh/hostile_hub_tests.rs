@@ -434,7 +434,7 @@ async fn given_a_repeated_splice_should_serve_it_once() {
     // A dial-back whose ID was already used is closed at the hub.
     let (hub_id, _, key) = m.a.engine.mesh_link().dial_back_target().unwrap();
     assert_eq!(hub_id, m.hub.member_id);
-    let mesh_id = m.a.engine.mesh_policy().unwrap().mesh_id;
+    let mesh_id = m.a.engine.mesh_policy().unwrap().mesh_id.clone();
     let line = crate::mesh::hub::splice::preamble(&key, "never-issued", &m.a.member_id, &mesh_id);
     let mut stray = TcpStream::connect(m.hub_address).await.unwrap();
     stray.write_all(line.as_bytes()).await.unwrap();

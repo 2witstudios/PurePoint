@@ -225,8 +225,8 @@ impl LinkState {
 fn link_target(engine: &Engine) -> Option<(String, Vec<String>)> {
     let policy = engine.mesh_policy()?;
     let me = engine.mesh_identity().ok()?.me.member_id;
-    let hub = policy.hub?;
-    (hub != me && !policy.hub_addresses.is_empty()).then_some((hub, policy.hub_addresses))
+    let hub = policy.hub.clone()?;
+    (hub != me && !policy.hub_addresses.is_empty()).then(|| (hub, policy.hub_addresses.clone()))
 }
 
 /// MACH-016's backoff: 1, 2, 4, 8, then 15 s, with equal jitter.

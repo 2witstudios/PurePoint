@@ -479,6 +479,11 @@ impl Engine {
     pub(crate) fn mesh_edge(
         &self,
     ) -> Result<(crate::mesh::Identity, Arc<rustls::ServerConfig>), Refusal> {
+        self.mesh_edge_state()
+            .map(|state| (state.identity, state.server))
+    }
+
+    fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
         let mut cache = self
             .mesh_edge
             .lock()
@@ -486,9 +491,9 @@ impl Engine {
         if let Some(state) = cache.as_ref()
             && now() < state.expires_at
         {
-            return Ok((state.identity.clone(), state.server.clone()));
+            return Ok(state.clone());
         }
-        let (identity, expires_at) = self.load_mesh_identity()?;
+        let (identity, expires_at, policy) = self.load_mesh_identity()?;
         let server = crate::mesh::edge::server_config(
             &identity.trust,
             &identity.me,
@@ -501,12 +506,14 @@ impl Engine {
                 message: format!("the mesh TLS configuration failed: {error}"),
             })
         })?;
-        *cache = Some(crate::mesh::EdgeState {
-            identity: identity.clone(),
-            server: server.clone(),
+        let state = crate::mesh::EdgeState {
+            identity,
+            server,
             expires_at,
-        });
-        Ok((identity, server))
+            policy,
+        };
+        *cache = Some(state.clone());
+        Ok(state)
     }
 
     /// Forget the cached session identity: the mesh state changed.
@@ -524,8 +531,8 @@ impl Engine {
     }
 
     /// The verified policy in force, if any.
-    pub(crate) fn mesh_policy(&self) -> Option<Policy> {
-        self.mesh.get()?.policy().ok()?
+    pub(crate) fn mesh_policy(&self) -> Option<Arc<Policy>> {
+        self.mesh_edge_state().ok().map(|state| state.policy)
     }
 
     /// The signed envelope of the policy in force, to hand on (C36).
@@ -535,11 +542,10 @@ impl Engine {
 
     /// Whether the policy in force names this computer the hub (C33).
     pub(crate) fn is_mesh_hub(&self) -> bool {
-        let Some(hub) = self.mesh_policy().and_then(|policy| policy.hub) else {
-            return false;
-        };
-        self.mesh_identity()
-            .is_ok_and(|identity| identity.me.member_id == hub)
+        // From the cached edge state: no disk read (ruling d).
+        self.mesh_edge_state().is_ok_and(|state| {
+            state.policy.hub.as_deref() == Some(state.identity.me.member_id.as_str())
+        })
     }
 
     /// The hub asked this computer to connect back for a splice (C34):
@@ -641,7 +647,7 @@ impl Engine {
     }
 
     fn mesh_hub_status(&self) -> Option<pu_core::protocol::MeshHubStatus> {
-        let hub = self.mesh_policy()?.hub?;
+        let hub = self.mesh_policy()?.hub.clone()?;
         let is_hub = self.is_mesh_hub();
         let linked = self
             .mesh_link
@@ -686,7 +692,7 @@ impl Engine {
         });
     }
 
-    fn load_mesh_identity(&self) -> Result<(crate::mesh::Identity, i64), Refusal> {
+    fn load_mesh_identity(&self) -> Result<(crate::mesh::Identity, i64, Arc<Policy>), Refusal> {
         let store = self.mesh_store()?;
         let not_in_mesh = || {
             Box::new(Response::Error {
@@ -719,6 +725,7 @@ impl Engine {
                 policy_version: policy.version,
             },
             me.expires_at,
+            Arc::new(policy),
         ))
     }
 
@@ -958,13 +965,26 @@ impl Engine {
     }
 
     pub(super) async fn handle_mesh(&self, request: Request) -> Response {
+        // A read changes nothing: it must not look like a mesh change, which
+        // resets the link's backoff and sets every link announcing (P4 gate).
+        let read_only = matches!(
+            request,
+            Request::MeshStatus
+                | Request::MeshPresence
+                | Request::MeshPeers
+                | Request::MeshPolicyGet
+                | Request::MeshAdminExport
+                | Request::MeshJoin { bundle: None }
+        );
         let response = match self.mesh_request(request).await {
             Ok(response) => response,
             Err(refusal) => *refusal,
         };
         // A create, join, sign, grant, revoke, leave or apply may have
         // changed what a session presents.
-        self.invalidate_mesh_edge();
+        if !read_only {
+            self.invalidate_mesh_edge();
+        }
         response
     }
 
