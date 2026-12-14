@@ -468,7 +468,28 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
 mod detail {
     use pu_core::protocol::{ErrorDetail, Response};
 
-    use super::super::relay::{Detail, ERROR_LINE, completes};
+    use super::super::relay::{DETAILED, Detail, ERROR_LINE, completes};
+
+    /// Every code the relay details is one the clients' C43 table shows
+    /// (`docs/reference/fixtures/mesh-errors/errors.json`), spelled alike.
+    #[test]
+    fn given_the_clients_error_table_should_name_every_detailed_code() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/reference/fixtures/mesh-errors/errors.json"
+        );
+        let table: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let codes: Vec<&str> = table["codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["code"].as_str().unwrap())
+            .collect();
+        for code in DETAILED {
+            assert!(codes.contains(code), "{code} is not in the clients' table");
+        }
+    }
 
     #[test]
     fn given_a_first_line_should_complete_only_a_refusal_or_a_socket_health() {

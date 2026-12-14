@@ -39,7 +39,7 @@ use crate::engine::Engine;
 const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The codes whose errors carry C43's detail.
-const DETAILED: &[&str] = &[
+pub(super) const DETAILED: &[&str] = &[
     crate::principal::NOT_GRANTED,
     crate::engine_state::codes::REVOKED,
     crate::engine_state::codes::PEER_UNREACHABLE,
