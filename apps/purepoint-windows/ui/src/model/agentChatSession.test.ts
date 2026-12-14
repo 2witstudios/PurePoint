@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RuntimeRequest, Snapshot } from '../protocol';
 import {
+  type ChatStatus,
   accountPlan,
   agentDisplayName,
   agentLoginCommand,
@@ -8,12 +9,21 @@ import {
   chatBanners,
   chatCost,
   chatStatus,
+  compactingSince,
+  compactionDivider,
+  compactionDividerLabel,
+  compactionLiveDetail,
+  compactionLiveTitle,
+  contextLine,
   currentModeLabel,
   currentModelLabel,
   headerText,
+  headerTier,
   mcpSummary,
   planSteps,
   queuedChipText,
+  showsSecondaryChips,
+  statusLabel,
   usageSummary,
 } from './agentChatSession.ts';
 
@@ -102,6 +112,7 @@ describe('chatStatus', () => {
       label: 'Working · 0:48',
       accessibleLabel: 'Status: Working',
       spinner: false,
+      clock: '0:48',
     });
   });
 
@@ -115,6 +126,7 @@ describe('chatStatus', () => {
       label: 'Reviewing · 0:48',
       accessibleLabel: 'Status: Reviewing',
       spinner: false,
+      clock: '0:48',
     });
     expect(chatStatus({ ...base }, 49_500, true).label).toBe('Ready');
   });
@@ -143,6 +155,7 @@ describe('chatStatus', () => {
       label: 'Retrying 2/5 · 0:08',
       accessibleLabel: 'Status: Retrying, attempt 2 of 5',
       spinner: true,
+      clock: '0:08',
     });
     expect(paused({ kind: 'retrying', message: 'x', since_ms: 9_000 }).label).toBe(
       'Retrying · 0:01',
@@ -171,6 +184,7 @@ describe('chatStatus', () => {
       label: 'Compacting · 0:21',
       accessibleLabel: 'Status: Compacting',
       spinner: true,
+      clock: '0:21',
     });
     expect(
       paused({ kind: 'rate_limited', message: '', next_retry_at_ms: 13_000, since_ms: 0 }).label,
@@ -242,6 +256,8 @@ describe('usage', () => {
       badge: '38%',
       label: 'Context used: 38 percent of 200k tokens',
       headline: '76k of 200k',
+      compactAt: null,
+      caption: 'context used',
       rows: [
         { label: 'Input', value: '48.2k' },
         { label: 'Cached', value: '21.6k' },
@@ -575,5 +591,212 @@ describe('planSteps', () => {
 describe('queuedChipText', () => {
   it('given a queued message should quote it on one line', () => {
     expect(queuedChipText('Also update\nthe Linux guide ')).toBe('“Also update the Linux guide”');
+  });
+});
+
+describe('headerTier', () => {
+  it('given pane widths should pick each tier at its breakpoint', () => {
+    expect(headerTier(900)).toBe('full');
+    expect(headerTier(600)).toBe('full');
+    expect(headerTier(599.5)).toBe('compact');
+    expect(headerTier(440)).toBe('compact');
+    expect(headerTier(439)).toBe('tight');
+    expect(headerTier(320)).toBe('tight');
+    expect(headerTier(319)).toBe('minimal');
+    expect(headerTier(0)).toBe('minimal');
+  });
+
+  it('given each tier should keep cost, plan and shells in the row only to the compact width', () => {
+    expect(showsSecondaryChips('full')).toBe(true);
+    expect(showsSecondaryChips('compact')).toBe(true);
+    expect(showsSecondaryChips('tight')).toBe(false);
+    expect(showsSecondaryChips('minimal')).toBe(false);
+  });
+});
+
+describe('statusLabel', () => {
+  const running = (startedAt: number) =>
+    chatStatus(
+      {
+        ...base,
+        turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: startedAt },
+      },
+      72_000,
+    );
+  const paused = (activity: NonNullable<NonNullable<Snapshot['session']>['activity']>) =>
+    chatStatus(
+      {
+        ...base,
+        turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 },
+        session: { activity },
+      },
+      21_000,
+    );
+
+  it('given each tier the status should drop its word before its timer', () => {
+    const working = running(0);
+    expect(statusLabel(working, 'full')).toBe('Working · 1:12');
+    expect(statusLabel(working, 'compact')).toBe('1:12');
+    expect(statusLabel(working, 'tight')).toBeNull();
+    expect(statusLabel(working, 'minimal')).toBeNull();
+    const ready = chatStatus(null, 0);
+    expect(statusLabel(ready, 'full')).toBe('Ready');
+    expect(statusLabel(ready, 'compact')).toBeNull();
+    const waiting: ChatStatus = {
+      kind: 'waiting',
+      label: 'Waiting for you',
+      accessibleLabel: 'Status: Waiting for you',
+      spinner: false,
+    };
+    expect(statusLabel(waiting, 'compact')).toBeNull();
+    const retrying = paused({
+      kind: 'retrying',
+      message: '',
+      attempt: 2,
+      max_attempts: 5,
+      since_ms: 13_000,
+    });
+    expect(statusLabel(retrying, 'compact')).toBe('0:08');
+    const reviewing = chatStatus(
+      { ...base, turn: { id: 't', status: 'running', acknowledged: true, started_at_ms: 0 } },
+      72_000,
+      true,
+    );
+    expect(statusLabel(reviewing, 'compact')).toBe('1:12');
+    expect(statusLabel(paused({ kind: 'overloaded', message: '', since_ms: 0 }), 'compact')).toBe(
+      null,
+    );
+  });
+
+  it('given a compaction the status should keep its word to the tight width', () => {
+    const compacting = paused({ kind: 'compacting', message: '', since_ms: 0 });
+    expect(statusLabel(compacting, 'full')).toBe('Compacting · 0:21');
+    expect(statusLabel(compacting, 'compact')).toBe('Compacting · 0:21');
+    expect(statusLabel(compacting, 'tight')).toBe('Compacting');
+    expect(statusLabel(compacting, 'minimal')).toBeNull();
+    expect(compacting.accessibleLabel).toBe('Status: Compacting');
+  });
+});
+
+describe('contextLine', () => {
+  const line = (
+    used: number,
+    {
+      window = 200_000,
+      compactAt = 167_000,
+      compacting = false,
+    }: { window?: number | null; compactAt?: number | null; compacting?: boolean } = {},
+  ) =>
+    contextLine(
+      {
+        context_used: used,
+        ...(window === null ? {} : { context_window: window }),
+        ...(compactAt === null ? {} : { compact_at: compactAt }),
+      },
+      compacting,
+    );
+
+  it('given low, mid and near-compaction usage should fill and colour against the mark', () => {
+    const low = line(24_000);
+    expect(low?.fraction).toBeCloseTo(0.12, 4);
+    expect(low?.mark).toBeCloseTo(0.835, 4);
+    expect(low?.tone).toBe('room');
+    expect(line(110_000)?.tone).toBe('room');
+    expect(line(125_250)?.tone).toBe('near');
+    expect(line(158_000)?.tone).toBe('near');
+    expect(line(158_650)?.tone).toBe('critical');
+    expect(line(199_000)?.tone).toBe('critical');
+    expect(line(400_000)?.fraction).toBe(1);
+  });
+
+  it('given no reported compaction point should show no mark and a neutral fill', () => {
+    const codex = line(160_000, { window: 258_400, compactAt: null });
+    expect(codex?.mark).toBeNull();
+    expect(codex?.tone).toBe('neutral');
+    expect(codex?.helpText).toBe('160k of 258k');
+    expect(codex?.accessibleLabel).toBe('Context used: 62 percent of 258k tokens.');
+    expect(line(10, { compactAt: 300_000 })?.mark).toBeNull();
+    expect(line(10, { compactAt: 0 })?.mark).toBeNull();
+  });
+
+  it('given no window should keep the plain border', () => {
+    expect(line(50_000, { window: null })).toBeNull();
+    expect(line(50_000, { window: 0 })).toBeNull();
+    expect(contextLine(undefined)).toBeNull();
+  });
+
+  it('given a compaction should turn the fill to the accent', () => {
+    expect(line(165_000, { compacting: true })?.tone).toBe('compacting');
+  });
+
+  it('given a mark should say how far it is in the help and to screen readers', () => {
+    const mid = line(110_000);
+    expect(mid?.helpText).toBe('110k of 200k · compacts at 167k (57k left)');
+    expect(mid?.accessibleLabel).toBe('Context used: 55 percent of 200k tokens. Compacts at 167k.');
+    expect(line(170_000)?.helpText).toBe('170k of 200k · compacts at 167k (0 left)');
+  });
+
+  it('given the compaction point should name it in the usage caption', () => {
+    const summary = (compact_at?: number) =>
+      usageSummary({
+        ...base,
+        session: {
+          usage: {
+            context_used: 110_000,
+            context_window: 200_000,
+            ...(compact_at === undefined ? {} : { compact_at }),
+          },
+        },
+      });
+    expect(summary(167_000)?.caption).toBe('context used · compacts at 167k');
+    expect(summary(167_000)?.compactAt).toBe(167_000);
+    expect(summary()?.caption).toBe('context used');
+  });
+});
+
+describe('compaction text', () => {
+  it('given the agent’s stats should say what the compaction did', () => {
+    const stats = {
+      trigger: 'auto' as const,
+      tokens_before: 165_200,
+      tokens_after: 13_600,
+      duration_ms: 24_000,
+    };
+    expect(compactionDivider(stats)).toBe('Compacted automatically · 165k → 13.6k tokens · 0:24');
+    expect(compactionDividerLabel(stats)).toBe(
+      'Compacted automatically, 165k to 13.6k tokens, 0:24',
+    );
+    expect(
+      compactionDivider({
+        trigger: 'manual',
+        tokens_before: 38_596,
+        tokens_after: 13_557,
+        duration_ms: 5_339,
+      }),
+    ).toBe('Compacted · 38.6k → 13.6k tokens · 0:05');
+    expect(compactionDivider({ trigger: 'manual' })).toBe('Compacted');
+    expect(compactionDivider({ duration_ms: 4_400 })).toBe('Compacted · 0:04');
+  });
+
+  it('given no stats should keep the divider’s words', () => {
+    expect(compactionDivider(undefined)).toBe('Earlier messages summarized');
+    expect(compactionDivider({})).toBe('Earlier messages summarized');
+    expect(compactionDividerLabel(undefined)).toBe('Earlier messages summarized');
+  });
+
+  it('given a compacting activity should show the live row with its time', () => {
+    expect(compactingSince({ kind: 'compacting', message: '', since_ms: 1000 })).toBe(1000);
+    expect(compactingSince({ kind: 'retrying', message: '', since_ms: 1000 })).toBeNull();
+    expect(compactingSince(undefined)).toBeNull();
+    expect(compactionLiveTitle(21)).toBe('Compacting the conversation · 0:21');
+    expect(compactionLiveDetail('Claude', 165_000)).toBe(
+      "Claude is summarizing earlier messages (165k tokens) to free its context. It carries on when it's done.",
+    );
+    expect(compactionLiveDetail('Codex', undefined)).toBe(
+      "Codex is summarizing earlier messages to free its context. It carries on when it's done.",
+    );
+    expect(compactionLiveDetail('Codex', 0)).toBe(
+      "Codex is summarizing earlier messages to free its context. It carries on when it's done.",
+    );
   });
 });

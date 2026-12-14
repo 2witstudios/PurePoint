@@ -158,8 +158,9 @@ nonisolated enum ConversationItemBody: Equatable, Sendable {
     case plan(entries: [ConversationPlanEntry])
     case notice(level: String, text: String)
     case webSearch(query: String, results: [ConversationWebResult])
-    /// The agent summarized the conversation so far to free its context.
-    case compaction(summary: String?)
+    /// The agent summarized the conversation so far to free its context; `stats` says what started
+    /// it and what it freed, when the agent reports it.
+    case compaction(summary: String?, stats: ConversationCompactionStats? = nil)
     /// Work handed to another agent; its items name this one as their parent.
     /// Live progress and duration are on the item (`subagentProgress`, `durationMs`).
     case subagent(title: String, agent: String?)
@@ -293,7 +294,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
         case query, results, summary, agent, attachments, mentions, sender, rewind, progress, event, outcome
-        case tool, reason, path, prompt, server, page, review
+        case tool, reason, path, prompt, server, page, review, stats
         case turnId = "turn_id"
         case exitCode = "exit_code"
         case parentItemId = "parent_item_id"
@@ -361,7 +362,10 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
             body = .webSearch(
                 query: string(.query),
                 results: (try? c.decodeIfPresent([ConversationWebResult].self, forKey: .results)) ?? [])
-        case "compaction": body = .compaction(summary: try? c.decodeIfPresent(String.self, forKey: .summary))
+        case "compaction":
+            body = .compaction(
+                summary: try? c.decodeIfPresent(String.self, forKey: .summary),
+                stats: try? c.decodeIfPresent(ConversationCompactionStats.self, forKey: .stats))
         case "subagent":
             body = .subagent(title: string(.title), agent: try? c.decodeIfPresent(String.self, forKey: .agent))
             subagentProgress = try? c.decodeIfPresent(ConversationSubagentProgress.self, forKey: .progress)
@@ -751,6 +755,9 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
     var reportedContextUsed: Int?
     /// The context's size, when the agent says.
     var contextWindow: Int?
+    /// The tokens in the context at which the agent compacts by itself, only when the agent says
+    /// (Claude); never estimated.
+    var compactAt: Int?
     /// What the session has cost so far, only when the agent reports cost.
     var cost: ConversationCost?
 
@@ -758,6 +765,7 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
         case total, last, cost
         case contextUsed = "context_used"
         case contextWindow = "context_window"
+        case compactAt = "compact_at"
     }
 
     init() {}
@@ -768,7 +776,24 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
         last = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .last)
         reportedContextUsed = try? c.decodeIfPresent(Int.self, forKey: .contextUsed)
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+        compactAt = try? c.decodeIfPresent(Int.self, forKey: .compactAt)
         cost = try? c.decodeIfPresent(ConversationCost.self, forKey: .cost)
+    }
+}
+
+/// One compaction's facts, as far as the agent reports them (Claude `compact_metadata`).
+nonisolated struct ConversationCompactionStats: Decodable, Equatable, Sendable {
+    /// `auto` (the agent compacted by itself) or `manual` (someone asked).
+    var trigger: String?
+    var tokensBefore: Int?
+    var tokensAfter: Int?
+    var durationMs: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case trigger
+        case tokensBefore = "tokens_before"
+        case tokensAfter = "tokens_after"
+        case durationMs = "duration_ms"
     }
 }
 

@@ -18,6 +18,9 @@ struct AgentChatMoreMenu: View {
     let actions: AgentChatActions
     /// Panels open as sheets (compact width) rather than popovers.
     var isSheet = false
+    /// What the header row has no room for at its width (Usage…, Plan, Background shells), first.
+    var overflow: [AgentChatHeaderOverflow.Item] = []
+    var onOverflow: (AgentChatHeaderOverflow.Kind) -> Void = { _ in }
 
     @State private var panel: AgentChatMorePanel?
 
@@ -32,8 +35,16 @@ struct AgentChatMoreMenu: View {
 
     var body: some View {
         let items = self.items
-        if !items.isEmpty {
+        if !items.isEmpty || !overflow.isEmpty {
             Menu {
+                ForEach(overflow) { entry in
+                    Button { onOverflow(entry.kind) } label: {
+                        Text(entry.title)
+                        if let detail = entry.detail { Text(detail) }
+                    }
+                    .accessibilityLabel(entry.accessibilityLabel)
+                }
+                if !overflow.isEmpty, !items.isEmpty { Divider() }
                 ForEach(items) { item in
                     if item.startsGroup { Divider() }
                     if let reason = item.disabledReason(running: running) {
@@ -485,17 +496,20 @@ struct AgentChatShellsChip: View {
     let canAct: Bool
     let perform: ((ConversationAction) async -> ConversationActionResult?)?
     var isSheet = false
+    /// "2" instead of "2 shells" (the compact header width).
+    var short = false
 
     @State private var shows = false
 
     var body: some View {
         let shells = AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs())
-        if let text = shells.chipText {
+        if let text = short ? shells.shortChipText : shells.chipText {
             Button { shows = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "terminal").font(.system(size: 11, weight: .medium))
-                    Text(text)
+                    Text(text).lineLimit(1).monospacedDigit()
                 }
+                .fixedSize()
             }
             .buttonStyle(AgentChatChipButtonStyle())
             .accessibilityLabel(shells.chipAccessibilityLabel)

@@ -4,7 +4,7 @@
 // them all: the header, the welcome screen or the transcript with its cards and banners, anything
 // the agent waits on, the plan panel and the composer.
 //
-// Parts: AgentChatHeader (title, status, context ring, usage popover),
+// Parts: AgentChatHeader (title, status, context line, usage popover),
 // AgentChatTranscript (sections, activity groups), AgentChatCards (code, diffs, subagents),
 // AgentChatApprovals, AgentChatBanners, AgentChatPlan, AgentChatComposer. The logic behind them is
 // pure in model/agentChat*.ts.
@@ -20,6 +20,8 @@ import {
   chatBanners,
   chatCost,
   chatStatus,
+  compactingSince,
+  contextLine,
   currentModeLabel,
   currentModelLabel,
   headerText,
@@ -103,10 +105,13 @@ import { OptionsChip } from './AgentChatOptions.tsx';
 import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
 import { clearHandedDraft, handDraftTo, handedDraft } from '../../state/chatDraftHandoff.ts';
 import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
-import { AgentChatShells } from './AgentChatShells.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import type { PlanCardActions } from './AgentChatItems.tsx';
-import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
+import {
+  AgentChatCompactionRow,
+  AgentChatTranscript,
+  type TranscriptContext,
+} from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
@@ -470,6 +475,7 @@ export function AgentChatView({
     return conversation.send(text, ...rest);
   };
   const status = chatStatus(snapshot, now, reviewing);
+  const compactionStart = compactingSince(session?.activity);
   const header = headerText({
     agent,
     title: session?.title,
@@ -909,21 +915,23 @@ export function AgentChatView({
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}
+        contextLine={contextLine(session?.usage, compactionStart !== null)}
         shells={
-          shells.length === 0 ? null : (
-            <AgentChatShells
-              shells={shells}
-              now={now}
-              canStop={capabilities?.background_tasks === true}
-              runAction={runAction}
-              announce={announce}
-            />
-          )
+          shells.length === 0
+            ? null
+            : {
+                shells,
+                now,
+                canStop: capabilities?.background_tasks === true,
+                runAction,
+                announce,
+              }
         }
-        more={
-          moreItems.length === 0 ? null : (
+        more={(overflow) =>
+          moreItems.length === 0 && overflow.length === 0 ? null : (
             <AgentChatMoreMenu
               items={moreItems}
+              overflow={overflow}
               runAction={runAction}
               currentSessionId={sessionId}
               title={header.title}
@@ -975,6 +983,14 @@ export function AgentChatView({
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />
+                {compactionStart !== null && (
+                  <AgentChatCompactionRow
+                    agentName={agent}
+                    sinceMs={compactionStart}
+                    contextUsed={session?.usage?.context_used}
+                    now={now}
+                  />
+                )}
                 {review !== null && (
                   <div
                     className="agent-chat-tool-line agent-chat-reviewing"

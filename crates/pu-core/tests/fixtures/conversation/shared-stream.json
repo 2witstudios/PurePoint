@@ -205,6 +205,12 @@
         "ended_at_ms": 1590,
         "id": "v17:compact",
         "started_at_ms": 1590,
+        "stats": {
+          "duration_ms": 24000,
+          "tokens_after": 13600,
+          "tokens_before": 165200,
+          "trigger": "auto"
+        },
         "status": "completed",
         "summary": "Parser work so far",
         "turn_id": "turn-v17",
@@ -332,6 +338,7 @@
       ],
       "title": "Parser cleanup",
       "usage": {
+        "compact_at": 167000,
         "context_used": 17200,
         "context_window": 200000,
         "cost": {
@@ -366,6 +373,7 @@
       "started_at_ms": 1460,
       "status": "completed",
       "usage": {
+        "compact_at": 167000,
         "context_used": 17200,
         "context_window": 200000,
         "cost": {
@@ -1142,6 +1150,7 @@
           },
           "title": "Parser cleanup",
           "usage": {
+            "compact_at": 167000,
             "context_used": 12800,
             "context_window": 200000,
             "cost": {
@@ -1370,6 +1379,7 @@
             "utilization": 0.93
           },
           "usage": {
+            "compact_at": 167000,
             "context_used": 17200,
             "context_window": 200000,
             "cost": {
@@ -1423,6 +1433,12 @@
           "ended_at_ms": 1590,
           "id": "v17:compact",
           "started_at_ms": 1590,
+          "stats": {
+            "duration_ms": 24000,
+            "tokens_after": 13600,
+            "tokens_before": 165200,
+            "trigger": "auto"
+          },
           "status": "completed",
           "summary": "Parser work so far",
           "turn_id": "turn-v17",
@@ -1455,6 +1471,7 @@
         "turn_id": "turn-v17",
         "type": "turn_ended",
         "usage": {
+          "compact_at": 167000,
           "context_used": 17200,
           "context_window": 200000,
           "cost": {

@@ -1911,3 +1911,173 @@ final class AgentChatComposerChipsStateTests: XCTestCase {
         XCTAssertNotEqual(stateA, stateC)
     }
 }
+
+// MARK: - Header that never wraps, the context line and compaction
+
+final class AgentChatHeaderTierTests: XCTestCase {
+    func testGivenPaneWidthsShouldPickEachTierAtItsBreakpoint() {
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 900), .full)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 600), .full)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 599.5), .compact)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 440), .compact)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 439), .tight)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 320), .tight)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 319), .minimal)
+        XCTAssertEqual(AgentChatHeaderTier.of(width: 0), .minimal)
+    }
+
+    func testGivenEachTierTheStatusShouldDropItsWordBeforeItsTimer() {
+        let working = AgentChatStatus.working(seconds: 72)
+        XCTAssertEqual(working.label(tier: .full), "Working · 1:12")
+        XCTAssertEqual(working.label(tier: .compact), "1:12")
+        XCTAssertNil(working.label(tier: .tight), "the dot alone")
+        XCTAssertEqual(AgentChatStatus.ready.label(tier: .full), "Ready")
+        XCTAssertNil(AgentChatStatus.ready.label(tier: .compact))
+        XCTAssertNil(AgentChatStatus.waiting.label(tier: .compact))
+        XCTAssertEqual(AgentChatStatus.retrying(attempt: 2, maxAttempts: 5, seconds: 8).label(tier: .compact), "0:08")
+    }
+
+    func testGivenACompactionTheStatusShouldKeepItsWordToTheTightWidth() {
+        let compacting = AgentChatStatus.compacting(seconds: 21)
+        XCTAssertEqual(compacting.label(tier: .full), "Compacting · 0:21")
+        XCTAssertEqual(compacting.label(tier: .compact), "Compacting · 0:21")
+        XCTAssertEqual(compacting.label(tier: .tight), "Compacting")
+        XCTAssertNil(compacting.label(tier: .minimal), "the spinner alone")
+    }
+
+    func testGivenEachTierTheLimitChipShouldShortenToItsIcon() {
+        let limits = AgentChatLimits(
+            windows: [ConversationRateLimitWindow(id: "five_hour", label: "5-hour", status: "warning", utilization: 0.87)],
+            nowMs: 0)
+        XCTAssertEqual(limits.chipText(tier: .full), "Limit 87%")
+        XCTAssertEqual(limits.chipText(tier: .compact), "87%")
+        XCTAssertEqual(limits.chipText(tier: .tight), "87%")
+        XCTAssertNil(limits.chipText(tier: .minimal))
+    }
+
+    func testGivenTheTightWidthShouldMoveUsagePlanAndShellsIntoTheMoreMenu() {
+        let usage = decode(ConversationUsage.self, #"{"context_used":70000,"context_window":200000}"#)
+        let context = AgentChatContextUsage(usage: usage)
+        let plan = AgentChatPlanProgress(items: [
+            decode(ConversationItem.self, #"{"id":"p","status":"completed","type":"plan","entries":[{"text":"a","status":"completed"},{"text":"b","status":"pending"}]}"#)
+        ])
+        let shells = AgentChatShells(
+            snapshot: snapshot(session: #"{"background_tasks":[{"id":"t1","kind":"shell","status":"running","description":"sleep","command":"sleep 9"}]}"#),
+            nowMs: 0)
+
+        let tight = AgentChatHeaderOverflow(tier: .tight, context: context, cost: "$47.96", plan: plan, shells: shells)
+        XCTAssertEqual(tight.items.map(\.kind), [.usage, .plan, .shells])
+        XCTAssertEqual(tight.items.map(\.detail), ["35% · $47.96", "1 of 2", "1"])
+        XCTAssertEqual(tight.items[0].accessibilityLabel, "Usage…, 35% · $47.96")
+        XCTAssertEqual(
+            AgentChatHeaderOverflow(tier: .minimal, context: nil, cost: nil, plan: nil, shells: nil).items.map(\.detail),
+            [nil], "Usage… stays, with nothing to add")
+        XCTAssertTrue(AgentChatHeaderOverflow(tier: .compact, context: context, cost: "$1", plan: plan, shells: shells).items.isEmpty)
+        XCTAssertTrue(AgentChatHeaderOverflow(tier: .full, context: context, cost: "$1", plan: plan, shells: shells).items.isEmpty)
+        XCTAssertEqual(plan?.shortChipText, "1/2")
+        XCTAssertEqual(shells.shortChipText, "1")
+    }
+}
+
+final class AgentChatContextLineTests: XCTestCase {
+    private func line(used: Int, window: Int? = 200_000, compactAt: Int? = 167_000, compacting: Bool = false)
+        -> AgentChatContextLine?
+    {
+        var usage = ConversationUsage()
+        usage.reportedContextUsed = used
+        usage.contextWindow = window
+        usage.compactAt = compactAt
+        return AgentChatContextLine(usage: usage, compacting: compacting)
+    }
+
+    func testGivenLowMidAndNearCompactionUsageShouldFillAndColourAgainstTheMark() throws {
+        let low = try XCTUnwrap(line(used: 24_000))
+        XCTAssertEqual(low.fraction, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(low.mark), 0.835, accuracy: 0.0001)
+        XCTAssertEqual(low.tone, .room)
+
+        XCTAssertEqual(line(used: 110_000)?.tone, .room, "66% of the way to the mark")
+        XCTAssertEqual(line(used: 125_250)?.tone, .near, "75% of the way")
+        XCTAssertEqual(line(used: 158_000)?.tone, .near)
+        XCTAssertEqual(line(used: 158_650)?.tone, .critical, "95% of the way")
+        XCTAssertEqual(line(used: 199_000)?.tone, .critical)
+        XCTAssertEqual(line(used: 400_000)?.fraction, 1, "never past the end")
+    }
+
+    func testGivenNoReportedCompactionPointShouldShowNoMarkAndANeutralFill() {
+        let codex = line(used: 160_000, window: 258_400, compactAt: nil)
+        XCTAssertNil(codex?.mark, "never estimated")
+        XCTAssertEqual(codex?.tone, .neutral)
+        XCTAssertEqual(codex?.helpText, "160k of 258k")
+        XCTAssertNil(line(used: 10, compactAt: 300_000)?.mark, "a point past the window is ignored")
+    }
+
+    func testGivenNoWindowShouldKeepThePlainBorder() {
+        XCTAssertNil(line(used: 50_000, window: nil))
+        XCTAssertNil(line(used: 50_000, window: 0))
+        XCTAssertNil(AgentChatContextLine(usage: nil))
+    }
+
+    func testGivenACompactionShouldTurnTheFillToTheAccent() {
+        XCTAssertEqual(line(used: 165_000, compacting: true)?.tone, .compacting)
+    }
+
+    func testGivenAMarkShouldSayHowFarItIsInTheHelpAndToVoiceOver() throws {
+        let mid = try XCTUnwrap(line(used: 110_000))
+        XCTAssertEqual(mid.helpText, "110k of 200k · compacts at 167k (57k left)")
+        XCTAssertEqual(mid.accessibilityLabel, "Context used: 55 percent of 200k tokens. Compacts at 167k.")
+        XCTAssertEqual(line(used: 170_000)?.helpText, "170k of 200k · compacts at 167k (0 left)")
+        var usage = ConversationUsage()
+        usage.reportedContextUsed = 110_000
+        usage.contextWindow = 200_000
+        usage.compactAt = 167_000
+        XCTAssertEqual(AgentChatContextUsage(usage: usage)?.caption, "context used · compacts at 167k")
+        usage.compactAt = nil
+        XCTAssertEqual(AgentChatContextUsage(usage: usage)?.caption, "context used")
+    }
+
+    func testGivenTheDaemonsUsageShouldDecodeTheCompactionPoint() {
+        let usage = decode(ConversationUsage.self, #"{"context_used":40000,"context_window":1000000,"compact_at":967000}"#)
+        XCTAssertEqual(usage.compactAt, 967_000)
+        XCTAssertNil(decode(ConversationUsage.self, #"{"context_used":1}"#).compactAt)
+    }
+}
+
+final class AgentChatCompactionTextTests: XCTestCase {
+    func testGivenTheAgentsStatsShouldSayWhatTheCompactionDid() {
+        let item = decode(
+            ConversationItem.self,
+            #"{"id":"c","status":"completed","type":"compaction","summary":"s","stats":{"trigger":"auto","tokens_before":165200,"tokens_after":13600,"duration_ms":24000}}"#)
+        guard case .compaction(let summary, let stats) = item.body else { return XCTFail("\(item.body)") }
+        XCTAssertEqual(summary, "s")
+        XCTAssertEqual(AgentChatCompactionText.divider(stats), "Compacted automatically · 165k → 13.6k tokens · 0:24")
+        XCTAssertEqual(
+            AgentChatCompactionText.dividerAccessibilityLabel(stats),
+            "Compacted automatically, 165k to 13.6k tokens, 0:24")
+        let manual = ConversationCompactionStats(trigger: "manual", tokensBefore: 38_596, tokensAfter: 13_557, durationMs: 5_339)
+        XCTAssertEqual(AgentChatCompactionText.divider(manual), "Compacted · 38.6k → 13.6k tokens · 0:05")
+    }
+
+    func testGivenNoStatsShouldKeepTheDividersWords() {
+        XCTAssertEqual(AgentChatCompactionText.divider(nil), "Earlier messages summarized")
+        XCTAssertEqual(AgentChatCompactionText.divider(ConversationCompactionStats()), "Earlier messages summarized")
+        let item = decode(ConversationItem.self, #"{"id":"c","status":"completed","type":"compaction"}"#)
+        XCTAssertEqual(item.body, .compaction(summary: nil, stats: nil))
+    }
+
+    func testGivenACompactingActivityShouldShowTheLiveRowWithItsTime() {
+        let compacting = decode(
+            ConversationActivity.self, #"{"kind":"compacting","message":"Compacting the conversation…","since_ms":1000}"#)
+        XCTAssertEqual(AgentChatCompactionText.compactingSince(compacting), 1000)
+        let retrying = decode(ConversationActivity.self, #"{"kind":"retrying","message":"","since_ms":1000}"#)
+        XCTAssertNil(AgentChatCompactionText.compactingSince(retrying))
+        XCTAssertNil(AgentChatCompactionText.compactingSince(nil))
+        XCTAssertEqual(AgentChatCompactionText.liveTitle(seconds: 21), "Compacting the conversation · 0:21")
+        XCTAssertEqual(
+            AgentChatCompactionText.liveDetail(agentName: "Claude", contextUsed: 165_000),
+            "Claude is summarizing earlier messages (165k tokens) to free its context. It carries on when it's done.")
+        XCTAssertEqual(
+            AgentChatCompactionText.liveDetail(agentName: "Codex", contextUsed: nil),
+            "Codex is summarizing earlier messages to free its context. It carries on when it's done.")
+    }
+}
