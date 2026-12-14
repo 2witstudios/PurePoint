@@ -29,6 +29,25 @@ pub enum Direction {
     Outbound,
 }
 
+/// How a session's bytes travel (C38 Rev 2.7: `direct|hub`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RouteKind {
+    /// A TCP connection between the two computers.
+    #[default]
+    Direct,
+    /// Spliced by the hub (C34).
+    Hub,
+}
+
+impl std::fmt::Display for RouteKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Direct => "direct",
+            Self::Hub => "hub",
+        })
+    }
+}
+
 /// One live session, as `pu mesh status` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -38,6 +57,7 @@ pub struct SessionInfo {
     /// The peer's `address:port`.
     pub address: String,
     pub opened_at: i64,
+    pub route: RouteKind,
 }
 
 /// Why a session could not register.
@@ -206,6 +226,7 @@ impl Sessions {
                     direction,
                     address: address.to_string(),
                     opened_at,
+                    route: RouteKind::Direct,
                 },
                 close,
             },
@@ -262,6 +283,19 @@ impl Sessions {
             closed += 1;
         }
         closed
+    }
+
+    /// Mark session `id` as carried by `route` (C38).
+    pub fn set_route(&self, id: u64, route: RouteKind) {
+        if let Some(entry) = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get_mut(&id)
+        {
+            entry.info.route = route;
+        }
     }
 
     /// The open sessions, oldest first.

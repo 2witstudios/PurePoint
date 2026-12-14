@@ -6,12 +6,17 @@
 
 pub mod discovery;
 pub mod edge;
+#[cfg(test)]
+mod hostile_hub_tests;
+pub mod hub;
 pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
+pub mod link;
 pub mod peer;
 #[cfg(test)]
 mod peer_tests;
+pub mod prefixed;
 pub mod route;
 #[cfg(test)]
 mod session_tests;
@@ -35,6 +40,10 @@ pub(crate) struct EdgeState {
     pub identity: Identity,
     pub server: std::sync::Arc<rustls::ServerConfig>,
     pub expires_at: i64,
+    /// The verified policy in force, read with the identity and kept until
+    /// the mesh state changes: the front door and the hub read it from
+    /// here, never from disk (P4 gate, ruling d; P2 review #3).
+    pub policy: std::sync::Arc<pu_core::mesh::policy::Policy>,
 }
 
 /// Whether the roster in force lists a peer with the certificate it
@@ -48,6 +57,9 @@ pub enum Roster {
 
 /// The ALPN value of the computer-to-computer protocol (C21).
 pub const ALPN_PEER: &[u8] = b"pu-peer/1";
+
+/// The ALPN value of a link to the hub (C35).
+pub const ALPN_HUB: &[u8] = b"pu-hub/1";
 
 /// The name a member answers to in TLS (SNI and the certificate's
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).

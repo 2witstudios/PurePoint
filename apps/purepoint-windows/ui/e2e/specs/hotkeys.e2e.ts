@@ -30,10 +30,39 @@ interface HookWindow {
 const palette = () => $('[data-testid="command-palette"]');
 const cells = () => $$('[data-testid="pane-cell"]');
 
+/** Every chord pressed, with the test it was in and when, to place a page reload (MESH-ISSUE.39). */
+const pressed: { keys: string; test: string; at: number }[] = [];
+let currentTest = '';
+
 async function press(...keys: string[]): Promise<void> {
+  pressed.push({ keys: keys.join('+'), test: currentTest, at: Date.now() });
   await browser.keys(keys);
   // Let React commit what the chord did before the next check.
   await delay(150);
+}
+
+/**
+ * 'kept' while the page still holds the marker `before` set; otherwise when the page loaded again,
+ * how (a reload or a navigation), and the last chord pressed before it, so a failure names the key.
+ */
+async function markerKept(): Promise<string> {
+  const page = await browser.execute(() => {
+    const navigation = performance.getEntriesByType('navigation')[0] as
+      PerformanceNavigationTiming | undefined;
+    return {
+      marker: (window as unknown as HookWindow).__puHotkeyMarker ?? null,
+      loadedAt: performance.timeOrigin,
+      type: navigation?.type ?? 'unknown',
+    };
+  });
+  if (page.marker === 'before-hotkeys') return 'kept';
+  const earlier = pressed.filter((p) => p.at <= page.loadedAt);
+  const last = earlier[earlier.length - 1];
+  const cause =
+    last === undefined
+      ? 'before any chord'
+      : `${String(Math.round(page.loadedAt - last.at))} ms after ${last.keys} in "${last.test}"`;
+  return `marker ${String(page.marker)}: the page loaded again (${page.type}) at ${new Date(page.loadedAt).toISOString()}, ${cause}`;
 }
 
 async function focus(selector: string): Promise<void> {
@@ -150,6 +179,10 @@ describe('Hotkeys', () => {
   async function focusTerminal(): Promise<void> {
     await focus(`[data-testid="terminal-pane"][data-agent-id="${agentId}"] .xterm textarea`);
   }
+
+  beforeEach(function () {
+    currentTest = this.currentTest?.title ?? '';
+  });
 
   before(async () => {
     await browser.execute(() => {
@@ -339,9 +372,7 @@ describe('Hotkeys', () => {
     await press('Control', 'f');
     await press('F5');
     await waitForReceived(from, '12170e1006' + Buffer.from('\x1b[15~').toString('hex'));
-    expect(await browser.execute(() => (window as unknown as HookWindow).__puHotkeyMarker)).toBe(
-      'before-hotkeys',
-    );
+    expect(await markerKept()).toBe('kept');
   });
 
   it('given browser keys, should never reload, print, find, zoom or open DevTools', async () => {
@@ -417,14 +448,13 @@ describe('Hotkeys', () => {
     const after = await browser.execute(() => {
       const w = window as unknown as HookWindow;
       return {
-        marker: w.__puHotkeyMarker,
         prints: w.__puPrints,
         ratio: window.devicePixelRatio,
         width: window.innerWidth,
         focused: document.hasFocus(),
       };
     });
-    expect(after.marker).toBe('before-hotkeys');
+    expect(await markerKept()).toBe('kept');
     expect(after.prints).toBe(0);
     expect(after.ratio).toBe(before.ratio);
     expect(after.width).toBe(before.width);

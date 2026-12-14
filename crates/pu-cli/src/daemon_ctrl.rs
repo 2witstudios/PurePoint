@@ -1501,7 +1501,9 @@ mod tests {
         })
         .unwrap()
             + "\n";
-        let ready_after = std::time::Duration::from_millis(330);
+        // Just after the old doubling backoff's (10ms..640ms) poll at 630ms, so it would
+        // next poll at 1270ms; the 25ms poll sees it by ~670ms (MESH-ISSUE.37).
+        let ready_after = std::time::Duration::from_millis(640);
         let late_sock = sock.clone();
         let server = tokio::spawn(async move {
             tokio::time::sleep(ready_after).await;
@@ -1512,12 +1514,13 @@ mod tests {
         let started = std::time::Instant::now();
         let result = wait_for_healthy(&sock).await;
 
-        // then: seen soon after answering. The old doubling backoff (10ms..640ms) first
-        // polled after it at ~630ms; the bound leaves CI scheduling slack well short of that.
+        // then: seen soon after answering. The bound (1190ms) is short of the old backoff's
+        // 1270ms and leaves 550ms of CI scheduling slack: one Linux run lost 300ms with
+        // nothing to wait on.
         assert!(matches!(result, Ok(Some(()))), "{result:?}");
         let seen = started.elapsed();
         assert!(
-            seen < ready_after + std::time::Duration::from_millis(250),
+            seen < ready_after + std::time::Duration::from_millis(550),
             "{seen:?}"
         );
         server.abort();

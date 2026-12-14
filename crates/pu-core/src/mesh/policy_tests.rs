@@ -420,3 +420,55 @@ fn given_a_pre_p3_policy_should_allow_the_widened_reads_unless_denied_locally() 
         Decision::NotGranted
     );
 }
+
+/// C33 (Rev 2.7 R3): `hub_addresses` is signed; a policy without it signs
+/// exactly as before P4; and a member that doesn't know a field still
+/// verifies the envelope, because the signature covers the raw policy.
+#[test]
+fn given_hub_addresses_should_sign_them_and_stay_readable_by_older_members() {
+    let root = MeshRoot::generate().unwrap();
+    let mut policy = policy();
+    policy.mesh_id = root.mesh_id().into();
+    let before = policy.sign(&root).unwrap();
+    assert!(
+        before.policy.get("hub_addresses").is_none(),
+        "absent when empty"
+    );
+
+    policy.hub = Some("m-admin".into());
+    policy.hub_addresses = vec!["hub.example.net:47950".into()];
+    let envelope = policy.sign(&root).unwrap();
+    assert_eq!(
+        envelope.verify(root.spki(), root.mesh_id()).unwrap(),
+        policy
+    );
+    let mut moved = envelope.clone();
+    moved.policy["hub_addresses"] = serde_json::json!(["evil.example:47950"]);
+    assert!(
+        moved.verify(root.spki(), root.mesh_id()).is_err(),
+        "tampering"
+    );
+
+    // An older member: the same envelope with a field it doesn't know.
+    let mut later = policy.clone();
+    later.version += 1;
+    let mut raw = later.sign(&root).unwrap();
+    raw.policy["future_field"] = serde_json::json!(1);
+    let resigned = {
+        let bytes = super::jcs::canonicalize(&raw.policy).unwrap();
+        Envelope {
+            sig: base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                root.sign(&bytes).unwrap(),
+            ),
+            ..raw
+        }
+    };
+    assert_eq!(
+        resigned
+            .verify(root.spki(), root.mesh_id())
+            .unwrap()
+            .hub_addresses,
+        policy.hub_addresses
+    );
+}

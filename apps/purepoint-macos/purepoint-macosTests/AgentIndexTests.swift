@@ -69,4 +69,27 @@ struct AgentIndexTests {
         index.update([indexedAgent("ag-a", name: "worktree"), indexedAgent("ag-a", name: "root")])
         #expect(index.slot(for: "ag-a")?.agent?.name == "worktree")
     }
+
+    @Test func givenStatusChangeOnlyShouldNotInvalidateRosterOrLocation() throws {
+        let index = AgentIndex()
+        let wt = WorktreeModel(
+            id: "wt-1", name: "feat", path: "/repo/.pu/worktrees/wt-1", branch: "pu/feat",
+            status: "active", agents: [indexedAgent("ag-a", name: "Alpha")], baseBranch: "main")
+        index.update(rootAgents: [indexedAgent("ag-b", name: "Beta")], worktrees: [wt])
+
+        let slotA = try #require(index.slot(for: "ag-a"))
+        #expect(slotA.location == AgentLocation(worktreePath: wt.path, branch: "pu/feat", baseBranch: "main"))
+        #expect(index.roster.names == ["ag-a": "Alpha", "ag-b": "Beta"])
+
+        // Unrelated status change on ag-b invalidates neither slotA nor roster.
+        #expect(!invalidates({ _ = slotA.location; _ = index.roster.names }, when: {
+            index.update(rootAgents: [indexedAgent("ag-b", name: "Beta", status: .broken)], worktrees: [wt])
+        }))
+
+        // Renaming ag-b invalidates roster, not slotA's location.
+        #expect(invalidates({ _ = index.roster.names }, when: {
+            index.update(rootAgents: [indexedAgent("ag-b", name: "Beta Renamed")], worktrees: [wt])
+        }))
+        #expect(index.roster.names["ag-b"] == "Beta Renamed")
+    }
 }

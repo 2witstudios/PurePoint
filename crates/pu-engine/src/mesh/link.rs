@@ -1,0 +1,971 @@
+//! The link to the hub (C35, C36 Rev 2.7): both ends.
+//!
+//! - Every member whose policy names a hub, other than the hub itself,
+//!   keeps one outbound link: a mutually authenticated TLS 1.3 session,
+//!   ALPN `pu-hub/1`, SNI the hub's own name, carrying the MACH-013 mux.
+//!   Its one channel is control (ruling 1: the link carries no
+//!   operations), with JSON lines: the `hub_hello` each way, then
+//!   presence, policy and dial-back messages.
+//! - The splice key (ruling 3) is exported from the link's TLS session
+//!   (RFC 8446 exporter, label [`EXPORTER_LABEL`]), so neither side stores
+//!   one, and a dial-back for an earlier link's splice can't match.
+//! - A member reconnects with MACH-016's backoff (1, 2, 4, 8, then 15 s,
+//!   equal jitter). A policy change, waking from sleep and a change of
+//!   interface addresses reset it and dial at once. Losing the hub never
+//!   stops this computer's agents or direct routes.
+//! - The hub keeps one link per member (the newest wins), pushes presence
+//!   on every change, and hands policies on: either side that sees a newer
+//!   version pulls it and applies it through C19's checks, so a hub can
+//!   withhold a policy but never forge or roll one back.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use pu_core::mesh::policy::Envelope;
+use pu_core::mesh::root::{MemberCert, MemberKind};
+use pu_core::protocol::PresenceEntry;
+use pu_transport::mux::{self, ClientConfig, MuxClient, OpenRefusal, ServerConfig, frame};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::sync::mpsc;
+
+use super::peer::{Hello, PeerError, negotiate, write_json};
+use crate::engine::Engine;
+use crate::engine_state::codes::{HUB_UNREACHABLE, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
+
+/// The TLS exporter label the splice key comes from (ruling 3).
+pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-pu-splice";
+/// The link's features: presence, policy hand-on, dial-back.
+pub const FEATURES: &[&str] = &["presence", "policy_push", "dial_back"];
+/// Reported edge addresses kept per member (C36).
+pub const MAX_ADDRESSES: usize = 8;
+/// Waiting for the other side's `hub_hello`.
+const HELLO_DEADLINE: Duration = Duration::from_secs(5);
+/// How often a member checks its own addresses, and for a wake.
+const TICK: Duration = Duration::from_secs(5);
+/// When a hub stops being the hub, its links get the new policy first.
+pub const HANDOVER_GRACE: Duration = Duration::from_secs(2);
+
+/// The splice key of one link.
+pub type SpliceKey = [u8; 32];
+
+/// One control line on a link, either way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Control {
+    HubHello {
+        versions: Vec<u32>,
+        features: Vec<String>,
+        member_id: String,
+        mesh_id: String,
+        policy_version: u64,
+    },
+    /// Member to hub: its bound edge addresses (C36).
+    PresenceUpdate { addresses: Vec<String> },
+    /// Hub to member: everyone linked, and where.
+    Presence { members: Vec<PresenceEntry> },
+    /// Either way: a newer policy is here.
+    PolicyAvailable { version: u64 },
+    /// Either way: send me your policy.
+    PolicyGet,
+    /// Either way: a policy envelope, checked by the receiver (C19).
+    Policy { envelope: Envelope },
+    /// Hub to member: connect back for a splice (C34).
+    DialBack { splice: String, source: String },
+    /// Member to hub: the dial-back was refused by this computer's C25
+    /// caps (ruling 7): `PEER_BUSY`.
+    DialBackRefused { splice: String, code: String },
+}
+
+impl Control {
+    fn hello(identity: &super::Identity) -> Self {
+        let hello = Hello::ours(identity);
+        Self::HubHello {
+            versions: hello.versions,
+            features: FEATURES.iter().map(|f| f.to_string()).collect(),
+            member_id: hello.member_id,
+            mesh_id: hello.mesh_id,
+            policy_version: hello.policy_version,
+        }
+    }
+}
+
+/// Check the other side's `hub_hello` against its certificate (C22's
+/// rules): the identity echoes TLS, and a version is in common.
+fn agree(ours: &Control, theirs: &Control, peer: &MemberCert) -> Result<u64, PeerError> {
+    let as_hello = |control: &Control| match control {
+        Control::HubHello {
+            versions,
+            features,
+            member_id,
+            mesh_id,
+            policy_version,
+        } => Some(Hello {
+            versions: versions.clone(),
+            features: features.clone(),
+            member_id: member_id.clone(),
+            mesh_id: mesh_id.clone(),
+            policy_version: *policy_version,
+        }),
+        _ => None,
+    };
+    let (Some(ours), Some(theirs)) = (as_hello(ours), as_hello(theirs)) else {
+        return Err(PeerError::new(PEER_VERSION, "not a hub hello"));
+    };
+    negotiate(&ours, &theirs, peer)?;
+    Ok(theirs.policy_version)
+}
+
+/// The splice key of a link's TLS session (ruling 3).
+pub(crate) fn exported<D>(conn: &rustls::ConnectionCommon<D>) -> Result<SpliceKey, PeerError> {
+    let mut key = [0u8; 32];
+    conn.export_keying_material(&mut key, EXPORTER_LABEL, None)
+        .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("no splice key: {e}")))?;
+    Ok(key)
+}
+
+// ---- The member's side ----
+
+/// What this member knows of its link (for `MeshStatus` and C38).
+#[derive(Default)]
+pub struct LinkState {
+    inner: std::sync::Mutex<LinkInner>,
+    /// Splice IDs this member already dialled back for (C39 case 9): a
+    /// hub that repeats one gets nothing, so one client's hello is never
+    /// served twice. Bounded; the oldest are forgotten.
+    splices_seen: std::sync::Mutex<std::collections::VecDeque<String>>,
+}
+
+/// Splice IDs remembered against repeats.
+const SPLICES_REMEMBERED: usize = 1024;
+
+#[derive(Default, Clone)]
+struct LinkInner {
+    hub: Option<String>,
+    address: Option<SocketAddr>,
+    since: Option<i64>,
+    presence: Vec<PresenceEntry>,
+    key: Option<SpliceKey>,
+    sender: Option<mpsc::Sender<Control>>,
+}
+
+impl LinkState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LinkInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `(hub, linked since)` while a link is up.
+    pub fn linked(&self) -> Option<(String, i64)> {
+        let inner = self.lock();
+        Some((inner.hub.clone()?, inner.since?))
+    }
+
+    /// The members the hub last reported (empty when not linked).
+    pub fn presence(&self) -> Vec<PresenceEntry> {
+        self.lock().presence.clone()
+    }
+
+    /// What a dial-back needs (C34): the hub's member ID, the address the
+    /// link reached it at, and the link's splice key.
+    pub fn dial_back_target(&self) -> Option<(String, SocketAddr, SpliceKey)> {
+        let inner = self.lock();
+        Some((inner.hub.clone()?, inner.address?, inner.key?))
+    }
+
+    /// Send `control` to the hub over the current link.
+    pub fn send(&self, control: Control) -> Result<(), PeerError> {
+        let sender = self.lock().sender.clone();
+        match sender {
+            Some(sender) => sender.try_send(control).map_err(|_| {
+                PeerError::new(HUB_UNREACHABLE, "the link to the hub is busy or down")
+            }),
+            None => Err(PeerError::new(
+                HUB_UNREACHABLE,
+                "this computer has no link to the hub",
+            )),
+        }
+    }
+
+    fn up(&self, hub: &str, address: SocketAddr, key: SpliceKey, sender: mpsc::Sender<Control>) {
+        *self.lock() = LinkInner {
+            hub: Some(hub.to_string()),
+            address: Some(address),
+            since: Some(super::unix_now()),
+            presence: Vec::new(),
+            key: Some(key),
+            sender: Some(sender),
+        };
+    }
+
+    /// Whether `splice` is new: `false` for one already dialled back for.
+    pub fn first_dial_back(&self, splice: &str) -> bool {
+        let mut seen = self.splices_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.iter().any(|known| known == splice) {
+            return false;
+        }
+        if seen.len() >= SPLICES_REMEMBERED {
+            seen.pop_front();
+        }
+        seen.push_back(splice.to_string());
+        true
+    }
+
+    fn down(&self) {
+        *self.lock() = LinkInner::default();
+    }
+
+    fn set_presence(&self, presence: Vec<PresenceEntry>) {
+        self.lock().presence = presence;
+    }
+}
+
+/// Where the policy in force says to link: the hub's member ID and its
+/// addresses; `None` when there is no hub or this computer is it.
+fn link_target(engine: &Engine) -> Option<(String, Vec<String>)> {
+    let policy = engine.mesh_policy()?;
+    let me = engine.mesh_identity().ok()?.me.member_id;
+    let hub = policy.hub.clone()?;
+    (hub != me && !policy.hub_addresses.is_empty()).then(|| (hub, policy.hub_addresses.clone()))
+}
+
+/// MACH-016's backoff: 1, 2, 4, 8, then 15 s, with equal jitter.
+pub fn backoff(attempt: u32) -> Duration {
+    let step = [1u64, 2, 4, 8, 15][attempt.min(4) as usize];
+    let half = step * 500;
+    Duration::from_millis(half + rand::random_range(0..=half))
+}
+
+/// Keep this member's link to the hub while the engine lives (C35).
+pub async fn run(engine: Weak<Engine>) {
+    let mut attempt = 0u32;
+    loop {
+        let Some(strong) = engine.upgrade() else {
+            return;
+        };
+        let mut changed = strong.mesh_changes();
+        let target = link_target(&strong);
+        let outcome = match target {
+            Some((hub, addresses)) => Some(connect_and_serve(&strong, &hub, &addresses).await),
+            None => None,
+        };
+        strong.mesh_link().down();
+        let wait = match outcome {
+            // No hub to link to: wait for the policy to change.
+            None => None,
+            Some(Ok(())) => {
+                attempt = 0;
+                Some(backoff(0))
+            }
+            Some(Err(error)) => {
+                tracing::debug!(%error, attempt, "the link to the hub failed");
+                let wait = backoff(attempt);
+                attempt = attempt.saturating_add(1);
+                Some(wait)
+            }
+        };
+        drop(strong);
+        if wait_to_retry(&mut changed, wait).await {
+            attempt = 0;
+        }
+    }
+}
+
+/// Wait `wait` (or forever), ending early on a mesh change, a wake from
+/// sleep or new interface addresses (MACH-016). Returns whether an event
+/// ended it, which resets the backoff.
+async fn wait_to_retry(
+    changed: &mut tokio::sync::watch::Receiver<u64>,
+    wait: Option<Duration>,
+) -> bool {
+    let deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
+    let mut addresses = super::edge::interface_addresses();
+    loop {
+        let wall = std::time::SystemTime::now();
+        let tick = tokio::time::sleep(TICK);
+        tokio::select! {
+            changed = changed.changed() => return changed.is_ok(),
+            () = tick => {
+                // A wake: the wall clock moved on far more than the tick.
+                let slept = wall.elapsed().unwrap_or_default();
+                let now = super::edge::interface_addresses();
+                if slept > TICK * 2 || now != addresses {
+                    return true;
+                }
+                addresses = now;
+            }
+            () = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => return false,
+        }
+    }
+}
+
+/// Connect to the hub at one of `addresses` and serve the link until it
+/// ends. `Ok` when an established link ended; `Err` when none was made.
+/// Each address gets the whole setup (TCP, TLS, mux, hello) within one
+/// deadline; a failure anywhere moves on to the next address.
+async fn connect_and_serve(
+    engine: &Arc<Engine>,
+    hub: &str,
+    addresses: &[String],
+) -> Result<(), PeerError> {
+    let identity = engine.mesh_identity().map_err(super::route::refusal)?;
+    // The target this attempt was started for (P4 gate): a link to a hub
+    // the policy has since moved away from is never published.
+    let target = link_target(engine);
+    let mut errors = Vec::new();
+    for address in addresses {
+        let resolved =
+            match tokio::time::timeout(LOOKUP_DEADLINE, tokio::net::lookup_host(address)).await {
+                Ok(Ok(found)) => found.collect::<Vec<SocketAddr>>(),
+                Ok(Err(error)) => {
+                    errors.push(format!("{address}: {error}"));
+                    continue;
+                }
+                Err(_) => {
+                    errors.push(format!("{address}: no DNS answer"));
+                    continue;
+                }
+            };
+        for socket in resolved {
+            let setup =
+                tokio::time::timeout(SETUP_DEADLINE, open(engine, &identity, hub, socket)).await;
+            match setup {
+                Ok(Ok(link)) => {
+                    if link_target(engine) != target {
+                        link.mux.close();
+                        return Err(PeerError::new(
+                            HUB_UNREACHABLE,
+                            "the hub moved while linking",
+                        ));
+                    }
+                    return serve_member(engine, link, target).await;
+                }
+                Ok(Err(error)) => errors.push(error.to_string()),
+                Err(_) => errors.push(format!("{socket}: no link within {SETUP_DEADLINE:?}")),
+            }
+        }
+    }
+    Err(PeerError::new(
+        HUB_UNREACHABLE,
+        format!("no hub address answered: {}", errors.join("; ")),
+    ))
+}
+
+/// A DNS answer for a hub address (P4 gate, ruling f).
+pub const LOOKUP_DEADLINE: Duration = Duration::from_secs(2);
+/// TCP, TLS, the mux greeting, the control channel and both hellos.
+const SETUP_DEADLINE: Duration = Duration::from_secs(10);
+/// The longest control line on a link: a presence list of 256 members.
+const LINE_LIMIT: u64 = 1024 * 1024;
+
+/// An established link, its hello done.
+struct Opened {
+    mux: MuxClient,
+    hub: MemberCert,
+    key: SpliceKey,
+    address: SocketAddr,
+    lines: mpsc::Receiver<String>,
+    write: pu_transport::mux::MuxWriter,
+    hub_version: u64,
+}
+
+async fn open(
+    engine: &Arc<Engine>,
+    identity: &super::Identity,
+    hub: &str,
+    address: SocketAddr,
+) -> Result<Opened, PeerError> {
+    let unreachable =
+        |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}"));
+    let tcp = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|e| unreachable(&e))?;
+    let _ = tcp.set_nodelay(true);
+    let config = super::edge::client_config_for(
+        &identity.trust,
+        &identity.me,
+        hub,
+        super::edge::system_clock(),
+        super::ALPN_HUB,
+    )
+    .map_err(|e| PeerError::new(PEER_UNREACHABLE, e.to_string()))?;
+    let name = rustls::pki_types::ServerName::try_from(super::server_name(hub))
+        .map_err(|e| PeerError::new(PEER_IDENTITY, e.to_string()))?;
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .map_err(|e| unreachable(&e))?;
+    if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_HUB) {
+        return Err(PeerError::new(
+            PEER_VERSION,
+            "the hub did not select pu-hub/1",
+        ));
+    }
+    let cert = super::verify::peer_member(
+        &identity.trust,
+        tls.get_ref().1.peer_certificates(),
+        super::unix_now(),
+    )
+    .map_err(|e| PeerError::new(PEER_IDENTITY, e.to_string()))?;
+    if cert.member_id != hub || cert.kind != MemberKind::Computer {
+        return Err(PeerError::new(
+            PEER_IDENTITY,
+            "the link answered as another member",
+        ));
+    }
+    engine.admit_peer(&cert).map_err(super::route::refusal)?;
+    let key = exported::<rustls::client::ClientConnectionData>(tls.get_ref().1)?;
+    let (read, write) = tokio::io::split(tls);
+    let mux = MuxClient::handshake(read, write, ClientConfig::default())
+        .await
+        .map_err(|e| unreachable(&e))?;
+    let setup = async {
+        let (read, mut write) = mux.open().await.map_err(|e| unreachable(&e))?;
+        let mut lines = read_lines(read);
+        let ours = Control::hello(identity);
+        write_json(&mut write, &ours)
+            .await
+            .map_err(|e| unreachable(&e))?;
+        let theirs = lines
+            .recv()
+            .await
+            .ok_or_else(|| PeerError::new(PEER_UNREACHABLE, "the hub sent no hello"))?;
+        let theirs: Control = serde_json::from_str(theirs.trim())
+            .map_err(|e| PeerError::new(PEER_VERSION, format!("not a hub hello: {e}")))?;
+        let hub_version = agree(&ours, &theirs, &cert)?;
+        Ok::<_, PeerError>((lines, write, hub_version))
+    };
+    match setup.await {
+        Ok((lines, write, hub_version)) => Ok(Opened {
+            mux,
+            hub: cert,
+            key,
+            address,
+            lines,
+            write,
+            hub_version,
+        }),
+        Err(error) => {
+            mux.close();
+            Err(error)
+        }
+    }
+}
+
+/// Read control lines off `read` in a task of their own, so a line is
+/// never lost to another `select!` branch winning mid-line (P4 gate). The
+/// channel closes at the end of the stream, on an error, or on a line over
+/// [`LINE_LIMIT`].
+fn read_lines<R: AsyncRead + Unpin + Send + 'static>(read: R) -> mpsc::Receiver<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut read = BufReader::new(read);
+        loop {
+            let mut line = Vec::new();
+            match (&mut read)
+                .take(LINE_LIMIT)
+                .read_until(b'\n', &mut line)
+                .await
+            {
+                Ok(0) | Err(_) => return,
+                Ok(_) if line.last() != Some(&b'\n') => return,
+                Ok(_) => {}
+            }
+            let Ok(line) = String::from_utf8(line) else {
+                return;
+            };
+            if tx.send(line).await.is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// How long until a certificate expiring at `expires_at` (unix seconds).
+fn until_expiry(expires_at: i64) -> Duration {
+    Duration::from_secs(u64::try_from(expires_at.saturating_sub(super::unix_now())).unwrap_or(0))
+}
+
+async fn serve_member(
+    engine: &Arc<Engine>,
+    link: Opened,
+    target: Option<(String, Vec<String>)>,
+) -> Result<(), PeerError> {
+    let Opened {
+        mux,
+        hub,
+        key,
+        address,
+        mut lines,
+        mut write,
+        hub_version,
+    } = link;
+    let unreachable = |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, e.to_string());
+    let (tx, mut rx) = mpsc::channel::<Control>(64);
+    engine.mesh_link().up(&hub.member_id, address, key, tx);
+    tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
+    let mut changed = engine.mesh_changes();
+    let mut reported = Vec::new();
+    let my_version = |engine: &Engine| engine.mesh_policy_version().unwrap_or(0);
+    // Hand on whichever policy is newer.
+    let first = if hub_version > my_version(engine) {
+        Some(Control::PolicyGet)
+    } else if hub_version < my_version(engine) {
+        Some(Control::PolicyAvailable {
+            version: my_version(engine),
+        })
+    } else {
+        None
+    };
+    if let Some(first) = first {
+        write_json(&mut write, &first)
+            .await
+            .map_err(|e| unreachable(&e))?;
+    }
+    let expiry = tokio::time::sleep(until_expiry(hub.expires_at));
+    tokio::pin!(expiry);
+    let mut tick = tokio::time::interval(TICK);
+    loop {
+        tokio::select! {
+            line = lines.recv() => {
+                let Some(line) = line else { break };
+                let Ok(control) = serde_json::from_str::<Control>(line.trim()) else {
+                    tracing::debug!(%line, "an unknown control line from the hub");
+                    continue;
+                };
+                if let Some(answer) = member_handles(engine, control).await {
+                    write_json(&mut write, &answer).await.map_err(|e| unreachable(&e))?;
+                }
+            }
+            Some(control) = rx.recv() => {
+                write_json(&mut write, &control).await.map_err(|e| unreachable(&e))?;
+            }
+            changed_ok = changed.changed() => {
+                if changed_ok.is_err() {
+                    break;
+                }
+                if link_target(engine) != target {
+                    // A moved hub, or no hub (ruling a): whatever is queued,
+                    // then the new policy itself, go to the old hub first, so
+                    // it and every member linked to it learn of the move.
+                    while let Ok(control) = rx.try_recv() {
+                        let _ = write_json(&mut write, &control).await;
+                    }
+                    if let Some(envelope) = engine.mesh_envelope() {
+                        let _ = write_json(&mut write, &Control::Policy { envelope }).await;
+                    }
+                    let _ = tokio::io::AsyncWriteExt::flush(&mut write).await;
+                    // Let the hub read it before the link closes.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    break;
+                }
+                let ok = write_json(&mut write, &Control::PolicyAvailable { version: my_version(engine) }).await;
+                ok.map_err(|e| unreachable(&e))?;
+            }
+            _ = tick.tick() => {
+                let now = own_addresses(engine);
+                if now != reported {
+                    write_json(&mut write, &Control::PresenceUpdate { addresses: now.clone() })
+                        .await
+                        .map_err(|e| unreachable(&e))?;
+                    reported = now;
+                }
+                // Revoked, or out of the roster, since the link opened.
+                if engine.admit_peer(&hub).is_err() {
+                    break;
+                }
+            }
+            // The hub's certificate expired (P4 gate): no link outlives it.
+            () = &mut expiry => break,
+            _ = mux.closed() => break,
+        }
+    }
+    mux.close();
+    Ok(())
+}
+
+/// This computer's bound edge addresses, as it reports them (at most
+/// [`MAX_ADDRESSES`]).
+fn own_addresses(engine: &Engine) -> Vec<String> {
+    let mut addresses = engine.mesh_listening_addresses();
+    addresses.sort();
+    addresses.truncate(MAX_ADDRESSES);
+    addresses
+}
+
+/// A member's answer to one control line from the hub.
+pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Option<Control> {
+    match control {
+        Control::Presence { members } => {
+            engine.mesh_link().set_presence(members);
+            None
+        }
+        Control::PolicyAvailable { version } => {
+            (version > engine.mesh_policy_version().unwrap_or(0)).then_some(Control::PolicyGet)
+        }
+        Control::PolicyGet => engine
+            .mesh_envelope()
+            .map(|envelope| Control::Policy { envelope }),
+        Control::Policy { envelope } => {
+            apply(engine, &envelope).await;
+            None
+        }
+        Control::DialBack { splice, source } => {
+            engine.dial_back(splice, source);
+            None
+        }
+        Control::HubHello { .. }
+        | Control::PresenceUpdate { .. }
+        | Control::DialBackRefused { .. } => None,
+    }
+}
+
+/// Apply a policy that came over a link: C19's checks decide, and a stale
+/// or forged one is refused like any other.
+async fn apply(engine: &Engine, envelope: &Envelope) {
+    let version = engine.mesh_policy_version().unwrap_or(0);
+    match engine.apply_mesh_policy(envelope).await {
+        Ok(_) => tracing::info!(from = version, "applied a mesh policy from the link"),
+        Err(refusal) => tracing::debug!(?refusal, "refused a mesh policy from the link"),
+    }
+}
+
+// ---- The hub's side ----
+
+/// One member's link, as the hub holds it.
+struct HubLink {
+    generation: u64,
+    sender: mpsc::Sender<Control>,
+    key: SpliceKey,
+    last_seen: i64,
+    addresses: Vec<String>,
+    observed: String,
+    close: tokio::sync::watch::Sender<bool>,
+}
+
+/// The hub's links, one per member (C35, C36, C37).
+#[derive(Default)]
+pub struct HubLinks {
+    links: std::sync::Mutex<std::collections::HashMap<String, HubLink>>,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+/// At most this many members are linked at once (C37).
+pub const MAX_LINKS: usize = 256;
+
+impl HubLinks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, HubLink>> {
+        self.links.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Everyone linked now, for presence.
+    pub fn presence(&self) -> Vec<PresenceEntry> {
+        let mut members: Vec<PresenceEntry> = self
+            .lock()
+            .iter()
+            .map(|(member_id, link)| PresenceEntry {
+                member_id: member_id.clone(),
+                online: true,
+                addresses: link.addresses.clone(),
+                observed: Some(link.observed.clone()),
+                last_seen: link.last_seen,
+            })
+            .collect();
+        members.sort_by(|a, b| a.member_id.cmp(&b.member_id));
+        members
+    }
+
+    /// The sender and generation of `member_id`'s link, for a splice. The
+    /// key stays here: the splice reaches it only through [`Self::key_of`]
+    /// for the preamble check (ruling 9).
+    pub fn dial_back_to(&self, member_id: &str) -> Option<(mpsc::Sender<Control>, u64)> {
+        let links = self.lock();
+        let link = links.get(member_id)?;
+        Some((link.sender.clone(), link.generation))
+    }
+
+    /// The key of `member_id`'s link of `generation`, if it is still up.
+    pub fn key_of(&self, member_id: &str, generation: u64) -> Option<SpliceKey> {
+        let links = self.lock();
+        let link = links.get(member_id)?;
+        (link.generation == generation).then_some(link.key)
+    }
+
+    /// Whether `member_id` has a live link.
+    pub fn is_linked(&self, member_id: &str) -> bool {
+        self.lock().contains_key(member_id)
+    }
+
+    /// Close `member_id`'s link (revocation).
+    pub fn close_member(&self, member_id: &str) {
+        if let Some(link) = self.lock().remove(member_id) {
+            link.close.send_replace(true);
+        }
+        self.broadcast_presence();
+    }
+
+    /// Close every link (hub off, leave).
+    pub fn close_all(&self) {
+        for (_, link) in self.lock().drain() {
+            link.close.send_replace(true);
+        }
+    }
+
+    /// Tell every linked member `control`.
+    pub fn broadcast(&self, control: &Control) {
+        for link in self.lock().values() {
+            let _ = link.sender.try_send(control.clone());
+        }
+    }
+
+    fn broadcast_presence(&self) {
+        self.broadcast(&Control::Presence {
+            members: self.presence(),
+        });
+    }
+
+    fn admit(
+        &self,
+        member_id: &str,
+        key: SpliceKey,
+        sender: mpsc::Sender<Control>,
+        observed: String,
+    ) -> Result<(u64, tokio::sync::watch::Receiver<bool>), PeerError> {
+        let generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let (close, closed) = tokio::sync::watch::channel(false);
+        let mut links = self.lock();
+        if !links.contains_key(member_id) && links.len() >= MAX_LINKS {
+            return Err(PeerError::new(
+                crate::engine_state::codes::PEER_BUSY,
+                format!("the hub holds {MAX_LINKS} links"),
+            ));
+        }
+        let now = super::unix_now();
+        // The newest link from a member wins (C35).
+        if let Some(older) = links.insert(
+            member_id.to_string(),
+            HubLink {
+                generation,
+                sender,
+                key,
+                last_seen: now,
+                addresses: Vec::new(),
+                observed,
+                close,
+            },
+        ) {
+            older.close.send_replace(true);
+        }
+        Ok((generation, closed))
+    }
+
+    fn update(&self, member_id: &str, generation: u64, addresses: Vec<String>) {
+        if let Some(link) = self.lock().get_mut(member_id)
+            && link.generation == generation
+        {
+            link.addresses = addresses;
+            link.last_seen = super::unix_now();
+        }
+        self.broadcast_presence();
+    }
+
+    fn remove(&self, member_id: &str, generation: u64) {
+        let mut links = self.lock();
+        if links
+            .get(member_id)
+            .is_some_and(|link| link.generation == generation)
+        {
+            links.remove(member_id);
+        }
+        drop(links);
+        self.broadcast_presence();
+    }
+}
+
+/// Only addresses a member may dial (C36 Rev 2.7 rulings 6, b): the LANP
+/// rule on this side, never loopback (so a hub can't aim a member at its
+/// own services), on the mesh port `mesh_port` (any port only when it is
+/// 0, an ephemeral test listener), at most [`MAX_ADDRESSES`].
+pub fn dialable(addresses: &[String], mesh_port: u16) -> Vec<SocketAddr> {
+    addresses
+        .iter()
+        .filter_map(|address| address.parse::<SocketAddr>().ok())
+        .filter(|address| pu_core::mesh::address::bindable(address.ip()))
+        .filter(|address| !address.ip().is_loopback())
+        .filter(|address| mesh_port == 0 || address.port() == mesh_port)
+        .take(MAX_ADDRESSES)
+        .collect()
+}
+
+/// Serve one member's link on the hub, on an accepted TLS session whose
+/// ALPN is `pu-hub/1` and whose peer is admitted.
+pub async fn serve_hub<S>(
+    engine: Arc<Engine>,
+    tls: S,
+    key: SpliceKey,
+    cert: MemberCert,
+    address: SocketAddr,
+) where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let Ok(identity) = engine.mesh_identity() else {
+        return;
+    };
+    let (read, write) = tokio::io::split(tls);
+    let (control_end, mux_end) = tokio::io::duplex(64 * 1024);
+    let mut mux_end = Some(mux_end);
+    let connect = move || {
+        let result = match mux_end.take() {
+            Some(end) => Ok(end),
+            None => Err(std::io::Error::other(OpenRefusal {
+                reason: frame::REASON_OTHER,
+                message: "a link carries control only (C35)".into(),
+            })),
+        };
+        std::future::ready(result)
+    };
+    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let control = serve_hub_control(
+        engine.clone(),
+        identity,
+        control_end,
+        key,
+        cert.clone(),
+        address,
+    );
+    tokio::select! {
+        _ = serve => {}
+        () = control => {}
+    }
+    tracing::debug!(member = %cert.member_id, "a member's link ended");
+}
+
+async fn serve_hub_control(
+    engine: Arc<Engine>,
+    identity: super::Identity,
+    stream: tokio::io::DuplexStream,
+    key: SpliceKey,
+    cert: MemberCert,
+    address: SocketAddr,
+) {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut lines = read_lines(read);
+    let Ok(Some(line)) = tokio::time::timeout(HELLO_DEADLINE, lines.recv()).await else {
+        return;
+    };
+    let ours = Control::hello(&identity);
+    let Ok(theirs) = serde_json::from_str::<Control>(line.trim()) else {
+        return;
+    };
+    let member_version = match agree(&ours, &theirs, &cert) {
+        Ok(version) => version,
+        Err(_) => return,
+    };
+    if write_json(&mut write, &ours).await.is_err() {
+        return;
+    }
+    let (tx, mut rx) = mpsc::channel::<Control>(64);
+    let links = engine.mesh_hub_links();
+    let Ok((generation, mut closed)) = links.admit(&cert.member_id, key, tx, address.to_string())
+    else {
+        return;
+    };
+    let member = cert.member_id.clone();
+    engine.mesh_audit(format!(
+        "session=- event=link peer={} address={} alpn=pu-hub/1 outcome=ok",
+        super::ingress::field(&member),
+        super::ingress::field(&address.to_string()),
+    ));
+    let hub_version = engine.mesh_policy_version().unwrap_or(0);
+    let first = if member_version > hub_version {
+        Some(Control::PolicyGet)
+    } else if member_version < hub_version {
+        Some(Control::PolicyAvailable {
+            version: hub_version,
+        })
+    } else {
+        None
+    };
+    let mut ok = true;
+    if let Some(first) = first {
+        ok = write_json(&mut write, &first).await.is_ok();
+    }
+    ok = ok
+        && write_json(
+            &mut write,
+            &Control::Presence {
+                members: links.presence(),
+            },
+        )
+        .await
+        .is_ok();
+    let mut changed = engine.mesh_changes();
+    let mut tick = tokio::time::interval(TICK);
+    let expiry = tokio::time::sleep(until_expiry(cert.expires_at));
+    tokio::pin!(expiry);
+    while ok {
+        tokio::select! {
+            line = lines.recv() => {
+                let Some(line) = line else { break };
+                let Ok(control) = serde_json::from_str::<Control>(line.trim()) else { continue };
+                let answer = match control {
+                    Control::PresenceUpdate { addresses } => {
+                        let mut addresses = addresses;
+                        addresses.truncate(MAX_ADDRESSES);
+                        links.update(&member, generation, addresses);
+                        None
+                    }
+                    Control::PolicyGet => engine.mesh_envelope().map(|envelope| Control::Policy { envelope }),
+                    Control::PolicyAvailable { version } => {
+                        (version > engine.mesh_policy_version().unwrap_or(0)).then_some(Control::PolicyGet)
+                    }
+                    Control::Policy { envelope } => {
+                        apply(&engine, &envelope).await;
+                        None
+                    }
+                    Control::DialBackRefused { splice, code } => {
+                        engine.splice_refused(&splice, &code);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(answer) = answer {
+                    ok = write_json(&mut write, &answer).await.is_ok();
+                }
+            }
+            Some(control) = rx.recv() => {
+                ok = write_json(&mut write, &control).await.is_ok();
+            }
+            changed_ok = changed.changed() => {
+                if changed_ok.is_err() {
+                    break;
+                }
+                let version = engine.mesh_policy_version().unwrap_or(0);
+                ok = write_json(&mut write, &Control::PolicyAvailable { version }).await.is_ok();
+            }
+            _ = closed.changed() => break,
+            // The member's certificate expired (P4 gate).
+            () = &mut expiry => break,
+            _ = tick.tick() => {
+                if engine.admit_peer(&cert).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    links.remove(&member, generation);
+}
+
+#[cfg(test)]
+#[path = "link_tests.rs"]
+mod tests;

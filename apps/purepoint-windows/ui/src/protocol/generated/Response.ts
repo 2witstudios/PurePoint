@@ -18,10 +18,12 @@ import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { JoinBundle } from './JoinBundle';
+import type { MeshHubStatus } from './MeshHubStatus';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
 import type { PeerHint } from './PeerHint';
 import type { Policy } from './Policy';
+import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
 import type { PushDeviceSummary } from './PushDeviceSummary';
@@ -407,7 +409,12 @@ export type Response =
        * (`MeshStatus` only, C21).
        */
       listening?: Array<string>;
+      /**
+       * The hub and this computer's link to it (`MeshStatus` only, C35).
+       */
+      hub?: MeshHubStatus;
     }
+  | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }

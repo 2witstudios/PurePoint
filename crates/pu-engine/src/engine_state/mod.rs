@@ -65,6 +65,11 @@ pub mod codes {
     pub const CERT_EXPIRED: &str = "CERT_EXPIRED";
     /// This computer is not in a mesh: no listener, no route (C25).
     pub const NOT_IN_MESH: &str = "NOT_IN_MESH";
+    /// No link to the hub; only hub-directed requests answer it (C37 Rev
+    /// 2.7 ruling 8).
+    pub const HUB_UNREACHABLE: &str = "HUB_UNREACHABLE";
+    /// Hub traffic at a computer the policy in force doesn't name (C37).
+    pub const NOT_THE_HUB: &str = "NOT_THE_HUB";
 }
 
 /// Limits from C15 that the state layer enforces, read from daemon config

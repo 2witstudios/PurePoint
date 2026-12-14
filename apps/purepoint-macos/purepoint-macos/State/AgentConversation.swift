@@ -45,6 +45,12 @@ final class AgentConversation {
     /// The transcript's grouping, kept while the chat is off screen so switching back to it
     /// does not regroup an unchanged conversation.
     let transcriptCache = AgentChatTranscriptCache()
+    /// Flattened block-level display items cached across reopens for the virtualized transcript.
+    let displayItemCache = AgentChatDisplayItemCache()
+    /// Model-owned tool/diff/notice-group disclosure state (survives virtual cell recycling).
+    let disclosureStore = AgentChatDisclosureStore()
+    /// Geometry-keyed row height cache for the virtualized macOS transcript.
+    let heightCache = AgentChatTranscriptHeightCache()
 
     init(agentId: String) {
         self.agentId = agentId
