@@ -322,7 +322,9 @@ async fn given_reordered_records_should_fail_the_session() {
 }
 
 /// A project with the user-added fake ACP chat agent (as the engine's chat
-/// tests use), on `computer`.
+/// tests use), on `computer`. Unix only: the fake agent is a shell script
+/// (`crate::chat::FAKE_ACP`).
+#[cfg(unix)]
 async fn chat_agent(computer: &MeshComputer) -> (tempfile::TempDir, String) {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("project");
@@ -356,6 +358,7 @@ async fn chat_agent(computer: &MeshComputer) -> (tempfile::TempDir, String) {
 /// swallows fails visibly; resent with its request ID over another route,
 /// it is reconciled to the same single delivery. A terminal input whose
 /// answer is lost is written once and never resent by the router.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_write_whose_answer_is_lost_should_deliver_once() {
     let m = mesh().await;
