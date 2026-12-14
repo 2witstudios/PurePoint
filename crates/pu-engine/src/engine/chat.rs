@@ -1045,36 +1045,34 @@ impl Engine {
             fingerprint.push_str(":follow-up:");
             fingerprint.push_str(turn);
         }
-        // From another computer: no sender until Sender.machine lands (P3
-        // ruling 11, fallback C); its claims were dropped at dispatch.
-        message.sender = match (peer, sender_agent_id) {
-            (Some(_), _) => None,
+        message.sender = Some(match (peer, sender_agent_id) {
+            // From another computer (P3 ruling 11, A).
+            (Some(member), _) => peer_sender(member),
             (None, Some(id)) => {
                 let root = session.project_root.clone();
-                Some(
-                    tokio::task::spawn_blocking(move || {
-                        super::channel::identity(Path::new(&root), Some(&id))
-                    })
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map_or_else(
-                        || Sender::from_source(SenderSource::UnresolvedAgent),
-                        |author| Sender {
-                            source: SenderSource::ManagedAgent,
-                            id: Some(author.id),
-                            name: Some(author.name),
-                            worktree_id: author.worktree_id,
-                        },
-                    ),
+                tokio::task::spawn_blocking(move || {
+                    super::channel::identity(Path::new(&root), Some(&id))
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map_or_else(
+                    || Sender::from_source(SenderSource::UnresolvedAgent),
+                    |author| Sender {
+                        source: SenderSource::ManagedAgent,
+                        id: Some(author.id),
+                        name: Some(author.name),
+                        worktree_id: author.worktree_id,
+                        machine: None,
+                    },
                 )
             }
-            (None, None) => Some(Sender::from_source(if ui {
+            (None, None) => Sender::from_source(if ui {
                 SenderSource::Ui
             } else {
                 SenderSource::Cli
-            })),
-        };
+            }),
+        });
         let _activity = match self.lock_chat(&session).await {
             Ok(activity) => activity,
             Err(error) => return error,
@@ -3855,10 +3853,10 @@ done
     }
 
     /// P3 ruling 12.1: a peer's submission that claims one of this
-    /// computer's agents, or the person at it (`ui`), shows neither; locally
-    /// the same claim resolves.
+    /// computer's agents, or the person at it (`ui`), is queued as sent by
+    /// the peer's computer and nothing else; a local one keeps its sender.
     #[tokio::test]
-    async fn given_a_peer_claiming_a_local_agent_or_the_ui_should_queue_it_without_either() {
+    async fn given_a_peer_claiming_a_local_agent_or_the_ui_should_queue_it_as_the_peer() {
         use pu_core::conversation::SenderSource;
         let (engine, project, _tmp) = project().await;
         let agent_id = spawned(&engine, &project, "list the files").await;
@@ -3869,6 +3867,7 @@ done
             &["conversation_submit", "conversation_submit_steered"],
         );
         mesh.install(&engine);
+        let member = peer.peer_member_id().unwrap().to_string();
         let submit = |request_id: &str, ui: bool| Request::ConversationSubmit {
             expected_session_id: None,
             follow_up: false,
@@ -3904,13 +3903,15 @@ done
                 .and_then(|row| row.sender.clone())
                 .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"))
         };
-        // Fallback C: a peer's message has no sender, so neither claim shows.
         for id in ["peer-agent", "peer-ui"] {
-            let row = queued
-                .iter()
-                .find(|row| row.text == format!("from {id}"))
-                .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"));
-            assert_eq!(row.sender, None, "{id}");
+            let sender = sender(id);
+            assert_eq!(sender.source, SenderSource::MeshPeer, "{id}: {sender:?}");
+            assert_eq!(sender.machine.as_deref(), Some(member.as_str()), "{id}");
+            assert_eq!(
+                (sender.id, sender.name, sender.worktree_id),
+                (None, None, None),
+                "{id}"
+            );
         }
         // Locally the same claim resolves to this computer's agent.
         let local = sender("local-ui");
@@ -6460,9 +6461,27 @@ fn sender_fingerprint_key(peer: Option<&str>, claimed: Option<&str>) -> Option<S
     }
 }
 
+/// The sender of a message from another computer (P3 rulings 11 and 12.1):
+/// the computer, from the session certificate, and nothing it could only
+/// claim.
+pub(super) fn peer_sender(member: &str) -> pu_core::conversation::Sender {
+    pu_core::conversation::Sender {
+        machine: Some(member.to_string()),
+        ..pu_core::conversation::Sender::from_source(pu_core::conversation::SenderSource::MeshPeer)
+    }
+}
+
 #[cfg(test)]
-mod sender_fingerprint_tests {
+mod peer_sender_tests {
     use super::*;
+
+    #[test]
+    fn given_a_peer_should_name_only_its_computer() {
+        assert_eq!(
+            serde_json::to_value(peer_sender("m-mini")).unwrap(),
+            serde_json::json!({"source": "mesh_peer", "machine": "m-mini"})
+        );
+    }
 
     #[test]
     fn given_the_same_request_from_two_computers_should_fingerprint_apart() {

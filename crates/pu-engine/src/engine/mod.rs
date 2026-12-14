@@ -1021,7 +1021,8 @@ impl Engine {
                 mentions,
             } => {
                 let message = pu_core::conversation::UserMessage {
-                    sender: None,
+                    // From another computer, the computer (P3 ruling 11).
+                    sender: principal.peer_member_id().map(chat::peer_sender),
                     text,
                     attachments,
                     mentions,
