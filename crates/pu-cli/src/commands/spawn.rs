@@ -163,6 +163,7 @@ pub async fn run(
             Response::Error {
                 code: "NOT_SUPPORTED".into(),
                 message: "Update the owning daemon to create nested worktrees.".into(),
+                detail: None,
             }
         }
         response => response,

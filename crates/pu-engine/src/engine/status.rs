@@ -263,6 +263,7 @@ impl Engine {
                     return Response::Error {
                         code: "NOT_FOUND".into(),
                         message: format!("worktree '{wt_id}' not found"),
+                        detail: None,
                     };
                 }
             }

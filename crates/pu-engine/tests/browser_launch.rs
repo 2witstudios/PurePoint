@@ -115,7 +115,7 @@ async fn given_a_failed_browser_whose_exit_is_not_confirmed_should_not_relaunch_
     std::fs::write(&lock, "held").unwrap();
     let retry = open(&manager).await;
     assert!(
-        matches!(&retry, Response::Error { code, message } if code == "BROWSER_LAUNCH_FAILED" && message.contains("has not exited yet")),
+        matches!(&retry, Response::Error { code, message, .. } if code == "BROWSER_LAUNCH_FAILED" && message.contains("has not exited yet")),
         "{retry:?}"
     );
     assert!(

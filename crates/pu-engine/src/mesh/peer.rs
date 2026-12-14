@@ -112,6 +112,7 @@ impl PeerError {
         pu_core::protocol::Response::Error {
             code: self.code,
             message: self.message,
+            detail: None,
         }
     }
 }

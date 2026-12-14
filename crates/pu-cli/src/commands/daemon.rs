@@ -123,7 +123,11 @@ async fn stop(socket: &Path, custom_socket: bool) -> Result<(), CliError> {
             println!("daemon stopped");
             Ok(())
         }
-        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } => Err(CliError::DaemonError { code, message }),
         other => Err(CliError::Other(format!("unexpected response: {other:?}"))),
     }
 }
@@ -171,7 +175,11 @@ async fn status(socket: &Path, custom_socket: bool, json: bool) -> Result<(), Cl
             "daemon running: pid {pid}, up {uptime_seconds}s, protocol v{protocol_version}, {agent_count} agent(s) at {}",
             socket.display()
         ),
-        Ok(Response::Error { code, message }) => println!("daemon answered [{code}]: {message}"),
+        Ok(Response::Error {
+            code,
+            message,
+            detail: _,
+        }) => println!("daemon answered [{code}]: {message}"),
         _ => println!("daemon not running at {}", socket.display()),
     }
     if custom_socket {
@@ -205,7 +213,11 @@ fn status_json(
             "protocol_version": protocol_version,
             "agent_count": agent_count,
         }),
-        Ok(Response::Error { code, message }) => serde_json::json!({
+        Ok(Response::Error {
+            code,
+            message,
+            detail: _,
+        }) => serde_json::json!({
             "running": true,
             "error": { "code": code, "message": message },
         }),

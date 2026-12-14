@@ -136,9 +136,12 @@ fn settle(
     agents: Result<Response, CliError>,
 ) -> Row {
     let failure = |answer: &Result<Response, CliError>| match answer {
-        Ok(Response::Error { code, message }) | Err(CliError::DaemonError { code, message }) => {
-            Some((code.clone(), message.clone()))
-        }
+        Ok(Response::Error {
+            code,
+            message,
+            detail: _,
+        })
+        | Err(CliError::DaemonError { code, message }) => Some((code.clone(), message.clone())),
         Err(error) => Some(("ERROR".to_string(), error.to_string())),
         Ok(_) => None,
     };

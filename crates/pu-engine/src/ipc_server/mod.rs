@@ -120,6 +120,7 @@ async fn reject_frame_too_large(writer: &mut IpcWriter) {
     let resp = Response::Error {
         code: "FRAME_TOO_LARGE".into(),
         message: format!("request exceeds {MAX_MESSAGE_SIZE} bytes without a newline"),
+        detail: None,
     };
     let _ = write_response(writer, &resp).await;
 }
@@ -404,6 +405,7 @@ impl IpcServer {
                 let resp = Response::Error {
                     code: "PARSE_ERROR".into(),
                     message: e.to_string(),
+                    detail: None,
                 };
                 return write_response(writer, &resp).await.is_ok();
             }
@@ -614,6 +616,7 @@ fn reject_busy(stream: Stream) {
     let resp = Response::Error {
         code: "BUSY".into(),
         message: "daemon connection limit reached".into(),
+        detail: None,
     };
     let Ok(mut json) = serde_json::to_vec(&resp) else {
         return;

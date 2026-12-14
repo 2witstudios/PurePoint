@@ -956,6 +956,7 @@ impl Engine {
             Request::MeshPeerCall { .. } => Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: "MeshPeerCall is relayed over a daemon connection".into(),
+                detail: None,
             },
             Request::RecoverRun {
                 agent_id,
@@ -1250,6 +1251,7 @@ impl Engine {
             Request::ClaimSize { .. } => Response::Error {
                 code: "ATTACH_REQUIRED".into(),
                 message: "claim_size requires an attachment".into(),
+                detail: None,
             },
             Request::Resize {
                 agent_id,
@@ -1698,6 +1700,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to write config: {e}"),
+                    detail: None,
                 };
             }
 
@@ -1707,6 +1710,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         });
         // Reconcile may have retired agents a previous daemon left running.
         if matches!(response, Response::InitResult { .. }) {
@@ -1739,6 +1743,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1746,6 +1751,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -1760,6 +1766,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1767,6 +1774,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -1786,6 +1794,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1793,6 +1802,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 }

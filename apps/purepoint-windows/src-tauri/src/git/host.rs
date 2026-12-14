@@ -503,7 +503,7 @@ impl<E: GitExec> DaemonProjectHost<E> {
 
     fn failure(response: Response) -> HostError {
         match response {
-            Response::Error { code, message } => HostError::from_code(&code, &message),
+            Response::Error { code, message, .. } => HostError::from_code(&code, &message),
             other => HostError::UnexpectedResponse(response_type(&other)),
         }
     }
@@ -846,6 +846,7 @@ mod tests {
             Ok(Response::Error {
                 code: "path_not_allowed".into(),
                 message: "outside".into(),
+                detail: None,
             })
         });
         assert_eq!(host.run(&git(&["status"])).stderr, "outside");
@@ -857,6 +858,7 @@ mod tests {
             Ok(Response::Error {
                 code: "not_found".into(),
                 message: "gone".into(),
+                detail: None,
             })
         });
         assert_eq!(missing.stat("/x"), Ok(HostFileStat::MISSING));

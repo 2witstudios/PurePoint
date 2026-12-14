@@ -21,6 +21,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -41,10 +42,12 @@ impl Engine {
             Ok(None) => Response::Error {
                 code: "NOT_FOUND".into(),
                 message: format!("schedule '{name}' not found"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -74,6 +77,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -83,6 +87,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_INPUT".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -115,10 +120,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to save schedule: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -140,6 +147,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -153,10 +161,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to delete schedule: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -176,6 +186,7 @@ impl Engine {
                     return Response::Error {
                         code: "NOT_FOUND".into(),
                         message: format!("schedule '{n}' not found"),
+                        detail: None,
                     };
                 }
             };
@@ -189,6 +200,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to save schedule: {e}"),
+                    detail: None,
                 },
             }
         })
@@ -196,6 +208,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -214,6 +227,7 @@ impl Engine {
                     return Response::Error {
                         code: "NOT_FOUND".into(),
                         message: format!("schedule '{n}' not found"),
+                        detail: None,
                     };
                 }
             };
@@ -225,6 +239,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to save schedule: {e}"),
+                    detail: None,
                 },
             }
         })
@@ -232,6 +247,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 

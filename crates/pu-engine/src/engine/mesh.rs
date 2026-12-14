@@ -55,6 +55,7 @@ fn mesh_error(error: MeshError) -> Response {
     Response::Error {
         code: "MESH".into(),
         message: error.to_string(),
+        detail: None,
     }
 }
 
@@ -121,6 +122,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: "MESH".into(),
                 message: "this daemon has no mesh state home".into(),
+                detail: None,
             })
         })
     }
@@ -132,6 +134,7 @@ impl Engine {
                 Err(Box::new(Response::Error {
                     code: REVOKED.into(),
                     message: "this member's mesh certificate is revoked".into(),
+                    detail: None,
                 }))
             }
             _ => Ok(()),
@@ -311,6 +314,7 @@ impl Engine {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
                     message: "this computer is not in a mesh".into(),
+                    detail: None,
                 })
             })?;
         policy
@@ -447,7 +451,11 @@ impl Engine {
         let member_id = self
             .resolve_member(member)
             .map_err(|refusal| match *refusal {
-                Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
+                Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                } => crate::mesh::peer::PeerError { code, message },
                 other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
             })?;
         // A live direct session needs no candidates: no DNS (ruling f).
@@ -527,6 +535,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("the mesh TLS configuration failed: {error}"),
+                detail: None,
             })
         })?;
         let state = crate::mesh::EdgeState {
@@ -728,6 +737,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: crate::engine_state::codes::NOT_IN_MESH.into(),
                 message: "this computer is not in a mesh".into(),
+                detail: None,
             })
         };
         let (Some(root_der), Some(cert_der), Some(policy)) = (
@@ -775,12 +785,14 @@ impl Engine {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
                     message: "this computer is not in a mesh".into(),
+                    detail: None,
                 })
             })?;
         if policy.mesh_id != cert.mesh_id {
             return Err(Box::new(Response::Error {
                 code: crate::engine_state::codes::PEER_IDENTITY.into(),
                 message: "this member certificate belongs to another mesh".into(),
+                detail: None,
             }));
         }
         if policy
@@ -791,6 +803,7 @@ impl Engine {
             return Err(Box::new(Response::Error {
                 code: REVOKED.into(),
                 message: "this mesh certificate is revoked".into(),
+                detail: None,
             }));
         }
         Ok(listed(&policy, cert))
@@ -992,10 +1005,12 @@ impl Engine {
             Some(Err(error)) => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("no machine identity: {error}"),
+                detail: None,
             })),
             None => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: "no machine identity".into(),
+                detail: None,
             })),
         }
     }
@@ -1082,6 +1097,7 @@ impl Engine {
                     Box::new(Response::Error {
                         code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                         message: "the mesh policy names no hub".into(),
+                        detail: None,
                     })
                 })?;
                 let members = if self.is_mesh_hub() {
@@ -1092,6 +1108,7 @@ impl Engine {
                     return Err(Box::new(Response::Error {
                         code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                         message: format!("this computer has no link to the hub {hub}"),
+                        detail: None,
                     }));
                 };
                 Response::MeshPresenceResult { hub, members }
@@ -1126,6 +1143,7 @@ impl Engine {
                                 policy_version_of(&envelope),
                                 old_hub.as_deref().unwrap_or("-")
                             ),
+                            detail: None,
                         }));
                     }
                 }
@@ -1201,6 +1219,7 @@ impl Engine {
                 let envelope = envelope.ok_or_else(|| Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: "a grant or an admin is required".into(),
+                    detail: None,
                 })?;
                 policy_result(envelope, Vec::new())?
             }
@@ -1220,6 +1239,7 @@ impl Engine {
                     .map_err(|e| Response::Error {
                         code: "INVALID_ARGUMENT".into(),
                         message: format!("not base64: {e}"),
+                        detail: None,
                     })?;
                 store.import_root(&pkcs8, now).map_err(mesh_error)?;
                 let key = self.member_key()?;
@@ -1303,6 +1323,7 @@ impl Engine {
                 return Err(Box::new(Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("not a mesh request: {other:?}"),
+                    detail: None,
                 }));
             }
         })

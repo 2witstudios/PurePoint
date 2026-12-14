@@ -714,11 +714,16 @@ fn given_error_response_should_round_trip() {
     let resp = Response::Error {
         code: "NOT_INITIALIZED".into(),
         message: "run pu init".into(),
+        detail: None,
     };
     let json = serde_json::to_string(&resp).unwrap();
     let parsed: Response = serde_json::from_str(&json).unwrap();
     match parsed {
-        Response::Error { code, message } => {
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } => {
             assert_eq!(code, "NOT_INITIALIZED");
             assert_eq!(message, "run pu init");
         }

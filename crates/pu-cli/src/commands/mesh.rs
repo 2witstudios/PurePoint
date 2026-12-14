@@ -628,7 +628,11 @@ async fn call(socket: &Path, member: String, request: &str) -> Result<(), CliErr
     while let Some(line) = lines.next_line().await.map_err(CliError::Io)? {
         println!("{line}");
         if failed.is_none()
-            && let Ok(Response::Error { code, message }) = serde_json::from_str(&line)
+            && let Ok(Response::Error {
+                code,
+                message,
+                detail: _,
+            }) = serde_json::from_str(&line)
         {
             failed = Some((code, message));
         }
@@ -647,6 +651,7 @@ async fn send(socket: &Path, request: Request, json: bool) -> Result<Response, C
             message: "the daemon is too old for `pu mesh`; restart it with this version of pu \
                       (`pu daemon stop`, then `pu daemon start`)"
                 .into(),
+            detail: None,
         },
         other => other,
     };

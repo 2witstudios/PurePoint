@@ -41,6 +41,7 @@ fn given_error_response_check_response_should_return_err() {
     let resp = Response::Error {
         code: "NOT_FOUND".into(),
         message: "agent not found".into(),
+        detail: None,
     };
     let result = check_response(resp, false);
     assert!(result.is_err());
@@ -61,6 +62,7 @@ fn given_error_response_in_json_mode_check_response_should_print_and_return_err(
     let resp = Response::Error {
         code: "TEST_ERR".into(),
         message: "json mode error".into(),
+        detail: None,
     };
     let result = check_response(resp, true);
     assert!(result.is_err());
@@ -275,6 +277,7 @@ fn given_error_response_should_not_panic() {
     let resp = Response::Error {
         code: "ERR".into(),
         message: "something failed".into(),
+        detail: None,
     };
     print_response(&resp, false).unwrap();
 }

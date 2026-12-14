@@ -760,7 +760,8 @@ mod tests {
         assert_eq!(
             classify(Ok(Response::Error {
                 code: "IO".into(),
-                message: "x".into()
+                message: "x".into(),
+                detail: None,
             })),
             HealthProbe::Failed { reason: "x".into() }
         );

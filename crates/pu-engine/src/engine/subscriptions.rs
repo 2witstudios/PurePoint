@@ -20,6 +20,7 @@ fn no_app() -> Response {
         message: "No PurePoint app has this project open, so there is no workspace to change. \
                   Ask the person to open the project in PurePoint."
             .into(),
+        detail: None,
     }
 }
 
@@ -83,6 +84,7 @@ impl Engine {
                      have changed. Run `pu workspace` to see it.",
                     WORKSPACE_ANSWER_TIMEOUT.as_secs()
                 ),
+                detail: None,
             },
         }
     }
@@ -107,6 +109,7 @@ impl Engine {
                         message: "The PurePoint app has too many workspace commands waiting; \
                                   try again in a moment."
                             .into(),
+                        detail: None,
                     });
                 }
                 Err(TrySendError::Closed(back)) => {
@@ -122,8 +125,11 @@ impl Engine {
     /// Hand a command an app left unread (its stream ended) to the next app, or fail it now.
     pub(crate) async fn redeliver_workspace(&self, project_root: &str, request: WorkspaceRequest) {
         let request_id = request.request_id.clone();
-        if let Err(Response::Error { code, message }) =
-            self.deliver_workspace(project_root, request).await
+        if let Err(Response::Error {
+            code,
+            message,
+            detail: _,
+        }) = self.deliver_workspace(project_root, request).await
         {
             tracing::debug!(%request_id, %code, %message, "workspace command left unanswered");
             self.workspace_waiters.lock().unwrap().remove(&request_id);

@@ -243,9 +243,11 @@ async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
         Ok(Ok(Response::HealthReport {
             protocol_version, ..
         })) => HealthProbe::Incompatible { protocol_version },
-        Ok(Ok(Response::Error { code, message })) if code == "BUSY" => {
-            HealthProbe::Busy { message }
-        }
+        Ok(Ok(Response::Error {
+            code,
+            message,
+            detail: _,
+        })) if code == "BUSY" => HealthProbe::Busy { message },
         Ok(Err(CliError::DaemonNotRunning)) => return (HealthProbe::NotAnswering, true),
         _ => HealthProbe::NotAnswering,
     };

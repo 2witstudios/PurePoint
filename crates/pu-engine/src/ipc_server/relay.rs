@@ -113,6 +113,7 @@ pub(super) async fn handle_peer_call(
             let ended = pu_core::protocol::Response::Error {
                 message: format!("the session to {member} closed: {code}"),
                 code,
+                detail: None,
             };
             let _ = write_response(writer, &ended).await;
         }
@@ -139,5 +140,6 @@ fn refuse_locally(request: &Request) -> Option<pu_core::protocol::Response> {
     Some(pu_core::protocol::Response::Error {
         code: NOT_GRANTED.into(),
         message: message.into(),
+        detail: None,
     })
 }

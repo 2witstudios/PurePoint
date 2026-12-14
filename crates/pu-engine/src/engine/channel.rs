@@ -66,10 +66,12 @@ pub(super) async fn handle(request: Request) -> Response {
             }
             .into(),
             message: error.to_string(),
+            detail: None,
         },
         Err(error) => Response::Error {
             code: "CHANNEL_INTERNAL".into(),
             message: error.to_string(),
+            detail: None,
         },
     }
 }

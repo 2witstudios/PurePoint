@@ -11,6 +11,7 @@ fn invalid(message: String) -> Response {
     Response::Error {
         code: "PUSH_INVALID".into(),
         message,
+        detail: None,
     }
 }
 
@@ -55,6 +56,7 @@ impl Engine {
             None => Response::Error {
                 code: "PUSH_DEVICE_NOT_FOUND".into(),
                 message: format!("no push device {device_id}"),
+                detail: None,
             },
         }
     }

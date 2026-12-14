@@ -1449,7 +1449,7 @@ async fn given_a_browser_that_exits_while_starting_should_fail_the_open_at_once(
 
     // then: it fails as soon as the browser exits, not after the startup budget
     assert!(
-        matches!(&opened, Response::Error { code, message }
+        matches!(&opened, Response::Error { code, message, .. }
             if code == "BROWSER_LAUNCH_FAILED" && message.contains("exited while starting")),
         "{opened:?}"
     );

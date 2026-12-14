@@ -66,7 +66,11 @@ pub async fn run(
             }
             Ok(())
         }
-        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } => Err(CliError::DaemonError { code, message }),
         _ => Err(CliError::Other("unexpected response".into())),
     }
 }

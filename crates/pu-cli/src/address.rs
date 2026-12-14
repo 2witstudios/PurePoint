@@ -125,7 +125,11 @@ pub async fn local_mesh(
             policy: Some(policy),
             ..
         } => Ok(Some((mesh.member_id, policy.members))),
-        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } => Err(CliError::DaemonError { code, message }),
         other => Err(CliError::Other(format!(
             "this computer's daemon did not say which mesh it is in: {other:?}"
         ))),

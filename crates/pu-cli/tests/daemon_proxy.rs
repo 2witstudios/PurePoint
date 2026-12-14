@@ -91,6 +91,7 @@ fn serve_fake_daemon(socket: &std::path::Path) -> tokio::task::JoinHandle<Vec<St
                 _ => Response::Error {
                     code: "UNEXPECTED".into(),
                     message: line.clone(),
+                    detail: None,
                 },
             };
             let mut out = serde_json::to_string(&response).unwrap();

@@ -335,6 +335,7 @@ async fn given_agent_not_found_should_report_gone_without_retrying() {
     conn.send(&Response::Error {
         code: "AGENT_NOT_FOUND".into(),
         message: "agent ag-1 not found".into(),
+        detail: None,
     })
     .await;
     assert_eq!(next_event(&mut seen).await, AttachEvent::Gone);
@@ -362,6 +363,7 @@ async fn given_failures_should_back_off_then_give_up() {
                 conn.send(&Response::Error {
                     code: "BUSY".into(),
                     message: "too many connections".into(),
+                    detail: None,
                 })
                 .await
             }
@@ -369,6 +371,7 @@ async fn given_failures_should_back_off_then_give_up() {
                 conn.send(&Response::Error {
                     code: "INTERNAL".into(),
                     message: "boom".into(),
+                    detail: None,
                 })
                 .await
             }
@@ -421,6 +424,7 @@ async fn given_reattach_should_reset_before_the_replay() {
     conn.send(&Response::Error {
         code: "FRAME_TOO_LARGE".into(),
         message: "too large".into(),
+        detail: None,
     })
     .await;
     assert_eq!(
@@ -799,6 +803,7 @@ async fn given_an_attach_between_failures_should_start_the_retry_count_again() {
     conn.send(&Response::Error {
         code: "INTERNAL".into(),
         message: "boom".into(),
+        detail: None,
     })
     .await;
     assert_eq!(
@@ -840,6 +845,7 @@ async fn given_machine_down_should_wait_without_retrying_then_reattach_with_a_re
     conn.send(&Response::Error {
         code: "INTERNAL".into(),
         message: "link".into(),
+        detail: None,
     })
     .await;
     let AttachEvent::Retrying {

@@ -55,6 +55,7 @@ pub(super) fn chat_error(e: ChatError) -> Response {
     Response::Error {
         code: code.into(),
         message: e.to_string(),
+        detail: None,
     }
 }
 
@@ -87,6 +88,7 @@ pub(super) async fn conversation_page(
             return Response::Error {
                 code: "NOT_FOUND".into(),
                 message: format!("conversation item {id} is no longer available"),
+                detail: None,
             };
         };
         snapshot.items.truncate(index);
@@ -156,6 +158,7 @@ fn not_chat(agent_id: &str) -> Response {
         message: format!(
             "agent {agent_id} runs in a terminal; use attach, send and read for terminal agents"
         ),
+        detail: None,
     }
 }
 
@@ -166,6 +169,7 @@ pub(super) fn not_a_terminal(agent_id: &str) -> Response {
         message: format!(
             "agent {agent_id} is a chat agent and has no terminal; use `pu read` and `pu send`"
         ),
+        detail: None,
     }
 }
 
@@ -207,6 +211,7 @@ impl Engine {
                     "agent type '{agent_type}' has no chat driver; set `driver: acp` on it in \
                      .pu/config.yaml with a command that starts its ACP server, or spawn it as a terminal"
                 ),
+                detail: None,
             })
     }
 
@@ -244,6 +249,7 @@ impl Engine {
                 }
                 _ => "a launch argument isn't supported in chat".into(),
             },
+            detail: None,
         };
         if kind == DriverKind::Claude {
             // The chat driver handles Claude approvals over stdio.
@@ -421,6 +427,7 @@ impl Engine {
                 return Err(Response::Error {
                     code: "INVALID_STATE".into(),
                     message: "the daemon is shutting down".into(),
+                    detail: None,
                 });
             }
             let revision = stored.as_ref().map_or(0, |saved| saved.snapshot.revision);
@@ -432,6 +439,7 @@ impl Engine {
                 .map_err(|error| Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("could not reserve chat revisions: {error}"),
+                    detail: None,
                 })?;
             let session = ChatSession::from_store(
                 agent_id,
@@ -630,6 +638,7 @@ impl Engine {
         .map_err(|e| Response::Error {
             code: "IO_ERROR".into(),
             message: format!("could not read saved chat launch arguments: {e}"),
+            detail: None,
         })
     }
 
@@ -683,11 +692,13 @@ impl Engine {
             config::load_config_strict(Path::new(&project_root)).map_err(|e| Response::Error {
                 code: "CONFIG_ERROR".into(),
                 message: format!("failed to load config: {e}"),
+                detail: None,
             })?;
         let agent_cfg =
             config::resolve_agent(&cfg, &entry.agent_type).ok_or_else(|| Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: format!("unknown agent type: {}", entry.agent_type),
+                detail: None,
             })?;
         let args = self.read_chat_args(&project_root, agent_id, entry).await?;
         let launch = self
@@ -704,6 +715,7 @@ impl Engine {
             return Err(Response::Error {
                 code: "INVALID_STATE".into(),
                 message: "the chat launch is no longer eligible for recovery".into(),
+                detail: None,
             });
         }
         let store = Self::chat_store(Path::new(&project_root), agent_id);
@@ -723,6 +735,7 @@ impl Engine {
             .map_err(|error| Response::Error {
                 code: "CONVERSATION_STORE_ERROR".into(),
                 message: format!("could not read the stored conversation: {error}"),
+                detail: None,
             })?;
         // Another request may have loaded it while this one read the disk.
         if let Some(session) = self.live_chat(agent_id) {
@@ -1110,6 +1123,7 @@ impl Engine {
             Ok(None) => Response::Error {
                 code: "DELIVERY_NOT_FOUND".into(),
                 message: "no submission matches this receipt".into(),
+                detail: None,
             },
             Err(error) => chat_error(error),
         }
@@ -1333,6 +1347,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "READ_FAILED".into(),
                 message: e.to_string(),
+                detail: None,
             },
         }
     }
@@ -1859,6 +1874,7 @@ impl Engine {
                 return Response::Error {
                     code: "CONFIG_ERROR".into(),
                     message: format!("failed to load config: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -3397,7 +3413,7 @@ mod tests {
 
         // then
         assert!(
-            matches!(&response, Response::Error { code, message } if code == "SPAWN_FAILED" && message.contains("wt-missing")),
+            matches!(&response, Response::Error { code, message, .. } if code == "SPAWN_FAILED" && message.contains("wt-missing")),
             "{response:?}"
         );
         let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
@@ -4417,7 +4433,7 @@ done
             let response = activation.await;
             if is_send {
                 assert!(
-                    matches!(&response, Response::Error { code, message }
+                    matches!(&response, Response::Error { code, message, .. }
                         if code == "INVALID_STATE" && message.contains("switched sessions")),
                     "{response:?}"
                 );

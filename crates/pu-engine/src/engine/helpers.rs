@@ -38,6 +38,7 @@ impl Engine {
         let invalid = || Response::Error {
             code: "CONFIG_ERROR".into(),
             message: format!("agent type '{agent_type}' has an empty or invalid command"),
+            detail: None,
         };
         let config = agent_cfg.command.trim_start();
         let (program, tail) = config
@@ -187,6 +188,7 @@ impl Engine {
         Response::Error {
             code: "AGENT_NOT_FOUND".into(),
             message: format!("no active session for agent {agent_id}"),
+            detail: None,
         }
     }
 
@@ -194,6 +196,7 @@ impl Engine {
         Response::Error {
             code: e.code().into(),
             message: e.to_string(),
+            detail: None,
         }
     }
 

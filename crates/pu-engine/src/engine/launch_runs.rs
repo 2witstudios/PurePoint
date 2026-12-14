@@ -65,6 +65,7 @@ fn state_error(error: &StateError) -> Response {
     Response::Error {
         code: error.code().unwrap_or("STATE_ERROR").into(),
         message: error.to_string(),
+        detail: None,
     }
 }
 
@@ -217,6 +218,7 @@ impl Engine {
             return Response::Error {
                 code: "STATE_ERROR".into(),
                 message: "this daemon keeps no run state".into(),
+                detail: None,
             };
         };
         let outcomes = match state
@@ -288,6 +290,7 @@ impl RunLauncher {
                 message: "the run guardian is not running, so a new run could outlive \
                           the daemon; existing runs keep running"
                     .into(),
+                detail: None,
             });
         }
         let digest = hex(&Sha256::digest(format!("{kind}\n{agent_id}")));
@@ -307,6 +310,7 @@ impl RunLauncher {
             return Err(Response::Error {
                 code: "STATE_ERROR".into(),
                 message: format!("launch of {agent_id} matched an earlier operation"),
+                detail: None,
             });
         };
         #[cfg(unix)]
@@ -336,6 +340,7 @@ impl RunLauncher {
                 return Err(Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("could not create the run's cgroup: {error}"),
+                    detail: None,
                 });
             }
             None => {}

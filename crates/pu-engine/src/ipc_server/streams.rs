@@ -33,6 +33,7 @@ pub(super) async fn handle_attach_stream(
                 &Response::Error {
                     code: "AGENT_NOT_FOUND".into(),
                     message: format!("agent {agent_id} was removed during attach"),
+                    detail: None,
                 },
             )
             .await;
@@ -352,6 +353,7 @@ pub(super) async fn handle_conversation_stream(
                         let gone = Response::Error {
                             code: "CONVERSATION_CLOSED".into(),
                             message: format!("agent {agent_id} no longer exists"),
+                            detail: None,
                         };
                         let _ = write_response(writer, &gone).await;
                         break;
@@ -578,6 +580,7 @@ pub(super) async fn handle_fs_stream(
             let resp = Response::Error {
                 code: "watch_failed".into(),
                 message: format!("cannot watch {root_str}: {e}"),
+                detail: None,
             };
             let _ = write_response(writer, &resp).await;
             return;
@@ -586,6 +589,7 @@ pub(super) async fn handle_fs_stream(
             let resp = Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             };
             let _ = write_response(writer, &resp).await;
             return;
@@ -671,6 +675,7 @@ fn stream_refusal(code: &str, message: impl Into<String>) -> Response {
     Response::Error {
         code: code.into(),
         message: message.into(),
+        detail: None,
     }
 }
 
@@ -680,6 +685,7 @@ fn revoked_frame() -> Response {
     Response::Error {
         code: crate::engine_state::codes::REVOKED.into(),
         message: "this member's mesh certificate is revoked".into(),
+        detail: None,
     }
 }
 

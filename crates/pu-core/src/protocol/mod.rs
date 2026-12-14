@@ -1585,7 +1585,55 @@ pub enum Response {
     Error {
         code: String,
         message: String,
+        /// What was refused and where (C43, Rev 2.8 rulings 7 and 8): on
+        /// `not_granted`, `REVOKED`, `PEER_*`, `CERT_EXPIRED` and
+        /// `NOT_IN_MESH` from a mesh call. Absent from every other error and
+        /// from older daemons, whose clients fall back to the code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        detail: Option<Box<ErrorDetail>>,
     },
+}
+
+/// What a mesh refusal names (C43). Every field is optional; it carries IDs
+/// and operation names only, never a path or content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ErrorDetail {
+    /// The operation name a grant would name (C8, C42), e.g. `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub op: Option<String>,
+    /// The computer the call was for (`m-…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub member_id: Option<String>,
+    /// The project (`p-…`) when the request has one the target resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    /// The exact `pu mesh grant …` an admin would run. Filled only on an
+    /// admin computer (ruling 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub grant_hint: Option<String>,
+    /// On `CERT_EXPIRED`: `self` (the asking computer's certificate) or
+    /// `peer` (the other computer's), as the client reading it sees it
+    /// (ruling 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub whose: Option<String>,
+}
+
+impl Response {
+    /// An error without detail.
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            detail: None,
+        }
+    }
 }
 
 impl Request {

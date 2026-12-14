@@ -468,6 +468,7 @@ impl Denied {
         Response::Error {
             code: code.into(),
             message: message.into(),
+            detail: None,
         }
     }
 }
