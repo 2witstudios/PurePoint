@@ -326,12 +326,23 @@ impl IpcServer {
         let agent_id = serde_json::from_str::<AgentField>(line.trim())
             .ok()
             .and_then(|field| field.agent_id);
-        let project = match &request {
-            Some(request) => match engine.project_of(request).await {
-                crate::principal::ResolvedProject::Id(id) => Some(id),
-                _ => None,
-            },
-            None => None,
+        // The project, resolved once here for the authorization (every
+        // check of this request reads it from the principal) and the audit
+        // (MESH-ISSUE.29).
+        let resolved = match &request {
+            Some(request) => engine.project_of(request).await,
+            None => crate::principal::ResolvedProject::None,
+        };
+        let project = match &resolved {
+            crate::principal::ResolvedProject::Id(id) => Some(id.clone()),
+            _ => None,
+        };
+        let principal = match principal {
+            Principal::Peer(mut peer) => {
+                peer.project = Some(resolved);
+                Principal::Peer(peer)
+            }
+            other => other,
         };
         Self::dispatch_request_as(
             &line,

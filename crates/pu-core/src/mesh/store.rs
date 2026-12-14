@@ -127,28 +127,50 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub struct MeshStore {
     dir: PathBuf,
-    /// What was last verified, keyed by a hash of the bytes it came from
-    /// (Rev 2.5 A4): a peer request re-reads the files but verifies a
-    /// signature only when they changed. Only successes are kept, so an
-    /// unreadable or unverifiable file still refuses (fail closed).
+    /// What was last read and verified, keyed by the files' stat stamps
+    /// (Rev 2.5 A4, MESH-ISSUE.29): a peer request stats the files and
+    /// reads, parses or verifies one only when it changed. Only successes
+    /// are kept, so an unreadable or unverifiable file still refuses (fail
+    /// closed). Every write here clears it too.
     verified: std::sync::Arc<std::sync::Mutex<Verified>>,
+    /// Files read from disk (tests).
+    #[cfg(test)]
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Debug, Default)]
 struct Verified {
-    policy: Option<([u8; 32], Policy)>,
-    member: Option<([u8; 32], MemberCert)>,
+    policy: Option<([Stamp; 2], Policy)>,
+    member: Option<([Stamp; 2], MemberCert)>,
+    local: Option<(Option<Stamp>, LocalRestrictions)>,
 }
 
-/// SHA-256 over `parts`, each length-prefixed.
-fn digest(parts: &[&[u8]]) -> [u8; 32] {
-    use sha2::Digest as _;
-    let mut hash = sha2::Sha256::new();
-    for part in parts {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part);
+/// What a file's metadata says of its contents: an atomic replace (a new
+/// inode), a write (size, modification time) or a permission change
+/// (change time) all give a new stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    id: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            id: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
+        }
     }
-    hash.finalize().into()
 }
 
 fn io_error(error: io::Error) -> MeshError {
@@ -175,6 +197,8 @@ impl MeshStore {
         Self {
             dir: mesh_dir(pu_dir),
             verified: Default::default(),
+            #[cfg(test)]
+            reads: Default::default(),
         }
     }
 
@@ -183,10 +207,33 @@ impl MeshStore {
     }
 
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, MeshError> {
+        #[cfg(test)]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         read_private(&self.path(name)).map_err(io_error)
     }
 
+    /// `name`'s stamp, `None` when it does not exist.
+    fn stamp(&self, name: &str) -> Result<Option<Stamp>, MeshError> {
+        match std::fs::metadata(self.path(name)) {
+            Ok(meta) => Ok(Some(Stamp::of(&meta))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error(error)),
+        }
+    }
+
+    /// How many files were read from disk so far (tests).
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Forget everything cached (a write here).
+    fn forget(&self) {
+        *self.cache() = Verified::default();
+    }
+
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), MeshError> {
+        self.forget();
         create_private_dir(&self.dir).map_err(io_error)?;
         write_private_file(&self.path(name), bytes).map_err(io_error)
     }
@@ -204,6 +251,7 @@ impl MeshStore {
     /// into place, `root.pem` last; a membership file not in `files` is
     /// removed before the marker lands.
     fn commit(&self, files: &[(&str, Vec<u8>)]) -> Result<(), MeshError> {
+        self.forget();
         let staging = self.path("staging");
         match std::fs::remove_dir_all(&staging) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(error)),
@@ -226,6 +274,7 @@ impl MeshStore {
     }
 
     fn remove(&self, name: &str) -> Result<(), MeshError> {
+        self.forget();
         match std::fs::remove_file(self.path(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(error)),
             _ => Ok(()),
@@ -298,15 +347,21 @@ impl MeshStore {
     /// The applied policy, verified against the pin (again only when the
     /// pin or the policy file changed).
     pub fn policy(&self) -> Result<Option<Policy>, MeshError> {
-        let (Some(root), Some(bytes)) = (self.pinned_root()?, self.read("policy.json")?) else {
+        // Stamped before reading: a change after this is seen next time.
+        let (Some(root_stamp), Some(policy_stamp)) =
+            (self.stamp("root.pem")?, self.stamp("policy.json")?)
+        else {
             return Ok(None);
         };
-        let key = digest(&[&root, &bytes]);
+        let key = [root_stamp, policy_stamp];
         if let Some((cached, policy)) = &self.cache().policy
             && *cached == key
         {
             return Ok(Some(policy.clone()));
         }
+        let (Some(root), Some(bytes)) = (self.pinned_root()?, self.read("policy.json")?) else {
+            return Ok(None);
+        };
         let envelope: Envelope =
             serde_json::from_slice(&bytes).map_err(|e| MeshError::Policy(e.to_string()))?;
         let mesh_id = mesh_id_of_root(&root)?;
@@ -320,11 +375,22 @@ impl MeshStore {
     }
 
     pub fn local(&self) -> Result<LocalRestrictions, MeshError> {
-        match self.read("local.json")? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| MeshError::Policy(format!("local.json: {e}"))),
-            None => Ok(LocalRestrictions::default()),
+        let stamp = self.stamp("local.json")?;
+        if let Some((cached, local)) = &self.cache().local
+            && *cached == stamp
+        {
+            return Ok(local.clone());
         }
+        let local = match stamp {
+            Some(_) => match self.read("local.json")? {
+                Some(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| MeshError::Policy(format!("local.json: {e}")))?,
+                None => LocalRestrictions::default(),
+            },
+            None => LocalRestrictions::default(),
+        };
+        self.cache().local = Some((stamp, local.clone()));
+        Ok(local)
     }
 
     /// The root, if this computer is an admin.
@@ -451,8 +517,7 @@ impl MeshStore {
     }
 
     fn write_envelope(&self, envelope: &Envelope) -> Result<(), MeshError> {
-        // Applied or revoked here: forget what was verified at once (A4).
-        self.cache().policy = None;
+        // Applied or revoked here: `write` forgets what was verified (A4).
         self.write("policy.json", &envelope_bytes(envelope)?)
     }
 
@@ -778,16 +843,21 @@ impl MeshStore {
 
     /// This computer's own certificate, checked against the pin.
     pub fn own_member(&self, now: i64) -> Result<Option<MemberCert>, MeshError> {
-        let (Some(root), Some(cert)) = (self.pinned_root()?, self.member_cert()?) else {
+        let (Some(root_stamp), Some(member_stamp)) =
+            (self.stamp("root.pem")?, self.stamp("member.pem")?)
+        else {
             return Ok(None);
         };
-        let key = digest(&[&root, &cert]);
+        let key = [root_stamp, member_stamp];
         if let Some((cached, member)) = &self.cache().member
             && *cached == key
             && now < member.expires_at
         {
             return Ok(Some(member.clone()));
         }
+        let (Some(root), Some(cert)) = (self.pinned_root()?, self.member_cert()?) else {
+            return Ok(None);
+        };
         let member = verify_member(&root, &cert, &mesh_id_of_root(&root)?, now)?;
         self.cache().member = Some((key, member.clone()));
         Ok(Some(member))

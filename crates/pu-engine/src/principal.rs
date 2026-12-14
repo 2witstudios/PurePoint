@@ -86,6 +86,19 @@ pub fn peer_key(member_id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub cert: MemberCert,
+    /// The project of the one request a peer channel carries, resolved once
+    /// for both its authorization and its audit line (MESH-ISSUE.29);
+    /// `None` until then.
+    pub project: Option<ResolvedProject>,
+}
+
+impl PeerContext {
+    pub fn new(cert: MemberCert) -> Self {
+        Self {
+            cert,
+            project: None,
+        }
+    }
 }
 
 impl PeerContext {
