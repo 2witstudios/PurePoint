@@ -1630,6 +1630,9 @@ mod tests {
         // `Init` lands between the removal's registry check and its update.
         let opened = init(&engine, &opening).await;
         let saved = std::fs::read(&path).unwrap();
+        // The init's own push may trail it by up to a second (the daemon's
+        // one-a-second coalescing, MESH-ISSUE.25): let it pass first.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let mut pushes = engine.subscribe_projects();
 
         engine.forget_requested_place(opened.clone()).await.unwrap();
