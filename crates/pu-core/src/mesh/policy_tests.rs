@@ -364,3 +364,49 @@ fn given_an_unidentified_project_should_match_a_project_deny_and_no_project_gran
     assert_eq!(as_phone(ProjectScope::Unknown), Decision::NotGranted);
     assert_eq!(as_phone(ProjectScope::None), Decision::NotGranted);
 }
+
+/// P3 ruling 6: the widened reads are the implicit baseline between roster
+/// computers, so a policy signed before P3 (granting only status, read and
+/// logs) allows them with no re-signing; a local deny still removes one, and
+/// nothing beyond reads is implied.
+#[test]
+fn given_a_pre_p3_policy_should_allow_the_widened_reads_unless_denied_locally() {
+    let mut policy = policy();
+    for grant in &mut policy.grants {
+        grant.ops = vec!["status".into(), "read".into(), "logs".into()];
+    }
+    let two = peer("m-two", MemberKind::Computer, "02");
+    let allow = |local: &LocalRestrictions, op: &str| {
+        authorize(&policy, local, &two, "m-admin", op, ProjectScope::None, 0)
+    };
+    let none = LocalRestrictions::default();
+    for op in ["health", "inventory", "resolve_agent", "agent_health"] {
+        assert_eq!(allow(&none, op), Decision::Allowed, "{op}");
+    }
+    for op in ["input", "conversation_submit", "kill", "attach"] {
+        assert_eq!(allow(&none, op), Decision::NotGranted, "{op}");
+    }
+    let deny_inventory = LocalRestrictions {
+        deny: vec![Deny {
+            from: Some("m-two".into()),
+            ops: Some(vec!["inventory".into()]),
+            projects: None,
+        }],
+    };
+    assert_eq!(allow(&deny_inventory, "inventory"), Decision::NotGranted);
+    assert_eq!(allow(&deny_inventory, "health"), Decision::Allowed);
+    // A device gets no baseline.
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    assert_eq!(
+        authorize(
+            &policy,
+            &none,
+            &phone,
+            "m-admin",
+            "inventory",
+            ProjectScope::None,
+            0
+        ),
+        Decision::NotGranted
+    );
+}

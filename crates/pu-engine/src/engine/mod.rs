@@ -794,11 +794,18 @@ impl Engine {
                 agent_id,
                 project_root,
             } => match self.resolve_agent(&agent_id, project_root).await {
-                Ok((project_root, worktree_id)) => Response::AgentResolved {
-                    agent_id,
-                    project_root,
-                    worktree_id,
-                },
+                Ok((project_root, worktree_id)) => {
+                    let mode = match &project_root {
+                        Some(root) => self.agent_mode(root, &agent_id).await,
+                        None => None,
+                    };
+                    Response::AgentResolved {
+                        agent_id,
+                        project_root,
+                        worktree_id,
+                        mode,
+                    }
+                }
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,

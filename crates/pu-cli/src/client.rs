@@ -16,6 +16,37 @@ pub(crate) async fn connect(socket: &Path) -> std::io::Result<pu_transport::Stre
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The mesh member this invocation addresses (C29): every request goes to
+/// the local daemon as a `MeshPeerCall` to it, which relays it over the
+/// member's session; the CLI itself never dials and never reads mesh keys.
+static MESH_MEMBER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Route this invocation's requests to `member_id` (a `<machine>:<id>`
+/// address that resolved to a roster computer).
+pub fn set_mesh_member(member_id: String) {
+    let _ = MESH_MEMBER.set(member_id);
+}
+
+/// The member this invocation's requests go to, if any.
+pub fn mesh_member() -> Option<&'static str> {
+    MESH_MEMBER.get().map(String::as_str)
+}
+
+/// The line to write for `request`: as is, or wrapped for the mesh member.
+pub(crate) fn request_line(request: &Request) -> Result<String, serde_json::Error> {
+    line_for(mesh_member(), request)
+}
+
+fn line_for(member: Option<&str>, request: &Request) -> Result<String, serde_json::Error> {
+    match member {
+        Some(member) => serde_json::to_string(&Request::MeshPeerCall {
+            member: member.to_string(),
+            request: Box::new(request.clone()),
+        }),
+        None => serde_json::to_string(request),
+    }
+}
+
 /// Requests that type a prompt into an agent wait on the daemon's
 /// screen-confirmed delivery, which can take up to ~170s (60s for the input
 /// box, three typing attempts, submit confirmation). Waiting longer than that
@@ -70,7 +101,17 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
     send_raw_request(socket, request).await
 }
 
+/// Send `request` to the local daemon itself, never relayed to a mesh
+/// member: the daemon's own health probe and lifecycle.
+pub async fn send_local_request(socket: &Path, request: &Request) -> Result<Response, CliError> {
+    exchange(socket, request, serde_json::to_string(request)?).await
+}
+
 async fn send_raw_request(socket: &Path, request: &Request) -> Result<Response, CliError> {
+    exchange(socket, request, request_line(request)?).await
+}
+
+async fn exchange(socket: &Path, request: &Request, json: String) -> Result<Response, CliError> {
     let timeout = timeout_for(request);
     let result = tokio::time::timeout(timeout, async {
         // A machine connection on Windows: one ssh exec relay per request.
@@ -89,7 +130,6 @@ async fn send_raw_request(socket: &Path, request: &Request) -> Result<Response, 
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
 
-        let json = serde_json::to_string(request)?;
         writer
             .write_all(json.as_bytes())
             .await
@@ -119,7 +159,7 @@ pub async fn send_streaming(
     is_update: impl Fn(&Response) -> bool,
     mut on_update: impl FnMut(&Response),
 ) -> Result<Response, CliError> {
-    let json = serde_json::to_string(request)?;
+    let json = request_line(request)?;
     #[cfg(windows)]
     if let Some(relay) = crate::machine_target::relay_for(socket) {
         let crate::machine_target::RelayConnection {
@@ -221,6 +261,22 @@ async fn exchange_over_relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_mesh_member_should_wrap_each_request_in_one_peer_call() {
+        let request = Request::Health;
+        assert_eq!(
+            line_for(None, &request).unwrap(),
+            serde_json::to_string(&request).unwrap()
+        );
+        let wrapped: Request =
+            serde_json::from_str(&line_for(Some("m-mini"), &request).unwrap()).unwrap();
+        assert!(
+            matches!(&wrapped, Request::MeshPeerCall { member, request }
+                if member == "m-mini" && matches!(**request, Request::Health)),
+            "{wrapped:?}"
+        );
+    }
     use pu_core::protocol::{PROTOCOL_VERSION, Request, Response};
     use tempfile::TempDir;
 

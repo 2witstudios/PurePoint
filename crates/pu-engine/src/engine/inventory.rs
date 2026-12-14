@@ -1276,6 +1276,27 @@ impl Engine {
             None => Err(Self::agent_not_found(id)),
         }
     }
+
+    /// Agent `id`'s mode, from `root`'s manifest (C29); `None` when it
+    /// can't be read or doesn't list the agent.
+    pub(super) async fn agent_mode(
+        &self,
+        root: &str,
+        id: &str,
+    ) -> Option<pu_core::types::AgentMode> {
+        let (root, id) = (PathBuf::from(root), id.to_string());
+        tokio::task::spawn_blocking(move || {
+            pu_core::manifest::read_manifest(&root)
+                .ok()?
+                .all_agents()
+                .into_iter()
+                .find(|agent| agent.id == id)
+                .map(|agent| agent.mode)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
 }
 
 /// Requests that may still name a root too broad to be a project (`/`,

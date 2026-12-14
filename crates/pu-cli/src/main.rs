@@ -1000,6 +1000,122 @@ fn main() {
         .block_on(Box::pin(async_main()));
 }
 
+/// The argument a command addresses with `<machine>:<id>` (C28), and the
+/// kind of ID it takes there.
+fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)> {
+    use address::IdKind;
+    match command {
+        Commands::Status {
+            agent: Some(id), ..
+        }
+        | Commands::Kill {
+            agent: Some(id), ..
+        }
+        | Commands::Attach { agent_id: id }
+        | Commands::Read { agent_id: id, .. }
+        | Commands::Logs { agent_id: id, .. }
+        | Commands::Send { agent_id: id, .. } => Some((id, IdKind::Agent)),
+        Commands::Kill {
+            worktree: Some(id), ..
+        } => Some((id, IdKind::Worktree)),
+        _ => None,
+    }
+}
+
+/// Resolve a `<machine>:<id>` target and choose its route (C28, C29):
+/// this computer runs as usual; an SSH machine is `--machine <name>`; a
+/// mesh computer relays every request through the local daemon. The
+/// argument is left as the bare ID.
+async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
+    use address::{Target, resolve};
+    use error::CliError;
+    let Some((slot, kind)) = address_slot(&mut cli.command) else {
+        // Commands that don't take an address refuse the form rather than
+        // send `mini:ag-x` on as an ID.
+        if std::env::args()
+            .skip(1)
+            .any(|arg| address::parse(&arg).is_some())
+        {
+            use clap::CommandFactory as _;
+            let name = Cli::command()
+                .try_get_matches_from(std::env::args())
+                .ok()
+                .and_then(|m| m.subcommand_name().map(str::to_string))
+                .unwrap_or_else(|| "this command".into());
+            return Err(CliError::Other(address::not_addressable(&name)));
+        }
+        return Ok(());
+    };
+    let Some(parsed) = address::parse(slot) else {
+        return Ok(());
+    };
+    if parsed.kind != kind {
+        return Err(CliError::Other(format!(
+            "{slot} names a {}, but this takes a {} ID",
+            match parsed.kind {
+                address::IdKind::Agent => "agent",
+                address::IdKind::Worktree => "worktree",
+            },
+            match kind {
+                address::IdKind::Agent => "agent (ag-…)",
+                address::IdKind::Worktree => "worktree (wt-…)",
+            },
+        )));
+    }
+    let (machine, id) = (parsed.machine.to_string(), parsed.id.to_string());
+    if let Some(flag) = cli.machine.as_deref() {
+        // `--machine` is SSH; beside an address it must name the same one.
+        address::check_machine_flag(flag, &parsed).map_err(CliError::Other)?;
+        *slot = id;
+        return Ok(());
+    }
+    let target = if machine == address::LOCAL {
+        Target::Local
+    } else {
+        let socket = match &cli.socket {
+            Some(socket) => socket.clone(),
+            None => {
+                pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?
+            }
+        };
+        if cli.socket.is_none() {
+            daemon_ctrl::ensure_daemon(&socket).await?;
+        }
+        let mesh = address::local_mesh(&socket).await;
+        let registry = machine_target::load_registry().unwrap_or_default();
+        let places = address::Places {
+            mesh: mesh
+                .as_ref()
+                .map(|(me, roster)| address::MeshView { me, roster }),
+            ssh: &registry.machines,
+        };
+        resolve(&machine, places).map_err(|e| CliError::DaemonError {
+            code: e.code.into(),
+            message: e.message,
+        })?
+    };
+    *slot = id;
+    match &target {
+        Target::Local => {}
+        Target::Ssh { name } => {
+            if cli.socket.is_some() {
+                return Err(CliError::Other(format!(
+                    "{name} is an SSH machine; --socket can't be used with it"
+                )));
+            }
+            cli.machine = Some(name.clone());
+        }
+        Target::Mesh { member_id, .. } => {
+            if let Some(note) = target.note() {
+                eprintln!("{note}");
+            }
+            client::set_mesh_member(member_id.clone());
+        }
+    }
+    address::set_routed(target);
+    Ok(())
+}
+
 async fn async_main() {
     let mut cli = Cli::parse();
     // `pu spawn --at <machine>` is `--machine` (plan §9 C6).
@@ -1008,6 +1124,11 @@ async fn async_main() {
     }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
+    }
+    // `<machine>:<id>` (C28, C29): resolved before the socket is chosen.
+    if let Err(e) = route_address(&mut cli).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
     if let Commands::MigrateWorktrees {
         all,
@@ -1659,6 +1780,81 @@ async fn connect_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_an_addressable_command_should_expose_its_target_slot() {
+        let slot = |args: &[&str]| {
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            address_slot(&mut cli.command).map(|(id, kind)| (id.clone(), kind))
+        };
+        use address::IdKind::{Agent, Worktree};
+        assert_eq!(
+            slot(&["pu", "read", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "logs", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "attach", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "send", "m:ag-1", "hi"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "status", "--agent", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "kill", "--agent", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "kill", "--worktree", "m:wt-1"]),
+            Some(("m:wt-1".into(), Worktree))
+        );
+        assert_eq!(slot(&["pu", "status"]), None);
+        assert_eq!(slot(&["pu", "spawn", "hello"]), None);
+    }
+
+    #[tokio::test]
+    async fn given_a_local_address_should_run_here_with_the_bare_id() {
+        let mut cli = Cli::try_parse_from(["pu", "read", "local:ag-1"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(matches!(&cli.command, Commands::Read { agent_id, .. } if agent_id == "ag-1"));
+        assert_eq!(cli.machine, None);
+        assert_eq!(client::mesh_member(), None);
+    }
+
+    #[tokio::test]
+    async fn given_a_plain_id_or_path_should_leave_it_alone() {
+        let mut cli = Cli::try_parse_from(["pu", "send", "ag-1", "C:\\x"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(
+            matches!(&cli.command, Commands::Send { agent_id, text: Some(t), .. }
+                if agent_id == "ag-1" && t == "C:\\x")
+        );
+    }
+
+    #[tokio::test]
+    async fn given_the_wrong_kind_of_id_or_another_machine_flag_should_refuse() {
+        let mut cli = Cli::try_parse_from(["pu", "kill", "--worktree", "local:ag-1"]).unwrap();
+        let error = route_address(&mut cli).await.unwrap_err().to_string();
+        assert!(error.contains("worktree (wt-"), "{error}");
+        let mut cli =
+            Cli::try_parse_from(["pu", "--machine", "studio", "read", "mini:ag-1"]).unwrap();
+        let error = route_address(&mut cli).await.unwrap_err().to_string();
+        assert!(error.contains("different computers"), "{error}");
+        // The same name on both is the SSH machine, with the bare ID.
+        let mut cli =
+            Cli::try_parse_from(["pu", "--machine", "studio", "read", "studio:ag-1"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(matches!(&cli.command, Commands::Read { agent_id, .. } if agent_id == "ag-1"));
+        assert_eq!(cli.machine.as_deref(), Some("studio"));
+    }
 
     #[test]
     fn given_chat_control_commands_should_parse_their_arguments() {

@@ -16,9 +16,6 @@
 //!   A name that is both a roster computer and an SSH machine goes to the
 //!   mesh (ruling 2); the caller says so once on stderr ([`Target::note`]).
 
-// Wired into the commands by C29, after #514 brings the relay to main.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use pu_core::machines::Machine;
 use pu_core::mesh::policy::RosterEntry;
 use pu_core::mesh::root::MemberKind;
@@ -202,14 +199,10 @@ fn unknown_message(machine: &str, places: Places<'_>) -> String {
 }
 
 /// `--machine <flag>` beside an address is allowed only when both name the
-/// same computer.
-pub fn check_machine_flag(
-    flag: &str,
-    address: &Address<'_>,
-    target: &Target,
-) -> Result<(), String> {
-    let same = flag == address.machine || matches!(target, Target::Ssh { name } if name == flag);
-    if same {
+/// same computer. `--machine` is always SSH, so the address then means that
+/// SSH machine too.
+pub fn check_machine_flag(flag: &str, address: &Address<'_>) -> Result<(), String> {
+    if flag == address.machine {
         Ok(())
     } else {
         Err(format!(
@@ -222,6 +215,38 @@ pub fn check_machine_flag(
 /// The refusal for a command that does not take an address.
 pub fn not_addressable(command: &str) -> String {
     format!("`pu {command}` does not take a machine address")
+}
+
+/// The computer this invocation's address resolved to, for labels (C30).
+static ROUTED: std::sync::OnceLock<Target> = std::sync::OnceLock::new();
+
+pub fn set_routed(target: Target) {
+    let _ = ROUTED.set(target);
+}
+
+/// The mesh computer this invocation addresses, if any: `(member_id, name)`.
+pub fn routed_member() -> Option<(&'static str, &'static str)> {
+    match ROUTED.get()? {
+        Target::Mesh {
+            member_id, name, ..
+        } => Some((member_id, name)),
+        _ => None,
+    }
+}
+
+/// The mesh as the local daemon reports it (`MeshStatus`): this computer's
+/// member ID and the roster. `None` when it is in no mesh, or its daemon
+/// is too old to say.
+pub async fn local_mesh(socket: &std::path::Path) -> Option<(String, Vec<RosterEntry>)> {
+    use pu_core::protocol::{Request, Response};
+    match crate::client::send_local_request(socket, &Request::MeshStatus).await {
+        Ok(Response::MeshResult {
+            mesh: Some(mesh),
+            policy: Some(policy),
+            ..
+        }) => Some((mesh.member_id, policy.members)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

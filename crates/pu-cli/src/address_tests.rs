@@ -263,18 +263,9 @@ fn given_two_roster_computers_with_one_name_should_ask_for_the_member_id() {
 #[test]
 fn given_machine_flag_and_address_should_require_the_same_computer() {
     let address = parse("mini:ag-x").unwrap();
-    let mesh_target = Target::Mesh {
-        member_id: "m-mini".into(),
-        name: "mini".into(),
-        shadows_ssh: false,
-    };
-    assert!(check_machine_flag("mini", &address, &mesh_target).is_ok());
-    assert!(check_machine_flag("studio", &address, &mesh_target).is_err());
-    let address = parse("buildbox:ag-x").unwrap();
-    let ssh_target = Target::Ssh {
-        name: "buildbox".into(),
-    };
-    assert!(check_machine_flag("buildbox", &address, &ssh_target).is_ok());
+    assert!(check_machine_flag("mini", &address).is_ok());
+    let error = check_machine_flag("studio", &address).unwrap_err();
+    assert!(error.contains("different computers"), "{error}");
 }
 
 #[test]

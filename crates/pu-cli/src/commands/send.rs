@@ -24,6 +24,10 @@ pub async fn run(
     text: Option<String>,
     options: SendOptions,
 ) -> Result<(), CliError> {
+    if client::mesh_member().is_some() {
+        daemon_ctrl::ensure_daemon(socket).await?;
+        return remote(socket, agent_id, text, options).await;
+    }
     let SendOptions {
         no_enter,
         keys,
@@ -37,35 +41,7 @@ pub async fn run(
     if let (Some(text), None) = (text.as_deref(), keys.as_deref()) {
         let explicit_id = request_id.is_some();
         let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
-        let sender_agent_id = std::env::var("PU_AGENT_ID")
-            .ok()
-            .filter(|id| !id.is_empty());
-        let request = if steer {
-            Request::ConversationSubmitSteered {
-                expected_session_id: None,
-                agent_id: agent_id.to_owned(),
-                request_id: request_id.clone(),
-                text: text.to_owned(),
-                expected_turn_id: None,
-                sender_agent_id,
-                attachments: vec![],
-                mentions: vec![],
-                ui: false,
-            }
-        } else {
-            Request::ConversationSubmit {
-                expected_session_id: None,
-                follow_up: !queue,
-                follow_up_turn_id: None,
-                agent_id: agent_id.to_owned(),
-                request_id: request_id.clone(),
-                text: text.to_owned(),
-                sender_agent_id,
-                attachments: vec![],
-                mentions: vec![],
-                ui: false,
-            }
-        };
+        let request = submit_request(agent_id, &request_id, text, steer, queue);
         let result = client::send_request(socket, &request).await;
         let reconciliation_error = |error: &str| {
             if json {
@@ -93,18 +69,7 @@ pub async fn run(
                 if steer {
                     await_steer_outcome(socket, agent_id, &mut delivery).await;
                 }
-                if json {
-                    let mut receipt = serde_json::to_value(&delivery)?;
-                    receipt["status"] = serde_json::json!("ok");
-                    receipt["agent_id"] = serde_json::json!(agent_id);
-                    println!("{receipt}");
-                } else {
-                    println!(
-                        "{}",
-                        output::conversation::format_delivery(agent_id, &delivery)
-                    );
-                }
-                return Ok(());
+                return print_receipt(agent_id, &delivery, json);
             }
             response
                 if steer && missing_receipt_route(&response, "conversation_submit_steered") =>
@@ -187,6 +152,134 @@ pub async fn run(
 
     output::check_response(resp, json)?;
 
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"status": "ok", "agent_id": agent_id})
+        );
+    } else {
+        println!("Sent to {agent_id}");
+    }
+    Ok(())
+}
+
+/// The chat submission `pu send <text>` makes: steered, queued, or a
+/// follow-up (the default).
+fn submit_request(
+    agent_id: &str,
+    request_id: &str,
+    text: &str,
+    steer: bool,
+    queue: bool,
+) -> Request {
+    let sender_agent_id = std::env::var("PU_AGENT_ID")
+        .ok()
+        .filter(|id| !id.is_empty());
+    if steer {
+        Request::ConversationSubmitSteered {
+            expected_session_id: None,
+            agent_id: agent_id.to_owned(),
+            request_id: request_id.to_owned(),
+            text: text.to_owned(),
+            expected_turn_id: None,
+            sender_agent_id,
+            attachments: vec![],
+            mentions: vec![],
+            ui: false,
+        }
+    } else {
+        Request::ConversationSubmit {
+            expected_session_id: None,
+            follow_up: !queue,
+            follow_up_turn_id: None,
+            agent_id: agent_id.to_owned(),
+            request_id: request_id.to_owned(),
+            text: text.to_owned(),
+            sender_agent_id,
+            attachments: vec![],
+            mentions: vec![],
+            ui: false,
+        }
+    }
+}
+
+fn print_receipt(agent_id: &str, delivery: &Delivery, json: bool) -> Result<(), CliError> {
+    if json {
+        let mut receipt = serde_json::to_value(delivery)?;
+        receipt["status"] = serde_json::json!("ok");
+        receipt["agent_id"] = serde_json::json!(agent_id);
+        println!("{receipt}");
+    } else {
+        println!(
+            "{}",
+            output::conversation::format_delivery(agent_id, delivery)
+        );
+    }
+    Ok(())
+}
+
+/// `pu send <machine>:<agent>` to a mesh computer (C29, ruling 7): one
+/// read for the agent's mode, then exactly one write chosen from it. It
+/// never probes with a write, so a grant for `input` alone reaches a
+/// terminal agent, and a refusal ends the command with its code.
+async fn remote(
+    socket: &Path,
+    agent_id: &str,
+    text: Option<String>,
+    options: SendOptions,
+) -> Result<(), CliError> {
+    let SendOptions {
+        no_enter,
+        keys,
+        request_id,
+        steer,
+        queue,
+        json,
+    } = options;
+    let mode = match client::send_request(
+        socket,
+        &Request::ResolveAgent {
+            agent_id: agent_id.to_owned(),
+            project_root: super::explicit_project(),
+        },
+    )
+    .await?
+    {
+        Response::AgentResolved {
+            mode: Some(mode), ..
+        } => mode,
+        Response::AgentResolved { mode: None, .. } => {
+            return output::check_response(
+                Response::Error {
+                    code: "PEER_VERSION".into(),
+                    message: format!(
+                        "that computer's daemon does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
+                    ),
+                },
+                json,
+            )
+            .map(|_| ());
+        }
+        other => return output::check_response(other, json).map(|_| ()),
+    };
+    let request = match (mode, text.as_deref(), keys.as_deref()) {
+        (AgentMode::Chat, Some(text), None) => {
+            let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
+            let request = submit_request(agent_id, &request_id, text, steer, queue);
+            return match client::send_request(socket, &request).await? {
+                Response::ConversationReceipt {
+                    agent_id: ref target,
+                    delivery,
+                    ..
+                } if target == agent_id && delivery.request_id == request_id => {
+                    print_receipt(agent_id, &delivery, json)
+                }
+                other => output::check_response(other, json).map(|_| ()),
+            };
+        }
+        (mode, text, keys) => input_request(agent_id, mode, text, no_enter, keys)?,
+    };
+    output::check_response(client::send_request(socket, &request).await?, json)?;
     if json {
         println!(
             "{}",
@@ -349,5 +442,133 @@ mod tests {
         assert!(
             matches!(text.unwrap(), Request::Input { data, submit: false, .. } if data == b"hello")
         );
+    }
+
+    /// A daemon that answers each request with `answer` and records every
+    /// request's type, to count the writes a remote send makes (C29).
+    #[cfg(unix)]
+    async fn scripted_daemon(
+        answer: fn(&Request) -> Response,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                if tokio::io::BufReader::new(read)
+                    .read_line(&mut line)
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
+                let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+                record
+                    .lock()
+                    .unwrap()
+                    .push(value["type"].as_str().unwrap().to_string());
+                let request: Request = serde_json::from_value(value).unwrap();
+                let mut reply = serde_json::to_vec(&answer(&request)).unwrap();
+                reply.push(b'\n');
+                let _ = write.write_all(&reply).await;
+            }
+        });
+        (dir, socket, seen)
+    }
+
+    #[cfg(unix)]
+    fn resolved(mode: Option<AgentMode>) -> Response {
+        Response::AgentResolved {
+            agent_id: "ag-x".into(),
+            project_root: None,
+            worktree_id: None,
+            mode,
+        }
+    }
+
+    #[cfg(unix)]
+    fn options(keys: Option<&str>) -> SendOptions {
+        SendOptions {
+            no_enter: false,
+            keys: keys.map(str::to_string),
+            request_id: None,
+            steer: false,
+            queue: false,
+            json: false,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_remote_terminal_agent_should_read_its_mode_then_write_input_once() {
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::ResolveAgent { .. } => resolved(Some(AgentMode::Terminal)),
+            _ => Response::Ok,
+        })
+        .await;
+        remote(&socket, "ag-x", Some("hi".into()), options(None))
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["resolve_agent", "input"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_refused_chat_write_should_stop_without_trying_another_form() {
+        // Locally a refused chat submission falls back to terminal input; on
+        // the mesh that would spend a second write, so it ends here.
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::ResolveAgent { .. } => resolved(Some(AgentMode::Chat)),
+            _ => Response::Error {
+                code: "not_granted".into(),
+                message: "no grant".into(),
+            },
+        })
+        .await;
+        let error = remote(&socket, "ag-x", Some("hi".into()), options(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not_granted"), "{error}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["resolve_agent", "conversation_submit"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_ctrl_c_to_a_remote_chat_should_interrupt_once() {
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::ResolveAgent { .. } => resolved(Some(AgentMode::Chat)),
+            _ => Response::Ok,
+        })
+        .await;
+        remote(&socket, "ag-x", None, options(Some("C-c")))
+            .await
+            .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["resolve_agent", "conversation_interrupt"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_target_that_cannot_say_the_mode_should_write_nothing() {
+        let (_dir, socket, seen) = scripted_daemon(|_| resolved(None)).await;
+        let error = remote(&socket, "ag-x", Some("hi".into()), options(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("PEER_VERSION"), "{error}");
+        assert_eq!(*seen.lock().unwrap(), ["resolve_agent"]);
     }
 }

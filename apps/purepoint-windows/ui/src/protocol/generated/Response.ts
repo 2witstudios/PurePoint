@@ -3,6 +3,7 @@ import type { ActionResult } from './ActionResult';
 import type { AgentConfigInfo } from './AgentConfigInfo';
 import type { AgentDefInfo } from './AgentDefInfo';
 import type { AgentHealth } from './AgentHealth';
+import type { AgentMode } from './AgentMode';
 import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
@@ -62,6 +63,12 @@ export type Response =
       agent_id: string;
       project_root: string | null;
       worktree_id: string | null;
+      /**
+       * Chat or terminal, from the owning project's manifest (C29, Rev
+       * 2.6): a remote `pu send` picks its one write from it. Absent from
+       * an older daemon, or when the manifest can't be read.
+       */
+      mode?: AgentMode;
     }
   | { type: 'project_order'; project_roots: Array<string> }
   | {
