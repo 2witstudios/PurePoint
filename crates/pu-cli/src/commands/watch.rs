@@ -11,6 +11,9 @@ use std::path::Path;
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const REFRESH_MS: u64 = 800;
+/// Machine mode fans out one Status request per project per tick, so it
+/// refreshes more slowly by default.
+const MACHINE_REFRESH_MS: u64 = 2000;
 
 /// RAII guard that restores the terminal on drop (including panics).
 struct TermGuard;
@@ -35,28 +38,52 @@ impl Drop for TermGuard {
 pub async fn run(socket: &Path, interval: Option<u64>) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
-    let refresh_ms = interval.unwrap_or(REFRESH_MS);
+    // An explicit --project keeps the single-project dashboard; plain watch
+    // follows every registered project on the machine.
+    let machine = crate::commands::explicit_project().is_none();
+    let refresh_ms = interval.unwrap_or(if machine {
+        MACHINE_REFRESH_MS
+    } else {
+        REFRESH_MS
+    });
     if refresh_ms == 0 {
         return Err(CliError::Other("--interval must be at least 1ms".into()));
     }
     let refresh = std::time::Duration::from_millis(refresh_ms);
     let mut tick: usize = 0;
     let mut stdout = std::io::stdout();
-    let project_root = project_root_string()?;
+    let project_root = if machine {
+        None
+    } else {
+        Some(project_root_string()?)
+    };
 
     let _guard = TermGuard::enter();
 
     loop {
-        match fetch_status(socket, &project_root).await {
-            Ok((worktrees, agents)) => {
-                render_dashboard(&mut stdout, &worktrees, &agents, tick)?;
-            }
-            Err(CliError::DaemonNotRunning) => {
-                render_no_daemon(&mut stdout)?;
-            }
-            Err(e) => {
-                render_error(&mut stdout, &e.to_string())?;
-            }
+        match &project_root {
+            Some(project_root) => match fetch_status(socket, project_root).await {
+                Ok((worktrees, agents)) => {
+                    render_dashboard(&mut stdout, &worktrees, &agents, tick)?;
+                }
+                Err(CliError::DaemonNotRunning) => {
+                    render_no_daemon(&mut stdout)?;
+                }
+                Err(e) => {
+                    render_error(&mut stdout, &e.to_string())?;
+                }
+            },
+            None => match fetch_machine_groups(socket).await {
+                Ok(groups) => {
+                    render_machine_dashboard(&mut stdout, &groups, tick)?;
+                }
+                Err(CliError::DaemonNotRunning) => {
+                    render_no_daemon(&mut stdout)?;
+                }
+                Err(e) => {
+                    render_error(&mut stdout, &e.to_string())?;
+                }
+            },
         }
         tick = tick.wrapping_add(1);
 
@@ -67,6 +94,58 @@ pub async fn run(socket: &Path, interval: Option<u64>) -> Result<(), CliError> {
     }
 
     Ok(())
+}
+
+/// One project's slice of the machine dashboard.
+struct MachineGroup {
+    name: String,
+    /// Why this project has no report (unreadable manifest, failed reply).
+    unavailable: Option<String>,
+    worktrees: Vec<WorktreeEntry>,
+    agents: Vec<AgentStatusReport>,
+}
+
+async fn fetch_machine_groups(socket: &Path) -> Result<Vec<MachineGroup>, CliError> {
+    let projects = crate::commands::machine_view::registered_projects(socket).await?;
+    let fetchable: Vec<crate::commands::machine_view::MachineProject> =
+        projects.iter().filter(|p| p.available).cloned().collect();
+    let results = crate::commands::machine_view::fan_out(socket, &fetchable, |root| {
+        pu_core::protocol::Request::Status {
+            project_root: root.to_owned(),
+            agent_id: None,
+        }
+    })
+    .await;
+    let reports: std::collections::HashMap<String, Result<Response, CliError>> =
+        results.into_iter().collect();
+    let mut groups = Vec::new();
+    for project in &projects {
+        // An unreadable manifest stays visible as an unavailable group, so a
+        // registry of dead projects never masquerades as an empty machine.
+        let group = match reports.get(&project.root) {
+            Some(Ok(Response::StatusReport { worktrees, agents })) => MachineGroup {
+                name: project.name.clone(),
+                unavailable: None,
+                worktrees: worktrees.clone(),
+                agents: agents.clone(),
+            },
+            other => MachineGroup {
+                name: project.name.clone(),
+                unavailable: Some(match other {
+                    Some(Err(error)) => error.to_string(),
+                    Some(Ok(_)) => "unexpected daemon reply".into(),
+                    _ => project
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "project unavailable".into()),
+                }),
+                worktrees: Vec::new(),
+                agents: Vec::new(),
+            },
+        };
+        groups.push(group);
+    }
+    Ok(groups)
 }
 
 async fn fetch_status(
@@ -112,19 +191,178 @@ fn render_dashboard(
     let mut running = 0usize;
     let mut done = 0usize;
     let mut broken = 0usize;
+    count_all(worktrees, root_agents, &mut running, &mut done, &mut broken);
 
-    for a in root_agents {
-        count_agent(a.status, a.exit_code, &mut running, &mut done, &mut broken);
+    render_summary_and_agents(
+        &mut buf,
+        running,
+        done,
+        broken,
+        worktrees,
+        root_agents,
+        tick,
+    );
+
+    // Footer
+    buf.push_str(&format!(" {}\n", "Press Ctrl+C to exit".dimmed()));
+
+    print!("{buf}");
+    stdout.flush().map_err(CliError::Io)
+}
+
+fn render_machine_dashboard(
+    stdout: &mut std::io::Stdout,
+    groups: &[MachineGroup],
+    tick: usize,
+) -> Result<(), CliError> {
+    let mut buf = String::with_capacity(8192);
+    buf.push_str("\x1b[H\x1b[2J");
+
+    let now = Utc::now().format("%H:%M:%S");
+    buf.push_str(&format!(
+        " {} {} {}\n",
+        "pu watch".bold(),
+        "machine".dimmed(),
+        now.to_string().dimmed()
+    ));
+
+    let mut running = 0usize;
+    let mut done = 0usize;
+    let mut broken = 0usize;
+    for group in groups {
+        count_all(
+            &group.worktrees,
+            &group.agents,
+            &mut running,
+            &mut done,
+            &mut broken,
+        );
     }
-    for wt in worktrees {
-        for a in wt.agents.values() {
-            count_agent(a.status, a.exit_code, &mut running, &mut done, &mut broken);
+    let unavailable = groups
+        .iter()
+        .filter(|group| group.unavailable.is_some())
+        .count();
+
+    // Summary bar across every project; partial when some could not report.
+    let scope = if unavailable > 0 {
+        format!(
+            "{} projects, {} unavailable — totals partial",
+            groups.len(),
+            unavailable
+        )
+    } else {
+        format!("{} projects", groups.len())
+    };
+    buf.push_str(&format!(
+        " {} agents  {}  {}  {}  {}\n\n",
+        (running + done + broken).to_string().bold(),
+        if running > 0 {
+            format!("{running} running").green().to_string()
+        } else {
+            format!("{running} running").dimmed().to_string()
+        },
+        format!("{done} done").dimmed(),
+        if broken > 0 {
+            format!("{broken} broken").red().to_string()
+        } else {
+            format!("{broken} broken").dimmed().to_string()
+        },
+        scope.dimmed(),
+    ));
+
+    if running + done + broken == 0 && unavailable == 0 {
+        buf.push_str(&format!(
+            " {}\n",
+            "No agents in registered projects. Use `pu spawn` to start one.".dimmed()
+        ));
+    }
+
+    for group in groups {
+        let (group_running, group_done, group_broken) = {
+            let (mut r, mut d, mut b) = (0, 0, 0);
+            count_all(&group.worktrees, &group.agents, &mut r, &mut d, &mut b);
+            (r, d, b)
+        };
+        buf.push_str(&format!(
+            " {} {} {} {}\n",
+            group.name.bold().underline(),
+            format!("{} agents", group_running + group_done + group_broken).dimmed(),
+            if group_running > 0 {
+                format!("{group_running} running").green().to_string()
+            } else {
+                format!("{group_running} running").dimmed().to_string()
+            },
+            if group_broken > 0 {
+                format!("{group_broken} broken").red().to_string()
+            } else {
+                String::new()
+            },
+        ));
+        if let Some(error) = &group.unavailable {
+            buf.push_str(&format!("   {} {error}\n", "unavailable:".red().bold()));
         }
+
+        if !group.agents.is_empty() {
+            buf.push_str(&format!(" {}\n", "Root agents".bold().underline()));
+            render_agent_table(
+                &mut buf,
+                group.agents.iter().map(|a| AgentView {
+                    id: &a.id,
+                    name: &a.name,
+                    status: a.status,
+                    exit_code: a.exit_code,
+                    started_at: a.started_at,
+                    prompt: a.prompt.as_deref(),
+                    suspended: a.suspended,
+                }),
+                tick,
+            );
+        }
+        for wt in &group.worktrees {
+            buf.push_str(&format!(
+                " {} {} {}\n",
+                wt.name.bold().underline(),
+                wt.branch.dimmed(),
+                format!("{:?}", wt.status).dimmed()
+            ));
+            if wt.agents.is_empty() {
+                buf.push_str(&format!("   {}\n", "(no agents)".dimmed()));
+            } else {
+                render_agent_table(
+                    &mut buf,
+                    wt.agents.values().map(|a| AgentView {
+                        id: &a.id,
+                        name: &a.name,
+                        status: a.status,
+                        exit_code: a.exit_code,
+                        started_at: a.started_at,
+                        prompt: a.prompt.as_deref(),
+                        suspended: a.suspended,
+                    }),
+                    tick,
+                );
+            }
+        }
+        buf.push('\n');
     }
 
+    buf.push_str(&format!(" {}\n", "Press Ctrl+C to exit".dimmed()));
+    print!("{buf}");
+    stdout.flush().map_err(CliError::Io)
+}
+
+/// Summary bar, root agents and worktree sections shared by both dashboards.
+fn render_summary_and_agents(
+    buf: &mut String,
+    running: usize,
+    done: usize,
+    broken: usize,
+    worktrees: &[WorktreeEntry],
+    root_agents: &[AgentStatusReport],
+    tick: usize,
+) {
     let total = running + done + broken;
 
-    // Summary bar
     buf.push_str(&format!(
         " {} agents  {}  {}  {}\n\n",
         total.to_string().bold(),
@@ -148,11 +386,10 @@ fn render_dashboard(
         ));
     }
 
-    // Root agents
     if !root_agents.is_empty() {
         buf.push_str(&format!(" {}\n", "Root agents".bold().underline()));
         render_agent_table(
-            &mut buf,
+            buf,
             root_agents.iter().map(|a| AgentView {
                 id: &a.id,
                 name: &a.name,
@@ -167,7 +404,6 @@ fn render_dashboard(
         buf.push('\n');
     }
 
-    // Worktrees
     for wt in worktrees {
         let wt_status = format!("{:?}", wt.status);
         buf.push_str(&format!(
@@ -181,7 +417,7 @@ fn render_dashboard(
             buf.push_str(&format!("   {}\n", "(no agents)".dimmed()));
         } else {
             render_agent_table(
-                &mut buf,
+                buf,
                 wt.agents.values().map(|a| AgentView {
                     id: &a.id,
                     name: &a.name,
@@ -196,12 +432,23 @@ fn render_dashboard(
         }
         buf.push('\n');
     }
+}
 
-    // Footer
-    buf.push_str(&format!(" {}\n", "Press Ctrl+C to exit".dimmed()));
-
-    print!("{buf}");
-    stdout.flush().map_err(CliError::Io)
+fn count_all(
+    worktrees: &[WorktreeEntry],
+    root_agents: &[AgentStatusReport],
+    running: &mut usize,
+    done: &mut usize,
+    broken: &mut usize,
+) {
+    for a in root_agents {
+        count_agent(a.status, a.exit_code, running, done, broken);
+    }
+    for wt in worktrees {
+        for a in wt.agents.values() {
+            count_agent(a.status, a.exit_code, running, done, broken);
+        }
+    }
 }
 
 struct AgentView<'a> {

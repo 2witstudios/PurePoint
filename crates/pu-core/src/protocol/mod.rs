@@ -1061,6 +1061,11 @@ pub enum Response {
         /// needs re-enrolment).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine_identity_error: Option<String>,
+        /// The machine Home workspace's scope, when this daemon has restored
+        /// one (a machine that never opened Home has none). Absent from older
+        /// daemons; machine views use it to scope Home sessions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home_scope: Option<String>,
     },
     MachineHome {
         scope: String,

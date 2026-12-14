@@ -205,7 +205,15 @@ function Invoke-PuJson {
     }
 }
 
-function Get-Status { Invoke-PuJson @('status') }
+# Plain `pu status` answers for the whole machine; the smoke repo's section
+# is the project report the classic assertions inspect.
+function Get-Status {
+    $r = Invoke-PuJson @('status')
+    Assert ($r.type -eq 'machine_status') "type is $($r.type)"
+    $p = @($r.projects | Where-Object { Same-Path $_.project_root $Repo })[0]
+    Assert ($null -ne $p) 'smoke project missing from the machine board'
+    return [pscustomobject]@{ type = 'status_report'; worktrees = $p.worktrees; agents = $p.agents }
+}
 
 # A property that may be absent (StrictMode throws on a missing property).
 function Get-Prop($Object, [string]$Name) {
@@ -457,7 +465,6 @@ function Invoke-Scenario {
 
     Step 'pu status' {
         $r = Get-Status
-        Assert ($r.type -eq 'status_report') "type is $($r.type)"
         $all = Get-AllAgents $r
         $wt = @($r.worktrees | Where-Object id -eq $s.wtId)
         Assert ($wt.Count -eq 1) "worktree $($s.wtId) missing"
@@ -541,8 +548,9 @@ function Invoke-Scenario {
 
     Step 'pu prompt list' {
         $r = Invoke-PuJson @('prompt', 'list')
-        Assert ($r.type -eq 'template_list') "type is $($r.type)"
-        $t = @($r.templates | Where-Object name -eq 'smoke-prompt')
+        Assert ($r.type -eq 'machine_templates') "type is $($r.type)"
+        Assert ($null -ne $r.global) 'global section missing'
+        $t = @($r.projects[0].templates | Where-Object name -eq 'smoke-prompt')
         Assert ($t.Count -eq 1) 'smoke-prompt not listed'
         Assert ($t[0].agent -eq 'terminal' -and $t[0].source -eq 'local') "agent/source is $($t[0].agent)/$($t[0].source)"
         Assert ((@($t[0].variables) -join ',') -eq 'word') "variables are $($t[0].variables -join ',')"
@@ -576,13 +584,14 @@ function Invoke-Scenario {
 
     Step 'pu diff' {
         $r = Invoke-PuJson @('diff')
-        Assert ($r.type -eq 'diff_result') "type is $($r.type)"
-        $d = @($r.diffs | Where-Object worktree_id -eq $s.wtId)
+        Assert ($r.type -eq 'machine_diff') "type is $($r.type)"
+        $d = @($r.projects[0].diffs | Where-Object worktree_id -eq $s.wtId)
         Assert ($d.Count -eq 1) 'worktree missing from diff'
         Assert ($d[0].files_changed -eq 0) "clean worktree reports $($d[0].files_changed) files"
         Add-Content -LiteralPath (Join-Path $s.wtPath 'README.md') -Value 'smoke change' -Encoding utf8NoBOM
         $r = Invoke-PuJson @('diff', '--worktree', $s.wtId)
-        $d = @($r.diffs | Where-Object worktree_id -eq $s.wtId)
+        Assert ($r.type -eq 'machine_diff') "type is $($r.type)"
+        $d = @($r.projects[0].diffs | Where-Object worktree_id -eq $s.wtId)
         Assert ($d.Count -eq 1) 'worktree missing from diff --worktree'
         Assert ($d[0].files_changed -eq 1 -and $d[0].insertions -eq 1) "diff is $($d[0].files_changed) files/+$($d[0].insertions)"
         Assert ($d[0].diff_output -match 'smoke change') 'diff_output lacks the change'
@@ -591,11 +600,12 @@ function Invoke-Scenario {
 
     Step 'pu pulse' {
         $r = Invoke-PuJson @('pulse')
-        Assert ($r.type -eq 'pulse_report') "type is $($r.type)"
-        $w = @($r.worktrees | Where-Object worktree_id -eq $s.wtId)
+        Assert ($r.type -eq 'machine_pulse') "type is $($r.type)"
+        $p = $r.projects[0].pulse
+        $w = @($p.worktrees | Where-Object worktree_id -eq $s.wtId)
         Assert ($w.Count -eq 1) 'worktree missing from pulse'
         Assert (@($w[0].agents | Where-Object id -eq $s.wtAgent).Count -eq 1) 'worktree agent missing from pulse'
-        Assert (@($r.root_agents | Where-Object id -eq $s.rootAgent).Count -eq 1) 'root agent missing from pulse'
+        Assert (@($p.root_agents | Where-Object id -eq $s.rootAgent).Count -eq 1) 'root agent missing from pulse'
     }
 
     Step 'pu agents list' {
@@ -638,8 +648,8 @@ function Invoke-Scenario {
 
     Step 'pu agent list' {
         $r = Invoke-PuJson @('agent', 'list')
-        Assert ($r.type -eq 'agent_def_list') "type is $($r.type)"
-        $d = @($r.agent_defs | Where-Object name -eq 'smoke-agent')
+        Assert ($r.type -eq 'machine_agent_defs') "type is $($r.type)"
+        $d = @($r.projects[0].agent_defs | Where-Object name -eq 'smoke-agent')
         Assert ($d.Count -eq 1) 'smoke-agent not listed'
         Assert ((@($d[0].tags) -join ',') -eq 'smoke,ci') "tags are $($d[0].tags -join ',')"
     }
@@ -657,8 +667,8 @@ function Invoke-Scenario {
 
     Step 'pu swarm list' {
         $r = Invoke-PuJson @('swarm', 'list')
-        Assert ($r.type -eq 'swarm_def_list') "type is $($r.type)"
-        Assert (@($r.swarm_defs | Where-Object name -eq 'smoke-swarm').Count -eq 1) 'smoke-swarm not listed'
+        Assert ($r.type -eq 'machine_swarm_defs') "type is $($r.type)"
+        Assert (@($r.projects[0].swarm_defs | Where-Object name -eq 'smoke-swarm').Count -eq 1) 'smoke-swarm not listed'
     }
 
     Step 'pu swarm show' {
@@ -689,8 +699,8 @@ function Invoke-Scenario {
 
     Step 'pu schedule list' {
         $r = Invoke-PuJson @('schedule', 'list')
-        Assert ($r.type -eq 'schedule_list') "type is $($r.type)"
-        $d = @($r.schedules | Where-Object name -eq 'smoke-schedule')
+        Assert ($r.type -eq 'machine_schedules') "type is $($r.type)"
+        $d = @($r.projects[0].schedules | Where-Object name -eq 'smoke-schedule')
         Assert ($d.Count -eq 1) 'smoke-schedule not listed'
         Assert ($d[0].enabled -eq $true -and $d[0].root -eq $true) "enabled/root is $($d[0].enabled)/$($d[0].root)"
         Assert ($d[0].trigger.type -eq 'inline_prompt' -and $d[0].trigger.agent -eq 'terminal') "trigger is $($d[0].trigger | ConvertTo-Json -Compress)"
@@ -725,8 +735,8 @@ function Invoke-Scenario {
 
     Step 'pu trigger list' {
         $r = Invoke-PuJson @('trigger', 'list')
-        Assert ($r.type -eq 'trigger_list') "type is $($r.type)"
-        $names = @($r.triggers | ForEach-Object { $_.name })
+        Assert ($r.type -eq 'machine_triggers') "type is $($r.type)"
+        $names = @($r.projects[0].triggers | ForEach-Object { $_.name })
         Assert ($names -contains 'smoke-gate-pass' -and $names -contains 'smoke-gate-fail') "triggers are $($names -join ',')"
     }
 
@@ -902,7 +912,7 @@ function Invoke-Scenario {
             $r = Invoke-PuJson $d.Del
             Assert ($r.type -eq 'ok') "type is $($r.type)"
             $l = Invoke-PuJson $d.List
-            Assert (@($l.($d.Field) | Where-Object name -eq $d.Item).Count -eq 0) "$($d.Item) still listed"
+            Assert (@($l.projects[0].($d.Field) | Where-Object name -eq $d.Item).Count -eq 0) "$($d.Item) still listed"
         }
     }
 

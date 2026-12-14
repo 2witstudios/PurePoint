@@ -731,6 +731,7 @@ impl Engine {
             request,
             Request::Status { .. }
                 | Request::SubscribeStatus { .. }
+                | Request::Inventory { .. }
                 | Request::Read { .. }
                 | Request::Rename { .. }
                 | Request::Kill { .. }

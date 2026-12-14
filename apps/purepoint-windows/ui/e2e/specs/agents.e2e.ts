@@ -18,7 +18,17 @@ async function puJson(args: readonly string[]): Promise<unknown> {
 }
 
 function names(list: unknown, key: string): string[] {
-  const items = (list as Record<string, unknown>)[key];
+  const record = list as Record<string, unknown>;
+  // Plain list commands answer machine-wide: the array lives on the project
+  // section, falling back for any legacy single-list shape.
+  const items = Array.isArray(record[key])
+    ? record[key]
+    : [
+        ...((record.global as { name: string }[] | undefined) ?? []),
+        ...(((record.projects as Record<string, unknown>[] | undefined)?.[0]?.[key] ?? []) as {
+          name: string;
+        }[]),
+      ];
   return Array.isArray(items) ? items.map((item) => (item as { name: string }).name) : [];
 }
 
@@ -143,9 +153,11 @@ describe('Agents hub', () => {
       { timeout: 30_000, timeoutMsg: `pu status never listed ${started.join(', ')}` },
     );
     const status = await puJson(['status']);
-    const worktree = (
-      (status as { worktrees?: { name: string; agents: object }[] }).worktrees ?? []
-    )
+    const worktrees =
+      (
+        status as { projects?: { worktrees?: { name: string; agents: object } }[] }
+      ).projects?.flatMap((project) => project.worktrees ?? []) ?? [];
+    const worktree = worktrees
       .filter((wt) => started.some((id) => Object.hasOwn(wt.agents, id)))
       .map((wt) => wt.name);
     expect(worktree).toEqual(['e2e-pair-0']);
