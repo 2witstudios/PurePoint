@@ -336,6 +336,23 @@ struct DaemonClientParseTests {
         }
     }
 
+    @Test func givenAMeshResultShouldReadItsRosterNames() throws {
+        let json = #"{"type":"mesh_result","mesh":null,"policy":{"mesh_id":"x","name":"Home","version":1,"issued_at":0,"hub":null,"members":[{"id":"m-studio","kind":"computer","name":"Studio","cert_serial":"1","admin":true}],"revoked":[],"grants":[]}}"#
+        guard case .meshResult(let names) = DaemonClient.parse(Data(json.utf8)) else {
+            Issue.record("expected meshResult")
+            return
+        }
+        #expect(names == ["m-studio": "Studio"])
+        // Outside a mesh there is no policy, and so no names.
+        guard case .meshResult(let none) = DaemonClient.parse(Data(#"{"type":"mesh_result","mesh":null}"#.utf8)) else {
+            Issue.record("expected meshResult")
+            return
+        }
+        #expect(none.isEmpty)
+        let request = try JSONSerialization.jsonObject(with: JSONEncoder().encode(DaemonRequest.meshStatus)) as? [String: String]
+        #expect(request == ["type": "mesh_status"])
+    }
+
     @Test func testParseShuttingDown() {
         let json = """
             {"type":"shutting_down"}

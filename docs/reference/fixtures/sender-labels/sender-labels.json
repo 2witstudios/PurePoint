@@ -1,0 +1,112 @@
+{
+  "about": "Chat sender labels (P3 ruling 11). Loaded by the Windows vitest (senderLabelFixture.test.ts) and the macOS/iPad Swift tests (SenderLabelFixtureTests). `roster` is what the app knows of the mesh (member ID to computer name, from mesh_status's policy.members); each case's `sender` is the wire Sender (null when the message has none). `label` is the caption on a user message (null: no caption; the bubble reads as the user's own). `queuedLabel` is the queued-message row's label. A mesh_peer message is labelled 'from <computer>': the roster name when the app knows it and it is not empty, else the member ID from `machine` (filled by the receiving daemon from the caller's verified identity); the caller's claimed id and name are not shown. A mesh_peer sender without a machine reads 'from another computer'.",
+  "roster": {
+    "m-studio-0001": "Studio",
+    "m-blank-0003": ""
+  },
+  "cases": [
+    {
+      "name": "a mesh peer the roster names shows the computer name",
+      "sender": {
+        "source": "mesh_peer",
+        "machine": "m-studio-0001"
+      },
+      "label": "from Studio",
+      "queuedLabel": "from Studio"
+    },
+    {
+      "name": "a mesh peer the roster does not know shows its member ID",
+      "sender": {
+        "source": "mesh_peer",
+        "machine": "m-laptop-0002"
+      },
+      "label": "from m-laptop-0002",
+      "queuedLabel": "from m-laptop-0002"
+    },
+    {
+      "name": "a mesh peer's claimed agent id and name are not shown",
+      "sender": {
+        "source": "mesh_peer",
+        "id": "ag-claimed",
+        "name": "Claimed Name",
+        "machine": "m-studio-0001"
+      },
+      "label": "from Studio",
+      "queuedLabel": "from Studio"
+    },
+    {
+      "name": "an empty roster name falls back to the member ID",
+      "sender": {
+        "source": "mesh_peer",
+        "machine": "m-blank-0003"
+      },
+      "label": "from m-blank-0003",
+      "queuedLabel": "from m-blank-0003"
+    },
+    {
+      "name": "a mesh peer without a machine",
+      "sender": {
+        "source": "mesh_peer"
+      },
+      "label": "from another computer",
+      "queuedLabel": "from another computer"
+    },
+    {
+      "name": "a managed agent shows its name",
+      "sender": {
+        "source": "managed_agent",
+        "id": "ag-1",
+        "name": "Builder"
+      },
+      "label": "Builder",
+      "queuedLabel": "Builder"
+    },
+    {
+      "name": "a managed agent without a name shows its id",
+      "sender": {
+        "source": "managed_agent",
+        "id": "ag-1"
+      },
+      "label": "ag-1",
+      "queuedLabel": "ag-1"
+    },
+    {
+      "name": "an unresolved agent",
+      "sender": {
+        "source": "unresolved_agent"
+      },
+      "label": "Unresolved agent",
+      "queuedLabel": "Unresolved agent"
+    },
+    {
+      "name": "the CLI",
+      "sender": {
+        "source": "cli"
+      },
+      "label": "CLI",
+      "queuedLabel": "CLI"
+    },
+    {
+      "name": "a trigger",
+      "sender": {
+        "source": "trigger"
+      },
+      "label": "Trigger",
+      "queuedLabel": "Trigger"
+    },
+    {
+      "name": "the app itself has no caption",
+      "sender": {
+        "source": "ui"
+      },
+      "label": null,
+      "queuedLabel": "You"
+    },
+    {
+      "name": "no sender has no caption",
+      "sender": null,
+      "label": null,
+      "queuedLabel": "Unattributed"
+    }
+  ]
+}

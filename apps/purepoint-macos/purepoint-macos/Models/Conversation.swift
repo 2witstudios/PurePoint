@@ -190,14 +190,43 @@ nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
     let id: String?
     let name: String?
     let worktreeId: String?
+    /// The mesh member a `mesh_peer` message came from, filled by the receiving daemon from the
+    /// caller's verified identity (P3 ruling 11). Absent on a message from this computer.
+    var machine: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case source, id, name
+        case source, id, name, machine
         case worktreeId = "worktree_id"
     }
 
-    var label: String? {
+    init(source: String, id: String? = nil, name: String? = nil, worktreeId: String? = nil, machine: String? = nil) {
+        self.source = source
+        self.id = id
+        self.name = name
+        self.worktreeId = worktreeId
+        self.machine = machine
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(String.self, forKey: .source)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        name = try? c.decodeIfPresent(String.self, forKey: .name)
+        worktreeId = try? c.decodeIfPresent(String.self, forKey: .worktreeId)
+        machine = try? c.decodeIfPresent(String.self, forKey: .machine)
+    }
+
+    var label: String? { label(meshMemberNames: [:]) }
+
+    /// A user message's caption, nil for the user's own. A message from another mesh computer
+    /// reads "from <computer>": its roster name when known, else the member ID its daemon
+    /// verified; the caller's claimed id and name are not shown (docs/reference/fixtures/sender-labels).
+    func label(meshMemberNames: [String: String]) -> String? {
         switch source {
+        case "mesh_peer":
+            guard let machine, !machine.isEmpty else { return "from another computer" }
+            let name = meshMemberNames[machine] ?? ""
+            return "from " + (name.isEmpty ? machine : name)
         case "managed_agent": return name ?? id
         case "unresolved_agent": return "Unresolved agent"
         case "cli": return "CLI"
@@ -1072,9 +1101,11 @@ nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable
 
     let sender: ConversationSender?
 
-    var senderLabel: String {
+    var senderLabel: String { senderLabel(meshMemberNames: [:]) }
+
+    func senderLabel(meshMemberNames: [String: String]) -> String {
         if sender?.source == "ui" { return "You" }
-        return sender?.label ?? "Unattributed"
+        return sender?.label(meshMemberNames: meshMemberNames) ?? "Unattributed"
     }
 
     private enum CodingKeys: String, CodingKey { case id, text, state, sender }
@@ -1120,6 +1151,11 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var queued: [ConversationQueuedMessage]
     private var queuedTotal: Int?
     var queueCount: Int { max(queuedTotal ?? 0, queued.count) }
+    /// The mesh computers that sent the shown and queued messages, sorted, for loading their names.
+    var meshPeerMachines: [String] {
+        let senders = items.compactMap(\.sender) + queued.compactMap(\.sender)
+        return Set(senders.compactMap { $0.source == "mesh_peer" ? $0.machine : nil }.filter { !$0.isEmpty }).sorted()
+    }
     var deliveries: [String: ConversationDelivery]
     /// Older items not in `items`: the daemon was asked for only the newest.
     var omittedItems: Int

@@ -590,6 +590,7 @@ struct AgentChatQueue: View {
     var unqueue: ((String) -> Void)?
 
     @State private var expanded = false
+    @Environment(\.agentChatMeshMemberNames) private var meshMemberNames
     @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 52
 
     var body: some View {
@@ -638,7 +639,7 @@ struct AgentChatQueue: View {
         let status = steering ?? (message.state == "handed_over" ? "Awaiting agent" : "Queued")
         return HStack(spacing: AgentChatTheme.space8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(message.senderLabel) · \(status)")
+                Text("\(message.senderLabel(meshMemberNames: meshMemberNames)) · \(status)")
                     .foregroundStyle(AgentChatTheme.textSecondary)
                     .lineLimit(1)
                 Text("“\(preview)\(suffix)”").lineLimit(1)

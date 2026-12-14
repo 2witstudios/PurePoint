@@ -780,3 +780,36 @@ private final class RoutingStream: DaemonByteStream, @unchecked Sendable {
 
     func close() { lock.withLock { closed = true } }
 }
+
+/// The shared sender-label table (docs/reference/fixtures/sender-labels), which the Windows vitest
+/// (senderLabelFixture.test.ts) loads too.
+struct SenderLabelFixtureTests {
+    static let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/sender-labels/sender-labels.json")
+
+    @Test func givenTheSharedSenderCasesShouldLabelThemLikeWindows() throws {
+        let fixture = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
+        let roster = try #require(fixture["roster"] as? [String: String])
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for senderCase in cases {
+            let name = senderCase["name"] as? String ?? "?"
+            var message: [String: Any] = ["id": "q", "text": "hi", "state": "held"]
+            if let sender = senderCase["sender"] as? [String: Any] { message["sender"] = sender }
+            let queued = try JSONDecoder().decode(
+                ConversationQueuedMessage.self, from: JSONSerialization.data(withJSONObject: message))
+            #expect(queued.sender?.label(meshMemberNames: roster) == senderCase["label"] as? String, "\(name)")
+            #expect(queued.senderLabel(meshMemberNames: roster) == senderCase["queuedLabel"] as? String, "\(name)")
+        }
+    }
+
+    @Test func givenNoRosterAMeshPeerShouldShowItsMemberID() {
+        let sender = ConversationSender(source: "mesh_peer", machine: "m-studio")
+        #expect(sender.label == "from m-studio")
+    }
+}
