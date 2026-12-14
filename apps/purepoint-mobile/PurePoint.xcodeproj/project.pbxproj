@@ -28,6 +28,7 @@
 		C3B600000000000000000202 /* AgentChatApprovalModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000201 /* AgentChatApprovalModel.swift */; };
 		C3B600000000000000000102 /* ChatFuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000101 /* ChatFuzzyMatch.swift */; };
 		C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */; };
+		C3A2B0C1000000000000F051 /* AgentChatVirtualTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */; };
 		C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */; };
 		BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
 		BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
@@ -58,7 +59,10 @@
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
 		CC0200000000000000000007 /* AgentConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000007 /* AgentConversationView.swift */; };
 		CC0200000000000000000008 /* PhoneConversationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000008 /* PhoneConversationTests.swift */; };
+		CC0200000000000000000009 /* SecureEnclaveSpikeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */; };
 		CC0200000000000000000005 /* AgentControlScenarios.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000005 /* AgentControlScenarios.swift */; };
+		CC0600000000000000000002 /* MeshModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0600000000000000000001 /* MeshModels.swift */; };
+		CC0600000000000000000004 /* MeshModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0600000000000000000003 /* MeshModelsTests.swift */; };
 		C35201010000000000000001 /* EditorTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000001 /* EditorTab.swift */; };
 		C35201010000000000000002 /* AppKitShims+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000002 /* AppKitShims+iOS.swift */; };
 		C35201010000000000000003 /* ChatSyntaxHighlighting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000003 /* ChatSyntaxHighlighting.swift */; };
@@ -129,6 +133,7 @@
 		C3B600000000000000000201 /* AgentChatApprovalModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatApprovalModel.swift; path = ../shared/AgentChat/AgentChatApprovalModel.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000101 /* ChatFuzzyMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatFuzzyMatch.swift; path = ../shared/AgentChat/ChatFuzzyMatch.swift; sourceTree = SOURCE_ROOT; };
 		C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptViews.swift; path = ../shared/AgentChat/AgentChatTranscriptViews.swift; sourceTree = SOURCE_ROOT; };
+		C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatVirtualTranscript.swift; path = ../shared/AgentChat/AgentChatVirtualTranscript.swift; sourceTree = SOURCE_ROOT; };
 		C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptModel.swift; path = ../shared/AgentChat/AgentChatTranscriptModel.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A3 /* ChatComposerInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerInput.swift; path = ../shared/AgentChat/ChatComposerInput.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A4 /* ChatComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerTextView.swift; path = ../shared/AgentChat/ChatComposerTextView.swift; sourceTree = SOURCE_ROOT; };
@@ -161,7 +166,10 @@
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversation.swift; sourceTree = "<group>"; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000008 /* PhoneConversationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversationTests.swift; sourceTree = "<group>"; };
+		CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureEnclaveSpikeTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000005 /* AgentControlScenarios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlScenarios.swift; sourceTree = "<group>"; };
+		CC0600000000000000000001 /* MeshModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshModels.swift; sourceTree = "<group>"; };
+		CC0600000000000000000003 /* MeshModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshModelsTests.swift; sourceTree = "<group>"; };
 		C35201020000000000000001 /* EditorTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTab.swift"; path = "../purepoint-macos/purepoint-macos/Models/EditorTab.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000002 /* AppKitShims+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppKitShims+iOS.swift"; path = "../purepoint-macos/purepoint-macos/Platform/AppKitShims+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000003 /* ChatSyntaxHighlighting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatSyntaxHighlighting.swift"; path = "../purepoint-macos/purepoint-macos/Services/ChatSyntaxHighlighting.swift"; sourceTree = SOURCE_ROOT; };
@@ -241,6 +249,7 @@
 				C3B600000000000000000201 /* AgentChatApprovalModel.swift */,
 				C3B600000000000000000101 /* ChatFuzzyMatch.swift */,
 				C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */,
+				C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */,
 				C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */,
 				AA11223344556677889900A3 /* ChatComposerInput.swift */,
 				AA11223344556677889900A4 /* ChatComposerTextView.swift */,
@@ -293,6 +302,7 @@
 				7478A76549FBF19ACA4DBFB2 /* ChatModel.swift */,
 				597949AACD9086B8CBE7C0AF /* ChatView.swift */,
 				A9011667ABD8DFEEFEECB394 /* PairingSecret.swift */,
+				CC0600000000000000000001 /* MeshModels.swift */,
 				CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */,
 				F7EDD619AA16E0B012865022 /* PurePointApp.swift */,
 				1A15C1FE727B85D6A19B0C9E /* SetupViews.swift */,
@@ -309,6 +319,8 @@
 				CC0100000000000000000005 /* AgentControlScenarios.swift */,
 				CC0100000000000000000004 /* AgentControlTests.swift */,
 				CC0100000000000000000008 /* PhoneConversationTests.swift */,
+				CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */,
+				CC0600000000000000000003 /* MeshModelsTests.swift */,
 			);
 			path = PurePointTests;
 			sourceTree = "<group>";
@@ -505,6 +517,7 @@
 				C3B600000000000000000202 /* AgentChatApprovalModel.swift in Sources */,
 				C3B600000000000000000102 /* ChatFuzzyMatch.swift in Sources */,
 				C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */,
+				C3A2B0C1000000000000F051 /* AgentChatVirtualTranscript.swift in Sources */,
 				C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */,
 				BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */,
 				BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */,
@@ -529,6 +542,7 @@
 				C59583F7E18B4596597BEDDA /* ChatModel.swift in Sources */,
 				7DBBAA5038C8CBDCAD663A2A /* ChatView.swift in Sources */,
 				03A1BD6E1882C4B943D28330 /* PairingSecret.swift in Sources */,
+				CC0600000000000000000002 /* MeshModels.swift in Sources */,
 
 				CC0500000000000000000002 /* ManagedChatAcceptanceFixture.swift in Sources */,
 				1642213AB225045F66717EA3 /* PurePointApp.swift in Sources */,
@@ -547,6 +561,8 @@
 				CC0200000000000000000005 /* AgentControlScenarios.swift in Sources */,
 				CC0200000000000000000004 /* AgentControlTests.swift in Sources */,
 				CC0200000000000000000008 /* PhoneConversationTests.swift in Sources */,
+				CC0200000000000000000009 /* SecureEnclaveSpikeTests.swift in Sources */,
+				CC0600000000000000000004 /* MeshModelsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

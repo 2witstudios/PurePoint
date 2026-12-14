@@ -1301,6 +1301,16 @@ final class AppState {
         managedProjects.first { $0.agent(byId: agentId) != nil }
     }
 
+    /// The project owning `agentId` via the non-observing `AgentIndex`, so callers inside SwiftUI
+    /// `body` (such as `AgentChatPane`) do not subscribe to every project's `worktrees` and
+    /// `rootAgents` arrays. Falls back to `projectState(forAgentId:)` only while unindexed.
+    func observedProject(forAgentId agentId: String) -> ProjectState? {
+        if let project = managedProjects.first(where: { $0.agentIndex.slot(for: agentId) != nil }) {
+            return project
+        }
+        return projectState(forAgentId: agentId)
+    }
+
     func projectState(forWorktreeId worktreeId: String, inProject projectId: String? = nil) -> ProjectState? {
         if let projectId { return projectState(forId: projectId) }
         return managedProjects.first { $0.worktrees.contains { $0.id == worktreeId } }
@@ -1630,8 +1640,8 @@ extension AppState {
         #endif
     }
 
-    /// The daemon owning an agent, so terminals attach to the right machine.
+    /// The daemon owning an agent, so terminals and chats attach without observing all agents.
     func client(forAgentId agentId: String) -> DaemonClient? {
-        projectState(forAgentId: agentId)?.client
+        observedProject(forAgentId: agentId)?.client
     }
 }

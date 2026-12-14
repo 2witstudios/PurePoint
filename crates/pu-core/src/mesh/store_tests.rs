@@ -517,3 +517,57 @@ fn given_a_computer_named_local_should_refuse_to_create_a_mesh() {
         "nothing written"
     );
 }
+
+/// C33 (Rev 2.7): an admin names the hub by name or ID with addresses,
+/// signed and applied; a member applies it; off clears both; bad input is
+/// refused and nothing is signed.
+#[test]
+fn given_hub_set_should_sign_the_hub_and_its_addresses() {
+    let (admin, member, _) = mesh();
+    let laptop = member
+        .store
+        .summary(&member.spki)
+        .unwrap()
+        .unwrap()
+        .member_id;
+    let envelope = admin
+        .store
+        .set_hub(Some("laptop"), vec!["hub.example.net:47950".into()], now())
+        .unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.hub.as_deref(), Some(laptop.as_str()));
+    assert_eq!(policy.hub_addresses, ["hub.example.net:47950"]);
+    member.store.apply(&envelope).unwrap();
+    assert_eq!(member.store.policy().unwrap().unwrap().hub, policy.hub);
+
+    let version = policy.version;
+    for (who, addresses) in [
+        (Some("nobody"), vec!["h:1".to_string()]),
+        (Some("laptop"), vec![]),
+        (Some("laptop"), vec!["no-port".to_string()]),
+        (Some("laptop"), vec!["h:0".to_string()]),
+        (Some("laptop"), vec!["https://h:1".to_string()]),
+        (Some("laptop"), (0..9).map(|i| format!("h{i}:1")).collect()),
+    ] {
+        assert!(
+            admin.store.set_hub(who, addresses.clone(), now()).is_err(),
+            "{who:?} {addresses:?}"
+        );
+    }
+    assert_eq!(
+        admin.store.policy().unwrap().unwrap().version,
+        version,
+        "nothing signed"
+    );
+    assert!(
+        member.store.set_hub(None, vec![], now()).is_err(),
+        "only an admin signs"
+    );
+
+    admin
+        .store
+        .set_hub(None, vec!["ignored:1".into()], now())
+        .unwrap();
+    let off = admin.store.policy().unwrap().unwrap();
+    assert_eq!((off.hub, off.hub_addresses), (None, Vec::<String>::new()));
+}

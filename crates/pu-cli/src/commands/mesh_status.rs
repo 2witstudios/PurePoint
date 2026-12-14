@@ -90,6 +90,8 @@ pub struct Row {
     pub agents: Option<Response>,
     pub error: Option<(String, String)>,
     pub ms: u128,
+    /// How this computer's session to it runs: `direct` or `hub` (C38).
+    pub route: Option<String>,
 }
 
 impl Row {
@@ -103,6 +105,7 @@ impl Row {
             agents: None,
             error: None,
             ms: 0,
+            route: None,
         }
     }
 
@@ -282,7 +285,22 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         async move { client::call_member(&socket, &member, &request).await }
     });
     let (local, remote) = tokio::join!(local, remote);
-    let rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
+    let mut rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
+    // The route of this computer's session to each (C38).
+    if let Ok(Response::MeshResult {
+        sessions: Some(sessions),
+        ..
+    }) = client::send_local_request(socket, &Request::MeshStatus).await
+    {
+        for row in rows.iter_mut().filter(|row| !row.local) {
+            // The newest outbound session: an upgraded route (C38).
+            row.route = sessions
+                .iter()
+                .rev()
+                .find(|s| s.member_id == row.member_id && s.direction == "outbound")
+                .and_then(|s| s.route.clone());
+        }
+    }
     if json {
         let value = json!({
             "mesh_id": mesh.mesh_id,
@@ -381,6 +399,9 @@ pub fn row_json(row: &Row) -> Value {
     if let Some((code, message)) = &row.error {
         object.insert("error".into(), json!({"code": code, "message": message}));
     }
+    if let Some(route) = &row.route {
+        object.insert("route".into(), json!(route));
+    }
     value
 }
 
@@ -417,9 +438,12 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
             agents,
             protocol,
             if row.member_id.is_empty() {
-                "-"
+                "-".to_string()
             } else {
-                &row.member_id
+                match &row.route {
+                    Some(route) => format!("{}  {route}", row.member_id),
+                    None => row.member_id.clone(),
+                }
             },
         );
     }

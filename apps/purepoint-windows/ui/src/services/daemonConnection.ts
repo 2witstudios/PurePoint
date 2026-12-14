@@ -758,6 +758,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_policy_result: passthrough(),
   mesh_root_key: passthrough(),
   mesh_peers_result: passthrough(),
+  mesh_presence_result: passthrough(),
   ok: () => ({ type: 'ok' }),
   shutting_down: () => ({ type: 'shutting_down' }),
   error: (o) => ({

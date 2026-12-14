@@ -81,3 +81,4 @@ ring = "0.17"
 # Forged member certificates for the C21 refusal tests.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
 tokio = { workspace = true, features = ["test-util"] }
+proptest = { version = "1", default-features = false, features = ["std"] }

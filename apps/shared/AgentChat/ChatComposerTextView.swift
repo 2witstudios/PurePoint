@@ -186,6 +186,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            coordinator.noteProgrammaticTextChange()
         }
         coordinator.highlightMentions()
         coordinator.updatePaneFocus()
@@ -196,15 +197,7 @@ extension ChatComposerTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = context.coordinator.textView, let container = textView.textContainer,
-            let layout = textView.layoutManager
-        else { return nil }
-        let width = proposal.width ?? 320
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let lineHeight = layout.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: Self.fontSize))
-        let height = max(lineHeight, layout.usedRect(for: container).height)
-        return CGSize(width: width, height: min(ceil(height), maxHeight))
+        context.coordinator.sizeThatFits(proposal: proposal, maxHeight: maxHeight)
     }
 
     @MainActor
@@ -213,8 +206,50 @@ extension ChatComposerTextView: NSViewRepresentable {
         private var focusState = ChatComposerFocus()
         weak var textView: NSTextView?
         private var typeAheadMonitor: Any?
+        private var appliedMentionRanges: [NSRange] = []
+        private var pendingEditedRange: NSRange?
+        private var textVersion: UInt64 = 0
+        private var lastResolvedWidth: CGFloat = 320
+        private var cachedSize: (version: UInt64, width: CGFloat, maxHeight: CGFloat, height: CGFloat)?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
+
+        func noteProgrammaticTextChange() {
+            textVersion &+= 1
+            cachedSize = nil
+            appliedMentionRanges = []
+            pendingEditedRange = nil
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, maxHeight: CGFloat) -> CGSize? {
+            let proposedWidth = proposal.width.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
+            let width = proposedWidth ?? lastResolvedWidth
+            if let proposedWidth { lastResolvedWidth = proposedWidth }
+            let quantizedWidth = (width * 2).rounded() / 2
+            let quantizedMax = (maxHeight * 2).rounded() / 2
+            if let cached = cachedSize,
+                cached.version == textVersion,
+                cached.width == quantizedWidth,
+                cached.maxHeight == quantizedMax
+            {
+                return CGSize(width: width, height: cached.height)
+            }
+            return ChatPerf.measure("composer.sizeThatFits") {
+                guard let textView, let container = textView.textContainer,
+                    let layout = textView.layoutManager
+                else { return nil }
+                if abs(container.containerSize.width - width) > 0.5
+                    || container.containerSize.height < .greatestFiniteMagnitude / 2
+                {
+                    container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+                }
+                layout.ensureLayout(for: container)
+                let lineHeight = layout.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: ChatComposerTextView.fontSize))
+                let height = min(ceil(max(lineHeight, layout.usedRect(for: container).height)), maxHeight)
+                cachedSize = (textVersion, quantizedWidth, quantizedMax, height)
+                return CGSize(width: width, height: height)
+            }
+        }
 
         func updatePaneFocus() {
             guard focusState.paneFocusChanged(to: parent.isFocused) else { return }
@@ -308,28 +343,63 @@ extension ChatComposerTextView: NSViewRepresentable {
             }
         }
 
+        func textView(
+            _ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?
+        ) -> Bool {
+            if let replacementString {
+                pendingEditedRange = NSRange(location: affectedCharRange.location, length: (replacementString as NSString).length)
+            }
+            return true
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
+            textVersion &+= 1
+            cachedSize = nil
             ChatPerf.event("composer.keystroke")
             parent.text = textView.string
             reportTrigger()
         }
 
-        /// Draws the chosen mentions as chips; skipped while an input method is composing.
+        /// Draws the chosen mentions as chips; skipped while an input method is composing or when
+        /// mention ranges did not change (so normal typing never mutates `NSTextStorage`).
         func highlightMentions() {
             guard let textView, let storage = textView.textStorage, !textView.hasMarkedText() else { return }
-            let whole = NSRange(location: 0, length: storage.length)
+            let edited = pendingEditedRange
+            pendingEditedRange = nil
+            let diff = ChatComposerMentionStyleDiff.compute(
+                previous: appliedMentionRanges, current: parent.mentionRanges,
+                textLength: storage.length, editedRange: edited)
+            appliedMentionRanges = parent.mentionRanges.filter { NSMaxRange($0) <= storage.length }
+            guard !diff.isEmpty else { return }
+            ChatPerf.event("composer.highlightMentions")
             storage.beginEditing()
-            storage.removeAttribute(.backgroundColor, range: whole)
-            storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: whole)
-            for range in parent.mentionRanges where NSMaxRange(range) <= storage.length {
+            for range in diff.clear where NSMaxRange(range) <= storage.length {
+                storage.removeAttribute(.backgroundColor, range: range)
+                storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
+            }
+            for range in diff.apply where NSMaxRange(range) <= storage.length {
                 storage.addAttribute(.foregroundColor, value: NSColor(AgentChatControlsStyle.mentionText), range: range)
                 storage.addAttribute(.backgroundColor, value: NSColor(AgentChatControlsStyle.mentionBackground), range: range)
             }
             storage.endEditing()
+            resetTypingAttributesIfOutsideMention(textView)
+        }
+
+        private func resetTypingAttributesIfOutsideMention(_ textView: NSTextView) {
+            let caret = textView.selectedRange().location
+            let inside = appliedMentionRanges.contains { caret > $0.location && caret < NSMaxRange($0) }
+            guard !inside else { return }
+            var attrs = textView.typingAttributes
+            attrs.removeValue(forKey: .backgroundColor)
+            attrs[.foregroundColor] = NSColor.labelColor
+            textView.typingAttributes = attrs
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
+            if let textView, !appliedMentionRanges.isEmpty {
+                resetTypingAttributesIfOutsideMention(textView)
+            }
             reportTrigger()
         }
 
@@ -397,6 +467,7 @@ extension ChatComposerTextView: NSViewRepresentable {
             // Through the text system, so the edit can be undone like typing.
             if textView.shouldChangeText(in: whole, replacementString: text) {
                 textView.replaceCharacters(in: whole, with: text)
+                noteProgrammaticTextChange()
                 textView.didChangeText()
             }
             textView.setSelectedRange(NSRange(location: cursor, length: 0))
@@ -561,6 +632,7 @@ extension ChatComposerTextView: UIViewRepresentable {
             textView.text = text
             let end = textView.endOfDocument
             textView.selectedTextRange = textView.textRange(from: end, to: end)
+            coordinator.noteProgrammaticTextChange()
         }
         coordinator.highlightMentions()
         coordinator.updatePaneFocus()
@@ -665,8 +737,15 @@ extension ChatComposerTextView: UIViewRepresentable {
         var parent: ChatComposerTextView
         private var focusState = ChatComposerFocus()
         weak var textView: KeyedTextView?
+        private var appliedMentionRanges: [NSRange] = []
+        private var pendingEditedRange: NSRange?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
+
+        func noteProgrammaticTextChange() {
+            appliedMentionRanges = []
+            pendingEditedRange = nil
+        }
 
         func updatePaneFocus() {
             guard focusState.paneFocusChanged(to: parent.isFocused) else { return }
@@ -695,25 +774,44 @@ extension ChatComposerTextView: UIViewRepresentable {
             }
         }
 
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            pendingEditedRange = NSRange(location: range.location, length: (text as NSString).length)
+            return true
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             ChatPerf.event("composer.keystroke")
             parent.text = textView.text
             reportTrigger()
         }
 
-        /// Draws the chosen mentions as chips; skipped while an input method is composing.
+        /// Draws the chosen mentions as chips; skipped while an input method is composing or when
+        /// mention ranges did not change.
         func highlightMentions() {
             guard let textView, textView.markedTextRange == nil else { return }
             let storage = textView.textStorage
-            let whole = NSRange(location: 0, length: storage.length)
+            let edited = pendingEditedRange
+            pendingEditedRange = nil
+            let diff = ChatComposerMentionStyleDiff.compute(
+                previous: appliedMentionRanges, current: parent.mentionRanges,
+                textLength: storage.length, editedRange: edited)
+            appliedMentionRanges = parent.mentionRanges.filter { NSMaxRange($0) <= storage.length }
+            guard !diff.isEmpty else { return }
+            ChatPerf.event("composer.highlightMentions")
             storage.beginEditing()
-            storage.removeAttribute(.backgroundColor, range: whole)
-            storage.addAttribute(.foregroundColor, value: UIColor.label, range: whole)
-            for range in parent.mentionRanges where NSMaxRange(range) <= storage.length {
+            for range in diff.clear where NSMaxRange(range) <= storage.length {
+                storage.removeAttribute(.backgroundColor, range: range)
+                storage.addAttribute(.foregroundColor, value: UIColor.label, range: range)
+            }
+            for range in diff.apply where NSMaxRange(range) <= storage.length {
                 storage.addAttribute(.foregroundColor, value: UIColor(AgentChatControlsStyle.mentionText), range: range)
                 storage.addAttribute(.backgroundColor, value: UIColor(AgentChatControlsStyle.mentionBackground), range: range)
             }
             storage.endEditing()
+            var attrs = textView.typingAttributes
+            attrs.removeValue(forKey: .backgroundColor)
+            attrs[.foregroundColor] = UIColor.label
+            textView.typingAttributes = attrs
         }
 
         func textDroppableView(
@@ -769,7 +867,10 @@ extension ChatComposerTextView: UIViewRepresentable {
             let result = trigger.applying(replacement, to: textView.text)
             let whole = textView.textRange(from: textView.beginningOfDocument, to: textView.endOfDocument)
             // Through the text input system, so the edit can be undone like typing.
-            if let whole { textView.replace(whole, withText: result.text) }
+            if let whole {
+                textView.replace(whole, withText: result.text)
+                noteProgrammaticTextChange()
+            }
             if let position = textView.position(from: textView.beginningOfDocument, offset: result.cursor) {
                 textView.selectedTextRange = textView.textRange(from: position, to: position)
             }

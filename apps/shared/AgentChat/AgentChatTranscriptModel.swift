@@ -188,7 +188,7 @@ nonisolated enum AgentChatActivity {
                 }
             case .fileChange(let changes):
                 for change in changes {
-                    let counts = AgentChatDiff.counts(AgentChatDiff.lines(change))
+                    let counts = AgentChatDiff.counts(of: change)
                     recordEdit(SummaryKind(change: change), path: change.path, added: counts.added, removed: counts.removed)
                 }
             default:
@@ -563,6 +563,9 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     /// A subagent with the items done under it and its final reply.
     case subagent(ConversationItem, children: [ConversationItem], reply: String?, nested: [AgentChatBlock])
     case notice(ConversationItem)
+    /// Two or more consecutive equivalent notices (same level and text) folded visually while
+    /// preserving every underlying event in chronological order.
+    case noticeGroup(id: String, level: String, text: String, items: [ConversationItem])
     /// "Hook PreToolUse:Bash · exit 0", folded to its output.
     case hook(ConversationItem)
     /// "Denied Bash · touch target/.daemon.lock".
@@ -584,6 +587,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     var id: String {
         switch self {
         case .activity(let id, _): return "group-" + id
+        case .noticeGroup(let id, _, _, _): return "notices-" + id
         case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _), .hook(let item),
             .denied(let item), .turnDiff(let item), .image(let item), .planProposal(let item),
             .reviewResult(let item, _), .questionOutcome(let item):
@@ -591,6 +595,53 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
         case .reviewStart(let item, let request):
             return item.id == request ? "review-" + item.id : item.id
         }
+    }
+}
+
+/// Presentation helper for a collapsed run of consecutive equivalent notices.
+nonisolated struct AgentChatNoticeGroup: Equatable, Sendable {
+    let id: String
+    let level: String
+    let text: String
+    let items: [ConversationItem]
+
+    var count: Int { items.count }
+    var isError: Bool { level == "error" }
+
+    var summaryLine: String {
+        "\(text) · \(count) \(count == 1 ? "occurrence" : "occurrences")"
+    }
+
+    var firstTimestampMs: Int64? {
+        items.compactMap { $0.startedAtMs ?? $0.endedAtMs }.min()
+    }
+
+    var latestTimestampMs: Int64? {
+        items.compactMap { $0.endedAtMs ?? $0.startedAtMs }.max()
+    }
+
+    func timeRangeLabel(locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let first = firstTimestampMs, let latest = latestTimestampMs else { return nil }
+        let firstStr = Self.formatTimestamp(first, locale: locale, timeZone: timeZone)
+        let latestStr = Self.formatTimestamp(latest, locale: locale, timeZone: timeZone)
+        if firstStr == latestStr { return firstStr }
+        return "First \(firstStr) · Latest \(latestStr)"
+    }
+
+    static func formatTimestamp(_ ms: Int64, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        style.locale = locale
+        style.timeZone = timeZone
+        return date.formatted(style)
+    }
+
+    /// Canonical equivalence key for a notice item (`level` + trimmed text).
+    static func equivalenceKey(_ item: ConversationItem) -> (level: String, text: String)? {
+        guard case .notice(let level, let text) = item.body else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return (level, trimmed)
     }
 }
 
@@ -677,21 +728,72 @@ nonisolated enum AgentChatTranscriptBuilder {
             }
         }
         flush()
-        return entries
+        return collapseConsecutiveNotices(entries)
+    }
+
+    /// Folds consecutive equivalent notice-only agent sections (even across adjacent single-notice
+    /// turns, such as repeated rate-limit or auth retries) into one `.noticeGroup`, preserving every
+    /// underlying `ConversationItem` in chronological order.
+    private static func collapseConsecutiveNotices(_ entries: [AgentChatEntry]) -> [AgentChatEntry] {
+        var result: [AgentChatEntry] = []
+        result.reserveCapacity(entries.count)
+        for entry in entries {
+            if let incoming = singleNoticeInfo(entry),
+                let last = result.last,
+                let prev = singleNoticeInfo(last),
+                prev.level == incoming.level,
+                prev.text == incoming.text
+            {
+                let merged = prev.items + incoming.items
+                let group = AgentChatBlock.noticeGroup(
+                    id: prev.firstId, level: prev.level, text: prev.text, items: merged)
+                result[result.count - 1] = .agent(id: prev.entryId, blocks: [group])
+            } else {
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
+    private static func singleNoticeInfo(
+        _ entry: AgentChatEntry
+    ) -> (entryId: String, firstId: String, level: String, text: String, items: [ConversationItem])? {
+        guard case .agent(let entryId, let blocks) = entry, blocks.count == 1 else { return nil }
+        switch blocks[0] {
+        case .notice(let item):
+            guard let key = AgentChatNoticeGroup.equivalenceKey(item) else { return nil }
+            return (entryId, item.id, key.level, key.text, [item])
+        case .noticeGroup(let id, let level, let text, let items):
+            return (entryId, id, level, text, items)
+        default:
+            return nil
+        }
     }
 
     /// The blocks of one section, from its items in order.
     static func blocks(_ items: [ConversationItem], children: [String: [ConversationItem]] = [:]) -> [AgentChatBlock] {
         var blocks: [AgentChatBlock] = []
         var run: [ConversationItem] = []
+        var noticeRun: (level: String, text: String, items: [ConversationItem])?
 
         func closeRun() {
             if let first = run.first { blocks.append(.activity(id: first.id, items: run)) }
             run = []
         }
 
+        func closeNotices() {
+            guard let current = noticeRun else { return }
+            noticeRun = nil
+            if current.items.count == 1, let only = current.items.first {
+                blocks.append(.notice(only))
+            } else if let first = current.items.first {
+                blocks.append(.noticeGroup(id: first.id, level: current.level, text: current.text, items: current.items))
+            }
+        }
+
         for item in items {
             if isInlineActivity(item) {
+                closeNotices()
                 if item.status == .running {
                     closeRun()
                     blocks.append(.live(item))
@@ -702,36 +804,55 @@ nonisolated enum AgentChatTranscriptBuilder {
             }
             switch item.body {
             case .assistantMessage(let text) where !text.isEmpty:
+                closeNotices()
                 closeRun()
                 blocks.append(.text(item))
             case .subagent:
+                closeNotices()
                 closeRun()
                 blocks.append(subagentBlock(item, children: children))
             case .notice(_, let text) where !text.isEmpty:
                 closeRun()
-                blocks.append(.notice(item))
+                if let key = AgentChatNoticeGroup.equivalenceKey(item) {
+                    if let existing = noticeRun, existing.level == key.level, existing.text == key.text {
+                        noticeRun = (existing.level, existing.text, existing.items + [item])
+                    } else {
+                        closeNotices()
+                        noticeRun = (key.level, key.text, [item])
+                    }
+                } else {
+                    closeNotices()
+                    blocks.append(.notice(item))
+                }
             case .hook:
+                closeNotices()
                 closeRun()
                 blocks.append(.hook(item))
             case .permissionDenied:
+                closeNotices()
                 closeRun()
                 blocks.append(.denied(item))
             case .turnDiff(let changes) where !changes.isEmpty:
+                closeNotices()
                 closeRun()
                 blocks.append(.turnDiff(item))
             case .generatedImage:
+                closeNotices()
                 closeRun()
                 blocks.append(.image(item))
             case .question:
+                closeNotices()
                 closeRun()
                 blocks.append(.questionOutcome(item))
             case .planProposal(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                closeNotices()
                 closeRun()
                 blocks.append(.planProposal(item))
             default:
                 break
             }
         }
+        closeNotices()
         closeRun()
         return blocks
     }
@@ -837,8 +958,41 @@ nonisolated enum AgentChatTranscriptBuilder {
 nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
     let entry: AgentChatEntry
     let revision: Int
+    /// The agent IDs this row's prose and subagents name, scanned once when the row is made.
+    /// The transcript cache keeps a row while its entry is unchanged, so a row view built on
+    /// every streamed snapshot scopes the roster to these few IDs instead of rescanning the
+    /// row's text with the reference regex each time.
+    let referencedAgentIDs: Set<String>
+
+    init(entry: AgentChatEntry, revision: Int) {
+        self.entry = entry
+        self.revision = revision
+        self.referencedAgentIDs = Self.referencedAgentIDs(in: entry)
+    }
 
     var id: String { entry.id }
+
+    /// Agent IDs in the row's assistant prose, and a subagent's title and agent.
+    static func referencedAgentIDs(in entry: AgentChatEntry) -> Set<String> {
+        guard case .agent(_, let blocks) = entry else { return [] }
+        var ids: Set<String> = []
+        for block in blocks {
+            switch block {
+            case .text(let item):
+                if case .assistantMessage(let text) = item.body {
+                    ids.formUnion(ChatAgentNameDisplay.referencedAgentIDs(in: text))
+                }
+            case .subagent(let item, _, _, _):
+                if case .subagent(let title, let agent) = item.body {
+                    ids.insert(title)
+                    if let agent { ids.insert(agent) }
+                }
+            default:
+                break
+            }
+        }
+        return ids
+    }
 
     /// The bubbles and blocks this row draws, for `AgentChatTranscriptWindow`'s pages.
     var drawnCount: Int {
@@ -863,18 +1017,31 @@ nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
 ///
 /// Each regroup keeps the revision of every entry whose content is unchanged and gives changed or
 /// new entries a fresh one.
+/// Memoized snapshot-derived transcript metadata, computed once per `items` change so view bodies
+/// do not repeatedly scan all 400 items for `firstUserItemId`, `showsLiveActivity`, or `plan`.
+nonisolated struct AgentChatTranscriptDerived: Equatable, Sendable {
+    let firstUserItemId: String?
+    let showsLiveActivity: Bool
+}
+
 nonisolated final class AgentChatTranscriptCache {
     /// How many times the items were grouped; read by tests and the signposts.
     private(set) var builds = 0
     private var items: [ConversationItem]?
     private var projectRoot: String?
     private var rows: [AgentChatTranscriptRow] = []
+    private var cachedDerived: AgentChatTranscriptDerived = .init(firstUserItemId: nil, showsLiveActivity: false)
     private var lastRevision = 0
 
     init() {}
 
     func entries(for items: [ConversationItem], projectRoot: String? = nil) -> [AgentChatEntry] {
         rows(for: items, projectRoot: projectRoot).map(\.entry)
+    }
+
+    func derived(for items: [ConversationItem], projectRoot: String? = nil) -> AgentChatTranscriptDerived {
+        _ = rows(for: items, projectRoot: projectRoot)
+        return cachedDerived
     }
 
     /// Review findings show paths relative to the project root, so a new root regroups too.
@@ -889,6 +1056,13 @@ nonisolated final class AgentChatTranscriptCache {
             lastRevision += 1
             return AgentChatTranscriptRow(entry: entry, revision: lastRevision)
         }
+        let firstUser = items.first {
+            if case .userMessage = $0.body { return $0.parentItemId == nil }
+            return false
+        }?.id
+        cachedDerived = AgentChatTranscriptDerived(
+            firstUserItemId: firstUser,
+            showsLiveActivity: AgentChatTranscriptBuilder.showsLiveActivity(items))
         return rows
     }
 }
@@ -1053,7 +1227,7 @@ nonisolated enum AgentChatTurnDiff {
     static func parts(_ changes: [ConversationFileChange]) -> [AgentChatActivityLabel] {
         var added = 0, removed = 0
         for change in changes {
-            let counts = AgentChatDiff.counts(AgentChatDiff.lines(change))
+            let counts = AgentChatDiff.counts(of: change)
             added += counts.added
             removed += counts.removed
         }
@@ -1242,6 +1416,42 @@ nonisolated enum AgentChatDiff {
     /// Added and removed line counts.
     static func counts(_ lines: [AgentChatDiffLine]) -> (added: Int, removed: Int) {
         (lines.filter { $0.kind == .added }.count, lines.filter { $0.kind == .removed }.count)
+    }
+
+    /// Added and removed line counts straight from `change` without allocating `[AgentChatDiffLine]`.
+    static func counts(of change: ConversationFileChange) -> (added: Int, removed: Int) {
+        var added = 0
+        var removed = 0
+        if !change.hunks.isEmpty {
+            for hunk in change.hunks {
+                for line in hunk.lines {
+                    switch line.first {
+                    case "+": added += 1
+                    case "-": removed += 1
+                    default: break
+                    }
+                }
+            }
+            return (added, removed)
+        }
+        let rawLines = change.diff.split(separator: "\n", omittingEmptySubsequences: false)
+        var start = 0
+        var end = rawLines.count
+        while end > start && rawLines[end - 1].isEmpty { end -= 1 }
+        if end - start >= 3,
+            rawLines[start].hasPrefix("--- "),
+            rawLines[start + 1].hasPrefix("+++ "),
+            rawLines[start + 2].hasPrefix("@@")
+        {
+            start += 2
+        }
+        for i in start..<end {
+            let line = rawLines[i]
+            if line.hasPrefix("\\ No newline at end of file") || line.hasPrefix("@@") { continue }
+            if line.first == "+" { added += 1 }
+            else if line.first == "-" { removed += 1 }
+        }
+        return (added, removed)
     }
 
     /// The rows to draw and how many more the expander names: "38 more lines".
@@ -1608,11 +1818,19 @@ nonisolated struct AgentChatForkFromHere: Equatable, Sendable {
     let text: String
 
     init?(item: ConversationItem, items: [ConversationItem], snapshot: ConversationSnapshot?) {
+        let firstId = items.first {
+            if case .userMessage = $0.body { return $0.parentItemId == nil }
+            return false
+        }?.id
+        self.init(item: item, firstUserItemId: firstId, snapshot: snapshot)
+    }
+
+    /// O(1) overload using the transcript cache's memoized `firstUserItemId`.
+    init?(item: ConversationItem, firstUserItemId: String?, snapshot: ConversationSnapshot?) {
         guard let snapshot, snapshot.capabilities.fork, Self.drivers.contains(snapshot.thread.driver),
             case .userMessage(let text) = item.body
         else { return nil }
-        let first = items.first { if case .userMessage = $0.body { return $0.parentItemId == nil } else { return false } }
-        guard first?.id != item.id || snapshot.omittedItems > 0 else { return nil }
+        guard firstUserItemId != item.id || snapshot.omittedItems > 0 else { return nil }
         itemId = item.id
         self.text = text
     }

@@ -159,7 +159,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var body: some View {
         AgentChatScreenContent(
             snapshot: controls.snapshot,
-            draft: Binding(get: { controls.draft }, set: { controls.draft = $0 }),
+            draftHandle: AgentChatDraftHandle(get: { controls.draft }, set: { controls.draft = $0 }),
             error: controls.error,
             steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
@@ -177,10 +177,46 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     }
 }
 
-/// The host's draft, carried through views that must not depend on it. Not a `DynamicProperty`,
-/// so SwiftUI does not refresh it when the view holding it updates.
-struct AgentChatDraftHandle {
-    let binding: Binding<String>
+/// The host's draft, carried through views that must not depend on it. Stores closures rather than
+/// a `Binding<String>` field so neither constructing the handle in `AgentChatScreen.body` nor
+/// SwiftUI's `DynamicProperty` reflection registers an observation dependency on the draft.
+nonisolated struct AgentChatDraftHandle: Sendable {
+    let get: @MainActor @Sendable () -> String
+    let set: @MainActor @Sendable (String) -> Void
+
+    init(get: @escaping @MainActor @Sendable () -> String, set: @escaping @MainActor @Sendable (String) -> Void) {
+        self.get = get
+        self.set = set
+    }
+
+    init(binding: Binding<String>) {
+        self.get = { binding.wrappedValue }
+        self.set = { binding.wrappedValue = $0 }
+    }
+
+    @MainActor var binding: Binding<String> {
+        Binding(get: get, set: set)
+    }
+}
+
+/// Coarse pane geometry buckets so mounting with a typical window size does not trigger a
+/// full second screen layout pass when `.onGeometryChange` reports the initial frame.
+/// File-scoped (not nested in generic `AgentChatScreenContent<Transcript>`) so `@Sendable`
+/// geometry closures never capture a non-`Sendable` `Transcript.Type` metatype.
+private nonisolated struct AgentChatScreenGeometryMetrics: Equatable, Sendable {
+    var wideEnoughForPlan = false
+    var composerMaxHeight: CGFloat = 256
+    var queueMaxHeight: CGFloat = 188
+
+    init() {}
+
+    init(size: CGSize) {
+        wideEnoughForPlan = AgentChatLayout.showsPlanBeside(width: size.width)
+        let rawComposer = max(20, size.height / 3)
+        // Quantize to 64pt bands so small height shifts do not re-evaluate the whole screen.
+        composerMaxHeight = max(64, (rawComposer / 64).rounded() * 64)
+        queueMaxHeight = max(52, min(188, (size.height / 4 / 32).rounded() * 32))
+    }
 }
 
 /// The chat screen from values and actions, for hosts that hold the conversation another way.
@@ -210,7 +246,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @ViewBuilder var transcript: () -> Transcript
 
     init(
-        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        snapshot: ConversationSnapshot?, draftHandle: AgentChatDraftHandle, error: String? = nil,
         steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
         actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
         codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
@@ -219,7 +255,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         @ViewBuilder transcript: @escaping () -> Transcript
     ) {
         self.snapshot = snapshot
-        self.draft = AgentChatDraftHandle(binding: draft)
+        self.draft = draftHandle
         self.error = error
         self.steeringFeedback = steeringFeedback
         self.answering = answering
@@ -239,7 +275,26 @@ struct AgentChatScreenContent<Transcript: View>: View {
         self.transcript = transcript
     }
 
-    @State private var size: CGSize = .zero
+    init(
+        snapshot: ConversationSnapshot?, draft: Binding<String>, error: String? = nil,
+        steeringFeedback: String? = nil, answering: Set<String> = [], canAct: Bool = true,
+        actions: AgentChatActions, agentName: String, project: String? = nil, branch: String? = nil,
+        codeHighlighter: ChatCodeHighlighter = .regex, isFocused: Bool = false, phoneLayout: Bool = false,
+        showsHeader: Bool = true, fallbackTitle: String? = nil, welcomeBanner: AgentChatBanner? = nil,
+        onSignIn: (() -> Void)? = nil, dropHost: String? = nil,
+        @ViewBuilder transcript: @escaping () -> Transcript
+    ) {
+        self.init(
+            snapshot: snapshot, draftHandle: AgentChatDraftHandle(binding: draft), error: error,
+            steeringFeedback: steeringFeedback, answering: answering, canAct: canAct, actions: actions,
+            agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
+            isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
+            welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
+    }
+
+    @State private var geometryMetrics = AgentChatScreenGeometryMetrics()
+    /// Memoized plan progress, recomputed only when `snapshot.items` changes.
+    @State private var planMemo = AgentChatMemo<[ConversationItem], AgentChatPlanProgress?>()
     // The welcome and transcript layouts each create a composer view.
     @State private var composerDraft = AgentChatComposerDraft()
     @State private var controller = ChatComposerController()
@@ -256,8 +311,13 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private var isEmpty: Bool {
         AgentChatTranscriptBuilder.isWelcome(snapshot?.items ?? [], requestCount: snapshot?.requests.count ?? 0)
     }
-    private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
-    private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
+    private var plan: AgentChatPlanProgress? {
+        guard let items = snapshot?.items else { return nil }
+        return planMemo.value(for: items) { AgentChatPlanProgress(items: $0) }
+    }
+    private var showsPlanBeside: Bool {
+        plan != nil && !phoneLayout && !isCompact && geometryMetrics.wideEnoughForPlan
+    }
 
     var body: some View {
         ChatPerf.measure("AgentChatScreenContent.body") { screen }
@@ -311,7 +371,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+        .onGeometryChange(for: AgentChatScreenGeometryMetrics.self, of: { proxy in
+            AgentChatScreenGeometryMetrics(size: proxy.size)
+        }) { updated in
+            if geometryMetrics != updated { geometryMetrics = updated }
+        }
         .onDisappear(perform: cancelDrop)
         .onChange(of: snapshot?.agentId) { _, _ in cancelDrop() }
         .onChange(of: snapshot?.thread.nativeSessionId) { _, _ in cancelDrop() }
@@ -339,7 +403,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 AgentChatQueue(
                     messages: snapshot.queued,
                     total: snapshot.queueCount,
-                    maxHeight: max(52, min(188, size.height / 4)),
+                    maxHeight: geometryMetrics.queueMaxHeight,
                     steeringByMessage: snapshot.deliveries.values.reduce(into: [:]) { byMessage, delivery in
                         if let label = delivery.steeringLabel { byMessage[delivery.messageId] = label }
                     },
@@ -351,10 +415,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             if canAct {
                 AgentChatComposerBox(
-                    snapshot: snapshot, draft: draft.binding, agentName: agentName, actions: actions,
+                    snapshot: snapshot, draftHandle: draft, agentName: agentName, actions: actions,
                     composerDraft: composerDraft, controller: controller, add: addImages,
                     onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
-                    isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
+                    isFocused: isFocused, maxTextHeight: geometryMetrics.composerMaxHeight)
             }
         }
     }
@@ -375,7 +439,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         guard acceptsFileDrop, let upload = actions.upload else { return }
         composerDraft.isImportingDrop = true
         dropErrors = []
-        let original = draft.binding.wrappedValue
+        let original = draft.get()
         let acceptsImages = snapshot?.capabilities.attachments == true
         dropTask = Task {
             defer {
@@ -405,10 +469,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             }
             guard !Task.isCancelled, !paths.isEmpty else { return }
             let insertion = ChatComposerFileDrop.insertion(paths)
-            if inComposer && draft.binding.wrappedValue == original && controller.insert(insertion) {
+            if inComposer && draft.get() == original && controller.insert(insertion) {
                 controller.focus()
             } else {
-                draft.binding.wrappedValue += insertion
+                draft.set(draft.get() + insertion)
             }
         }
     }

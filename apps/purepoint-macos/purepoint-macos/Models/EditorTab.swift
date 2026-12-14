@@ -12,7 +12,7 @@ struct EditorTab: Identifiable {
     var isReadOnly: Bool = false
 }
 
-enum EditorLanguage: String, CaseIterable {
+nonisolated enum EditorLanguage: String, CaseIterable, Sendable {
     case swift
     case rust
     case javascript

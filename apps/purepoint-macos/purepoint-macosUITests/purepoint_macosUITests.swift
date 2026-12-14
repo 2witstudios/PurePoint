@@ -166,6 +166,13 @@ final class purepoint_macosUITests: XCTestCase {
         let unadjusted = tab(3).frame.minY
         let percentBefore = divider.value as? String
         let dividerPoint = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // MESH-ISSUE.38: which element the query found and where the drag presses, so a failed
+        // drag tells a stand-in element (no percent value) from one pressed off the divider.
+        let dragSetup = "divider frame \(divider.frame), window frame \(window.frame), "
+            + "press point \(dividerPoint.screenPoint), divider value \(percentBefore ?? "nil")"
+        XCTAssertTrue(
+            percentBefore?.hasSuffix("percent") == true,
+            "The pane-split-divider query found no divider value: \(dragSetup)")
         dividerPoint.press(forDuration: 0.1, thenDragTo: dividerPoint.withOffset(CGVector(dx: 0, dy: 48)))
         // MESH-ISSUE.10: a percent that did not change means the drag never committed; one that
         // changed while the frame did not means the frame was read before the layout caught up.
@@ -173,7 +180,7 @@ final class purepoint_macosUITests: XCTestCase {
             retain(window.screenshot(), named: "Divider drag did not move the split")
             XCTFail(
                 "tab(3).minY \(tab(3).frame.minY), was \(unadjusted); divider value "
-                    + "\(percentBefore ?? "nil") -> \((divider.value as? String) ?? "nil")")
+                    + "\(percentBefore ?? "nil") -> \((divider.value as? String) ?? "nil"); \(dragSetup)")
         }
         let ratio = splitFraction(top: tab(0), bottom: tab(3), window: window)
         tab(1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()

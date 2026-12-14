@@ -67,13 +67,15 @@ struct AgentChatTranscriptItems: View {
         live.context = context
         let live = self.live
         let undo = $undo
-        let rows = (cache ?? ownCache).rows(for: items, projectRoot: context.projectRoot)
+        let activeCache = cache ?? ownCache
+        let rows = activeCache.rows(for: items, projectRoot: context.projectRoot)
+        let firstUserItemId = activeCache.derived(for: items, projectRoot: context.projectRoot).firstUserItemId
         let drawn = window?.visible(rows) ?? rows[...]
         return Group {
             ForEach(drawn) { row in
                 AgentChatTranscriptRowView(
                     row: row, delivery: delivery(for: row.entry), context: context,
-                    menus: Self.menus(for: row.entry, items: items, context: context),
+                    menus: Self.menus(for: row.entry, firstUserItemId: firstUserItemId, context: context),
                     onRewind: { item, option in Self.rewind(item, option, live: live, undo: undo) },
                     onFork: { Self.fork($0, live: live) })
                     .equatable()
@@ -92,13 +94,13 @@ struct AgentChatTranscriptItems: View {
 
     /// A user message's rewind menu and Fork from here, as values the row compares.
     private static func menus(
-        for entry: AgentChatEntry, items: [ConversationItem], context: AgentChatTranscriptContext
+        for entry: AgentChatEntry, firstUserItemId: String?, context: AgentChatTranscriptContext
     ) -> AgentChatTranscriptRowView.Menus {
         guard case .user(let item) = entry, let actions = context.rewind else { return .init() }
         return .init(
             rewind: AgentChatRewindMenu(item: item, snapshot: actions.snapshot, agentName: context.agentName),
             fork: actions.openAgent == nil
-                ? nil : AgentChatForkFromHere(item: item, items: items, snapshot: actions.snapshot))
+                ? nil : AgentChatForkFromHere(item: item, firstUserItemId: firstUserItemId, snapshot: actions.snapshot))
     }
 
     /// "Undid 3 messages · Redo"; Redo waits for a running turn.
@@ -197,15 +199,15 @@ struct AgentChatTranscriptRowView: View, Equatable {
         let hasActions: Bool
         let planRevision: Int?
 
-        init(_ context: AgentChatTranscriptContext, entry: AgentChatEntry) {
+        init(_ context: AgentChatTranscriptContext, entry: AgentChatEntry, referencedAgentIDs: Set<String>) {
             agentName = context.agentName
             projectRoot = context.projectRoot
-            turn = context.turn
-            agentNames = context.agentNames
+            turn = Self.observesTurn(entry) ? context.turn : nil
+            agentNames = Self.scopedAgentNames(referencedAgentIDs, from: context.agentNames)
             fetchesAttachments = context.fetchAttachment != nil
             opensFiles = context.onOpenFile != nil
             reportsDisclosure = context.onToolDisclosureChange != nil
-            runningReviewId = context.runningReviewId
+            runningReviewId = Self.hasReviewStart(entry) ? context.runningReviewId : nil
             hasActions = context.rewind != nil
             planRevision = Self.hasPlan(entry) ? context.rewind?.snapshot?.revision : nil
         }
@@ -213,6 +215,33 @@ struct AgentChatTranscriptRowView: View, Equatable {
         private static func hasPlan(_ entry: AgentChatEntry) -> Bool {
             guard case .agent(_, let blocks) = entry else { return false }
             return blocks.contains { if case .planProposal = $0 { return true } else { return false } }
+        }
+
+        private static func hasReviewStart(_ entry: AgentChatEntry) -> Bool {
+            guard case .agent(_, let blocks) = entry else { return false }
+            return blocks.contains { if case .reviewStart = $0 { return true } else { return false } }
+        }
+
+        private static func observesTurn(_ entry: AgentChatEntry) -> Bool {
+            guard case .agent(_, let blocks) = entry else { return false }
+            return blocks.contains { block in
+                switch block {
+                case .subagent, .planProposal, .reviewResult: return true
+                default: return false
+                }
+            }
+        }
+
+        /// The roster entries for the IDs the row names (`AgentChatTranscriptRow.referencedAgentIDs`),
+        /// so unrelated roster changes do not redraw it. A dictionary lookup per named ID: this runs
+        /// for every drawn row on every transcript body, once per streamed snapshot.
+        private static func scopedAgentNames(_ ids: Set<String>, from roster: [String: String]) -> [String: String] {
+            guard !roster.isEmpty, !ids.isEmpty else { return [:] }
+            var scoped: [String: String] = [:]
+            for id in ids {
+                if let name = roster[id], !name.isEmpty { scoped[id] = name }
+            }
+            return scoped
         }
     }
 
@@ -228,7 +257,7 @@ struct AgentChatTranscriptRowView: View, Equatable {
         self.menus = menus
         self.onRewind = onRewind
         self.onFork = onFork
-        self.drawn = Drawn(context, entry: row.entry)
+        self.drawn = Drawn(context, entry: row.entry, referencedAgentIDs: row.referencedAgentIDs)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -269,6 +298,7 @@ extension ChatMarkdownStyle {
         style.codeHeaderText = AgentChatTheme.textMuted
         style.codeText = AgentChatTheme.textMono
         style.unlabeledCode = ""
+        style.cacheKey = "agentChat"
         return style
     }
 }
@@ -772,26 +802,35 @@ struct AgentChatUserBubble: View {
     }
 
     /// ↺ on hover or keyboard focus: "Rewind to before this message" and the agent's options.
+    /// Avoids mounting an AppKit `NSPopUpButton` (`Menu`) for every offscreen/unhovered bubble.
     @ViewBuilder
     private func rewindButton(_ rewind: AgentChatRewindMenu) -> some View {
         let shown = hovering || rewindFocused || forkFocused
-        Menu {
-            Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
-        } label: {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(AgentChatTheme.textMuted)
+        // Keep the control focusable when there is no adjacent Fork button to receive Tab focus
+        // (e.g. the first user message).
+        if shown || forkFromHere == nil {
+            Menu {
+                Section(AgentChatRewindMenu.title) { AgentChatRewindItems(rewind: rewind, onRewind: onRewind) }
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AgentChatTheme.textMuted)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .opacity(shown ? 1 : 0)
+            .focused($rewindFocused)
+            .help(AgentChatRewindMenu.buttonLabel)
+            .accessibilityLabel(AgentChatRewindMenu.buttonLabel)
+        } else {
+            Color.clear
                 .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .focused($rewindFocused)
-        .opacity(shown ? 1 : 0)
-        .help(AgentChatRewindMenu.buttonLabel)
-        .accessibilityLabel(AgentChatRewindMenu.buttonLabel)
     }
 
     /// Fork from here, beside ↺ on hover or keyboard focus.
@@ -859,19 +898,38 @@ struct AgentChatStoredThumbnail: View {
 }
 
 /// Places its one child against the trailing edge, offering it `fraction` of the width.
+/// Caches the measured child size between `sizeThatFits` and `placeSubviews` to avoid double-measuring.
 private struct AgentChatTrailingFraction: Layout {
     var fraction: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct Cache {
+        var proposedWidth: CGFloat?
+        var childSize: CGSize = .zero
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let child = subviews.first else { return .zero }
         let width = proposal.width
-        let size = child.sizeThatFits(ProposedViewSize(width: width.map { $0 * fraction }, height: nil))
+        let offered = width.map { $0 * fraction }
+        let size = child.sizeThatFits(ProposedViewSize(width: offered, height: nil))
+        cache.proposedWidth = offered
+        cache.childSize = size
         return CGSize(width: width ?? size.width, height: size.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let child = subviews.first else { return }
-        let size = child.sizeThatFits(ProposedViewSize(width: bounds.width * fraction, height: nil))
+        let offered = bounds.width * fraction
+        let size: CGSize
+        if let cachedWidth = cache.proposedWidth, abs(cachedWidth - offered) < 0.5 {
+            size = cache.childSize
+        } else {
+            size = child.sizeThatFits(ProposedViewSize(width: offered, height: nil))
+            cache.proposedWidth = offered
+            cache.childSize = size
+        }
         child.place(
             at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
             proposal: ProposedViewSize(width: size.width, height: size.height))
@@ -1032,7 +1090,7 @@ private struct AgentChatCopyBelow: ViewModifier {
 
 /// A message's Copy button, shown while `revealed` (the message is hovered), focused, or for the
 /// two seconds its check mark shows. On the Mac it keeps its space while hidden.
-private struct AgentChatCopyButton: View {
+struct AgentChatCopyButton: View {
     let text: String
     var revealed: Bool
     @State private var hovering = false
@@ -1111,6 +1169,8 @@ struct AgentChatBlockView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        case .noticeGroup(let id, let level, let text, let items):
+            AgentChatNoticeGroupView(group: AgentChatNoticeGroup(id: id, level: level, text: text, items: items))
         case .hook(let item):
             if let line = AgentChatHookLine(item) { AgentChatHookView(item: item, line: line) }
         case .denied(let item):
@@ -1233,6 +1293,54 @@ private struct AgentChatPlanProposalCard: View {
     }
 }
 
+/// A collapsed run of consecutive equivalent notices: shows the message, count, and time span,
+/// and expands chronologically to inspect every preserved original event.
+private struct AgentChatNoticeGroupView: View {
+    let group: AgentChatNoticeGroup
+
+    var body: some View {
+        let part: AgentChatActivityLabel = group.isError
+            ? .failure(group.summaryLine)
+            : .plain(group.summaryLine)
+        AgentChatInlineTool(
+            id: "notices:" + group.id,
+            parts: [part],
+            accessibleLabel: group.summaryLine,
+            subtitle: group.timeRangeLabel()
+        ) {
+            let list = VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
+                ForEach(group.items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: AgentChatTheme.space8) {
+                        if let ts = item.startedAtMs ?? item.endedAtMs {
+                            Text(AgentChatNoticeGroup.formatTimestamp(ts))
+                                .font(AgentChatTheme.captionFont)
+                                .foregroundStyle(AgentChatTheme.textMuted)
+                                .monospacedDigit()
+                        }
+                        if case .notice(_, let text) = item.body {
+                            Text(text)
+                                .font(AgentChatTheme.captionFont)
+                                .foregroundStyle(group.isError ? AgentChatTheme.error : AgentChatTheme.textSecondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.bottom, AgentChatTheme.space8)
+
+            if group.items.count > 12 {
+                ScrollView {
+                    list
+                }
+                .frame(maxHeight: 240)
+            } else {
+                list
+            }
+        }
+    }
+}
+
 /// "Hook PreToolUse:Bash · exit 0", folded to its output; a hook that blocked or failed is amber
 /// and opens to what it said. A running hook ticks.
 private struct AgentChatHookView: View {
@@ -1349,7 +1457,7 @@ private struct AgentChatToolDisclosureKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    fileprivate var agentChatToolDisclosure: Binding<AgentChatToolDisclosure> {
+    var agentChatToolDisclosure: Binding<AgentChatToolDisclosure> {
         get { self[AgentChatToolDisclosureKey.self] }
         set { self[AgentChatToolDisclosureKey.self] = newValue }
     }
