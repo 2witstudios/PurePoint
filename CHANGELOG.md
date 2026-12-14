@@ -30,6 +30,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- In the macOS, iPad and Windows apps, a chat message from another computer in your mesh is labelled "from <computer>", with that computer's name from your mesh roster, or its mesh ID when the app doesn't know the name. What the other computer only claims, such as an agent name, isn't shown.
+
 ## [0.15.1] — 2026-12-14
 
 ### Added
