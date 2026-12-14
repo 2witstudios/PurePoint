@@ -71,10 +71,7 @@ impl Daemon {
             .env_remove("PU_COMPUTER_NAME")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            // TEMPORARY CI DIAGNOSTIC (revert before merge): keep the log.
-            .stderr(Stdio::from(
-                std::fs::File::create(home_path.join(".pu").join("diag.log")).unwrap(),
-            ))
+            .stderr(Stdio::null())
             .kill_on_drop(true);
         for (key, value) in env {
             command.env(key, value);
@@ -270,10 +267,7 @@ fn sample_status(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::await_holding_lock)]
 async fn given_two_daemons_should_meet_c27() {
-    // TEMPORARY CI DIAGNOSTIC (revert before merge): never beside the diag runs.
-    let _serial = DIAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // 1. A makes the mesh; B joins offline with a bundle. Both listen.
     let a = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "a")]).await;
     let b = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "b")]).await;
@@ -428,30 +422,6 @@ async fn given_two_daemons_should_meet_c27() {
     window.sort();
     assert!(window.len() >= 20, "{} samples", window.len());
     let p99 = window[(window.len() * 99).div_ceil(100) - 1];
-    // TEMPORARY CI DIAGNOSTIC (revert before merge).
-    if p99 > Duration::from_millis(50) {
-        let n = window.len();
-        eprintln!(
-            "DIAG samples {n}: min {:?} median {:?} p90 {:?} top {:?}",
-            window[0],
-            window[n / 2],
-            window[n * 9 / 10],
-            &window[n.saturating_sub(5)..]
-        );
-        for (name, daemon) in [("A", &a), ("B", &b)] {
-            let log = std::fs::read_to_string(daemon.home.join(".pu").join("diag.log"))
-                .unwrap_or_default();
-            let lines: Vec<&str> = log.lines().collect();
-            eprintln!("DIAG {name} log: {} lines", lines.len());
-            for line in lines
-                .iter()
-                .filter(|l| l.contains("WARN") || l.contains("ERROR") || l.contains("virtual"))
-                .take(60)
-            {
-                eprintln!("DIAG {name}: {line}");
-            }
-        }
-    }
     assert!(
         p99 <= Duration::from_millis(50),
         "A's local status p99 with 32 peer requests in flight: {p99:?}"
@@ -529,107 +499,4 @@ async fn given_two_daemons_should_meet_c27() {
 
     b.stop().await;
     a.stop().await;
-}
-
-// TEMPORARY CI DIAGNOSTIC (revert before merge): C27's load on two fresh
-// daemons, with and without the virtual sockets, one after the other.
-static DIAG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[allow(clippy::await_holding_lock)]
-async fn diag_load(label: &str, env: &[(&str, &str)]) {
-    let _serial = DIAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut a_env = vec![("PU_COMPUTER_NAME", "a")];
-    a_env.extend_from_slice(env);
-    let mut b_env = vec![("PU_COMPUTER_NAME", "b")];
-    b_env.extend_from_slice(env);
-    let a = Daemon::start(fresh_home(), &a_env).await;
-    let b = Daemon::start(fresh_home(), &b_env).await;
-    let a_id = mesh_member(
-        &a.send_json(json!({"type": "mesh_create", "name": "a"}))
-            .await,
-    );
-    let request = match b.send_json(json!({"type": "mesh_join"})).await {
-        Response::MeshJoinRequestResult { request } => request,
-        other => panic!("{other:?}"),
-    };
-    let bundle = match a.send(&Request::MeshSign { request }).await {
-        Response::MeshSigned { bundle, .. } => bundle,
-        other => panic!("{other:?}"),
-    };
-    b.send(&Request::MeshJoin {
-        bundle: Some(bundle),
-    })
-    .await;
-    let a_address = a.listening().await;
-    b.listening().await;
-    b.send_json(json!({"type": "mesh_peer_add", "member": "a", "address": a_address}))
-        .await;
-    let project = TempDir::new().unwrap();
-    let root = project
-        .path()
-        .canonical()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    a.send_json(json!({"type": "init", "project_root": root}))
-        .await;
-    for round in 0..3 {
-        let (stop_window, window) = sample_status(a.socket.clone(), root.clone());
-        let until = Instant::now() + Duration::from_secs(3);
-        let status = json!({"type": "status", "project_root": root});
-        let answered: usize = futures_util::future::join_all((0..32).map(|_| {
-            let (b, a_id, status) = (&b, &a_id, status.clone());
-            async move {
-                let mut answered = 0;
-                while Instant::now() < until {
-                    if code(&b.call(a_id, status.clone()).await).is_none() {
-                        answered += 1;
-                    }
-                }
-                answered
-            }
-        }))
-        .await
-        .into_iter()
-        .sum();
-        stop_window.store(true, Ordering::Relaxed);
-        let mut window = window.await.unwrap();
-        window.sort();
-        let n = window.len();
-        let line = format!(
-            "C27 {label} round {round}: n {n} answered {answered} median {:?} p90 {:?} p99 {:?} max {:?}\n",
-            window[n / 2],
-            window[n * 9 / 10],
-            window[(n * 99).div_ceil(100) - 1],
-            window[n - 1]
-        );
-        // Straight to the handle: libtest captures only the print macros.
-        {
-            use std::io::Write as _;
-            let _ = std::io::stderr().write_all(format!("DIAGLINE {line}").as_bytes());
-        }
-        if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
-            use std::io::Write as _;
-            let _ = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(summary)
-                .and_then(|mut file| file.write_all(line.as_bytes()));
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_on() {
-    diag_load("vsock-on", &[]).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_dir_only() {
-    diag_load("vsock-dir", &[("PU_DIAG_VSOCK", "dir")]).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn diag_c27_load_virtual_sockets_off() {
-    diag_load("vsock-off", &[("PU_DIAG_VSOCK_OFF", "1")]).await;
 }

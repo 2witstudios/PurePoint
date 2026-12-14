@@ -171,45 +171,22 @@ fn reconcile(
     else {
         return;
     };
-    // TEMPORARY CI DIAGNOSTIC (revert before merge): PU_DIAG_VSOCK=watch
-    // binds nothing; =bind binds and never accepts.
-    let diag = std::env::var("PU_DIAG_VSOCK").unwrap_or_default();
-    if diag == "watch" {
-        return;
-    }
     for id in wanted {
         if served.contains_key(&id) {
             continue;
         }
         let path = socket_path(&mesh_dir, &id);
-        if diag == "dir" {
-            let _ = std::fs::create_dir_all(path.parent().unwrap());
-            continue;
-        }
-        let bound = if diag == "pipe" {
-            pu_transport::Endpoint::for_socket(&mesh_dir.join(format!("vs-{id}.sock")))
-                .and_then(|endpoint| Listener::bind(&endpoint))
-        } else {
-            bind(&path)
-        };
-        match bound {
+        match bind(&path) {
             Ok(listener) => {
                 let (close, closed) = watch::channel(None);
-                let accept = if diag == "bind" || diag == "pipe" {
-                    tokio::spawn(async move {
-                        let _held = (listener, closed);
-                        std::future::pending::<()>().await;
-                    })
-                } else {
-                    tokio::spawn(accept_loop(
-                        listener,
-                        engine.clone(),
-                        conn_limit.clone(),
-                        peer_allowed,
-                        id.clone(),
-                        closed,
-                    ))
-                };
+                let accept = tokio::spawn(accept_loop(
+                    listener,
+                    engine.clone(),
+                    conn_limit.clone(),
+                    peer_allowed,
+                    id.clone(),
+                    closed,
+                ));
                 tracing::info!(member = %id, path = %path.display(), "virtual machine socket");
                 served.insert(
                     id,
