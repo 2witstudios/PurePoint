@@ -71,7 +71,10 @@ impl Daemon {
             .env_remove("PU_COMPUTER_NAME")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // TEMPORARY CI DIAGNOSTIC (revert before merge): keep the log.
+            .stderr(Stdio::from(
+                std::fs::File::create(home_path.join(".pu").join("diag.log")).unwrap(),
+            ))
             .kill_on_drop(true);
         for (key, value) in env {
             command.env(key, value);
@@ -422,8 +425,32 @@ async fn given_two_daemons_should_meet_c27() {
     window.sort();
     assert!(window.len() >= 20, "{} samples", window.len());
     let p99 = window[(window.len() * 99).div_ceil(100) - 1];
+    // TEMPORARY CI DIAGNOSTIC (revert before merge).
+    if p99 > Duration::from_millis(50) {
+        let n = window.len();
+        eprintln!(
+            "DIAG samples {n}: min {:?} median {:?} p90 {:?} top {:?}",
+            window[0],
+            window[n / 2],
+            window[n * 9 / 10],
+            &window[n.saturating_sub(5)..]
+        );
+        for (name, daemon) in [("A", &a), ("B", &b)] {
+            let log = std::fs::read_to_string(daemon.home.join(".pu").join("diag.log"))
+                .unwrap_or_default();
+            let lines: Vec<&str> = log.lines().collect();
+            eprintln!("DIAG {name} log: {} lines", lines.len());
+            for line in lines
+                .iter()
+                .filter(|l| l.contains("WARN") || l.contains("ERROR") || l.contains("virtual"))
+                .take(60)
+            {
+                eprintln!("DIAG {name}: {line}");
+            }
+        }
+    }
     assert!(
-        p99 <= Duration::from_millis(0),
+        p99 <= Duration::from_millis(50),
         "A's local status p99 with 32 peer requests in flight: {p99:?}"
     );
     assert!(answered >= 32, "{answered} peer requests answered");
@@ -495,7 +522,7 @@ async fn given_two_daemons_should_meet_c27() {
     samples.sort();
     assert!(samples.len() >= 20, "{} samples", samples.len());
     let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
-    assert!(p99 <= Duration::from_millis(0), "status p99 {p99:?}");
+    assert!(p99 <= Duration::from_millis(50), "status p99 {p99:?}");
 
     b.stop().await;
     a.stop().await;

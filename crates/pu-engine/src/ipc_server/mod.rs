@@ -208,14 +208,12 @@ impl IpcServer {
         let mut signals = signals::ShutdownSignals::new()?;
         // The virtual machine sockets (C41) follow the mesh state for as
         // long as this server runs.
-        // TEMPORARY CI BISECT (revert before merge): off unless PU_BISECT_VSOCK.
-        let _virtual_sockets = std::env::var_os("PU_BISECT_VSOCK").map(|_| {
-            AbortOnDrop(tokio::spawn(machines::serve(
-                self.engine.clone(),
-                self.conn_limit.clone(),
-                self.peer_allowed,
-            )))
-        });
+        let virtual_sockets = AbortOnDrop(tokio::spawn(machines::serve(
+            self.engine.clone(),
+            self.conn_limit.clone(),
+            self.peer_allowed,
+        )));
+        let _virtual_sockets = virtual_sockets;
 
         loop {
             tokio::select! {
