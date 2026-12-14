@@ -205,3 +205,18 @@ async fn given_a_call_that_panics_should_keep_its_row_as_an_error() {
         .collect();
     assert_eq!(states, [("ok", State::Ok), ("boom", State::Error)]);
 }
+
+#[test]
+fn given_health_but_a_refused_inventory_should_keep_the_protocol() {
+    let row = settle(
+        Row::new(&computer("m-deny", "deny"), false),
+        Ok(health()),
+        Ok(Response::Error {
+            code: "not_granted".into(),
+            message: "no".into(),
+        }),
+    );
+    assert_eq!(row.state, State::NotGranted);
+    assert_eq!(protocol_of(&row), Some(30));
+    assert!(table("", &[row]).contains("not_granted"));
+}

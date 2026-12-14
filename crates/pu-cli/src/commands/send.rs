@@ -179,12 +179,29 @@ fn submit_request(
     steer: bool,
     queue: bool,
 ) -> Request {
-    // Not to another computer: it would drop it anyway, and names the
-    // sender as this computer from the session certificate (P3 rulings 11
-    // and 12.1).
-    let sender_agent_id = std::env::var("PU_AGENT_ID")
-        .ok()
-        .filter(|id| !id.is_empty() && client::mesh_member().is_none());
+    let sender_agent_id = sender_agent_id(
+        std::env::var("PU_AGENT_ID").ok(),
+        client::mesh_member().is_some(),
+    );
+    submission(agent_id, request_id, text, steer, queue, sender_agent_id)
+}
+
+/// The agent a submission names as its sender: this agent (`PU_AGENT_ID`),
+/// but not to another computer, which drops it anyway and names the
+/// sender as this computer from the session certificate (P3 rulings 11 and
+/// 12.1).
+fn sender_agent_id(own: Option<String>, remote: bool) -> Option<String> {
+    own.filter(|id| !id.is_empty() && !remote)
+}
+
+fn submission(
+    agent_id: &str,
+    request_id: &str,
+    text: &str,
+    steer: bool,
+    queue: bool,
+    sender_agent_id: Option<String>,
+) -> Request {
     if steer {
         Request::ConversationSubmitSteered {
             expected_session_id: None,
@@ -290,12 +307,26 @@ async fn remote(
                     delivery,
                     ..
                 } if target == agent_id && delivery.request_id == request_id => {
+                    let mut delivery = *delivery;
+                    if steer {
+                        // As locally: report the settled steer outcome.
+                        await_steer_outcome(socket, agent_id, &mut delivery).await;
+                    }
                     print_receipt(agent_id, &delivery, json)
                 }
                 Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
                     Err(unknown(&message))
                 }
-                other => output::check_response(other, json).map(|_| ()),
+                // A refusal is definite: nothing was accepted.
+                refusal @ Response::Error { .. } => {
+                    output::check_response(refusal, json).map(|_| ())
+                }
+                // Anything but the matching receipt leaves the outcome unknown
+                // (review item 2): reconcile, never exit 0 silently.
+                other => Err(unknown(&format!(
+                    "unexpected reply: {}",
+                    reply_type(&other)
+                ))),
             };
         }
         (mode, text, keys) => input_request(agent_id, mode, text, no_enter, keys)?,
@@ -303,6 +334,14 @@ async fn remote(
     output::check_response(client::send_request(socket, &request).await?, json)?;
     print_sent(agent_id, json);
     Ok(())
+}
+
+/// A reply's wire type, for a message.
+fn reply_type(response: &Response) -> String {
+    serde_json::to_value(response)
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// Why a target named no mode for `agent_id` (ruling 12.9): `PEER_VERSION`
@@ -603,18 +642,41 @@ mod tests {
     }
 
     #[test]
-    fn given_no_mesh_route_should_keep_the_local_sender() {
-        // The mesh route is process-wide, so only the local half is
-        // testable here; C32 proves the remote half carries none.
-        assert!(client::mesh_member().is_none());
-        // SAFETY: no other test in this binary reads PU_AGENT_ID.
-        unsafe { std::env::set_var("PU_AGENT_ID", "ag-me") };
-        let request = submit_request("ag-x", "r1", "hi", false, false);
-        unsafe { std::env::remove_var("PU_AGENT_ID") };
+    fn given_a_remote_send_should_name_no_sender_and_a_local_one_its_agent() {
+        assert_eq!(
+            sender_agent_id(Some("ag-me".into()), false).as_deref(),
+            Some("ag-me")
+        );
+        assert_eq!(sender_agent_id(Some("ag-me".into()), true), None);
+        assert_eq!(sender_agent_id(Some(String::new()), false), None);
+        assert_eq!(sender_agent_id(None, false), None);
+        let request = submission("ag-x", "r1", "hi", false, false, Some("ag-me".into()));
         assert!(matches!(
             request,
             Request::ConversationSubmit { sender_agent_id: Some(id), .. } if id == "ag-me"
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_reply_that_is_not_the_receipt_should_reconcile_not_exit_zero() {
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::ResolveAgent { .. } => resolved(Some(AgentMode::Chat)),
+            _ => Response::Ok,
+        })
+        .await;
+        let mut options = options(None);
+        options.request_id = Some("r-2".into());
+        let error = remote(&socket, "ag-x", Some("deploy".into()), options)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("pu wait ag-x --request-id r-2"), "{error}");
+        assert!(error.contains("unexpected reply: ok"), "{error}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["resolve_agent", "conversation_submit"]
+        );
     }
 
     #[cfg(unix)]

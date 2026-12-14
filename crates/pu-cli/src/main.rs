@@ -1040,6 +1040,38 @@ fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)
     }
 }
 
+/// Arguments that name an agent or a worktree, whatever the command.
+const TARGET_ARGS: &[&str] = &[
+    "agent_id",
+    "agent",
+    "worktree",
+    "worktree_id",
+    "parent_worktree",
+];
+
+/// The command (as `pu <name>`) that was given a `<machine>:<id>` address in
+/// one of its target arguments ([`TARGET_ARGS`]) although it doesn't take
+/// one; `None` when no target argument holds an address.
+fn addressed_elsewhere(args: impl IntoIterator<Item = String>) -> Option<String> {
+    use clap::CommandFactory as _;
+    let matches = Cli::command().try_get_matches_from(args).ok()?;
+    let mut names = Vec::new();
+    let mut current = &matches;
+    while let Some((name, sub)) = current.subcommand() {
+        names.push(name.to_string());
+        current = sub;
+    }
+    let addressed = current.ids().any(|id| {
+        TARGET_ARGS.contains(&id.as_str())
+            && current
+                .get_raw(id.as_str())
+                .into_iter()
+                .flatten()
+                .any(|value| value.to_str().and_then(address::parse).is_some())
+    });
+    addressed.then(|| names.join(" "))
+}
+
 /// Resolve a `<machine>:<id>` target and choose its route (C28, C29):
 /// this computer runs as usual; an SSH machine is `--machine <name>`; a
 /// mesh computer relays every request through the local daemon. The
@@ -1050,16 +1082,9 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
     let Some((slot, kind)) = address_slot(&mut cli.command) else {
         // Commands that don't take an address refuse the form rather than
         // send `mini:ag-x` on as an ID.
-        if std::env::args()
-            .skip(1)
-            .any(|arg| address::parse(&arg).is_some())
-        {
-            use clap::CommandFactory as _;
-            let name = Cli::command()
-                .try_get_matches_from(std::env::args())
-                .ok()
-                .and_then(|m| m.subcommand_name().map(str::to_string))
-                .unwrap_or_else(|| "this command".into());
+        // Only target arguments count, never free text such as a name or a
+        // prompt (review nit).
+        if let Some(name) = addressed_elsewhere(std::env::args()) {
             return Err(CliError::Other(address::not_addressable(&name)));
         }
         return Ok(());
@@ -1771,10 +1796,13 @@ async fn async_main() {
     drop(endpoint);
     if let Err(e) = result {
         if !matches!(e, error::CliError::Reported) {
-            // A remote call's error names the computer it came from (C29).
-            match address::routed_member() {
-                Some((_, name)) => eprintln!("error: {name}: {e}"),
-                None => eprintln!("error: {e}"),
+            // An error from the remote call names the computer it came from
+            // (C29); one raised here doesn't (review nit).
+            match (address::routed_member(), &e) {
+                (Some((_, name)), error::CliError::DaemonError { .. }) => {
+                    eprintln!("error: {name}: {e}")
+                }
+                _ => eprintln!("error: {e}"),
             }
         }
         std::process::exit(1);
@@ -1859,6 +1887,24 @@ mod tests {
         );
         assert_eq!(slot(&["pu", "status"]), None);
         assert_eq!(slot(&["pu", "spawn", "hello"]), None);
+    }
+
+    #[test]
+    fn given_an_address_only_in_free_text_should_not_refuse_the_command() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "spawn", "--name", "fix:ag-12", "hi"])),
+            None
+        );
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "spawn", "look at mini:ag-1"])),
+            None
+        );
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "stop", "mini:ag-1"])).as_deref(),
+            Some("stop")
+        );
+        assert_eq!(addressed_elsewhere(args(&["pu", "stop", "ag-1"])), None);
     }
 
     #[test]

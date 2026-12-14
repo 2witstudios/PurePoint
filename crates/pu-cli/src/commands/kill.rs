@@ -13,7 +13,11 @@ pub async fn run(
     include_root: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    let self_agent_id = std::env::var("PU_AGENT_ID").ok();
+    // This agent's ID means nothing on another computer, where IDs can
+    // repeat: no self-check and no exclude for a remote kill (review nit).
+    let self_agent_id = std::env::var("PU_AGENT_ID")
+        .ok()
+        .filter(|_| crate::address::routed_member().is_none());
 
     let target = if all {
         if include_root {

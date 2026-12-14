@@ -124,26 +124,33 @@ fn requests() -> (Request, Request) {
     )
 }
 
-/// Fill `row` from a computer's two answers.
+/// Fill `row` from a computer's two answers. A refusal or failure of
+/// either sets the state, but a good health answer is kept, so the row
+/// still shows the computer's protocol (review nit).
 fn settle(
     mut row: Row,
     health: Result<Response, CliError>,
     agents: Result<Response, CliError>,
 ) -> Row {
-    for answer in [&health, &agents] {
-        match answer {
-            Ok(Response::Error { code, message }) => return row.fail(code, message),
-            Err(CliError::DaemonError { code, message }) => return row.fail(code, message),
-            Err(error) => return row.fail("ERROR", &error.to_string()),
-            Ok(_) => {}
+    let failure = |answer: &Result<Response, CliError>| match answer {
+        Ok(Response::Error { code, message }) | Err(CliError::DaemonError { code, message }) => {
+            Some((code.clone(), message.clone()))
         }
+        Err(error) => Some(("ERROR".to_string(), error.to_string())),
+        Ok(_) => None,
+    };
+    let failed = failure(&health).or_else(|| failure(&agents));
+    if let Ok(health @ Response::HealthReport { .. }) = health {
+        row.health = Some(health);
+    }
+    if let Some((code, message)) = failed {
+        return row.fail(&code, &message);
     }
     row.state = if row.local {
         State::SelfLocal
     } else {
         State::Ok
     };
-    row.health = health.ok();
     row.agents = agents.ok();
     row
 }
