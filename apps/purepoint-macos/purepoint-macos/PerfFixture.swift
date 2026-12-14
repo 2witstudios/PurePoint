@@ -483,7 +483,10 @@ final class PerfScrollDriver: NSObject {
             driver.link == nil ? "nolink" : "link",
             running === driver ? "running" : "stopped",
         ]
-        return fields.joined(separator: " ")
+        // Where the main thread's measured time went so far: the five largest ChatPerf totals.
+        let spent = ChatPerf.peekMetrics().totalMs.sorted { $0.value > $1.value }.prefix(5)
+            .map { name, ms in String(format: "%@ %.0fms", name.replacingOccurrences(of: "==", with: ".equal"), ms) }
+        return (fields + spent).joined(separator: " ")
     }
 
     private init(kind: Kind, scrollView: NSScrollView, events: [CGEvent]) {

@@ -199,11 +199,11 @@ struct AgentChatTranscriptRowView: View, Equatable {
         let hasActions: Bool
         let planRevision: Int?
 
-        init(_ context: AgentChatTranscriptContext, entry: AgentChatEntry) {
+        init(_ context: AgentChatTranscriptContext, entry: AgentChatEntry, referencedAgentIDs: Set<String>) {
             agentName = context.agentName
             projectRoot = context.projectRoot
             turn = Self.observesTurn(entry) ? context.turn : nil
-            agentNames = Self.scopedAgentNames(entry, from: context.agentNames)
+            agentNames = Self.scopedAgentNames(referencedAgentIDs, from: context.agentNames)
             fetchesAttachments = context.fetchAttachment != nil
             opensFiles = context.onOpenFile != nil
             reportsDisclosure = context.onToolDisclosureChange != nil
@@ -232,25 +232,14 @@ struct AgentChatTranscriptRowView: View, Equatable {
             }
         }
 
-        private static func scopedAgentNames(_ entry: AgentChatEntry, from roster: [String: String]) -> [String: String] {
-            guard !roster.isEmpty, case .agent(_, let blocks) = entry else { return [:] }
+        /// The roster entries for the IDs the row names (`AgentChatTranscriptRow.referencedAgentIDs`),
+        /// so unrelated roster changes do not redraw it. A dictionary lookup per named ID: this runs
+        /// for every drawn row on every transcript body, once per streamed snapshot.
+        private static func scopedAgentNames(_ ids: Set<String>, from roster: [String: String]) -> [String: String] {
+            guard !roster.isEmpty, !ids.isEmpty else { return [:] }
             var scoped: [String: String] = [:]
-            for block in blocks {
-                switch block {
-                case .text(let item):
-                    if case .assistantMessage(let text) = item.body {
-                        for (id, name) in ChatAgentNameDisplay.scopedRoster(for: text, from: roster) {
-                            scoped[id] = name
-                        }
-                    }
-                case .subagent(let item, _, _, _):
-                    if case .subagent(let title, let agent) = item.body {
-                        if let name = roster[title] { scoped[title] = name }
-                        if let agent, let name = roster[agent] { scoped[agent] = name }
-                    }
-                default:
-                    break
-                }
+            for id in ids {
+                if let name = roster[id], !name.isEmpty { scoped[id] = name }
             }
             return scoped
         }
@@ -268,7 +257,7 @@ struct AgentChatTranscriptRowView: View, Equatable {
         self.menus = menus
         self.onRewind = onRewind
         self.onFork = onFork
-        self.drawn = Drawn(context, entry: row.entry)
+        self.drawn = Drawn(context, entry: row.entry, referencedAgentIDs: row.referencedAgentIDs)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {

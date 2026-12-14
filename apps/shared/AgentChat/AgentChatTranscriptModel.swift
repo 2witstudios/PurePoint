@@ -958,8 +958,41 @@ nonisolated enum AgentChatTranscriptBuilder {
 nonisolated struct AgentChatTranscriptRow: Identifiable, Equatable, Sendable {
     let entry: AgentChatEntry
     let revision: Int
+    /// The agent IDs this row's prose and subagents name, scanned once when the row is made.
+    /// The transcript cache keeps a row while its entry is unchanged, so a row view built on
+    /// every streamed snapshot scopes the roster to these few IDs instead of rescanning the
+    /// row's text with the reference regex each time.
+    let referencedAgentIDs: Set<String>
+
+    init(entry: AgentChatEntry, revision: Int) {
+        self.entry = entry
+        self.revision = revision
+        self.referencedAgentIDs = Self.referencedAgentIDs(in: entry)
+    }
 
     var id: String { entry.id }
+
+    /// Agent IDs in the row's assistant prose, and a subagent's title and agent.
+    static func referencedAgentIDs(in entry: AgentChatEntry) -> Set<String> {
+        guard case .agent(_, let blocks) = entry else { return [] }
+        var ids: Set<String> = []
+        for block in blocks {
+            switch block {
+            case .text(let item):
+                if case .assistantMessage(let text) = item.body {
+                    ids.formUnion(ChatAgentNameDisplay.referencedAgentIDs(in: text))
+                }
+            case .subagent(let item, _, _, _):
+                if case .subagent(let title, let agent) = item.body {
+                    ids.insert(title)
+                    if let agent { ids.insert(agent) }
+                }
+            default:
+                break
+            }
+        }
+        return ids
+    }
 
     /// The bubbles and blocks this row draws, for `AgentChatTranscriptWindow`'s pages.
     var drawnCount: Int {

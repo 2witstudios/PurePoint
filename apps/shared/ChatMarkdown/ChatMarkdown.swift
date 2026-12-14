@@ -30,6 +30,9 @@ nonisolated enum ChatPerf {
     /// The counts and accumulated milliseconds per measured signpost since `startCounting`, which stops.
     static func stopMetrics() -> (counts: [String: Int], totalMs: [String: Double]) { counter.stop() }
 
+    /// The counts and milliseconds so far, still counting.
+    static func peekMetrics() -> (counts: [String: Int], totalMs: [String: Double]) { counter.peek() }
+
     /// Runs `work` inside a `name` interval.
     @inline(__always)
     static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
@@ -95,6 +98,11 @@ nonisolated final class ChatPerfCounter: @unchecked Sendable {
             }
             return (counts ?? [:], totalMs ?? [:])
         }
+    }
+
+    /// The running totals without stopping the count, for a perf step that did not finish.
+    func peek() -> (counts: [String: Int], totalMs: [String: Double]) {
+        lock.withLock { (counts ?? [:], totalMs ?? [:]) }
     }
 
     func note(_ name: StaticString, milliseconds: Double? = nil) {
