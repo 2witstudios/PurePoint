@@ -63,6 +63,42 @@ async fn until(what: &str, mut check: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("never: {what}"));
 }
 
+/// Whether `path` is served: a client can connect (on Unix the socket
+/// file must exist too; a Windows pipe has no file).
+async fn served(path: &Path) -> bool {
+    #[cfg(unix)]
+    if !path.exists() {
+        return false;
+    }
+    let Ok(endpoint) = Endpoint::for_socket(path) else {
+        return false;
+    };
+    pu_transport::connect(&endpoint).await.is_ok()
+}
+
+/// Whether `path` is no longer served: on Unix its socket file is removed.
+async fn gone(path: &Path) -> bool {
+    if cfg!(unix) {
+        !path.exists()
+    } else {
+        !served(path).await
+    }
+}
+
+async fn until_served(what: &str, path: &Path, want: bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(if want {
+            served(path).await
+        } else {
+            gone(path).await
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never: {what}"));
+}
+
 /// A client on a virtual socket.
 struct Client {
     read: BufReader<pu_transport::ReadHalf>,
@@ -116,9 +152,9 @@ async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by
     let _a_listens = listen(&a, &b).await;
     let _sockets = serve_sockets(&b);
     let to_a = path(&b, &a.member_id);
-    until("A's socket on B", || to_a.exists()).await;
+    until_served("A's socket on B", &to_a, true).await;
     assert!(
-        !path(&b, &b.member_id).exists(),
+        !served(&path(&b, &b.member_id)).await,
         "no socket for this computer"
     );
     // The transport binds, then makes the socket owner-only (its directory
@@ -188,7 +224,7 @@ async fn given_a_member_with_no_route_should_answer_peer_unreachable_per_request
     let b = MeshComputer::join(&a, "b");
     let _sockets = serve_sockets(&b);
     let to_a = path(&b, &a.member_id);
-    until("A's socket on B", || to_a.exists()).await;
+    until_served("A's socket on B", &to_a, true).await;
 
     let mut client = Client::connect(&to_a).await;
     let health = client.send(&Request::Health).await;
@@ -215,7 +251,7 @@ async fn given_a_revoked_member_should_close_its_socket_with_revoked() {
         .unwrap();
     let _sockets = serve_sockets(&b);
     let to_c = path(&b, &c.member_id);
-    until("C's socket on B", || to_c.exists()).await;
+    until_served("C's socket on B", &to_c, true).await;
     let mut open = Client::connect(&to_c).await;
 
     let (envelope, _) = a.store.revoke(&c.member_id, "lost", unix_now()).unwrap();
@@ -226,8 +262,8 @@ async fn given_a_revoked_member_should_close_its_socket_with_revoked() {
     assert_eq!(code, crate::engine_state::codes::REVOKED);
     assert_eq!(detail.member_id.as_deref(), Some(c.member_id.as_str()));
     assert!(open.line().await.is_none(), "then the connection ends");
-    until("C's socket removed", || !to_c.exists()).await;
-    assert!(path(&b, &a.member_id).exists(), "A's stays");
+    until_served("C's socket removed", &to_c, false).await;
+    assert!(served(&path(&b, &a.member_id)).await, "A's stays");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -236,7 +272,7 @@ async fn given_this_computer_leaves_should_close_every_socket_with_not_in_mesh()
     let b = MeshComputer::join(&a, "b");
     let _sockets = serve_sockets(&b);
     let to_a = path(&b, &a.member_id);
-    until("A's socket on B", || to_a.exists()).await;
+    until_served("A's socket on B", &to_a, true).await;
     let mut open = Client::connect(&to_a).await;
 
     let left = b
@@ -247,7 +283,7 @@ async fn given_this_computer_leaves_should_close_every_socket_with_not_in_mesh()
 
     let last = open.line().await.expect("a closing line");
     assert_eq!(refusal(&last).0, crate::engine_state::codes::NOT_IN_MESH);
-    until("A's socket removed", || !to_a.exists()).await;
+    until_served("A's socket removed", &to_a, false).await;
 }
 
 fn unix_now() -> i64 {

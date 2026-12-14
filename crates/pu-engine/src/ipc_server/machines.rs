@@ -100,6 +100,8 @@ fn now() -> i64 {
 
 /// One served endpoint.
 struct Served {
+    /// The socket file, removed with the endpoint (a Windows pipe has none).
+    #[cfg_attr(not(unix), allow(dead_code))]
     path: PathBuf,
     /// Set to the closing code when the endpoint is removed.
     close: watch::Sender<Option<&'static str>>,
