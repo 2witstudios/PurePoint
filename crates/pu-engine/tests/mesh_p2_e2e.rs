@@ -573,7 +573,7 @@ async fn diag_load(label: &str, env: &[(&str, &str)]) {
         .to_string();
     a.send_json(json!({"type": "init", "project_root": root}))
         .await;
-    for round in 0..5 {
+    for round in 0..3 {
         let (stop_window, window) = sample_status(a.socket.clone(), root.clone());
         let until = Instant::now() + Duration::from_secs(3);
         let status = json!({"type": "status", "project_root": root});
@@ -622,6 +622,16 @@ async fn diag_load(label: &str, env: &[(&str, &str)]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn diag_c27_load_virtual_sockets_on() {
     diag_load("vsock-on", &[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn diag_c27_load_virtual_sockets_watch_only() {
+    diag_load("vsock-watch", &[("PU_DIAG_VSOCK", "watch")]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn diag_c27_load_virtual_sockets_bind_only() {
+    diag_load("vsock-bind", &[("PU_DIAG_VSOCK", "bind")]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
