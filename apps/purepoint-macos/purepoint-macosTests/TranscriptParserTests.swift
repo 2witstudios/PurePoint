@@ -255,6 +255,26 @@ struct TranscriptParserTests {
         #expect(messages[1].role == .assistant)
     }
 
+    @Test func givenTimestampWithoutFractionalSecondsShouldPreserveIt() throws {
+        // Regression for #58: non-fractional timestamps were replaced with Date().
+        let tempDir = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let path = tempDir.appendingPathComponent("session.jsonl")
+        let lines = [
+            Self.userLine("Hi", timestamp: "2026-03-01T09:00:00Z"),
+            Self.assistantLine("Hello", timestamp: "2026-03-01T09:01:00Z"),
+        ]
+        try Data(lines.joined(separator: "\n").utf8).write(to: path)
+
+        let messages = try TranscriptParser.parse(transcriptPath: path.path)
+
+        #expect(messages.count == 2)
+        // 2026-03-01T09:00:00Z
+        #expect(messages[0].timestamp == Date(timeIntervalSince1970: 1_772_355_600))
+        #expect(messages[1].timestamp == Date(timeIntervalSince1970: 1_772_355_660))
+    }
+
     // MARK: - Helpers
 
     private static func makeTemporaryDirectory() throws -> URL {
