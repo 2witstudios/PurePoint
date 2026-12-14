@@ -429,10 +429,12 @@ enum PerfScript {
     }
 }
 
-/// Scrolls the largest scroll view in the window (the chat transcript on screen) with the scroll
-/// wheel events a trackpad sends, one per display frame: three quick two-finger gestures up,
-/// then three down. `@scroll-streaming` also grows the long chat's last reply every 50ms, as a
-/// running agent does. Records each frame's interval as `<kind>.frame`, the display's frame
+/// Scrolls the chat transcript on screen with the scroll wheel events a trackpad sends, one
+/// per display frame: three quick two-finger gestures up, then three down. With the virtual
+/// transcript that is the transcript table's own scroll view, else the largest scroll view in
+/// the window (the SwiftUI transcript, not the sidebar or a code block). `@scroll-streaming`
+/// also grows the long chat's last reply every 50ms, as a running agent does. Records each
+/// frame's interval as `<kind>.frame`, the display's frame
 /// duration as `<kind>.refresh`, how often each chat view body and callback ran
 /// (`<kind>.count.<name>`, from `ChatPerf`), and `<kind>.done` (PERF-NAV-7).
 @MainActor
@@ -462,7 +464,7 @@ final class PerfScrollDriver: NSObject {
 
     static func start(_ kind: Kind) -> Bool {
         guard running == nil, let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
-            let contentView = window.contentView, let scrollView = largestScrollView(in: contentView)
+            let contentView = window.contentView, let scrollView = transcriptScrollView(in: contentView)
         else { return false }
         let gestures = (0..<3).map { _ in fling(up: true) } + (0..<3).map { _ in fling(up: false) }
         let driver = PerfScrollDriver(kind: kind, scrollView: scrollView, events: gestures.flatMap { $0 })
@@ -536,11 +538,17 @@ final class PerfScrollDriver: NSObject {
         return event
     }
 
-    /// The scroll view with the tallest content: the transcript, not the sidebar or a code block.
-    static func largestScrollView(in view: NSView) -> NSScrollView? {
+    /// The transcript's scroll view: the virtualized table's when the virtual transcript is on,
+    /// else the scroll view with the tallest content (the SwiftUI transcript, not the sidebar or a
+    /// code block). The virtual table's document view is only as tall as its estimated rows, so it
+    /// can lose a "tallest" contest to another pane's scroll view.
+    static func transcriptScrollView(in view: NSView) -> NSScrollView? {
         var best: NSScrollView?
         var stack = [view]
         while let next = stack.popLast() {
+            if let scroll = next as? NSScrollView, scroll.documentView is VirtualTranscriptTableView {
+                return scroll
+            }
             if let scroll = next as? NSScrollView, !(scroll.documentView is NSOutlineView),
                 (scroll.documentView?.frame.height ?? 0) > (best?.documentView?.frame.height ?? 0)
             {
@@ -642,7 +650,7 @@ final class PerfTypingDriver: NSObject {
 
         window.makeFirstResponder(textView)
         seedDraft(for: kind, textView: textView)
-        let scrollView = PerfScrollDriver.largestScrollView(in: contentView)
+        let scrollView = PerfScrollDriver.transcriptScrollView(in: contentView)
         let preScroll = (kind == .scrolled || kind == .sustainedChurn) ? scrollUpEvents(count: 2) : []
         let driver = PerfTypingDriver(kind: kind, textView: textView, scrollView: scrollView, preScrollEvents: preScroll)
         running = driver
