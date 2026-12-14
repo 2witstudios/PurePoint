@@ -288,12 +288,23 @@ impl MeshStore {
     /// logged and dropped: the audit never fails or blocks a request (C26
     /// Rev 2.5 A3).
     pub fn audit(&self, now: i64, line: &str) {
-        if let Err(error) = self.append_audit(now, line) {
-            tracing::warn!(%error, "could not write the mesh audit log");
+        self.audit_lines(&[(now, line.to_string())]);
+    }
+
+    /// Several audit lines, `(time, line)` in order, with one open of the
+    /// log: on Windows each open sets the directory's and the file's DACL,
+    /// so a line at a time cannot keep up with a busy peer (MESH-ISSUE.46).
+    pub fn audit_lines(&self, lines: &[(i64, String)]) {
+        if lines.is_empty() {
+            return;
+        }
+        if let Err(error) = self.append_audit(lines) {
+            tracing::warn!(%error, lines = lines.len(), "could not write the mesh audit log");
         }
     }
 
-    fn append_audit(&self, now: i64, line: &str) -> io::Result<()> {
+    fn append_audit(&self, lines: &[(i64, String)]) -> io::Result<()> {
+        use std::fmt::Write as _;
         use std::io::{Seek, SeekFrom, Write};
         // One writer at a time in this process, so a rotation never races
         // an append.
@@ -319,8 +330,12 @@ impl MeshStore {
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             }
         }
+        let mut text = String::new();
+        for (now, line) in lines {
+            let _ = writeln!(text, "{now} {line}");
+        }
         file.seek(SeekFrom::End(0))?;
-        writeln!(file, "{now} {line}")
+        file.write_all(text.as_bytes())
     }
 
     /// The pinned root certificate (DER), if this computer is in a mesh.
