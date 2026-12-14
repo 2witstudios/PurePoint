@@ -1344,6 +1344,11 @@ mod tests {
         })
         .await
         .expect("a status frame listing the worktree");
+        // Past that build's coalescing window, so the delete's change is built
+        // at once, as after any quiet spell. Inside it the row would wait for
+        // the window's end, and the budget would time the window, not the
+        // delete (MESH-ISSUE.36).
+        tokio::time::sleep(super::super::status_feed::STATUS_COALESCE).await;
 
         let started = std::time::Instant::now();
         let removal = tokio::spawn({
