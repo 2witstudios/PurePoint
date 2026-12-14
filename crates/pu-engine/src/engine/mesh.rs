@@ -165,6 +165,19 @@ impl Engine {
             .push(now(), line);
     }
 
+    /// Wait, at most `within`, until every audit line queued so far is
+    /// written (shutdown).
+    pub(crate) async fn flush_mesh_audit(&self, within: std::time::Duration) {
+        let Some(writer) = self.mesh_audit_writer.get() else {
+            return;
+        };
+        let (done, written) = std::sync::mpsc::sync_channel(1);
+        if writer.queue.try_send(AuditItem::Flush(done)).is_err() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || written.recv_timeout(within)).await;
+    }
+
     /// The version of the policy in force, as the audit names it (`-` when
     /// it cannot be read; the request itself was checked against the
     /// verified policy).
@@ -1588,7 +1601,7 @@ const AUDIT_BATCH: usize = 1024;
 /// a blocking thread, local `status` among them. The thread ends when the
 /// engine drops its sender.
 pub(crate) struct AuditWriter {
-    queue: std::sync::mpsc::SyncSender<(i64, String)>,
+    queue: std::sync::mpsc::SyncSender<AuditItem>,
     dropped: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -1607,25 +1620,42 @@ impl AuditWriter {
     }
 
     fn push(&self, now: i64, line: String) {
-        if self.queue.try_send((now, line)).is_err() {
+        if self.queue.try_send(AuditItem::Line(now, line)).is_err() {
             self.dropped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
 
+/// What the audit writer's queue carries.
+pub(crate) enum AuditItem {
+    /// A line and its time.
+    Line(i64, String),
+    /// Answered once every line queued before it is written.
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
 fn audit_writer(
     store: &MeshStore,
-    lines: &std::sync::mpsc::Receiver<(i64, String)>,
+    queue: &std::sync::mpsc::Receiver<AuditItem>,
     dropped: &std::sync::atomic::AtomicU64,
 ) {
-    while let Ok(first) = lines.recv() {
-        let mut batch = vec![first];
-        batch.extend(lines.try_iter().take(AUDIT_BATCH - 1));
+    while let Ok(first) = queue.recv() {
+        let mut batch = Vec::new();
+        let mut flushes = Vec::new();
+        for item in std::iter::once(first).chain(queue.try_iter().take(AUDIT_BATCH - 1)) {
+            match item {
+                AuditItem::Line(now, line) => batch.push((now, line)),
+                AuditItem::Flush(done) => flushes.push(done),
+            }
+        }
         let lost = dropped.swap(0, std::sync::atomic::Ordering::Relaxed);
         if lost > 0 {
             batch.push((now(), format!("audit dropped={lost}")));
         }
         store.audit_lines(&batch);
+        for done in flushes {
+            let _ = done.try_send(());
+        }
     }
 }

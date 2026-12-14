@@ -516,7 +516,9 @@ fn given_queued_audit_lines_should_write_them_in_order_and_count_the_dropped() {
     let store = MeshStore::new(home.path());
     let (queue, lines) = std::sync::mpsc::sync_channel(AUDIT_QUEUE);
     for n in 0..AUDIT_BATCH + 5 {
-        queue.try_send((1, format!("line {n}"))).unwrap();
+        queue
+            .try_send(AuditItem::Line(1, format!("line {n}")))
+            .unwrap();
     }
     drop(queue);
     let dropped = std::sync::atomic::AtomicU64::new(2);
@@ -557,4 +559,29 @@ fn given_a_full_audit_queue_should_count_the_line_and_go_on() {
     writer.push(2, "dropped".into());
 
     assert_eq!(writer.dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// MESH-ISSUE.46: shutdown's flush returns once the lines queued before it
+/// are in the log.
+#[tokio::test]
+async fn given_queued_audit_lines_flush_should_return_once_they_are_written() {
+    let home = TempDir::new().unwrap();
+    let store = MeshStore::new(home.path());
+    let writer = AuditWriter::start(store);
+    let engine = Engine::new();
+    assert!(engine.mesh_audit_writer.set(writer).is_ok());
+    for n in 0..100 {
+        engine
+            .mesh_audit_writer
+            .get()
+            .unwrap()
+            .push(1, format!("line {n}"));
+    }
+
+    engine.flush_mesh_audit(Duration::from_secs(5)).await;
+
+    let log =
+        std::fs::read_to_string(pu_core::mesh::store::mesh_dir(home.path()).join("audit.log"))
+            .unwrap();
+    assert_eq!(log.lines().count(), 100, "{log}");
 }

@@ -590,6 +590,9 @@ impl Engine {
             )
         })
         .await;
+        // The audit lines the shutdown itself queued, written before the
+        // daemon exits (MESH-ISSUE.46).
+        self.flush_mesh_audit(Duration::from_secs(1)).await;
         // This incarnation's cgroup base goes with it (P0 gate C6).
         #[cfg(unix)]
         if let Some(delegation) = self.guardian.delegation.get() {
