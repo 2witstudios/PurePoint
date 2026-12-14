@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+@testable import PurePoint
+
+/// The shared mesh-devices table (docs/reference/fixtures/mesh-devices, C44), which the Windows
+/// vitest (meshDeviceCatalogFixture.test.ts) loads too.
+struct MeshDeviceCatalogFixtureTests {
+    static let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/mesh-devices/devices.json")
+
+    static func catalog(_ input: [String: Any]) throws -> MeshDeviceCatalog.Catalog {
+        let roster = (input["roster"] as? [[String: Any]] ?? []).map {
+            MeshDeviceCatalog.RosterMember(
+                id: $0["id"] as? String ?? "", kind: $0["kind"] as? String ?? "", name: $0["name"] as? String ?? "",
+                admin: $0["admin"] as? Bool ?? false)
+        }
+        let ssh = (input["ssh"] as? [[String: Any]] ?? []).map {
+            MeshDeviceCatalog.SSHMachine(
+                id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", host: $0["host"] as? String ?? "",
+                machineId: $0["machineId"] as? String)
+        }
+        let phones = (input["lanpPhones"] as? [[String: Any]] ?? []).map {
+            MeshDeviceCatalog.LanpPhone(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "")
+        }
+        var entries: [String: MeshDeviceCatalog.Entry] = [:]
+        for message in input["stream"] as? [Any] ?? [] {
+            let decoded = try JSONDecoder().decode(
+                MeshDeviceCatalog.StreamMessage.self, from: JSONSerialization.data(withJSONObject: message))
+            entries = MeshDeviceCatalog.apply(decoded, to: entries)
+        }
+        return MeshDeviceCatalog.build(
+            thisMember: input["thisMember"] as? String, thisName: input["thisName"] as? String ?? "",
+            roster: roster, ssh: ssh, lanpPhones: phones, entries: entries)
+    }
+
+    static func json(_ catalog: MeshDeviceCatalog.Catalog) -> [String: Any] {
+        func value(_ v: Any?) -> Any { v ?? NSNull() }
+        return [
+            "computers": catalog.computers.map { row -> [String: Any] in
+                [
+                    "id": row.id, "memberId": value(row.memberId), "name": row.name, "source": row.source.rawValue,
+                    "admin": row.admin, "state": value(row.state?.rawValue), "route": value(row.route?.rawValue),
+                    "rttMs": value(row.rttMs), "since": value(row.since), "policyVersion": value(row.policyVersion),
+                    "error": value(row.error.map { ["code": $0.code, "message": $0.message] }),
+                    "offline": row.offline, "sshHost": value(row.sshHost),
+                ]
+            },
+            "devices": catalog.devices.map { row -> [String: Any] in
+                [
+                    "id": row.id, "memberId": value(row.memberId), "name": row.name, "source": row.source.rawValue,
+                    "admin": row.admin, "note": value(row.note),
+                ]
+            },
+        ]
+    }
+
+    @Test func givenTheSharedCasesShouldBuildTheRowsLikeWindows() throws {
+        let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for input in cases {
+            let name = input["name"] as? String ?? "?"
+            let expected = try #require(input["expect"] as? [String: Any], "\(name)")
+            #expect(NSDictionary(dictionary: Self.json(try Self.catalog(input))) == NSDictionary(dictionary: expected), "\(name)")
+        }
+    }
+
+    @Test func givenAnEventShouldReplaceOnlyItsMembersEntry() {
+        let first = MeshDeviceCatalog.Entry(memberId: "m-a", state: "ok", since: 1)
+        let entries = MeshDeviceCatalog.apply(
+            .event(MeshDeviceCatalog.Entry(memberId: "m-b", state: "linking", since: 2)), to: ["m-a": first])
+        #expect(entries.keys.sorted() == ["m-a", "m-b"])
+        #expect(entries["m-a"] == first)
+    }
+}

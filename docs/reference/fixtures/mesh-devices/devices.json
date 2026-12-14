@@ -1,0 +1,1022 @@
+{
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, rtt_ms?, since, policy_version?, error?: {code, message}}). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's states plus `linking`, has no state and no probe fields. `route` is `direct` or `hub`, else null. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
+  "cases": [
+    {
+      "name": "outside a mesh: this computer, SSH machines and paired phones",
+      "thisMember": null,
+      "thisName": "Desk",
+      "roster": [],
+      "ssh": [
+        {
+          "id": "u-1",
+          "name": "Build box",
+          "host": "build.local",
+          "machineId": null
+        }
+      ],
+      "lanpPhones": [
+        {
+          "id": "phone-1",
+          "name": "Old iPhone"
+        }
+      ],
+      "stream": [],
+      "expect": {
+        "computers": [
+          {
+            "id": "this-computer",
+            "memberId": null,
+            "name": "Desk",
+            "source": "this",
+            "admin": false,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "u-1",
+            "memberId": null,
+            "name": "Build box",
+            "source": "ssh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": "build.local"
+          }
+        ],
+        "devices": [
+          {
+            "id": "phone-1",
+            "memberId": null,
+            "name": "Old iPhone",
+            "source": "lanp",
+            "admin": false,
+            "note": "Paired to Desk only"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the roster before any probe: this first, then by name, no state yet",
+      "thisMember": "m-this",
+      "thisName": "ignored",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true
+        },
+        {
+          "id": "d-phone",
+          "kind": "device",
+          "name": "iPhone",
+          "admin": false
+        },
+        {
+          "id": "d-ipad",
+          "kind": "device",
+          "name": "Couch iPad",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": [
+          {
+            "id": "d-ipad",
+            "memberId": "d-ipad",
+            "name": "Couch iPad",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          },
+          {
+            "id": "d-phone",
+            "memberId": "d-phone",
+            "name": "iPhone",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "a snapshot then events: each event replaces its member's entry",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true
+        },
+        {
+          "id": "d-phone",
+          "kind": "device",
+          "name": "iPhone",
+          "admin": false
+        },
+        {
+          "id": "d-ipad",
+          "kind": "device",
+          "name": "Couch iPad",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-studio",
+              "state": "linking",
+              "since": 100
+            },
+            {
+              "member_id": "m-attic",
+              "state": "ok",
+              "route": "direct",
+              "rtt_ms": 4,
+              "since": 90,
+              "policy_version": 7
+            }
+          ]
+        },
+        {
+          "type": "event",
+          "member_id": "m-studio",
+          "state": "ok",
+          "route": "hub",
+          "rtt_ms": 38,
+          "since": 120,
+          "policy_version": 7
+        },
+        {
+          "type": "event",
+          "member_id": "m-attic",
+          "state": "unreachable",
+          "since": 130,
+          "error": {
+            "code": "PEER_UNREACHABLE",
+            "message": "no candidate answered"
+          }
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "state": "unreachable",
+            "route": null,
+            "rttMs": null,
+            "since": 130,
+            "policyVersion": null,
+            "error": {
+              "code": "PEER_UNREACHABLE",
+              "message": "no candidate answered"
+            },
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "state": "ok",
+            "route": "hub",
+            "rttMs": 38,
+            "since": 120,
+            "policyVersion": 7,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": [
+          {
+            "id": "d-ipad",
+            "memberId": "d-ipad",
+            "name": "Couch iPad",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          },
+          {
+            "id": "d-phone",
+            "memberId": "d-phone",
+            "name": "iPhone",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "a new snapshot replaces every entry",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true
+        },
+        {
+          "id": "d-phone",
+          "kind": "device",
+          "name": "iPhone",
+          "admin": false
+        },
+        {
+          "id": "d-ipad",
+          "kind": "device",
+          "name": "Couch iPad",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "event",
+          "member_id": "m-attic",
+          "state": "ok",
+          "since": 1
+        },
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-studio",
+              "state": "revoked",
+              "since": 5,
+              "error": {
+                "code": "REVOKED",
+                "message": "revoked"
+              }
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "state": "revoked",
+            "route": null,
+            "rttMs": null,
+            "since": 5,
+            "policyVersion": null,
+            "error": {
+              "code": "REVOKED",
+              "message": "revoked"
+            },
+            "offline": true,
+            "sshHost": null
+          }
+        ],
+        "devices": [
+          {
+            "id": "d-ipad",
+            "memberId": "d-ipad",
+            "name": "Couch iPad",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          },
+          {
+            "id": "d-phone",
+            "memberId": "d-phone",
+            "name": "iPhone",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "an SSH machine whose daemon is a roster computer is one row, the mesh one",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true
+        },
+        {
+          "id": "d-phone",
+          "kind": "device",
+          "name": "iPhone",
+          "admin": false
+        },
+        {
+          "id": "d-ipad",
+          "kind": "device",
+          "name": "Couch iPad",
+          "admin": false
+        }
+      ],
+      "ssh": [
+        {
+          "id": "u-1",
+          "name": "Studio over SSH",
+          "host": "studio.local",
+          "machineId": "m-studio"
+        },
+        {
+          "id": "u-2",
+          "name": "Build box",
+          "host": "build.local",
+          "machineId": null
+        },
+        {
+          "id": "u-3",
+          "name": "Elsewhere",
+          "host": "10.0.0.9",
+          "machineId": "m-unknown"
+        }
+      ],
+      "lanpPhones": [],
+      "stream": [],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": "studio.local"
+          },
+          {
+            "id": "u-2",
+            "memberId": null,
+            "name": "Build box",
+            "source": "ssh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": "build.local"
+          },
+          {
+            "id": "u-3",
+            "memberId": null,
+            "name": "Elsewhere",
+            "source": "ssh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": "10.0.0.9"
+          }
+        ],
+        "devices": [
+          {
+            "id": "d-ipad",
+            "memberId": "d-ipad",
+            "name": "Couch iPad",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          },
+          {
+            "id": "d-phone",
+            "memberId": "d-phone",
+            "name": "iPhone",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "entries for this computer, devices, unknown members, unknown states and routes are ignored",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true
+        },
+        {
+          "id": "d-phone",
+          "kind": "device",
+          "name": "iPhone",
+          "admin": false
+        },
+        {
+          "id": "d-ipad",
+          "kind": "device",
+          "name": "Couch iPad",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-this",
+              "state": "unreachable",
+              "since": 1
+            },
+            {
+              "member_id": "d-phone",
+              "state": "ok",
+              "since": 1
+            },
+            {
+              "member_id": "m-gone",
+              "state": "ok",
+              "since": 1
+            },
+            {
+              "member_id": "m-studio",
+              "state": "sleeping",
+              "since": 1
+            },
+            {
+              "member_id": "m-attic",
+              "state": "ok",
+              "route": "carrier-pigeon",
+              "rtt_ms": 9,
+              "since": 2
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "state": "ok",
+            "route": null,
+            "rttMs": 9,
+            "since": 2,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": [
+          {
+            "id": "d-ipad",
+            "memberId": "d-ipad",
+            "name": "Couch iPad",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          },
+          {
+            "id": "d-phone",
+            "memberId": "d-phone",
+            "name": "iPhone",
+            "source": "mesh",
+            "admin": false,
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "every offline state, and not_granted stays online",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-expired",
+          "kind": "computer",
+          "name": "expired",
+          "admin": false
+        },
+        {
+          "id": "m-identity",
+          "kind": "computer",
+          "name": "identity",
+          "admin": false
+        },
+        {
+          "id": "m-not_granted",
+          "kind": "computer",
+          "name": "not_granted",
+          "admin": false
+        },
+        {
+          "id": "m-revoked",
+          "kind": "computer",
+          "name": "revoked",
+          "admin": false
+        },
+        {
+          "id": "m-timeout",
+          "kind": "computer",
+          "name": "timeout",
+          "admin": false
+        },
+        {
+          "id": "m-version",
+          "kind": "computer",
+          "name": "version",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-expired",
+              "state": "expired",
+              "since": 3
+            },
+            {
+              "member_id": "m-identity",
+              "state": "identity",
+              "since": 3
+            },
+            {
+              "member_id": "m-not_granted",
+              "state": "not_granted",
+              "since": 3
+            },
+            {
+              "member_id": "m-revoked",
+              "state": "revoked",
+              "since": 3
+            },
+            {
+              "member_id": "m-timeout",
+              "state": "timeout",
+              "since": 3
+            },
+            {
+              "member_id": "m-version",
+              "state": "version",
+              "since": 3
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-expired",
+            "memberId": "m-expired",
+            "name": "expired",
+            "source": "mesh",
+            "admin": false,
+            "state": "expired",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-identity",
+            "memberId": "m-identity",
+            "name": "identity",
+            "source": "mesh",
+            "admin": false,
+            "state": "identity",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-not_granted",
+            "memberId": "m-not_granted",
+            "name": "not_granted",
+            "source": "mesh",
+            "admin": false,
+            "state": "not_granted",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-revoked",
+            "memberId": "m-revoked",
+            "name": "revoked",
+            "source": "mesh",
+            "admin": false,
+            "state": "revoked",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-timeout",
+            "memberId": "m-timeout",
+            "name": "timeout",
+            "source": "mesh",
+            "admin": false,
+            "state": "timeout",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-version",
+            "memberId": "m-version",
+            "name": "version",
+            "source": "mesh",
+            "admin": false,
+            "state": "version",
+            "route": null,
+            "rttMs": null,
+            "since": 3,
+            "policyVersion": null,
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          }
+        ],
+        "devices": []
+      }
+    },
+    {
+      "name": "after leaving the mesh the roster is empty: SSH machines and paired phones stay",
+      "thisMember": null,
+      "thisName": "Desk",
+      "roster": [],
+      "ssh": [
+        {
+          "id": "u-1",
+          "name": "Studio over SSH",
+          "host": "studio.local",
+          "machineId": "m-studio"
+        }
+      ],
+      "lanpPhones": [
+        {
+          "id": "phone-1",
+          "name": "Old iPhone"
+        }
+      ],
+      "stream": [
+        {
+          "type": "event",
+          "member_id": "m-studio",
+          "state": "ok",
+          "since": 1
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "this-computer",
+            "memberId": null,
+            "name": "Desk",
+            "source": "this",
+            "admin": false,
+            "state": "self",
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "u-1",
+            "memberId": null,
+            "name": "Studio over SSH",
+            "source": "ssh",
+            "admin": false,
+            "state": null,
+            "route": null,
+            "rttMs": null,
+            "since": null,
+            "policyVersion": null,
+            "error": null,
+            "offline": false,
+            "sshHost": "studio.local"
+          }
+        ],
+        "devices": [
+          {
+            "id": "phone-1",
+            "memberId": null,
+            "name": "Old iPhone",
+            "source": "lanp",
+            "admin": false,
+            "note": "Paired to Desk only"
+          }
+        ]
+      }
+    }
+  ]
+}
