@@ -370,6 +370,23 @@ async fn given_two_computers_should_meet_c32() {
         .await;
     assert!(killed.ok, "{killed:?}");
     assert_eq!(killed.json()["machine"]["member_id"], a_id.as_str());
+    // kill --worktree by address finds the worktree's project there
+    // (ruling 12.8), with no --project.
+    let worktree = a
+        .send(json!({"type": "create_worktree", "project_root": root, "name": "spare"}))
+        .await["worktree_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no worktree"))
+        .to_string();
+    let killed = b
+        .pu(&["kill", "--worktree", &format!("alpha:{worktree}"), "--json"])
+        .await;
+    assert!(killed.ok, "{killed:?}");
+    let missing = b.pu(&["kill", "--worktree", "alpha:wt-nonexistent"]).await;
+    assert!(
+        !missing.ok && missing.stderr.contains("WORKTREE_NOT_FOUND"),
+        "{missing:?}"
+    );
 
     // 7. B's own name and `local` run on B, opening no session to A.
     let (_b_project, b_root, b_agent, _) = project_with_agent(&b).await;

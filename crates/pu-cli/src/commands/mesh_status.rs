@@ -148,15 +148,31 @@ fn settle(
     row
 }
 
-/// Call one other computer, bounded by `deadline`. `call` is the transport
+/// A row for a computer that got no answer in time.
+fn timed_out(entry: &RosterEntry, deadline: Duration, ms: u128) -> Row {
+    let mut row = Row::new(entry, false);
+    row.state = State::Timeout;
+    row.error = Some((
+        "TIMEOUT".into(),
+        format!("no answer within {} s", deadline.as_secs_f32()),
+    ));
+    row.ms = ms;
+    row
+}
+
+/// Call one other computer, answering by `until`. `call` is the transport
 /// (the local daemon's relay in use; a stand-in in tests).
-async fn call_one<F, Fut>(entry: RosterEntry, deadline: Duration, call: F) -> Row
+async fn call_one<F, Fut>(
+    entry: RosterEntry,
+    until: tokio::time::Instant,
+    deadline: Duration,
+    call: F,
+) -> Row
 where
     F: Fn(String, Request) -> Fut,
     Fut: std::future::Future<Output = Result<Response, CliError>>,
 {
     let started = Instant::now();
-    let row = Row::new(&entry, false);
     let (health, agents) = requests();
     let both = async {
         tokio::join!(
@@ -164,46 +180,50 @@ where
             call(entry.id.clone(), agents)
         )
     };
-    let mut row = match tokio::time::timeout(deadline, both).await {
-        Ok((health, agents)) => settle(row, health, agents),
-        Err(_) => {
-            let mut row = row;
-            row.state = State::Timeout;
-            row.error = Some((
-                "TIMEOUT".into(),
-                format!("no answer within {} s", deadline.as_secs_f32()),
-            ));
-            row
-        }
+    // Dropping the calls at the deadline hangs up their connections, which
+    // cancels them at the target.
+    let mut row = match tokio::time::timeout_at(until, both).await {
+        Ok((health, agents)) => settle(Row::new(&entry, false), health, agents),
+        Err(_) => timed_out(&entry, deadline, 0),
     };
     row.ms = started.elapsed().as_millis();
     row
 }
 
 /// Every other roster computer, called in parallel, [`DIALS`] at a time, in
-/// roster order.
+/// roster order, all within one overall `deadline` (ruling 12.6): a
+/// computer still waiting for a slot when it passes is `timeout`, so the
+/// wall time doesn't grow with the number of computers. The roster is the
+/// list: a call that fails outright is an `error` row, never a missing one.
 pub async fn fan_out<F, Fut>(others: Vec<RosterEntry>, deadline: Duration, call: F) -> Vec<Row>
 where
     F: Fn(String, Request) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Response, CliError>> + Send + 'static,
 {
+    let until = tokio::time::Instant::now() + deadline;
     let permits = Arc::new(tokio::sync::Semaphore::new(DIALS));
     let tasks: Vec<_> = others
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|entry| {
             let (permits, call) = (permits.clone(), call.clone());
             tokio::spawn(async move {
-                // The deadline counts from the dial, not from the wait for a slot.
-                let _permit = permits.acquire_owned().await;
-                call_one(entry, deadline, call).await
+                let started = Instant::now();
+                match tokio::time::timeout_at(until, permits.acquire_owned()).await {
+                    Ok(_permit) => call_one(entry, until, deadline, call).await,
+                    Err(_) => timed_out(&entry, deadline, started.elapsed().as_millis()),
+                }
             })
         })
         .collect();
     let mut rows = Vec::with_capacity(tasks.len());
-    for task in tasks {
-        if let Ok(row) = task.await {
-            rows.push(row);
-        }
+    for (entry, task) in others.iter().zip(tasks) {
+        rows.push(match task.await {
+            Ok(row) => row,
+            Err(error) => {
+                Row::new(entry, false).fail("ERROR", &format!("the call failed: {error}"))
+            }
+        });
     }
     rows
 }

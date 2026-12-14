@@ -726,13 +726,14 @@ impl Engine {
     pub(crate) async fn handle_prepared_request_as(
         &self,
         principal: &Principal,
-        request: Request,
+        mut request: Request,
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
         if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
+        principal.strip_peer_claims(&mut request);
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -795,10 +796,7 @@ impl Engine {
                 project_root,
             } => match self.resolve_agent(&agent_id, project_root).await {
                 Ok((project_root, worktree_id)) => {
-                    let mode = match &project_root {
-                        Some(root) => self.agent_mode(root, &agent_id).await,
-                        None => None,
-                    };
+                    let mode = self.agent_mode(project_root.as_deref(), &agent_id).await;
                     Response::AgentResolved {
                         agent_id,
                         project_root,
@@ -808,7 +806,17 @@ impl Engine {
                 }
                 Err(response) => response,
             },
-            Request::Health => self.handle_health().await,
+            Request::Health => {
+                let mut health = self.handle_health().await;
+                // A peer gets the count, never the roots (P3 ruling 12.2):
+                // health is a default read and has no project to deny.
+                if principal.peer_member_id().is_some()
+                    && let Response::HealthReport { projects, .. } = &mut health
+                {
+                    projects.clear();
+                }
+                health
+            }
             Request::PushRegister { device } => self.handle_push_register(device),
             Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
             Request::PushDevices => self.handle_push_devices(),
@@ -1052,6 +1060,7 @@ impl Engine {
                         crate::chat::SubmitMode::Fifo
                     },
                     expected_session_id.as_deref(),
+                    principal.peer_member_id(),
                 )
                 .await
             }
@@ -1081,6 +1090,7 @@ impl Engine {
                         expected_turn: expected_turn_id.as_deref(),
                     },
                     expected_session_id.as_deref(),
+                    principal.peer_member_id(),
                 )
                 .await
             }

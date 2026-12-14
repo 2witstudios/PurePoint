@@ -43,21 +43,8 @@ pub async fn run(
         let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
         let request = submit_request(agent_id, &request_id, text, steer, queue);
         let result = client::send_request(socket, &request).await;
-        let reconciliation_error = |error: &str| {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "status": "unknown", "state": "uncertain",
-                        "agent_id": agent_id, "request_id": request_id,
-                        "error": error,
-                    })
-                );
-            }
-            CliError::Other(format!(
-                "Delivery to {agent_id} unknown: {error}. Reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`."
-            ))
-        };
+        let reconciliation_error =
+            |error: &str| reconciliation_error(agent_id, &request_id, json, error);
         let result = result.map_err(|error| reconciliation_error(&error.to_string()))?;
         match result {
             Response::ConversationReceipt {
@@ -163,6 +150,26 @@ pub async fn run(
     Ok(())
 }
 
+/// A chat submission whose outcome is unknown (the connection or session
+/// dropped after it was sent): say how to reconcile it, never retry it (a
+/// retry with a new ID could deliver twice). The agent is printed as its
+/// address on another computer, so the hint works as printed (ruling 12.3).
+fn reconciliation_error(agent_id: &str, request_id: &str, json: bool, error: &str) -> CliError {
+    let agent = crate::address::label(agent_id);
+    if json {
+        let mut unknown = serde_json::json!({
+            "status": "unknown", "state": "uncertain",
+            "agent_id": agent_id, "request_id": request_id,
+            "error": error,
+        });
+        crate::address::add_machine(&mut unknown);
+        println!("{unknown}");
+    }
+    CliError::Other(format!(
+        "Delivery to {agent} unknown: {error}. Reconcile chat request {request_id} with `pu wait {agent} --request-id {request_id}`."
+    ))
+}
+
 /// The chat submission `pu send <text>` makes: steered, queued, or a
 /// follow-up (the default).
 fn submit_request(
@@ -172,9 +179,9 @@ fn submit_request(
     steer: bool,
     queue: bool,
 ) -> Request {
-    // A remote send names no sender (P3 ruling 11, fallback C): the target
-    // would resolve this ID against its own agents, and only the calling
-    // computer is verified. The verified sender comes with Sender.machine.
+    // Not to another computer: it would drop it anyway, and names the
+    // sender as this computer from the session certificate (P3 rulings 11
+    // and 12.1).
     let sender_agent_id = std::env::var("PU_AGENT_ID")
         .ok()
         .filter(|id| !id.is_empty() && client::mesh_member().is_none());
@@ -264,16 +271,7 @@ async fn remote(
             mode: Some(mode), ..
         } => mode,
         Response::AgentResolved { mode: None, .. } => {
-            return output::check_response(
-                Response::Error {
-                    code: "PEER_VERSION".into(),
-                    message: format!(
-                        "that computer's daemon does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
-                    ),
-                },
-                json,
-            )
-            .map(|_| ());
+            return output::check_response(mode_unknown(socket, agent_id).await, json).map(|_| ());
         }
         other => return output::check_response(other, json).map(|_| ()),
     };
@@ -281,13 +279,21 @@ async fn remote(
         (AgentMode::Chat, Some(text), None) => {
             let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
             let request = submit_request(agent_id, &request_id, text, steer, queue);
-            return match client::send_request(socket, &request).await? {
+            // As locally: a lost answer is reconciled, never resent.
+            let unknown = |error: &str| reconciliation_error(agent_id, &request_id, json, error);
+            return match client::send_request(socket, &request)
+                .await
+                .map_err(|error| unknown(&error.to_string()))?
+            {
                 Response::ConversationReceipt {
                     agent_id: ref target,
                     delivery,
                     ..
                 } if target == agent_id && delivery.request_id == request_id => {
                     print_receipt(agent_id, &delivery, json)
+                }
+                Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
+                    Err(unknown(&message))
                 }
                 other => output::check_response(other, json).map(|_| ()),
             };
@@ -297,6 +303,33 @@ async fn remote(
     output::check_response(client::send_request(socket, &request).await?, json)?;
     print_sent(agent_id, json);
     Ok(())
+}
+
+/// Why a target named no mode for `agent_id` (ruling 12.9): `PEER_VERSION`
+/// only when its protocol is known to be older than this CLI's, otherwise
+/// `AGENT_MODE_UNKNOWN`. Either way nothing is written.
+async fn mode_unknown(socket: &Path, agent_id: &str) -> Response {
+    let older = match client::send_request(socket, &Request::Health).await {
+        Ok(Response::HealthReport {
+            protocol_version, ..
+        }) => protocol_version < pu_core::protocol::PROTOCOL_VERSION,
+        _ => false,
+    };
+    if older {
+        Response::Error {
+            code: "PEER_VERSION".into(),
+            message: format!(
+                "that computer's daemon is older and does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
+            ),
+        }
+    } else {
+        Response::Error {
+            code: "AGENT_MODE_UNKNOWN".into(),
+            message: format!(
+                "that computer could not say whether {agent_id} is a chat or a terminal, so nothing was sent"
+            ),
+        }
+    }
 }
 
 async fn await_steer_outcome(socket: &Path, agent_id: &str, delivery: &mut Delivery) {
@@ -586,12 +619,66 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn given_a_target_that_cannot_say_the_mode_should_write_nothing() {
-        let (_dir, socket, seen) = scripted_daemon(|_| resolved(None)).await;
+    async fn given_a_lost_remote_chat_answer_should_say_how_to_reconcile_not_resend() {
+        // Ruling 12.3: the daemon accepts the submission, then the answer is
+        // lost (the scripted daemon hangs up without one).
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::ResolveAgent { .. } => resolved(Some(AgentMode::Chat)),
+            _ => Response::Error {
+                code: "DELIVERY_STORE_ERROR".into(),
+                message: "the receipt store did not answer".into(),
+            },
+        })
+        .await;
+        let mut options = options(None);
+        options.request_id = Some("r-1".into());
+        let error = remote(&socket, "ag-x", Some("deploy".into()), options)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("pu wait ag-x --request-id r-1"), "{error}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["resolve_agent", "conversation_submit"]
+        );
+    }
+
+    #[cfg(unix)]
+    fn health(protocol_version: u32) -> Response {
+        serde_json::from_value(serde_json::json!({
+            "type": "health_report", "pid": 1, "uptime_seconds": 1,
+            "protocol_version": protocol_version, "projects": [], "agent_count": 0
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_current_target_that_cannot_say_the_mode_should_write_nothing() {
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::Health => health(pu_core::protocol::PROTOCOL_VERSION),
+            _ => resolved(None),
+        })
+        .await;
+        let error = remote(&socket, "ag-x", Some("hi".into()), options(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("AGENT_MODE_UNKNOWN"), "{error}");
+        assert_eq!(*seen.lock().unwrap(), ["resolve_agent", "health"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_older_target_that_cannot_say_the_mode_should_say_peer_version() {
+        let (_dir, socket, seen) = scripted_daemon(|request| match request {
+            Request::Health => health(pu_core::protocol::PROTOCOL_VERSION - 1),
+            _ => resolved(None),
+        })
+        .await;
         let error = remote(&socket, "ag-x", Some("hi".into()), options(None))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("PEER_VERSION"), "{error}");
-        assert_eq!(*seen.lock().unwrap(), ["resolve_agent"]);
+        assert_eq!(*seen.lock().unwrap(), ["resolve_agent", "health"]);
     }
 }

@@ -1011,6 +1011,7 @@ impl Engine {
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
         expected_session: Option<&str>,
+        peer: Option<&str>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if self.sessions.lock().await.contains_key(agent_id) {
@@ -1020,7 +1021,10 @@ impl Engine {
             Ok(session) => session,
             Err(error) => return error,
         };
-        let mut fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        // A peer's claimed agent ID is fingerprinted with its computer, so
+        // the same claim from another computer is another submission.
+        let fingerprinted = sender_fingerprint_key(peer, sender_agent_id.as_deref());
+        let mut fingerprint = message.submission_fingerprint(fingerprinted.as_deref(), ui);
         if let Some(session) = expected_session {
             fingerprint.push_str(":session:");
             fingerprint.push_str(session);
@@ -1041,31 +1045,36 @@ impl Engine {
             fingerprint.push_str(":follow-up:");
             fingerprint.push_str(turn);
         }
-        message.sender = Some(match sender_agent_id {
-            Some(id) => {
+        // From another computer: no sender until Sender.machine lands (P3
+        // ruling 11, fallback C); its claims were dropped at dispatch.
+        message.sender = match (peer, sender_agent_id) {
+            (Some(_), _) => None,
+            (None, Some(id)) => {
                 let root = session.project_root.clone();
-                tokio::task::spawn_blocking(move || {
-                    super::channel::identity(Path::new(&root), Some(&id))
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map_or_else(
-                    || Sender::from_source(SenderSource::UnresolvedAgent),
-                    |author| Sender {
-                        source: SenderSource::ManagedAgent,
-                        id: Some(author.id),
-                        name: Some(author.name),
-                        worktree_id: author.worktree_id,
-                    },
+                Some(
+                    tokio::task::spawn_blocking(move || {
+                        super::channel::identity(Path::new(&root), Some(&id))
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map_or_else(
+                        || Sender::from_source(SenderSource::UnresolvedAgent),
+                        |author| Sender {
+                            source: SenderSource::ManagedAgent,
+                            id: Some(author.id),
+                            name: Some(author.name),
+                            worktree_id: author.worktree_id,
+                        },
+                    ),
                 )
             }
-            None => Sender::from_source(if ui {
+            (None, None) => Some(Sender::from_source(if ui {
                 SenderSource::Ui
             } else {
                 SenderSource::Cli
-            }),
-        });
+            })),
+        };
         let _activity = match self.lock_chat(&session).await {
             Ok(activity) => activity,
             Err(error) => return error,
@@ -3845,6 +3854,70 @@ done
             .await
     }
 
+    /// P3 ruling 12.1: a peer's submission that claims one of this
+    /// computer's agents, or the person at it (`ui`), shows neither; locally
+    /// the same claim resolves.
+    #[tokio::test]
+    async fn given_a_peer_claiming_a_local_agent_or_the_ui_should_queue_it_without_either() {
+        use pu_core::conversation::SenderSource;
+        let (engine, project, _tmp) = project().await;
+        let agent_id = spawned(&engine, &project, "list the files").await;
+        until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        let mesh = crate::test_helpers::TestMesh::new();
+        let peer = mesh.peer(
+            "mini",
+            &["conversation_submit", "conversation_submit_steered"],
+        );
+        mesh.install(&engine);
+        let submit = |request_id: &str, ui: bool| Request::ConversationSubmit {
+            expected_session_id: None,
+            follow_up: false,
+            follow_up_turn_id: None,
+            agent_id: agent_id.clone(),
+            request_id: request_id.into(),
+            text: format!("from {request_id}"),
+            sender_agent_id: Some(agent_id.clone()),
+            attachments: vec![],
+            mentions: vec![],
+            ui,
+        };
+        for (request_id, ui) in [("peer-agent", false), ("peer-ui", true)] {
+            let response = engine
+                .handle_request_as(&peer, submit(request_id, ui))
+                .await;
+            assert!(
+                matches!(response, Response::ConversationReceipt { .. }),
+                "{response:?}"
+            );
+        }
+        let local = engine.handle_request(submit("local-ui", true)).await;
+        assert!(
+            matches!(local, Response::ConversationReceipt { .. }),
+            "{local:?}"
+        );
+
+        let queued = conversation(&engine, &agent_id).await.queued;
+        let sender = |id: &str| {
+            queued
+                .iter()
+                .find(|row| row.text == format!("from {id}"))
+                .and_then(|row| row.sender.clone())
+                .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"))
+        };
+        // Fallback C: a peer's message has no sender, so neither claim shows.
+        for id in ["peer-agent", "peer-ui"] {
+            let row = queued
+                .iter()
+                .find(|row| row.text == format!("from {id}"))
+                .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"));
+            assert_eq!(row.sender, None, "{id}");
+        }
+        // Locally the same claim resolves to this computer's agent.
+        let local = sender("local-ui");
+        assert_eq!(local.source, SenderSource::ManagedAgent, "{local:?}");
+        assert_eq!(local.id.as_deref(), Some(agent_id.as_str()));
+    }
+
     #[tokio::test]
     async fn given_a_large_queue_should_bound_phone_frames_and_keep_full_tracked_inputs() {
         let (engine, project, _tmp) = project().await;
@@ -6374,5 +6447,37 @@ mod windows_probe_tests {
             assert_eq!(health.version.as_deref(), Some("9.8.7"));
             assert_eq!(health.signed_in, signed_in);
         }
+    }
+}
+
+/// What a submission's fingerprint names as its sender: for a peer, its
+/// computer (its claims are dropped at dispatch, ruling 12.1), so the same
+/// request from two computers is two submissions.
+fn sender_fingerprint_key(peer: Option<&str>, claimed: Option<&str>) -> Option<String> {
+    match peer {
+        Some(member) => Some(format!("{member}/-")),
+        None => claimed.map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+mod sender_fingerprint_tests {
+    use super::*;
+
+    #[test]
+    fn given_the_same_request_from_two_computers_should_fingerprint_apart() {
+        assert_eq!(
+            sender_fingerprint_key(None, Some("ag-1")).as_deref(),
+            Some("ag-1")
+        );
+        assert_eq!(sender_fingerprint_key(None, None), None);
+        assert_ne!(
+            sender_fingerprint_key(Some("m-a"), None),
+            sender_fingerprint_key(Some("m-b"), None)
+        );
+        assert_ne!(
+            sender_fingerprint_key(Some("m-a"), None),
+            sender_fingerprint_key(None, None)
+        );
     }
 }

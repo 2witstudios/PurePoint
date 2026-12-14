@@ -302,18 +302,37 @@ fn label_text_for(
     Some(response)
 }
 
+/// Whether the daemon behind `socket` keeps a mesh membership: its mesh
+/// folder has `root.pem`, the marker a create or join moves into place
+/// last. Read from disk so an SSH address never starts the local daemon.
+pub fn has_membership(socket: &std::path::Path) -> bool {
+    socket.parent().is_some_and(|pu_dir| {
+        pu_core::mesh::store::mesh_dir(pu_dir)
+            .join("root.pem")
+            .exists()
+    })
+}
+
 /// The mesh as the local daemon reports it (`MeshStatus`): this computer's
-/// member ID and the roster. `None` when it is in no mesh, or its daemon
-/// is too old to say.
-pub async fn local_mesh(socket: &std::path::Path) -> Option<(String, Vec<RosterEntry>)> {
+/// member ID and the roster, or `None` when it is in no mesh. Only that
+/// answer means "no mesh" (ruling 12.4): any other failure is an error, so
+/// a mesh name never falls back to SSH because the daemon hiccupped.
+pub async fn local_mesh(
+    socket: &std::path::Path,
+) -> Result<Option<(String, Vec<RosterEntry>)>, crate::error::CliError> {
+    use crate::error::CliError;
     use pu_core::protocol::{Request, Response};
-    match crate::client::send_local_request(socket, &Request::MeshStatus).await {
-        Ok(Response::MeshResult {
+    match crate::client::send_local_request(socket, &Request::MeshStatus).await? {
+        Response::MeshResult { mesh: None, .. } => Ok(None),
+        Response::MeshResult {
             mesh: Some(mesh),
             policy: Some(policy),
             ..
-        }) => Some((mesh.member_id, policy.members)),
-        _ => None,
+        } => Ok(Some((mesh.member_id, policy.members))),
+        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        other => Err(CliError::Other(format!(
+            "this computer's daemon did not say which mesh it is in: {other:?}"
+        ))),
     }
 }
 

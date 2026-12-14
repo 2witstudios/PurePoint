@@ -66,7 +66,7 @@ pub const RESERVED_MEMBER_NAME: &str = "local";
 
 /// Whether `name` may be a roster name: printable and not empty; not
 /// `local` in any case (an address's word for this computer); and without
-/// `:`, which splits a `<machine>:<id>` address (C28).
+/// `:` or whitespace, so `<machine>:<id>` is one word (C28, rulings 10, 12.7).
 pub fn check_member_name(name: &str) -> Result<(), MeshError> {
     if name.trim().is_empty() || name.chars().any(char::is_control) {
         return Err(MeshError::Request(
@@ -81,6 +81,12 @@ pub fn check_member_name(name: &str) -> Result<(), MeshError> {
     if name.contains(':') {
         return Err(MeshError::Request(format!(
             "the name {name:?} contains ':', which separates a machine from an ID in an address; rename the computer"
+        )));
+    }
+    // `<name>:<id>` is one shell word (ruling 12.7).
+    if name.chars().any(char::is_whitespace) {
+        return Err(MeshError::Request(format!(
+            "the name {name:?} contains a space, so `<name>:<id>` would not be one word; rename the computer (PU_COMPUTER_NAME)"
         )));
     }
     Ok(())
@@ -206,7 +212,17 @@ mod tests {
     #[test]
     fn given_a_reserved_or_unaddressable_name_should_refuse_it_on_both_sides() {
         let (pair, spki) = key();
-        for name in ["local", "LOCAL", " Local ", "a:b", "", " ", "tab\t"] {
+        for name in [
+            "local",
+            "LOCAL",
+            " Local ",
+            "a:b",
+            "",
+            " ",
+            "tab\t",
+            "Studio 2",
+            "mini\u{a0}2",
+        ] {
             assert!(
                 MeshJoinRequest::new(MemberKind::Computer, name, &spki, 0).is_err(),
                 "joiner: {name:?}"
@@ -219,7 +235,7 @@ mod tests {
                 "signer: {name:?}"
             );
         }
-        for name in ["localhost", "my-local", "mini.lan", "Studio 2"] {
+        for name in ["localhost", "my-local", "mini.lan", "Studio-2"] {
             assert!(check_member_name(name).is_ok(), "{name:?}");
         }
     }

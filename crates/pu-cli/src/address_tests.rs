@@ -332,3 +332,48 @@ fn given_a_remote_kill_or_logs_should_label_their_ids_for_text() {
     ));
     assert!(label_text_for(None, &logs).is_none());
 }
+
+// Ruling 12.4: only `MeshResult { mesh: None }` means no mesh.
+
+#[cfg(unix)]
+async fn answering(reply: serde_json::Value) -> (tempfile::TempDir, std::path::PathBuf) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("d.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            let _ = tokio::io::BufReader::new(read).read_line(&mut line).await;
+            let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+        }
+    });
+    (dir, socket)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_no_mesh_or_a_daemon_error_should_tell_them_apart() {
+    let (_dir, socket) = answering(serde_json::json!({"type": "mesh_result", "mesh": null})).await;
+    assert!(local_mesh(&socket).await.unwrap().is_none());
+    let (_dir, socket) =
+        answering(serde_json::json!({"type": "error", "code": "BUSY", "message": "busy"})).await;
+    let error = local_mesh(&socket).await.unwrap_err().to_string();
+    assert!(error.contains("BUSY"), "{error}");
+    let (_dir, socket) = answering(serde_json::json!({"type": "ok"})).await;
+    assert!(local_mesh(&socket).await.is_err());
+}
+
+#[test]
+fn given_a_membership_marker_beside_the_socket_should_report_a_mesh() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    assert!(!has_membership(&socket));
+    let mesh = pu_core::mesh::store::mesh_dir(dir.path());
+    std::fs::create_dir_all(&mesh).unwrap();
+    std::fs::write(mesh.join("member.pem"), "").unwrap();
+    assert!(!has_membership(&socket), "root.pem is the marker");
+    std::fs::write(mesh.join("root.pem"), "").unwrap();
+    assert!(has_membership(&socket));
+}

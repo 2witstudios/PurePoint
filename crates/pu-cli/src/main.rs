@@ -1031,7 +1031,8 @@ fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)
         | Commands::Attach { agent_id: id }
         | Commands::Read { agent_id: id, .. }
         | Commands::Logs { agent_id: id, .. }
-        | Commands::Send { agent_id: id, .. } => Some((id, IdKind::Agent)),
+        | Commands::Send { agent_id: id, .. }
+        | Commands::Wait { agent_id: id, .. } => Some((id, IdKind::Agent)),
         Commands::Kill {
             worktree: Some(id), ..
         } => Some((id, IdKind::Worktree)),
@@ -1095,10 +1096,16 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
                 pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?
             }
         };
-        if cli.socket.is_none() {
-            daemon_ctrl::ensure_daemon(&socket).await?;
-        }
-        let mesh = address::local_mesh(&socket).await;
+        // Not in a mesh (no membership on disk): only SSH names resolve, and
+        // the local daemon isn't started for them.
+        let mesh = if address::has_membership(&socket) {
+            if cli.socket.is_none() {
+                daemon_ctrl::ensure_daemon(&socket).await?;
+            }
+            address::local_mesh(&socket).await?
+        } else {
+            None
+        };
         let registry = machine_target::load_registry().unwrap_or_default();
         let places = address::Places {
             mesh: mesh
@@ -1832,6 +1839,10 @@ mod tests {
         );
         assert_eq!(
             slot(&["pu", "send", "m:ag-1", "hi"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "wait", "m:ag-1", "--request-id", "r1"]),
             Some(("m:ag-1".into(), Agent))
         );
         assert_eq!(

@@ -365,7 +365,7 @@ fn given_an_unidentified_project_should_match_a_project_deny_and_no_project_gran
     assert_eq!(as_phone(ProjectScope::None), Decision::NotGranted);
 }
 
-/// P3 ruling 6: the widened reads are the implicit baseline between roster
+/// P3 rulings 6 and 12.5: the four P3 reads are the implicit baseline between roster
 /// computers, so a policy signed before P3 (granting only status, read and
 /// logs) allows them with no re-signing; a local deny still removes one, and
 /// nothing beyond reads is implied.
@@ -395,6 +395,16 @@ fn given_a_pre_p3_policy_should_allow_the_widened_reads_unless_denied_locally() 
     };
     assert_eq!(allow(&deny_inventory, "inventory"), Decision::NotGranted);
     assert_eq!(allow(&deny_inventory, "health"), Decision::Allowed);
+    // Ruling 12.5: status, read and logs are signed-policy only, so an
+    // admin who re-signs without `read` takes it away; the P3 reads stay.
+    let mut narrowed = policy.clone();
+    for grant in &mut narrowed.grants {
+        grant.ops.retain(|op| op != "read");
+    }
+    let ask = |op: &str| authorize(&narrowed, &none, &two, "m-admin", op, ProjectScope::None, 0);
+    assert_eq!(ask("read"), Decision::NotGranted);
+    assert_eq!(ask("status"), Decision::Allowed);
+    assert_eq!(ask("health"), Decision::Allowed);
     // A device gets no baseline.
     let phone = peer("d-phone", MemberKind::Device, "03");
     assert_eq!(

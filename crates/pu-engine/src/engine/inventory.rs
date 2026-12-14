@@ -1277,14 +1277,22 @@ impl Engine {
         }
     }
 
-    /// Agent `id`'s mode, from `root`'s manifest (C29); `None` when it
-    /// can't be read or doesn't list the agent.
+    /// Agent `id`'s mode (C29): from its live session, else `root`'s
+    /// manifest; `None` when neither says.
     pub(super) async fn agent_mode(
         &self,
-        root: &str,
+        root: Option<&str>,
         id: &str,
     ) -> Option<pu_core::types::AgentMode> {
-        let (root, id) = (PathBuf::from(root), id.to_string());
+        use pu_core::types::AgentMode;
+        // A live session says for itself, with or without a manifest.
+        if self.live_chat(id).is_some() {
+            return Some(AgentMode::Chat);
+        }
+        if self.sessions.lock().await.contains_key(id) {
+            return Some(AgentMode::Terminal);
+        }
+        let (root, id) = (PathBuf::from(root?), id.to_string());
         tokio::task::spawn_blocking(move || {
             pu_core::manifest::read_manifest(&root)
                 .ok()?

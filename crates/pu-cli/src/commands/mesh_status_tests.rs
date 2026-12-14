@@ -162,3 +162,46 @@ fn given_rows_should_print_a_table_and_remote_agents_as_addresses() {
         assert!(text.contains(part), "{part:?} in\n{text}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn given_more_dead_computers_than_dials_should_still_end_within_one_deadline() {
+    // Ruling 12.6: 20 computers that never answer take one deadline, not
+    // one per wave of eight.
+    let others: Vec<_> = (0..20)
+        .map(|i| computer(&format!("m-{i}"), &format!("c{i}")))
+        .collect();
+    let started = tokio::time::Instant::now();
+    let rows = fan_out(others, DEFAULT_TIMEOUT, |_, request| async move {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        Ok(answer(&request))
+    })
+    .await;
+    assert!(
+        started.elapsed() <= DEFAULT_TIMEOUT + Duration::from_millis(50),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(rows.len(), 20);
+    assert!(
+        rows.iter().all(|row| row.state == State::Timeout),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn given_a_call_that_panics_should_keep_its_row_as_an_error() {
+    let rows = fan_out(
+        vec![computer("m-ok", "ok"), computer("m-boom", "boom")],
+        DEFAULT_TIMEOUT,
+        |member, request| async move {
+            assert_ne!(member, "m-boom", "the transport panicked");
+            Ok(answer(&request))
+        },
+    )
+    .await;
+    let states: Vec<_> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.state))
+        .collect();
+    assert_eq!(states, [("ok", State::Ok), ("boom", State::Error)]);
+}

@@ -576,3 +576,29 @@ fn given_a_project_deny_and_an_unidentified_project_should_refuse() {
     assert!(denied.scoped_by_project());
     assert!(!granted(&["health"]).scoped_by_project());
 }
+
+/// P3 ruling 12.2: health is a default read with no project to deny, so a
+/// peer's answer lists no project roots; a local one still does.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_health_should_list_no_project_roots() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Engine::new();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().to_string_lossy().to_string();
+    engine
+        .handle_request(request(json!({"type": "init", "project_root": root})))
+        .await;
+    let bare = mesh.peer("bare", &[]);
+    mesh.install(&engine);
+    let Response::HealthReport { projects, .. } = engine.handle_request(request(health())).await
+    else {
+        panic!()
+    };
+    assert!(!projects.is_empty(), "the local answer lists the project");
+    let response = engine.handle_request_as(&bare, request(health())).await;
+    let Response::HealthReport { projects, .. } = &response else {
+        panic!("{response:?}")
+    };
+    assert!(projects.is_empty(), "{response:?}");
+    assert!(!serde_json::to_string(&response).unwrap().contains(&root));
+}
