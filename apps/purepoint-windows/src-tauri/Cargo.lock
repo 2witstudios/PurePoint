@@ -387,8 +387,8 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "byo-agent-kit"
-version = "0.1.0-alpha.4"
-source = "git+https://github.com/2witstudios/byo-agent-kit?tag=v0.1.0-alpha.4#5725476971b0b771271c46a9a8c32dbfb90b52d6"
+version = "0.1.0-alpha.5"
+source = "git+https://github.com/2witstudios/byo-agent-kit?tag=v0.1.0-alpha.5#bfc739ab762adec0622bde71b187002960fc749b"
 dependencies = [
  "base64 0.23.1",
  "chrono",
