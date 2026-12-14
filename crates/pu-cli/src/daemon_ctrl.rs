@@ -225,7 +225,8 @@ pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
 /// BUSY, and a slow one times out, so only an absent daemon looks like this,
 /// and waiting cannot make one appear.
 async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
-    let probe = crate::client::send_request(socket, &Request::Health);
+    // The local daemon itself, even when the command addresses a mesh member.
+    let probe = crate::client::send_local_request(socket, &Request::Health);
     // A relayed probe pays for an ssh handshake first.
     #[cfg(windows)]
     let limit = if crate::machine_target::relay_for(socket).is_some() {
@@ -1053,6 +1054,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let sock = tmp.path().join("old.sock");
             let reply = serde_json::to_string(&Response::HealthReport {
+                home_scope: None,
                 pid: 1,
                 uptime_seconds: 0,
                 protocol_version: version,
@@ -1116,6 +1118,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("old.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            home_scope: None,
             pid: 1,
             uptime_seconds: 0,
             protocol_version: PROTOCOL_VERSION + 1,
@@ -1146,6 +1149,7 @@ mod tests {
 
     fn health_reply(protocol_version: u32) -> String {
         serde_json::to_string(&Response::HealthReport {
+            home_scope: None,
             pid: 1,
             uptime_seconds: 0,
             protocol_version,
@@ -1347,6 +1351,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("old.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            home_scope: None,
             pid: 1,
             uptime_seconds: 0,
             protocol_version: PROTOCOL_VERSION + 1,
@@ -1485,6 +1490,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("late.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            home_scope: None,
             pid: 1,
             uptime_seconds: 0,
             protocol_version: PROTOCOL_VERSION,

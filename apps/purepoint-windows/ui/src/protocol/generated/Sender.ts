@@ -4,4 +4,17 @@ import type { SenderSource } from './SenderSource';
 /**
  * Best-effort context from the project manifest or the submission path.
  */
-export type Sender = { source: SenderSource; id?: string; name?: string; worktree_id?: string };
+export type Sender = {
+  source: SenderSource;
+  id?: string;
+  name?: string;
+  worktree_id?: string;
+  /**
+   * The computer the message came from, for a message sent from another
+   * computer ([`SenderSource::MeshPeer`]). The receiving computer fills
+   * it from the caller's verified identity, never from the message
+   * itself; `id` and `name` are then what the caller claimed. Absent on
+   * a message from this computer.
+   */
+  machine?: string;
+};

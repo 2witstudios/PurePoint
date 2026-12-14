@@ -352,6 +352,7 @@ async fn given_incompatible_daemon_should_not_post_channel_message() {
             Request::Health
         ));
         let response = Response::HealthReport {
+            home_scope: None,
             pid: 1,
             uptime_seconds: 0,
             protocol_version: 6,

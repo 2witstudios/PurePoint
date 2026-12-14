@@ -72,6 +72,9 @@ pub async fn run(
     })
     .await
     .map_err(std::io::Error::other)??;
+    if crate::commands::machine_view::root_is_cwd_fallback() {
+        crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let project_root_path = std::path::PathBuf::from(&project_root);
 
     // Parse --var KEY=VALUE pairs

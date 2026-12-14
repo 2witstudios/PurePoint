@@ -502,3 +502,18 @@ fn given_unchanged_files_should_stat_them_and_read_nothing() {
         .unwrap();
     assert_eq!(store.policy().unwrap().unwrap().version, version + 1);
 }
+
+#[test]
+fn given_a_computer_named_local_should_refuse_to_create_a_mesh() {
+    // `local:<id>` always means this computer (C28, Rev 2.6 ruling 2).
+    let admin = computer();
+    let error = admin
+        .store
+        .create(&admin.spki, "local", Some("home"), now())
+        .unwrap_err();
+    assert!(error.to_string().contains("reserved"), "{error}");
+    assert!(
+        admin.store.pinned_root().unwrap().is_none(),
+        "nothing written"
+    );
+}

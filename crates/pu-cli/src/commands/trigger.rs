@@ -1,14 +1,40 @@
 use std::path::Path;
 
 use crate::client;
-use crate::commands;
+use crate::commands::{self, machine_view};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::{GatePayload, Request, TriggerActionPayload};
+use pu_core::protocol::{GatePayload, Request, Response, TriggerActionPayload};
+
+fn render_trigger_rows(entries: &[serde_json::Value]) {
+    if let Ok(triggers) = serde_json::from_value::<Vec<pu_core::protocol::TriggerInfo>>(
+        serde_json::Value::Array(entries.to_vec()),
+    ) {
+        let _ = output::print_response(&Response::TriggerList { triggers }, false);
+    }
+}
 
 pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+    if commands::explicit_project().is_none() {
+        return machine_view::print_machine_definitions(
+            socket,
+            "triggers",
+            |root| Request::ListTriggers {
+                project_root: root.to_owned(),
+            },
+            |response| match response {
+                Response::TriggerList { triggers } => serde_json::to_value(triggers).ok(),
+                _ => None,
+            },
+            "scope",
+            render_trigger_rows,
+            "no triggers",
+            json,
+        )
+        .await;
+    }
     let project_root = commands::project_root_string()?;
     let resp = client::send_request(socket, &Request::ListTriggers { project_root }).await?;
     let resp = output::check_response(resp, json)?;
@@ -44,7 +70,7 @@ pub struct CreateTriggerParams {
 
 pub async fn run_create(socket: &Path, params: CreateTriggerParams) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::execution_root(socket, &params.scope).await?;
 
     // Build sequence from --inject and --gate flags
     let mut sequence: Vec<TriggerActionPayload> = Vec::new();
@@ -97,7 +123,7 @@ pub async fn run_delete(
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let project_root = commands::project_root_string()?;
+    let project_root = machine_view::execution_root(socket, scope).await?;
     let resp = client::send_request(
         socket,
         &Request::DeleteTrigger {

@@ -447,6 +447,7 @@ pub(crate) mod tests {
             agent_count: 0,
             machine_id: None,
             machine_identity_error: None,
+            home_scope: None,
         })
         .unwrap()
     }

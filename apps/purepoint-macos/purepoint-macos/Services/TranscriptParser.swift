@@ -209,14 +209,10 @@ enum TranscriptParser {
         return contentBlocks
     }
 
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
+    /// Missing or unparseable timestamps fall back to now; valid timestamps with or
+    /// without fractional seconds are preserved (#58).
     private static func parseTimestamp(_ value: String?) -> Date {
-        guard let value else { return Date() }
-        return isoFormatter.date(from: value) ?? Date()
+        guard let value, let date = DateParsing.iso8601(value) else { return Date() }
+        return date
     }
 }

@@ -215,6 +215,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Theme/TerminalTheme.swift` | 118 | `ui/src/theme/tokens.css` (`--pp-terminal-*`) | WIN-5.8 | ported | — |
 | `Theme/Theme.swift` | 114 | `ui/src/theme/tokens.css` (colors) | WIN-5.8 | ported | — |
 | `Utilities/AppPerf.swift` | 475 | — | — | excluded | macOS-only perf instrumentation (os_signpost + `~/.pu/perf/macos.jsonl`, PERF-MEASURE-2); Windows has its own perf marks. |
+| `Utilities/DateParsing.swift` | 28 | `src-tauri/src/conversations/util.rs` (`parse_timestamp`) | WIN-8.12 | ported | Shared RFC 3339 / ISO 8601 timestamp helper (#58) |
 | `Utilities/WorktreeNameNormalizer.swift` | 24 | `ui/src/model/worktreeName.ts` | WIN-6.0 | ported | — |
 | `Views/Agents/AgentCreationSheet.swift` | 156 | `ui/src/views/agents/AgentCreationSheet.tsx` | WIN-8.7 | ported | — |
 | `Views/Agents/AgentsHubView.swift` | 877 | `ui/src/views/agents/AgentsHubView.tsx`, `ui/src/views/agents/hubComponents.tsx` (rows, cards, sheet), `ui/src/views/agents/agents.css` | WIN-8.7 | ported | — |
@@ -401,6 +402,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `DaemonCompatibilityTests.swift` | all | `src-tauri/src/daemon/lifecycle.rs` | WIN-5.3 | ported | Tests use the shared protocol constant and compare the image of a renamed Windows executable. |
 | `DaemonTransportTests.swift` | all | `ui/src/services/daemonConnection.test.ts` | WIN-6.0 | ported | Platform-neutral cases only (`sendBlocking` as `send`); Unix-socket and macOS endpoint cases are the named-pipe tests in `src-tauri/src/daemon/client.rs`; stream cases in `src-tauri/src/subscriptions/tests.rs` and `src-tauri/src/attach/session_tests.rs`. Not yet ported: `AttachNotFoundPolicyTests` and the three `attachSession…NotFound`/suspension cases (PERF-NAV-ATTACH); the Windows session still reports AGENT_NOT_FOUND as gone at once |
 | `DaemonWorkspaceServiceTests.swift` | all | `ui/src/services/workspaceService.test.ts` | WIN-6.0 | ported | — |
+| `DateParsingTests.swift` | all | `src-tauri/src/conversations/util.rs` (#[cfg(test)]) | WIN-8.12 | ported | Shared RFC 3339 / ISO 8601 timestamp parsing (#58) |
 | `DiffLayoutTests.swift` | all | `ui/src/views/diff/diffLayout.test.ts` | WIN-8.3 | ported | — |
 | `DiffRenderingIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `DraggableSplitTests.swift` | all | `ui/src/model/paneSplit.test.ts` | WIN-6.2 | ported | — |

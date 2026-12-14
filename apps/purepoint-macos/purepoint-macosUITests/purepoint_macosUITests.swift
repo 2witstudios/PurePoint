@@ -34,13 +34,11 @@ final class purepoint_macosUITests: XCTestCase {
 
     @MainActor
     func testFreshCodexShowsAndOpensPaneControls() throws {
-        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: false)
     }
 
     @MainActor
     func testExistingCodexShowsAndRestoresPaneControls() throws {
-        try skipIfQuarantined("MESH-ISSUE.10: pane-split-divider drag often leaves tab(3).frame.minY unchanged on CI runners")
         try exerciseChatChrome(active: true)
     }
 

@@ -119,8 +119,7 @@ nonisolated enum ClaudeConversationIndex {
 
     static func parseTimestamp(_ value: String?) -> Date? {
         guard let value = value?.trimmedNonEmpty else { return nil }
-        return isoFormatterWithFractionalSeconds.date(from: value)
-            ?? isoFormatter.date(from: value)
+        return DateParsing.iso8601(value)
     }
 
     // MARK: - Private Types
@@ -157,18 +156,6 @@ nonisolated enum ClaudeConversationIndex {
             projectPath == nil || gitBranch == nil || sessionId == nil
         }
     }
-
-    static let isoFormatterWithFractionalSeconds: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    static let isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
 
     // MARK: - Directory Discovery
 

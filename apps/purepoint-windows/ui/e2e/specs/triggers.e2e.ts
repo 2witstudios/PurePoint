@@ -24,8 +24,12 @@ const dialog = () => $('[role="dialog"]');
 
 async function listedTriggers(): Promise<ListedTrigger[]> {
   const { stdout } = await fixture.pu(['trigger', 'list', '--json']);
-  const parsed = JSON.parse(stdout) as { triggers?: ListedTrigger[] };
-  return parsed.triggers ?? [];
+  const parsed = JSON.parse(stdout) as {
+    global?: ListedTrigger[];
+    triggers?: ListedTrigger[];
+    projects?: { triggers?: ListedTrigger[] }[];
+  };
+  return [...(parsed.global ?? []), ...(parsed.projects?.[0]?.triggers ?? [])];
 }
 
 async function fill(label: string, value: string): Promise<void> {

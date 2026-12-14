@@ -20,8 +20,24 @@ use crate::identity::p256_point;
 pub const FORMAT: u32 = 1;
 pub const ALG: &str = "ES256";
 
-/// What every computer may do on every other without an explicit grant.
-pub const DEFAULT_READS: &[&str] = &["status", "read", "logs"];
+/// What every computer may do on every other: read-only metadata and
+/// transcripts, never input or a change. A new mesh signs all of them into
+/// its first policy, so an admin can narrow any of them by re-signing.
+pub const DEFAULT_READS: &[&str] = &[
+    "status",
+    "read",
+    "logs",
+    "health",
+    "inventory",
+    "resolve_agent",
+    "agent_health",
+];
+
+/// The reads P3 added (rulings 6 and 12.5): implicit between two roster
+/// computers, so a mesh signed before P3 needs no re-signing. `status`,
+/// `read` and `logs` are not here: they come only from the signed policy,
+/// so an admin's narrowing of them holds. A local deny removes any read.
+pub const BASELINE_READS: &[&str] = &["health", "inventory", "resolve_agent", "agent_health"];
 
 /// Grant targets for every computer or every device.
 pub const ALL_COMPUTERS: &str = "*computers";
@@ -329,6 +345,10 @@ pub fn authorize(
         };
     };
     if entry.admin {
+        return Decision::Allowed;
+    }
+    // The P3 reads between computers (rulings 6, 12.5), whatever the grants say.
+    if peer.kind == MemberKind::Computer && BASELINE_READS.contains(&op) {
         return Decision::Allowed;
     }
     let granted = policy.grants.iter().any(|grant| {

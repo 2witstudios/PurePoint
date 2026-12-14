@@ -731,13 +731,14 @@ impl Engine {
     pub(crate) async fn handle_prepared_request_as(
         &self,
         principal: &Principal,
-        request: Request,
+        mut request: Request,
     ) -> Response {
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
         if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
+        principal.strip_peer_claims(&mut request);
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -799,14 +800,28 @@ impl Engine {
                 agent_id,
                 project_root,
             } => match self.resolve_agent(&agent_id, project_root).await {
-                Ok((project_root, worktree_id)) => Response::AgentResolved {
-                    agent_id,
-                    project_root,
-                    worktree_id,
-                },
+                Ok((project_root, worktree_id)) => {
+                    let mode = self.agent_mode(project_root.as_deref(), &agent_id).await;
+                    Response::AgentResolved {
+                        agent_id,
+                        project_root,
+                        worktree_id,
+                        mode,
+                    }
+                }
                 Err(response) => response,
             },
-            Request::Health => self.handle_health().await,
+            Request::Health => {
+                let mut health = self.handle_health().await;
+                // A peer gets the count, never the roots (P3 ruling 12.2):
+                // health is a default read and has no project to deny.
+                if principal.peer_member_id().is_some()
+                    && let Response::HealthReport { projects, .. } = &mut health
+                {
+                    projects.clear();
+                }
+                health
+            }
             Request::PushRegister { device } => self.handle_push_register(device),
             Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
             Request::PushDevices => self.handle_push_devices(),
@@ -1011,7 +1026,8 @@ impl Engine {
                 mentions,
             } => {
                 let message = pu_core::conversation::UserMessage {
-                    sender: None,
+                    // From another computer, the computer (P3 ruling 11).
+                    sender: principal.peer_member_id().map(chat::peer_sender),
                     text,
                     attachments,
                     mentions,
@@ -1050,6 +1066,7 @@ impl Engine {
                         crate::chat::SubmitMode::Fifo
                     },
                     expected_session_id.as_deref(),
+                    principal.peer_member_id(),
                 )
                 .await
             }
@@ -1079,6 +1096,7 @@ impl Engine {
                         expected_turn: expected_turn_id.as_deref(),
                     },
                     expected_session_id.as_deref(),
+                    principal.peer_member_id(),
                 )
                 .await
             }
@@ -1543,6 +1561,19 @@ impl Engine {
     }
 
     async fn handle_health(&self) -> Response {
+        // Restore without provisioning: a machine that never opened Home has
+        // no scope, and machine views treat its absence as no Home section.
+        // Before the sessions lock, so restore never waits on this holder.
+        // Bounded: a stalled Home initialization (slow storage, held
+        // manifest lock) must not fail health checks for the whole daemon —
+        // a later health call, an app Home open or an ag-home resolve
+        // finishes the restoration instead.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.restore_machine_home(),
+        )
+        .await;
+        let home_scope = self.machine_home.get().map(|home| home.scope.clone());
         let sessions = self.sessions.lock().await;
         let (machine_id, machine_identity_error) = match self.machine_identity() {
             Some(Ok(key)) => (Some(key.machine_id()), None),
@@ -1560,6 +1591,7 @@ impl Engine {
                 .values()
                 .filter(|handle| handle.exit_rx.borrow().is_none())
                 .count(),
+            home_scope,
         }
     }
 

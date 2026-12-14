@@ -8,7 +8,7 @@
 |---|---|
 | [`pu init`](#init) | Initialize a PurePoint workspace |
 | [`pu spawn`](#spawn) | Spawn an agent in a new worktree |
-| [`pu status`](#status) | Show workspace status |
+| [`pu status`](#status) | Show the machine board: every project's agents and worktrees |
 | [`pu bench`](#bench) | Suspend agents |
 | [`pu play`](#play) | Resume a suspended agent |
 | [`pu kill`](#kill) | Kill agents |
@@ -123,15 +123,33 @@ pu spawn "review code" --plan --name review
 
 ## status
 
-Show workspace status.
+Show the machine board: every registered project's agents and worktrees, from
+any directory.
 
 ```sh
-pu status [--agent <id>] [--json]
+pu status [--project <root>] [--agent <id>] [--json]
 ```
 
-Without `--agent`, status also names the computer: its machine ID (`machine_id` in JSON) and, on this computer, where its key is kept (`machine_key_backend`: `secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment reports `machine_identity_error` instead.
+Plain `pu status` answers for the whole machine: a totals line, then one
+section per project with its agents and worktree lanes. Pass `--project <root>`
+for one project's report or `--agent <id>` for a single agent; agent IDs
+resolve on the daemon, so no cd or `--project` is needed. `--global` is a
+deprecated alias of the machine view. `--json` emits
+`{ "type": "machine_status", "projects": [...] }` with each project's
+`worktrees` and `agents`.
 
-In JSON, each agent also carries its current run, when the daemon keeps one: `run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`, `interrupted` or `unknown`), `control_epoch`, `session_revision` and `lifetime_mechanism` (how the run is kept from outliving the daemon: `job` on Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise `tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted daemon could not confirm had stopped; it keeps its place against the run limit.
+`pu --project <root> status` names the computer: its machine ID (`machine_id`
+in JSON) and, on this computer, where its key is kept (`machine_key_backend`:
+`secure-enclave`, `tpm` or `file`). A daemon whose identity needs re-enrolment
+reports `machine_identity_error` instead.
+
+In JSON, each agent also carries its current run, when the daemon keeps one:
+`run_id`, `lifecycle` (`accepted`, `starting`, `running`, `exited`, `failed`,
+`interrupted` or `unknown`), `control_epoch`, `session_revision` and
+`lifetime_mechanism` (how the run is kept from outliving the daemon: `job` on
+Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise
+`tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted
+daemon could not confirm had stopped; it keeps its place against the run limit.
 
 ## bench
 
@@ -281,36 +299,42 @@ pu daemon proxy [--mux]  # relay stdin/stdout to the daemon for SSH clients (use
 
 ## pulse
 
-Workspace pulse: agents, runtimes, and git stats at a glance.
+Machine pulse: per-project agent runtimes and git stats, labeled by project.
 
 ```sh
-pu pulse [--json]
+pu pulse [--project <root>] [--json]
 ```
+
+Plain `pu pulse` covers every registered project from any directory (one
+section each, totals first). `--project` narrows to one project's pulse.
 
 ## diff
 
-Show git diffs across agent worktrees.
+Show git diffs across agent worktrees, for every project by default.
 
 ```sh
-pu diff [--worktree <id>] [--stat] [--json]
+pu diff [--project <root>] [--worktree <id>] [--stat] [--json]
 ```
 
 | Flag | Description |
 |---|---|
+| `--project <root>` | Narrow to one project |
 | `--worktree <id>` | Diff a specific worktree |
 | `--stat` | Show file summary instead of full diff |
 
 ## watch
 
-Live TUI dashboard showing all agents in real-time.
+Live TUI dashboard across every project by default.
 
 ```sh
-pu watch [--interval <ms>]
+pu watch [--project <root>] [--interval <ms>]
 ```
 
-Default refresh: 800ms. Alt-screen mode. Press `Ctrl+C` to exit.
+Default refresh: 800ms for one project, 2000ms machine-wide (each tick fans
+out one Status request per project). Alt-screen mode. Press `Ctrl+C` to exit.
 
-Shows all agents with status, elapsed time, prompt preview, and a summary bar.
+Shows a machine summary bar, then per project: root agents and worktree lanes
+with status, elapsed time, and prompt preview.
 
 ## clean
 
@@ -325,36 +349,45 @@ pu clean [--worktree <id>] [--all] [--json]
 Manage saved prompt templates.
 
 ```sh
-pu prompt list [--json]
-pu prompt show <name> [--json]
+pu prompt list [--project <root>] [--json]
+pu prompt show <name> [--project <root>] [--json]
 pu prompt create <name> --body <text> [--description <desc>] [--agent <type>] [--scope local|global] [--json]
 pu prompt delete <name> [--scope local|global] [--json]
 ```
+
+`list` is machine-wide by default: a "Global" section once, then each
+project's locals under its name. `--scope global` on `create`/`delete` needs
+no project; `show` resolves global definitions from any directory.
 
 ## agent
 
 Manage saved agent definitions.
 
 ```sh
-pu agent list [--json]
-pu agent show <name> [--json]
+pu agent list [--project <root>] [--json]
+pu agent show <name> [--project <root>] [--json]
 pu agent create <name> [--agent-type <type>] [--template <name>] [--inline-prompt <text>] [--command <cmd>] [--tags <csv>] [--scope local|global] [--json]
 pu agent delete <name> [--scope local|global] [--json]
 ```
+
+`list` is machine-wide by default (globals once, locals per project);
+`--scope global` on `create`/`delete` needs no project.
 
 ## swarm
 
 Manage and run swarm compositions.
 
 ```sh
-pu swarm list [--json]
-pu swarm show <name> [--json]
+pu swarm list [--project <root>] [--json]
+pu swarm show <name> [--project <root>] [--json]
 pu swarm create <name> --roster AGENT:ROLE:QTY [--worktrees <n>] [--worktree-template <tpl>] [--include-terminal] [--scope local|global] [--json]
 pu swarm delete <name> [--scope local|global] [--json]
 pu swarm run <name> [--var KEY=VALUE] [--json]
 ```
 
 The `--roster` flag is repeatable. Format: `agent_def_name:role:quantity`.
+`list` is machine-wide by default; `--scope global` on `create`/`delete` needs
+no project; `run` stays project-bound.
 
 ## workspace, pane, tab
 
@@ -423,13 +456,17 @@ The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_
 Manage scheduled tasks.
 
 ```sh
-pu schedule list [--json]
-pu schedule show <name> [--json]
+pu schedule list [--project <root>] [--json]
+pu schedule show <name> [--project <root>] [--json]
 pu schedule create <name> --start-at <datetime> --trigger <type> [options] [--json]
 pu schedule delete <name> [--scope local|global] [--json]
 pu schedule enable <name> [--json]
 pu schedule disable <name> [--json]
 ```
+
+`list` is machine-wide by default (globals once, locals per project);
+`--scope global` on `create`/`delete` needs no project; `show`, `enable` and
+`disable` resolve global schedules from any directory.
 
 ### Create options
 
@@ -451,11 +488,15 @@ pu schedule disable <name> [--json]
 Manage event-driven triggers.
 
 ```sh
-pu trigger list [--json]
-pu trigger show <name> [--json]
+pu trigger list [--project <root>] [--json]
+pu trigger show <name> [--project <root>] [--json]
 pu trigger create <name> --on <event> [--inject <text>] [--gate <cmd>] [--scope local|global] [--json]
 pu trigger delete <name> [--scope local|global] [--json]
 ```
+
+`list` is machine-wide by default (globals once, locals per project);
+`--scope global` on `create`/`delete` needs no project; `show` resolves global
+triggers from any directory.
 
 | Flag | Description |
 |---|---|
