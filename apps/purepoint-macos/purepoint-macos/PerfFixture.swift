@@ -385,7 +385,9 @@ enum PerfScript {
                 if !PerfScrollDriver.start(scroll) { probe.noteMiss(step: index, awaiting: "scroll view") }
                 for (name, count) in targets {
                     let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(60))
-                    if !arrived { probe.noteMiss(step: index, awaiting: name) }
+                    // Which scroll view it drove and how far it got, so a miss says whether
+                    // frames never came or came too slowly.
+                    if !arrived { probe.noteMiss(step: index, awaiting: name + " (" + PerfScrollDriver.diagnostics + ")") }
                 }
             } else if let typing = PerfTypingDriver.Kind(rawValue: step.rowSuffix) {
                 if !PerfTypingDriver.start(typing) { probe.noteMiss(step: index, awaiting: "composer text view") }
@@ -448,6 +450,8 @@ final class PerfScrollDriver: NSObject {
     }
 
     private static var running: PerfScrollDriver?
+    /// The last driver started, kept for `diagnostics` after it finishes or stalls.
+    private static var latest: PerfScrollDriver?
 
     private let kind: Kind
     private let scrollView: NSScrollView
@@ -455,6 +459,32 @@ final class PerfScrollDriver: NSObject {
     private var link: CADisplayLink?
     private var stream: Timer?
     private var last: CFTimeInterval?
+    private let startedAt = CACurrentMediaTime()
+    private var frames = 0
+    private var slowestFrameMs = 0.0
+    private var scrolledEvents = 0
+
+    /// The driven scroll view and the driver's progress, for a script miss. No `|`, `+`, `=`
+    /// or `,`: the probe's counts label uses them as separators.
+    static var diagnostics: String {
+        guard let driver = latest else { return "no driver" }
+        let scroll = driver.scrollView
+        let doc = scroll.documentView
+        let window = scroll.window
+        let fields = [
+            "frames \(driver.frames)", "scrolled \(driver.scrolledEvents)", "left \(driver.events.count)",
+            String(format: "slowest %.0fms", driver.slowestFrameMs),
+            String(format: "elapsed %.1fs", CACurrentMediaTime() - driver.startedAt),
+            "doc " + (doc.map { String(String(describing: type(of: $0)).prefix { $0 != "<" }) } ?? "none"),
+            String(format: "docH %.0f clipY %.0f clipH %.0f", doc?.frame.height ?? 0,
+                   scroll.contentView.bounds.origin.y, scroll.contentView.bounds.height),
+            scroll.isHiddenOrHasHiddenAncestor ? "hidden" : "shown",
+            window == nil ? "nowindow" : (window?.occlusionState.contains(.visible) == true ? "onscreen" : "occluded"),
+            driver.link == nil ? "nolink" : "link",
+            running === driver ? "running" : "stopped",
+        ]
+        return fields.joined(separator: " ")
+    }
 
     private init(kind: Kind, scrollView: NSScrollView, events: [CGEvent]) {
         self.kind = kind
@@ -469,6 +499,7 @@ final class PerfScrollDriver: NSObject {
         let gestures = (0..<3).map { _ in fling(up: true) } + (0..<3).map { _ in fling(up: false) }
         let driver = PerfScrollDriver(kind: kind, scrollView: scrollView, events: gestures.flatMap { $0 })
         running = driver
+        latest = driver
         ChatPerf.startCounting()
         if kind == .streaming {
             driver.stream = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
@@ -482,14 +513,19 @@ final class PerfScrollDriver: NSObject {
     }
 
     @objc private func frame(_ link: CADisplayLink) {
+        frames += 1
         if let last {
+            slowestFrameMs = max(slowestFrameMs, (link.timestamp - last) * 1000)
             PerfFixtureProbe.shared.record(kind.prefix + ".frame", (link.timestamp - last) * 1000)
         } else {
             PerfFixtureProbe.shared.record(kind.prefix + ".refresh", (link.targetTimestamp - link.timestamp) * 1000)
         }
         last = link.timestamp
         guard !events.isEmpty else { return finish() }
-        if let event = NSEvent(cgEvent: events.removeFirst()) { scrollView.scrollWheel(with: event) }
+        if let event = NSEvent(cgEvent: events.removeFirst()) {
+            scrolledEvents += 1
+            scrollView.scrollWheel(with: event)
+        }
     }
 
     private func finish() {
