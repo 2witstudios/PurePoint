@@ -111,6 +111,19 @@ impl Daemon {
         }
     }
 
+    /// The audit log once what was added after `from` bytes satisfies
+    /// `done` (lines are written after the answer), or after 5 s.
+    async fn audit_until(&self, from: usize, done: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let audit = self.audit();
+            if audit.get(from..).is_some_and(&done) || Instant::now() >= deadline {
+                return audit;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn audit(&self) -> String {
         std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
     }
@@ -318,7 +331,11 @@ async fn given_two_computers_should_meet_c32() {
         refused.stderr.contains("alpha: ") && refused.stderr.contains("not_granted"),
         "{refused:?}"
     );
-    let new = &a.audit()[before.len()..];
+    // The audit line is written after the answer: wait for it.
+    let audit = a
+        .audit_until(before.len(), |new| !audit_ops(new, "input").is_empty())
+        .await;
+    let new = &audit[before.len()..];
     assert_eq!(audit_ops(new, "input").len(), 1, "{new}");
     assert!(
         audit_ops(new, "input")[0].contains("outcome=not_granted"),
@@ -401,7 +418,18 @@ async fn given_two_computers_should_meet_c32() {
             "{machine}: {local:?}"
         );
     }
-    assert_eq!(a.audit(), before, "nothing reached A");
+    // A sentinel call to A: once its line is in A's audit, anything the
+    // local calls had sent would be there too, and nothing is.
+    b.pu(&["status", "--agent", "alpha:ag-sentinel"]).await;
+    let audit = a
+        .audit_until(before.len(), |new| new.contains("agent=ag-sentinel"))
+        .await;
+    let new: Vec<&str> = audit[before.len()..]
+        .lines()
+        .filter(|line| line.contains(" op="))
+        .collect();
+    assert_eq!(new.len(), 1, "nothing but the sentinel reached A: {new:?}");
+    assert!(new[0].contains("agent=ag-sentinel"), "{new:?}");
     let _ = b_root;
 
     // 5. status --mesh: A ok, B self, and a roster member with no known
