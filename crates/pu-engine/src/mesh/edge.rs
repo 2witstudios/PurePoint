@@ -137,7 +137,7 @@ impl ResolvesClientCert for OwnCert {
 /// which is what its provider's deprecation notes; the key exchanges are
 /// named here anyway.)
 #[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     use rustls::crypto::ring as r;
     Arc::new(CryptoProvider {
         cipher_suites: vec![

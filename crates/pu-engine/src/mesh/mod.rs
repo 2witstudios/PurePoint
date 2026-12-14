@@ -6,6 +6,7 @@
 
 pub mod discovery;
 pub mod edge;
+pub mod hub;
 pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
