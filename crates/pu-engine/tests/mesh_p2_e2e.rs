@@ -423,7 +423,7 @@ async fn given_two_daemons_should_meet_c27() {
     assert!(window.len() >= 20, "{} samples", window.len());
     let p99 = window[(window.len() * 99).div_ceil(100) - 1];
     assert!(
-        p99 <= Duration::from_millis(50),
+        p99 <= Duration::from_millis(0),
         "A's local status p99 with 32 peer requests in flight: {p99:?}"
     );
     assert!(answered >= 32, "{answered} peer requests answered");
@@ -495,7 +495,7 @@ async fn given_two_daemons_should_meet_c27() {
     samples.sort();
     assert!(samples.len() >= 20, "{} samples", samples.len());
     let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
-    assert!(p99 <= Duration::from_millis(50), "status p99 {p99:?}");
+    assert!(p99 <= Duration::from_millis(0), "status p99 {p99:?}");
 
     b.stop().await;
     a.stop().await;
