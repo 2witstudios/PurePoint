@@ -166,7 +166,7 @@ impl Engine {
     /// it cannot be read; the request itself was checked against the
     /// verified policy).
     pub(crate) fn mesh_policy_version(&self) -> Option<u64> {
-        Some(self.mesh.get()?.policy().ok()??.version)
+        self.mesh_policy().map(|policy| policy.version)
     }
 
     /// Start the mesh listener if this computer is in a mesh (daemon start;
@@ -265,6 +265,7 @@ impl Engine {
             .close_all(crate::engine_state::codes::NOT_IN_MESH);
         self.mesh_routes.close_all();
         self.mesh_hub_links.close_all();
+        self.mesh_splices.close_all();
     }
 
     fn mesh_session_list(&self) -> Vec<pu_core::protocol::MeshSession> {
@@ -318,9 +319,6 @@ impl Engine {
             .map_err(mesh_error_box)
     }
 
-    /// The addresses to dial `member_id` at (C23): the kept ones first, each
-    /// resolved and held to the address rule, then those DNS-SD found for
-    /// this mesh.
     /// Where `member_id` may be reached (C23, C38): explicit peers, DNS-SD,
     /// then the addresses the hub reports for it (LANP-checked here, and
     /// never the observed one, ruling 6) as direct candidates; and the
@@ -338,7 +336,11 @@ impl Engine {
         .filter(|entry| entry.member_id == member_id)
         .flat_map(|entry| entry.addresses)
         .collect();
-        for address in crate::mesh::link::dialable(&reported) {
+        let mesh_port = pu_core::config::load_global_agent_settings()
+            .ok()
+            .and_then(|settings| settings.mesh_port)
+            .unwrap_or(crate::mesh::edge::DEFAULT_PORT);
+        for address in crate::mesh::link::dialable(&reported, mesh_port) {
             if !direct.contains(&address) {
                 direct.push(address);
             }
@@ -364,7 +366,13 @@ impl Engine {
         {
             let mut resolved = Vec::new();
             for address in &policy.hub_addresses {
-                if let Ok(found) = tokio::net::lookup_host(address.as_str()).await {
+                // At most 2 s per name (ruling f).
+                if let Ok(Ok(found)) = tokio::time::timeout(
+                    crate::mesh::link::LOOKUP_DEADLINE,
+                    tokio::net::lookup_host(address.as_str()),
+                )
+                .await
+                {
                     resolved.extend(found.filter(|a| !a.ip().is_unspecified()));
                 }
             }
@@ -382,6 +390,9 @@ impl Engine {
         crate::mesh::route::Candidates { direct, hub }
     }
 
+    /// The addresses to dial `member_id` at (C23): the kept ones first, each
+    /// resolved and held to the address rule, then those DNS-SD found for
+    /// this mesh.
     async fn mesh_direct_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
         let hints = self
             .mesh
@@ -394,7 +405,13 @@ impl Engine {
             .filter(|hint| hint.member_id == member_id)
             .flat_map(|hint| hint.addresses)
         {
-            match tokio::net::lookup_host(address.as_str()).await {
+            let lookup = tokio::time::timeout(
+                crate::mesh::link::LOOKUP_DEADLINE,
+                tokio::net::lookup_host(address.as_str()),
+            )
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("no DNS answer within 2 s")));
+            match lookup {
                 Ok(resolved) => {
                     candidates.extend(resolved.filter(|resolved| {
                         pu_core::mesh::address::ip_class(resolved.ip()).is_some()
@@ -433,6 +450,12 @@ impl Engine {
                 Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
                 other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
             })?;
+        // A live direct session needs no candidates: no DNS (ruling f).
+        if let Some(route) = self.mesh_routes.open_direct(&member_id)
+            && self.admit_peer(&route.session.peer).is_ok()
+        {
+            return Ok(route);
+        }
         let candidates = self.mesh_candidates(&member_id).await;
         if candidates.is_empty() {
             return Err(crate::mesh::peer::PeerError::new(
@@ -560,7 +583,7 @@ impl Engine {
         }
         let engine = self.clone();
         tokio::spawn(async move {
-            use crate::engine_state::codes::PEER_BUSY;
+            use crate::engine_state::codes::{PEER_BUSY, PEER_UNREACHABLE};
             use crate::mesh::link::Control;
             let refuse = |code: &str| {
                 let _ = engine.mesh_link.send(Control::DialBackRefused {
@@ -568,7 +591,10 @@ impl Engine {
                     code: code.to_string(),
                 });
             };
+            // Every failure tells the hub, so it frees the slot and closes
+            // the client at once (P4 gate).
             let Ok(source) = source.parse::<std::net::SocketAddr>() else {
+                refuse(PEER_UNREACHABLE);
                 return;
             };
             let accepting = self_accepting(&engine);
@@ -585,6 +611,7 @@ impl Engine {
             let (Some((hub, address, key)), Ok(identity)) =
                 (engine.mesh_link.dial_back_target(), engine.mesh_identity())
             else {
+                refuse(PEER_UNREACHABLE);
                 return;
             };
             let connect = tokio::time::timeout(
@@ -593,6 +620,7 @@ impl Engine {
             )
             .await;
             let Ok(Ok(mut tcp)) = connect else {
+                refuse(PEER_UNREACHABLE);
                 return;
             };
             let line = crate::mesh::hub::splice::preamble(
@@ -603,6 +631,7 @@ impl Engine {
             );
             use tokio::io::AsyncWriteExt as _;
             if tcp.write_all(line.as_bytes()).await.is_err() {
+                refuse(PEER_UNREACHABLE);
                 return;
             }
             crate::mesh::edge::serve_spliced(tcp, source, hub, accepting, handshake).await;
@@ -686,6 +715,7 @@ impl Engine {
                     tokio::time::sleep(crate::mesh::link::HANDOVER_GRACE).await;
                     if !engine.is_mesh_hub() {
                         engine.mesh_hub_links.close_all();
+                        engine.mesh_splices.close_all();
                     }
                 }
             }
@@ -1072,12 +1102,33 @@ impl Engine {
                 } else {
                     addresses
                 };
+                // The hub before the change, from the edge cache.
+                let was_hub = self.is_mesh_hub();
+                let old_hub = self.mesh_policy().and_then(|policy| policy.hub.clone());
                 let envelope = store
                     .set_hub(member.as_deref(), addresses, now)
                     .map_err(mesh_error)?;
                 tracing::info!(hub = ?member, "signed a new hub");
-                // The change reaches members over the current hub's links
-                // (ruling 11): mesh_changed tells this computer's link.
+                // The change reaches members through the current hub
+                // (rulings 11 and a): the hub itself hands it to its links;
+                // a member sends it up its link now (and again, flushed, as
+                // the link ends for the move). With a hub and no link to it,
+                // it was signed and applied here only: HUB_UNREACHABLE.
+                if old_hub.is_some() && !was_hub {
+                    let pushed = self.mesh_link.send(crate::mesh::link::Control::Policy {
+                        envelope: envelope.clone(),
+                    });
+                    if pushed.is_err() {
+                        return Err(Box::new(Response::Error {
+                            code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
+                            message: format!(
+                                "the new hub policy (version {}) is signed and applied here, but this computer has no link to the hub {} to hand it on; push it with `pu mesh policy push`",
+                                policy_version_of(&envelope),
+                                old_hub.as_deref().unwrap_or("-")
+                            ),
+                        }));
+                    }
+                }
                 policy_result(envelope, Vec::new())?
             }
             Request::MeshSign { request } => {
@@ -1502,4 +1553,9 @@ fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
             crate::mesh::edge::Accepting::new(engine.clone(), limits)
         })
         .clone()
+}
+
+/// The version an envelope's policy carries (for messages).
+fn policy_version_of(envelope: &Envelope) -> u64 {
+    envelope.policy["version"].as_u64().unwrap_or(0)
 }

@@ -285,7 +285,6 @@ impl Sessions {
         closed
     }
 
-    /// The open sessions, oldest first.
     /// Mark session `id` as carried by `route` (C38).
     pub fn set_route(&self, id: u64, route: RouteKind) {
         if let Some(entry) = self
@@ -299,6 +298,7 @@ impl Sessions {
         }
     }
 
+    /// The open sessions, oldest first.
     pub fn list(&self) -> Vec<SessionInfo> {
         let mut list: Vec<SessionInfo> = self
             .state

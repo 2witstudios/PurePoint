@@ -12,7 +12,7 @@ use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::engine_state::codes::{PEER_IDENTITY, PEER_UNREACHABLE};
+use crate::engine_state::codes::PEER_IDENTITY;
 use crate::mesh::edge::{Limits, ListenConfig, Listener};
 use crate::mesh::link::Control;
 use crate::mesh::route::{Candidates, DialLimits, dial_kind};
@@ -85,44 +85,67 @@ async fn mesh() -> Mesh {
     }
 }
 
-/// What the proxy does to the client's `at`-th chunk of bytes (0 is the
-/// ClientHello, 1 the client's second flight, 2 and on application data).
-#[derive(Clone, Copy, Debug)]
-enum Tamper {
-    /// Pass everything.
-    None,
-    /// Drop one byte.
-    Drop,
-    /// Flip one bit.
-    Flip,
-    /// Swap the next two TLS records.
-    Reorder,
+/// A hostile splice in front of `upstream`, armed by the test at the
+/// moment it chooses, so each tamper lands on application data the test
+/// is about to send (P4 gate, ruling g).
+#[derive(Default)]
+struct Arms {
+    /// Flip a bit in every client chunk from now on.
+    flip: std::sync::atomic::AtomicBool,
+    /// Drop a byte of every client chunk from now on.
+    drop: std::sync::atomic::AtomicBool,
+    /// Hold the next client chunk and send it after the one that follows,
+    /// so two records arrive swapped.
+    reorder: std::sync::atomic::AtomicBool,
+    /// Swallow every server byte from now on, and close shortly after: a
+    /// request reaches the target, its answer never comes back.
+    blackhole: std::sync::atomic::AtomicBool,
+    /// Chunks actually delivered swapped.
+    swapped: std::sync::atomic::AtomicUsize,
 }
 
-/// A hostile splice in front of `upstream`: the client's chunk `at` is
-/// tampered with once; the client's bytes are kept, for a replay.
-async fn proxy(
-    upstream: SocketAddr,
-    tamper: Tamper,
-    after: usize,
-) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+impl Arms {
+    fn arm(flag: &std::sync::atomic::AtomicBool) {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn on(flag: &std::sync::atomic::AtomicBool) -> bool {
+        flag.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+async fn proxy(upstream: SocketAddr) -> (SocketAddr, Arc<Arms>, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let arms = Arc::new(Arms::default());
     let recorded = Arc::new(Mutex::new(Vec::new()));
-    let keep = recorded.clone();
+    let (keep, armed) = (recorded.clone(), arms.clone());
     tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {
             let Ok(server) = TcpStream::connect(upstream).await else {
                 continue;
             };
-            let keep = keep.clone();
+            let (keep, arms) = (keep.clone(), armed.clone());
             tokio::spawn(async move {
                 let (mut client_read, mut client_write) = client.into_split();
                 let (mut server_read, mut server_write) = server.into_split();
+                let down_arms = arms.clone();
                 let down = tokio::spawn(async move {
-                    let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        let n = match server_read.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        if Arms::on(&down_arms.blackhole) {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            break;
+                        }
+                        if client_write.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = client_write.shutdown().await;
                 });
-                let mut index = 0usize;
                 let mut held: Option<Vec<u8>> = None;
                 let mut buf = vec![0u8; 64 * 1024];
                 loop {
@@ -137,30 +160,25 @@ async fn proxy(
                             kept.extend_from_slice(&chunk);
                         }
                     }
-                    // Drop and Flip hit every chunk from `at` on, so a call
-                    // made after the session opened always meets them.
-                    let hit = match tamper {
-                        Tamper::Drop | Tamper::Flip => index >= after,
-                        _ => index == after,
-                    };
-                    if hit {
-                        let middle = chunk.len() / 2;
-                        match tamper {
-                            Tamper::None => {}
-                            Tamper::Drop => {
-                                chunk.remove(middle);
-                            }
-                            Tamper::Flip => chunk[middle] ^= 0x01,
-                            Tamper::Reorder => {
-                                held = Some(chunk);
-                                index += 1;
-                                continue;
-                            }
-                        }
-                    } else if let Some(first) = held.take() {
-                        chunk.extend_from_slice(&first);
+                    let middle = chunk.len() / 2;
+                    if Arms::on(&arms.flip) {
+                        chunk[middle] ^= 0x01;
                     }
-                    index += 1;
+                    if Arms::on(&arms.drop) {
+                        chunk.remove(middle);
+                    }
+                    if arms
+                        .reorder
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        held = Some(chunk);
+                        continue;
+                    }
+                    if let Some(first) = held.take() {
+                        chunk.extend_from_slice(&first);
+                        arms.swapped
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
                     if server_write.write_all(&chunk).await.is_err() {
                         break;
                     }
@@ -169,7 +187,7 @@ async fn proxy(
             });
         }
     });
-    (address, recorded)
+    (address, arms, recorded)
 }
 
 /// B's session to A over `through` as the hub route.
@@ -218,61 +236,219 @@ async fn unharmed(target: &MeshComputer) {
     assert!(started.elapsed() < Duration::from_millis(200));
 }
 
+/// Send one request line on a fresh channel of `session` without waiting.
+async fn send_line(
+    session: &crate::mesh::peer::Outbound,
+    line: &str,
+) -> Option<pu_transport::mux::MuxReader> {
+    let (read, mut write) = session.open().await.ok()?;
+    write.write_all(line.as_bytes()).await.ok()?;
+    write.flush().await.ok()?;
+    Some(read)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_an_honest_splice_should_work_as_the_baseline() {
     let m = mesh().await;
-    let (through, _) = proxy(m.hub_address, Tamper::None, 0).await;
+    let (through, _, _) = proxy(m.hub_address).await;
     let session = via(&m.b, &m.a, through).await.unwrap();
     assert!(health(&session).await.is_some());
 }
 
-/// Cases 1, 2 and 4: a dropped byte, a bit flipped or two records swapped,
-/// in the handshake or after it, is a visible failure, never a wrong
-/// answer.
+/// Cases 2 and 4: a flipped bit or a dropped byte in application data the
+/// session sends next makes the session fail, never answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_dropped_flipped_or_reordered_bytes_should_fail_visibly() {
+async fn given_flipped_or_dropped_bytes_should_fail_visibly() {
     let m = mesh().await;
-    // Past the ClientHello (in the handshake's later flights or the data),
-    // and inside the ClientHello itself.
-    for (tamper, after) in [
-        (Tamper::Drop, 2),
-        (Tamper::Flip, 2),
-        (Tamper::Reorder, 1),
-        (Tamper::Flip, 1),
-        (Tamper::Flip, 0),
-    ] {
-        let (through, _) = proxy(m.hub_address, tamper, after).await;
-        match via(&m.b, &m.a, through).await {
-            Err(error) => assert!(
-                [PEER_UNREACHABLE, PEER_IDENTITY].contains(&error.code.as_str()),
-                "{tamper:?}@{after}: {error}"
-            ),
-            // Bytes already through before the tamper may carry one call;
-            // the next call meets the tampering, and the session must fail
-            // rather than answer.
-            Ok(session) => {
-                let first = health(&session).await;
-                let second = health(&session).await;
-                assert!(
-                    first.is_none() || second.is_none(),
-                    "{tamper:?}@{after}: a tampered session kept answering"
-                );
-            }
-        }
+    for flag in ["flip", "drop"] {
+        let (through, arms, _) = proxy(m.hub_address).await;
+        let session = via(&m.b, &m.a, through).await.unwrap();
+        assert!(
+            health(&session).await.is_some(),
+            "{flag}: works before the tamper"
+        );
+        Arms::arm(if flag == "flip" {
+            &arms.flip
+        } else {
+            &arms.drop
+        });
+        assert!(
+            health(&session).await.is_none(),
+            "{flag}: a tampered session answered"
+        );
     }
+    // Inside the handshake: the very first bytes flipped.
+    let (through, arms, _) = proxy(m.hub_address).await;
+    Arms::arm(&arms.flip);
+    assert!(via(&m.b, &m.a, through).await.is_err());
     unharmed(&m.a).await;
 }
 
-/// Case 3: a recorded handshake replayed into a new splice never opens a
-/// session (fresh randomness, no tickets, no 0-RTT, C21).
+/// Case 2: two application records really delivered swapped fail TLS's
+/// sequence check; the session dies instead of answering out of order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_reordered_records_should_fail_the_session() {
+    let m = mesh().await;
+    let (through, arms, _) = proxy(m.hub_address).await;
+    let session = via(&m.b, &m.a, through).await.unwrap();
+    assert!(health(&session).await.is_some());
+    Arms::arm(&arms.reorder);
+    let first = send_line(&session, "{\"type\":\"health\"}\n").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = send_line(&session, "{\"type\":\"health\"}\n").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        arms.swapped.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the swap was delivered"
+    );
+    for read in [first, second].into_iter().flatten() {
+        let mut line = String::new();
+        let n = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::io::BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(0);
+        assert!(
+            n == 0 || !line.contains("health_report"),
+            "answered out of order: {line}"
+        );
+    }
+    assert!(health(&session).await.is_none(), "the session is dead");
+    unharmed(&m.a).await;
+}
+
+/// A project with the user-added fake ACP chat agent (as the engine's chat
+/// tests use), on `computer`.
+async fn chat_agent(computer: &MeshComputer) -> (tempfile::TempDir, String) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let pr = root.to_string_lossy().to_string();
+    computer
+        .engine
+        .handle_request(Request::Init {
+            project_root: pr.clone(),
+        })
+        .await;
+    let script = tmp.path().join("agent.sh");
+    std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+    let config = format!(
+        "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+        script.display()
+    );
+    std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
+    let spawned: Request = serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": pr, "prompt": "", "agent": "fake", "root": true
+    }))
+    .unwrap();
+    let Response::SpawnResult { agent_id, .. } = computer.engine.handle_request(spawned).await
+    else {
+        panic!("no chat agent")
+    };
+    (tmp, agent_id)
+}
+
+/// Case 1 and C38's "never blind replay": a write whose answer the hub
+/// swallows fails visibly; resent with its request ID over another route,
+/// it is reconciled to the same single delivery. A terminal input whose
+/// answer is lost is written once and never resent by the router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_write_whose_answer_is_lost_should_deliver_once() {
+    let m = mesh().await;
+    let (_project, agent) = chat_agent(&m.a).await;
+    let envelope = m
+        .hub
+        .store
+        .grant(
+            pu_core::mesh::policy::Grant {
+                from: m.b.member_id.clone(),
+                to: m.a.member_id.clone(),
+                ops: vec!["conversation_submit".into(), "input".into()],
+                projects: None,
+                expires_at: None,
+            },
+            crate::mesh::unix_now(),
+        )
+        .unwrap();
+    m.a.engine.apply_mesh_policy(&envelope).await.unwrap();
+    let submit = format!(
+        "{}\n",
+        serde_json::json!({"type": "conversation_submit", "agent_id": agent, "request_id": "r-once",
+                           "text": "deliver me once", "follow_up": false})
+    );
+    // The hub lets the request through and swallows the receipt.
+    let (through, arms, _) = proxy(m.hub_address).await;
+    let session = via(&m.b, &m.a, through).await.unwrap();
+    // The channel opens honestly; the hub swallows from the request on.
+    let (lost, mut write) = session.open().await.unwrap();
+    Arms::arm(&arms.blackhole);
+    write.write_all(submit.as_bytes()).await.unwrap();
+    write.flush().await.unwrap();
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::io::BufReader::new(lost).read_line(&mut line),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or(0);
+    assert!(
+        n == 0 || !line.contains("conversation_receipt"),
+        "the receipt was swallowed: {line}"
+    );
+    // Resent with the same ID over an honest route: the same delivery.
+    let honest = via(&m.b, &m.a, m.hub_address).await.unwrap();
+    let read = send_line(&honest, &submit).await.unwrap();
+    let mut receipt = String::new();
+    tokio::io::BufReader::new(read)
+        .read_line(&mut receipt)
+        .await
+        .unwrap();
+    assert!(
+        receipt.contains("conversation_receipt") && receipt.contains("r-once"),
+        "{receipt}"
+    );
+    let Response::Conversation { snapshot } =
+        m.a.engine
+            .handle_request(Request::ConversationGet {
+                agent_id: agent.clone(),
+                limit: None,
+                before_item_id: None,
+                queue_preview: true,
+            })
+            .await
+    else {
+        panic!()
+    };
+    let text = serde_json::to_string(&snapshot).unwrap();
+    assert_eq!(text.matches("deliver me once").count(), 1, "one delivery");
+    unharmed(&m.a).await;
+}
+
+/// Case 3: a recorded handshake replayed into a new splice opens no
+/// session: no session from B appears on A beyond those already there,
+/// compared by session ID.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_replayed_handshake_should_open_nothing() {
     let m = mesh().await;
-    let (through, recorded) = proxy(m.hub_address, Tamper::None, 0).await;
+    let (through, _, recorded) = proxy(m.hub_address).await;
     let session = via(&m.b, &m.a, through).await.unwrap();
     assert!(health(&session).await.is_some());
-    drop(session);
-    let before = m.a.engine.mesh_sessions().list().len();
+    let from_b = |m: &Mesh| -> std::collections::BTreeSet<u64> {
+        m.a.engine
+            .mesh_sessions()
+            .list()
+            .into_iter()
+            .filter(|s| s.member_id == m.b.member_id)
+            .map(|s| s.id)
+            .collect()
+    };
+    let before = from_b(&m);
     let replay = recorded.lock().unwrap().clone();
     let mut stream = TcpStream::connect(m.hub_address).await.unwrap();
     stream.write_all(&replay).await.unwrap();
@@ -285,10 +461,11 @@ async fn given_a_replayed_handshake_should_open_nothing() {
         }
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = from_b(&m);
     assert!(
-        m.a.engine.mesh_sessions().list().len() <= before,
-        "no session from a replay"
+        after.is_subset(&before),
+        "a replay opened a session: {before:?} → {after:?}"
     );
     unharmed(&m.a).await;
 }
@@ -300,7 +477,6 @@ async fn given_a_splice_to_the_wrong_member_should_fail_identity() {
     let m = mesh().await;
     let c = MeshComputer::join(&m.hub, "charlie");
     let c_address = listen(&c).await;
-    // "The hub" hands B's connection for A straight to C's edge.
     let error = via(&m.b, &m.a, c_address).await.err().unwrap();
     assert_eq!(error.code, PEER_IDENTITY, "{error}");
 }
@@ -344,15 +520,14 @@ async fn given_a_hub_impersonating_the_target_should_fail_identity() {
 }
 
 /// Cases 7 and 7b: forged presence. An address that answers as another
-/// member is skipped for the next; a public or link-local address is never
-/// dialled; at most 8 are taken.
+/// member is skipped for the real one; loopback, public, link-local and
+/// off-port addresses are never dialled; at most 8 are taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_forged_presence_should_skip_or_never_dial_it() {
     let m = mesh().await;
     let c = MeshComputer::join(&m.hub, "charlie");
     let c_address = listen(&c).await;
-    // The hub claims A is at C's address, then at A's.
-    let error_first = dial_kind(
+    let (session, _) = dial_kind(
         &m.b.engine,
         &m.a.member_id,
         &Candidates {
@@ -361,23 +536,31 @@ async fn given_forged_presence_should_skip_or_never_dial_it() {
         },
         DialLimits::default(),
     )
-    .await;
-    let (session, _) = error_first.expect("the real address wins after the forged one");
+    .await
+    .expect("the real address wins after the forged one");
     assert_eq!(session.peer.member_id, m.a.member_id);
     // 7b: what a hostile hub's presence can make a member dial.
-    let mut forged: Vec<String> = vec!["8.8.8.8:47950".into(), "169.254.1.1:47950".into()];
+    let mut forged: Vec<String> = vec![
+        "8.8.8.8:47950".into(),
+        "169.254.1.1:47950".into(),
+        "127.0.0.1:47950".into(),
+        "[::1]:47950".into(),
+        "10.0.0.99:6379".into(),
+        "192.168.1.1:80".into(),
+    ];
     forged.extend((1..=20).map(|i| format!("10.0.0.{i}:47950")));
-    let dialable = crate::mesh::link::dialable(&forged);
+    let dialable = crate::mesh::link::dialable(&forged, 47950);
     assert_eq!(dialable.len(), 8);
     assert!(
         dialable
             .iter()
-            .all(|a| a.ip().to_string().starts_with("10.0.0."))
+            .all(|a| a.ip().to_string().starts_with("10.0.0.") && a.port() == 47950)
     );
 }
 
-/// Case 8: a hub offering an older, tampered or revocation-dropping policy
-/// gets it refused by C19; withholding leaves the member on its own.
+/// Case 8: a hub offering an older, a tampered, or a newer policy that
+/// drops a revocation gets each refused by C19; withholding leaves the
+/// member on its own version, which `pu mesh status` shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_bad_policies_from_the_hub_should_refuse_them() {
     let m = mesh().await;
@@ -401,18 +584,26 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
     let version = m.a.engine.mesh_policy_version();
     let current = m.a.engine.mesh_envelope().unwrap();
     // Older (rollback).
-    crate::mesh::link::member_handles(
-        &m.a.engine,
-        Control::Policy {
-            envelope: old.clone(),
-        },
-    )
-    .await;
+    crate::mesh::link::member_handles(&m.a.engine, Control::Policy { envelope: old }).await;
     // Tampered: a newer version without a valid signature.
     let mut tampered = current.clone();
     tampered.policy["version"] = serde_json::json!(version.unwrap() + 5);
     crate::mesh::link::member_handles(&m.a.engine, Control::Policy { envelope: tampered }).await;
-    assert_eq!(m.a.engine.mesh_policy_version(), version, "refused");
+    // Newer and validly signed, but without the revocation.
+    let root = m.hub.store.root().unwrap().unwrap();
+    let mut forgiving = (*m.hub.engine.mesh_policy().unwrap())
+        .clone()
+        .next(crate::mesh::unix_now());
+    forgiving.revoked.clear();
+    let forgiving = forgiving.sign(&root).unwrap();
+    crate::mesh::link::member_handles(
+        &m.a.engine,
+        Control::Policy {
+            envelope: forgiving,
+        },
+    )
+    .await;
+    assert_eq!(m.a.engine.mesh_policy_version(), version, "all refused");
     assert!(
         m.a.engine
             .mesh_policy()
@@ -421,6 +612,34 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
             .iter()
             .any(|r| r.id.as_deref() == Some(m.b.member_id.as_str())),
         "the revocation stays"
+    );
+    // Withholding: the hub signs a newer policy and never hands it on (here,
+    // straight into its store): A stays on its version, and says so.
+    m.hub
+        .store
+        .grant(
+            pu_core::mesh::policy::Grant {
+                from: m.a.member_id.clone(),
+                to: m.hub.member_id.clone(),
+                ops: vec!["kill".into()],
+                projects: None,
+                expires_at: None,
+            },
+            crate::mesh::unix_now(),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let Response::MeshResult {
+        mesh: Some(summary),
+        ..
+    } = m.a.engine.handle_request(Request::MeshStatus).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        Some(summary.policy_version),
+        version,
+        "status shows the version A holds"
     );
 }
 
@@ -431,7 +650,6 @@ async fn given_a_repeated_splice_should_serve_it_once() {
     let m = mesh().await;
     assert!(m.a.engine.mesh_link().first_dial_back("s-1"));
     assert!(!m.a.engine.mesh_link().first_dial_back("s-1"));
-    // A dial-back whose ID was already used is closed at the hub.
     let (hub_id, _, key) = m.a.engine.mesh_link().dial_back_target().unwrap();
     assert_eq!(hub_id, m.hub.member_id);
     let mesh_id = m.a.engine.mesh_policy().unwrap().mesh_id.clone();
@@ -446,30 +664,95 @@ async fn given_a_repeated_splice_should_serve_it_once() {
     assert_eq!(n, 0, "closed with nothing sent");
 }
 
-/// Case 10: a flood of idle connections at the hub's front door is bounded
-/// (C37): past the per-source rate each is closed at once with nothing
-/// sent, and the hub's own local IPC stays responsive. (The same source is
-/// admitted again once its minute passes, C25.)
+/// Local `status` latency on `computer`: 30 samples, p99.
+async fn status_p99(computer: &MeshComputer, root: &str) -> Duration {
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        let started = tokio::time::Instant::now();
+        let response = computer
+            .engine
+            .handle_request(Request::Status {
+                project_root: root.to_string(),
+                agent_id: None,
+            })
+            .await;
+        samples.push(started.elapsed());
+        assert!(
+            matches!(response, Response::StatusReport { .. }),
+            "{response:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    samples.sort();
+    samples[(samples.len() * 99).div_ceil(100) - 1]
+}
+
+/// Case 10: floods at the hub's front door stay bounded (C37): 'P'
+/// connections that never finish their preamble hold front-door slots and
+/// are capped with the ClientHello reads, the rest close at once with
+/// nothing sent, and the hub's local status stays within C15.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_a_slowloris_flood_should_stay_bounded() {
-    let m = mesh().await;
-    let mut idle = Vec::new();
-    for _ in 0..200 {
-        if let Ok(tcp) = TcpStream::connect(m.hub_address).await {
-            idle.push(tcp);
-        }
+async fn given_floods_at_the_front_door_should_stay_bounded() {
+    let hub = MeshComputer::create();
+    let project = tempfile::TempDir::new().unwrap();
+    let root = project.path().to_string_lossy().to_string();
+    hub.engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let slots = 16;
+    let listener = Listener::start(
+        hub.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits {
+                sessions: slots,
+                new_per_minute: 1000,
+                ..Limits::default()
+            },
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    hub.engine.set_mesh_listener_for_test(listener);
+    let set = hub
+        .engine
+        .handle_request(Request::MeshHubSet {
+            member: Some(hub.member_id.clone()),
+            addresses: vec![address.to_string()],
+        })
+        .await;
+    assert!(matches!(set, Response::MeshPolicyResult { .. }), "{set:?}");
+    // Half the slots on unfinished preambles, half on unfinished hellos.
+    let mut held = Vec::new();
+    for i in 0..slots {
+        let mut tcp = TcpStream::connect(address).await.unwrap();
+        tcp.write_all(if i % 2 == 0 { b"P" } else { b"\x16\x03" })
+            .await
+            .unwrap();
+        held.push(tcp);
     }
-    unharmed(&m.hub).await;
-    // The last ones were over the rate: closed with nothing sent.
-    let mut closed = 0;
-    for tcp in idle.iter_mut().rev().take(20) {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Past the cap: closed at once with nothing sent.
+    for _ in 0..8 {
+        let mut extra = TcpStream::connect(address).await.unwrap();
+        let _ = extra.write_all(b"P").await;
         let mut buf = [0u8; 1];
-        if let Ok(Ok(0)) = tokio::time::timeout(Duration::from_secs(1), tcp.read(&mut buf)).await {
-            closed += 1;
-        }
+        let n = tokio::time::timeout(Duration::from_secs(1), extra.read(&mut buf))
+            .await
+            .expect("closed at once")
+            .unwrap_or(0);
+        assert_eq!(n, 0);
     }
-    assert_eq!(closed, 20, "over-rate connections close at once");
-    unharmed(&m.a).await;
+    let p99 = status_p99(&hub, &root).await;
+    assert!(
+        p99 <= Duration::from_millis(50),
+        "the hub's status p99 {p99:?}"
+    );
+    drop(held);
 }
 
 /// Ruling 9: the ClientHello reader and the splice hold no TLS

@@ -345,13 +345,7 @@ impl Routes {
     ) -> Result<Arc<Route>, PeerError> {
         let candidates: Candidates = candidates.into();
         self.start_reaper(engine, limits.idle);
-        let gate = self
-            .dialling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(member_id.to_string())
-            .or_default()
-            .clone();
+        let gate = self.gate(member_id);
         let _dialling = gate.lock().await;
         if let Some(route) = self.open_route(member_id) {
             // A route is reused only while its member is still admitted
@@ -408,6 +402,7 @@ impl Routes {
         }
         let engine = engine.clone();
         let member_id = member_id.to_string();
+        let hub_route = route.clone();
         let direct = Candidates {
             direct: candidates.direct.clone(),
             hub: Vec::new(),
@@ -416,21 +411,46 @@ impl Routes {
             let Ok((session, kind)) = dial_kind(&engine, &member_id, &direct, limits).await else {
                 return;
             };
-            let upgraded = Arc::new(Route {
-                session,
-                kind,
-                open: AtomicUsize::new(0),
-                idle_since: std::sync::Mutex::new(Instant::now()),
-                upgrade_tried: std::sync::Mutex::new(None),
-            });
-            tracing::info!(member_id, "a direct route replaced the hub route");
-            engine
-                .mesh_routes()
-                .routes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(member_id, upgraded);
+            let routes = engine.mesh_routes();
+            // Under the dialling gate (P4 gate, arch 10): the direct route
+            // replaces only the hub route it was dialled for, so a route
+            // dialled meanwhile, or a leave's close_all, is never undone.
+            let gate = routes.gate(&member_id);
+            let _dialling = gate.lock().await;
+            let mut map = routes.routes.lock().unwrap_or_else(|e| e.into_inner());
+            match map.get(&member_id) {
+                Some(current) if Arc::ptr_eq(current, &hub_route) => {
+                    tracing::info!(member_id, "a direct route replaced the hub route");
+                    map.insert(
+                        member_id,
+                        Arc::new(Route {
+                            session,
+                            kind,
+                            open: AtomicUsize::new(0),
+                            idle_since: std::sync::Mutex::new(Instant::now()),
+                            upgrade_tried: std::sync::Mutex::new(None),
+                        }),
+                    );
+                }
+                _ => session.close(),
+            }
         });
+    }
+
+    fn gate(&self, member_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.dialling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(member_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// The open route to `member_id`, if a direct one is up: a call reuses
+    /// it without resolving candidates (P4 gate, ruling f).
+    pub fn open_direct(&self, member_id: &str) -> Option<Arc<Route>> {
+        self.open_route(member_id)
+            .filter(|route| route.kind == RouteKind::Direct)
     }
 
     fn open_route(&self, member_id: &str) -> Option<Arc<Route>> {

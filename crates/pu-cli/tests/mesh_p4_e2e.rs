@@ -252,6 +252,90 @@ async fn occurrences(daemon: &Daemon, agent: &str, marker: &str) -> usize {
         .count()
 }
 
+/// An attach to `agent` on `member`, relayed through `daemon`
+/// (`MeshPeerCall`): its stream's bytes as they come.
+struct Attach {
+    read: tokio::io::BufReader<pu_transport::ReadHalf>,
+    _write: pu_transport::WriteHalf,
+}
+
+struct Ended {
+    bytes: Vec<u8>,
+    closed: bool,
+}
+
+impl Attach {
+    async fn open(daemon: &Daemon, member: &str, agent: &str) -> Self {
+        let stream = pu_transport::connect(&Endpoint::for_socket(&daemon.socket).unwrap())
+            .await
+            .unwrap();
+        let (read, mut write) = stream.into_split();
+        let call = json!({"type": "mesh_peer_call", "member": member,
+                          "request": {"type": "attach", "agent_id": agent, "replay": "full"}});
+        write
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut read = BufReader::new(read);
+        let mut first = String::new();
+        read.read_line(&mut first).await.unwrap();
+        assert!(first.contains("attach_ready"), "{first}");
+        Self {
+            read,
+            _write: write,
+        }
+    }
+
+    /// The next stream line, within `left`: `Ok(Some(bytes))` for output,
+    /// `Ok(None)` for another line, `Err(true)` at the end of the stream
+    /// (or its closing error line), `Err(false)` when `left` passes.
+    async fn next(&mut self, left: Duration) -> Result<Option<Vec<u8>>, bool> {
+        let mut line = String::new();
+        match tokio::time::timeout(left, self.read.read_line(&mut line)).await {
+            Err(_) => Err(false),
+            Ok(Ok(0)) | Ok(Err(_)) => Err(true),
+            Ok(Ok(_)) => match serde_json::from_str::<Response>(line.trim()) {
+                Ok(Response::Output { data, .. }) => Ok(Some(data)),
+                Ok(Response::Error { .. }) => Err(true),
+                _ => Ok(None),
+            },
+        }
+    }
+
+    /// The output that arrives within `wait`.
+    async fn read_for(&mut self, wait: Duration) -> Vec<u8> {
+        let mut out = Vec::new();
+        let deadline = Instant::now() + wait;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match self.next(left).await {
+                Ok(Some(data)) => out.extend_from_slice(&data),
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        out
+    }
+
+    /// Read output until the stream ends (`closed`), or `wait` passes.
+    async fn until_end(&mut self, wait: Duration) -> Ended {
+        let mut bytes = Vec::new();
+        let deadline = Instant::now() + wait;
+        loop {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Ended {
+                    bytes,
+                    closed: false,
+                };
+            };
+            match self.next(left).await {
+                Ok(Some(data)) => bytes.extend_from_slice(&data),
+                Ok(None) => {}
+                Err(closed) => return Ended { bytes, closed },
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_hub_should_meet_c40() {
     // 1. H makes the mesh and turns hub mode on; A and B join; both link.
@@ -293,7 +377,7 @@ async fn given_a_hub_should_meet_c40() {
     let logs = b.pu(&["logs", &format!("alpha:{agent}"), "--json"]).await;
     assert!(logs.ok, "{logs:?}");
     let granted = h
-        .send(json!({"type": "mesh_grant", "grant": {"from": b_id, "to": a_id, "ops": ["input"]}}))
+        .send(json!({"type": "mesh_grant", "grant": {"from": b_id, "to": a_id, "ops": ["input", "attach"]}}))
         .await;
     assert_ne!(granted["type"], "error", "{granted}");
     eventually("A has the grant", Duration::from_secs(5), async || {
@@ -314,87 +398,139 @@ async fn given_a_hub_should_meet_c40() {
         "B is the peer, not H"
     );
 
-    // 3. H stops: A keeps running, B's calls fail visibly within the
-    // deadline; H comes back and both relink.
+    // 3 and 4. An attach from B to A through H is open when H stops: it
+    // ends visibly. A keeps running; input B sent before, and input A takes
+    // meanwhile, are each written once. H comes back, both relink, and
+    // B's reattach resumes by byte offset: what B saw is a prefix of the
+    // buffer, and nothing is repeated or lost.
+    let mut attach = Attach::open(&b, &a_id, &agent).await;
+    let seen_before = attach.read_for(Duration::from_millis(800)).await;
+    assert!(
+        String::from_utf8_lossy(&seen_before).contains("hub-marker-one"),
+        "attached"
+    );
+    let sent = b
+        .pu(&["send", &format!("alpha:{agent}"), "hub-marker-two"])
+        .await;
+    assert!(sent.ok, "{sent:?}");
+    eventually(
+        "the second send arrives",
+        Duration::from_secs(10),
+        async || occurrences(&a, &agent, "hub-marker-two").await > 0,
+    )
+    .await;
+    let mut seen = seen_before;
+    seen.extend(attach.read_for(Duration::from_millis(500)).await);
     h.stop().await;
+    let ended = attach.until_end(Duration::from_secs(10)).await;
+    seen.extend(ended.bytes);
+    assert!(ended.closed, "the attach ends visibly when the hub goes");
     let local = a.send(json!({"type": "health"})).await;
-    assert_eq!(local["type"], "health_report");
+    assert_eq!(local["type"], "health_report", "A keeps running");
     let down = b.pu(&["logs", &format!("alpha:{agent}")]).await;
     assert!(
         !down.ok && down.stderr.contains("PEER_UNREACHABLE"),
         "{down:?}"
     );
     assert!(down.took < Duration::from_secs(12), "{down:?}");
-    // 4. Meanwhile A gets input locally; after the relink B reads each
-    // line once.
-    a.send(json!({"type": "input", "agent_id": agent, "data": hex("hub-marker-two\r"), "submit": false}))
+    a.send(json!({"type": "input", "agent_id": agent, "data": hex("hub-marker-three\r"), "submit": false}))
         .await;
     h.run().await;
     eventually("A and B relink", Duration::from_secs(25), async || {
         a.linked().await && b.linked().await
     })
     .await;
-    let logs = b.pu(&["logs", &format!("alpha:{agent}"), "--json"]).await;
-    assert!(logs.ok, "{logs:?}");
-    let text = logs.stdout;
-    let one = occurrences(&a, &agent, "hub-marker-one").await;
-    let two = occurrences(&a, &agent, "hub-marker-two").await;
-    assert_eq!(
-        text.matches("hub-marker-one").count(),
-        one,
-        "nothing repeated or lost"
+    let mut again = Attach::open(&b, &a_id, &agent).await;
+    let replayed = again.read_for(Duration::from_millis(800)).await;
+    assert!(
+        replayed.len() >= seen.len(),
+        "the buffer holds at least what was seen"
     );
-    assert_eq!(text.matches("hub-marker-two").count(), two);
+    assert_eq!(
+        &replayed[..seen.len()],
+        &seen[..],
+        "resumed at byte {}: nothing changed before it",
+        seen.len()
+    );
+    let tail = String::from_utf8_lossy(&replayed[seen.len()..]).into_owned();
+    assert!(
+        tail.contains("hub-marker-three"),
+        "the input A took meanwhile follows: {tail:?}"
+    );
+    for marker in ["hub-marker-one", "hub-marker-two", "hub-marker-three"] {
+        let on_a = occurrences(&a, &agent, marker).await;
+        let through = String::from_utf8_lossy(&replayed).matches(marker).count();
+        assert_eq!(through, on_a, "{marker}: written once, read back the same");
+    }
+    drop(again);
 
-    // 6. Revoking a member on H closes its link at once.
+    // 6. Revoking C on H, within a second: its link, a splice to it (B's
+    // attach to C) and a splice from it (C's attach to A, closed by A,
+    // which the revocation reaches through the hub) all end.
     let c = Daemon::start("charlie", "meshPort: 0\n", &[("PU_MESH_LISTEN", "off")]).await;
     join(&h, &c).await;
     push_policy(&h, &[&c]).await;
     eventually("C links", Duration::from_secs(5), async || c.linked().await).await;
     let c_id = c.member_id().await;
+    let (_c_project, c_agent) = agent_on(&c).await;
+    let reads = h
+        .send(json!({"type": "mesh_grant", "grant": {"from": "*computers", "to": "*computers", "ops": ["attach"]}}))
+        .await;
+    assert_ne!(reads["type"], "error", "{reads}");
+    eventually(
+        "everyone has the grant",
+        Duration::from_secs(5),
+        async || {
+            let v = h.status().await["mesh"]["policy_version"].clone();
+            a.status().await["mesh"]["policy_version"] == v
+                && c.status().await["mesh"]["policy_version"] == v
+        },
+    )
+    .await;
+    let mut to_c = Attach::open(&b, &c_id, &c_agent).await;
+    let mut from_c = Attach::open(&c, &a_id, &agent).await;
+    to_c.read_for(Duration::from_millis(300)).await;
+    from_c.read_for(Duration::from_millis(300)).await;
     let revoked = h.send(json!({"type": "mesh_revoke", "member": c_id})).await;
     assert_ne!(revoked["type"], "error", "{revoked}");
-    eventually("C's link closes", Duration::from_secs(2), async || {
-        let presence = h.send(json!({"type": "mesh_presence"})).await;
-        !presence.to_string().contains(&c_id)
-    })
-    .await;
+    let started = Instant::now();
+    assert!(
+        to_c.until_end(Duration::from_secs(1)).await.closed,
+        "the splice to C ends"
+    );
+    assert!(
+        from_c.until_end(Duration::from_secs(1)).await.closed,
+        "the splice from C ends"
+    );
+    assert!(
+        started.elapsed() <= Duration::from_millis(1200),
+        "{:?}",
+        started.elapsed()
+    );
+    let presence = h.send(json!({"type": "mesh_presence"})).await;
+    assert!(!presence.to_string().contains(&c_id), "{presence}");
 
-    // 7. H's local status stays within C15 while 32 calls splice through.
-    let calls: Vec<_> = (0..32)
-        .map(|_| {
-            let socket = b.socket.clone();
-            let a_id = a_id.clone();
-            tokio::spawn(async move {
-                let call: Request = serde_json::from_value(
-                    json!({"type": "mesh_peer_call", "member": a_id, "request": {"type": "health"}}),
-                )
-                .unwrap();
-                try_send(&socket, &call).await
-            })
-        })
-        .collect();
-    let mut samples = Vec::new();
-    for _ in 0..30 {
-        let started = Instant::now();
-        let _ = h.send(json!({"type": "health"})).await;
-        samples.push(started.elapsed());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    for call in calls {
-        let _ = call.await;
-    }
-    samples.sort();
-    let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
-    assert!(p99 <= Duration::from_millis(50), "H's local p99 {p99:?}");
+    // 7 runs as `given_32_concurrent_splices_should_keep_the_hubs_status_within_c15`
+    // (pu-engine, mesh::link tests): 32 real splices at once need the
+    // per-source caps raised, which this one-host run can't do per daemon.
 
-    // 5. The hub moves to B: A relinks to B, and B reaches A through its
-    // own front door.
+    // 5. B, an admin that isn't the hub, moves the hub to itself: A relinks
+    // to B, and B reaches A through its own front door. Then H, an admin
+    // that is no longer the hub, turns it off, and every link ends.
+    let exported = h.send(json!({"type": "mesh_admin_export"})).await;
+    let key = exported["root_key_b64"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{exported}"))
+        .to_string();
+    let imported = b
+        .send(json!({"type": "mesh_admin_import", "root_key_b64": key}))
+        .await;
+    assert_ne!(imported["type"], "error", "{imported}");
     let b_address = b.status().await["listening"][0]
         .as_str()
         .unwrap()
         .to_string();
-    let moved = h
+    let moved = b
         .pu(&["mesh", "hub", "set", "bravo", "--address", &b_address])
         .await;
     assert!(moved.ok, "{moved:?}");
@@ -403,17 +539,23 @@ async fn given_a_hub_should_meet_c40() {
         status["hub"]["member_id"] == b_id.as_str() && status["hub"]["linked"] == true
     })
     .await;
-    let logs = b.pu(&["logs", &format!("alpha:{agent}")]).await;
-    assert!(logs.ok, "{logs:?}");
-    // H is an ordinary member now, linked to B, and B's presence lists A.
     eventually("H links to B", Duration::from_secs(10), async || {
         let status = h.status().await;
         status["hub"]["is_hub"] == false && status["hub"]["linked"] == true
     })
     .await;
+    let logs = b.pu(&["logs", &format!("alpha:{agent}")]).await;
+    assert!(logs.ok, "{logs:?}");
     let presence = b.pu(&["mesh", "hub", "presence", "--json"]).await;
     assert!(
         presence.ok && presence.stdout.contains(&a_id),
         "{presence:?}"
     );
+    let off = h.pu(&["mesh", "hub", "off"]).await;
+    assert!(off.ok, "{off:?}");
+    eventually("no hub anywhere", Duration::from_secs(10), async || {
+        let (a, b) = (a.status().await, b.status().await);
+        a["hub"].is_null() && b["hub"].is_null()
+    })
+    .await;
 }

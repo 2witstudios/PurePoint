@@ -266,7 +266,7 @@ fn given_backoff_attempts_should_follow_mach_016_with_equal_jitter() {
 }
 
 #[test]
-fn given_reported_addresses_should_dial_only_lanp_ones() {
+fn given_reported_addresses_should_dial_only_lanp_ones_on_the_mesh_port() {
     let reported = [
         "192.168.1.5:47950",
         "8.8.8.8:47950",
@@ -274,9 +274,12 @@ fn given_reported_addresses_should_dial_only_lanp_ones() {
         "[fd00::1]:47950",
         "not-an-address",
         "0.0.0.0:47950",
+        "127.0.0.1:47950",
+        "[::1]:47950",
+        "192.168.1.6:6379",
     ]
     .map(str::to_string);
-    let dialable = crate::mesh::link::dialable(&reported);
+    let dialable = crate::mesh::link::dialable(&reported, 47950);
     assert_eq!(
         dialable,
         [
@@ -284,6 +287,8 @@ fn given_reported_addresses_should_dial_only_lanp_ones() {
             "[fd00::1]:47950".parse().unwrap()
         ]
     );
+    // An ephemeral mesh port (tests) takes any port, still never loopback.
+    assert_eq!(crate::mesh::link::dialable(&reported, 0).len(), 3);
 }
 
 /// C34: B reaches A only through the hub H: the session is spliced by
@@ -510,11 +515,12 @@ async fn given_a_hung_direct_candidate_should_win_on_the_hub_route_after_its_del
     assert_eq!(sessions[0].route.as_deref(), Some("hub"), "{sessions:?}");
 }
 
-/// C36/C38: A's reported address reaches B through presence and is dialled
-/// directly; it wins before the hub route starts.
+/// C36/C38, ruling b: A reports a loopback address (it listens on
+/// loopback here); a member never dials a reported loopback address, so B
+/// reaches A through the hub.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_a_reported_address_should_win_directly_before_the_hub_route() {
-    let (_hub, a, b, _, a_address) = hub_mesh().await;
+async fn given_a_reported_loopback_address_should_never_dial_it() {
+    let (_hub, a, b, _, _) = hub_mesh().await;
     until("B sees A's address", || {
         b.engine
             .mesh_link()
@@ -524,10 +530,10 @@ async fn given_a_reported_address_should_win_directly_before_the_hub_route() {
     })
     .await;
     let candidates = b.engine.mesh_candidates(&a.member_id).await;
-    assert_eq!(candidates.direct, vec![a_address]);
+    assert!(candidates.direct.is_empty(), "{candidates:?}");
     assert!(!candidates.hub.is_empty());
     let route = b.engine.mesh_route(&a.member_id).await.unwrap();
-    assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Direct);
+    assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Hub);
 }
 
 /// C38: a session on the hub route is replaced by a direct one when a
@@ -599,4 +605,216 @@ async fn given_a_member_with_no_listener_should_be_reached_through_the_hub_even_
         assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Hub);
         assert_eq!(route.session.peer.member_id, a.member_id);
     }
+}
+
+/// An admin X that isn't the hub, H the hub, A able to listen, B a member;
+/// all but H linked to H.
+async fn admin_mesh() -> (
+    MeshComputer,
+    MeshComputer,
+    MeshComputer,
+    MeshComputer,
+    SocketAddr,
+) {
+    let x = MeshComputer::create();
+    let hub = MeshComputer::join(&x, "hotel");
+    let a = MeshComputer::join(&x, "alpha");
+    let b = MeshComputer::join(&x, "bravo");
+    let hub_address = listen(&hub).await;
+    let a_address = listen(&a).await;
+    set_hub(&x, &hub, hub_address, &[&hub, &a, &b]).await;
+    for member in [&x, &a, &b] {
+        start_link(member);
+    }
+    hub.engine.start_mesh_edge();
+    until("all link", || {
+        [&x, &a, &b]
+            .iter()
+            .all(|m| hub.engine.mesh_hub_links().is_linked(&m.member_id))
+    })
+    .await;
+    (x, hub, a, b, a_address)
+}
+
+/// Ruling a: an admin that isn't the hub moves the hub: the new policy
+/// goes up its link before the link closes, H hands it on and stops, and
+/// every member links to the new hub. Then X turns the hub off the same
+/// way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_non_hub_admin_moving_or_ending_the_hub_should_reach_everyone() {
+    let (x, hub, a, b, a_address) = admin_mesh().await;
+    a.engine.start_mesh_edge();
+    let moved = x
+        .engine
+        .handle_request(Request::MeshHubSet {
+            member: Some(a.member_id.clone()),
+            addresses: vec![a_address.to_string()],
+        })
+        .await;
+    assert!(
+        matches!(moved, Response::MeshPolicyResult { .. }),
+        "{moved:?}"
+    );
+    until("H has the move", || version(&hub) == version(&x)).await;
+    until("B has the move", || version(&b) == version(&x)).await;
+    until("B links to A", || {
+        a.engine.mesh_hub_links().is_linked(&b.member_id)
+    })
+    .await;
+    until("H links to A", || {
+        a.engine.mesh_hub_links().is_linked(&hub.member_id)
+    })
+    .await;
+    assert!(!hub.engine.is_mesh_hub());
+    // Hub off, from X again: it goes up X's link to A and on to everyone.
+    let off = x
+        .engine
+        .handle_request(Request::MeshHubSet {
+            member: None,
+            addresses: vec![],
+        })
+        .await;
+    assert!(matches!(off, Response::MeshPolicyResult { .. }), "{off:?}");
+    until("everyone has it", || {
+        [&hub, &a, &b].iter().all(|m| version(m) == version(&x))
+    })
+    .await;
+    until("links end", || b.engine.mesh_link().linked().is_none()).await;
+    assert!(a.engine.mesh_policy().unwrap().hub.is_none());
+}
+
+/// Ruling a: with a hub and no link to it, a hub change is signed and
+/// applied here only, and says HUB_UNREACHABLE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_link_to_the_hub_should_say_hub_unreachable() {
+    let x = MeshComputer::create();
+    let hub = MeshComputer::join(&x, "hotel");
+    let hub_address = listen(&hub).await;
+    set_hub(&x, &hub, hub_address, &[]).await;
+    let off = x
+        .engine
+        .handle_request(Request::MeshHubSet {
+            member: None,
+            addresses: vec![],
+        })
+        .await;
+    assert!(
+        matches!(&off, Response::Error { code, .. } if code == crate::engine_state::codes::HUB_UNREACHABLE),
+        "{off:?}"
+    );
+}
+
+/// C40 step 7, with real splices: 32 sessions spliced through the hub at
+/// once, and the hub's local status p99 within C15's 50 ms meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    // Every splice here comes from one loopback source: room for 32 at the
+    // hub's front door and on A (the per-source limits are C25's and C37's
+    // own tests).
+    let roomy = Limits {
+        sessions: 128,
+        member_sessions: 64,
+        member_in_flight: 128,
+        new_per_minute: 1000,
+        ..Limits::default()
+    };
+    let hub_listener = Listener::start(
+        hub.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: roomy,
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let hub_address = hub_listener.bound().await[0];
+    hub.engine.set_mesh_listener_for_test(hub_listener);
+    let a_listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: roomy,
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    a_listener.bound().await;
+    a.engine.set_mesh_listener_for_test(a_listener);
+    hub.engine
+        .mesh_splices()
+        .set_limits(crate::mesh::hub::splice::SpliceLimits {
+            splices: 64,
+            per_target: 64,
+            per_source: 64,
+            pending: 64,
+            ..Default::default()
+        });
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    start_link(&a);
+    until("a links", || {
+        hub.engine.mesh_hub_links().is_linked(&a.member_id)
+    })
+    .await;
+    let project = tempfile::TempDir::new().unwrap();
+    let root = project.path().to_string_lossy().to_string();
+    hub.engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let dials = (0..32).map(|_| {
+        let (engine, member) = (b.engine.clone(), a.member_id.clone());
+        async move {
+            crate::mesh::route::dial_kind(
+                &engine,
+                &member,
+                &crate::mesh::route::Candidates {
+                    direct: vec![],
+                    hub: vec![hub_address],
+                },
+                crate::mesh::route::DialLimits::default(),
+            )
+            .await
+        }
+    });
+    let sessions: Vec<_> = futures_util::future::join_all(dials)
+        .await
+        .into_iter()
+        .map(|dialled| dialled.unwrap().0)
+        .collect();
+    assert!(
+        hub.engine.mesh_splices().live() >= 32,
+        "{} live",
+        hub.engine.mesh_splices().live()
+    );
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        let started = tokio::time::Instant::now();
+        let response = hub
+            .engine
+            .handle_request(Request::Status {
+                project_root: root.clone(),
+                agent_id: None,
+            })
+            .await;
+        samples.push(started.elapsed());
+        assert!(
+            matches!(response, Response::StatusReport { .. }),
+            "{response:?}"
+        );
+        assert!(hub.engine.mesh_splices().live() >= 32);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    samples.sort();
+    let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
+    assert!(
+        p99 <= Duration::from_millis(50),
+        "the hub's status p99 with 32 splices: {p99:?}"
+    );
+    drop(sessions);
 }

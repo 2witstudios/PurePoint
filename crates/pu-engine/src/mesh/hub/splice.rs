@@ -127,18 +127,29 @@ impl Bucket {
 }
 
 struct Pending {
+    slot: u64,
     member: String,
     generation: u64,
     deliver: oneshot::Sender<TcpStream>,
 }
 
+/// One splice's place, held from the moment it is admitted until it ends
+/// (P4 gate, ruling e): the caps count it pending or live, and revocation
+/// finds it at either stage.
+struct Slot {
+    member: String,
+    source: IpAddr,
+    live: bool,
+    task: Option<tokio::task::AbortHandle>,
+}
+
 #[derive(Default)]
 struct State {
+    /// Waiting for a dial-back, by splice ID.
     pending: HashMap<String, Pending>,
+    slots: HashMap<u64, Slot>,
     /// Each member's share of bandwidth, across its splices.
     member_buckets: HashMap<String, Arc<Bucket>>,
-    /// Live splices: id → (target member, source IP, its task).
-    live: HashMap<u64, (String, IpAddr, tokio::task::AbortHandle)>,
     next: u64,
 }
 
@@ -163,52 +174,89 @@ impl Splices {
         *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = limits;
     }
 
-    /// End every splice to `member_id`, and forget its pending ones
-    /// (revocation, C36).
+    /// End every splice to `member_id`, pending or live (revocation, C36).
+    /// Splices *from* a revoked member are closed by their target, whose
+    /// policy refuses it (C36 Rev 2.7 gate ruling).
     pub fn close_member(&self, member_id: &str) {
+        self.close_where(|slot| slot.member == member_id);
+    }
+
+    /// End every splice (leave, or this computer stops being the hub).
+    pub fn close_all(&self) {
+        self.close_where(|_| true);
+    }
+
+    fn close_where(&self, close: impl Fn(&Slot) -> bool) {
         let mut state = self.lock();
-        state
-            .pending
-            .retain(|_, pending| pending.member != member_id);
-        state.live.retain(|_, (member, _, task)| {
-            let keep = member != member_id;
-            if !keep {
+        let closing: Vec<u64> = state
+            .slots
+            .iter()
+            .filter(|(_, slot)| close(slot))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &closing {
+            if let Some(slot) = state.slots.remove(id)
+                && let Some(task) = slot.task
+            {
                 task.abort();
             }
-            keep
-        });
+        }
+        // A pending splice's sender is dropped: its client is closed.
+        state
+            .pending
+            .retain(|_, pending| !closing.contains(&pending.slot));
     }
 
     /// A target refused its dial-back (ruling 7): the client is closed
     /// with nothing sent.
     pub fn refused(&self, splice: &str) {
-        self.lock().pending.remove(splice);
+        let mut state = self.lock();
+        if let Some(pending) = state.pending.remove(splice) {
+            state.slots.remove(&pending.slot);
+        }
     }
 
     /// How many splices are live now.
     pub fn live(&self) -> usize {
-        self.lock().live.len()
+        self.lock().slots.values().filter(|slot| slot.live).count()
     }
 
-    /// Room for a splice from `source` to `member` (C37)?
-    fn room(&self, member: &str, source: IpAddr) -> bool {
+    /// Admit a splice from `source` to `member` and hold its place, if the
+    /// caps allow (C37), checked and taken under one lock (ruling e).
+    fn reserve(&self, member: &str, source: IpAddr) -> Option<u64> {
         let limits = self.limits();
-        let state = self.lock();
-        state.live.len() + state.pending.len() < limits.splices
-            && state.pending.len() < limits.pending
-            && state.live.values().filter(|(m, _, _)| m == member).count()
-                + state
-                    .pending
-                    .values()
-                    .filter(|p| p.member == member)
-                    .count()
-                < limits.per_target
-            && state
-                .live
-                .values()
-                .filter(|(_, ip, _)| *ip == source)
-                .count()
-                < limits.per_source
+        let mut state = self.lock();
+        let slots = state.slots.values();
+        let (mut all, mut pending, mut target, mut from) = (0, 0, 0, 0);
+        for slot in slots {
+            all += 1;
+            pending += usize::from(!slot.live);
+            target += usize::from(slot.member == member);
+            from += usize::from(slot.source == source);
+        }
+        if all >= limits.splices
+            || pending >= limits.pending
+            || target >= limits.per_target
+            || from >= limits.per_source
+        {
+            return None;
+        }
+        state.next += 1;
+        let id = state.next;
+        state.slots.insert(
+            id,
+            Slot {
+                member: member.to_string(),
+                source,
+                live: false,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    fn release(&self, slot: u64) {
+        self.lock().slots.remove(&slot);
     }
 }
 
@@ -237,8 +285,12 @@ fn verify_line(line: &str, key: &SpliceKey, splice: &str, member: &str, mesh_id:
     if *got_splice != splice || *got_member != member || hex.len() != 64 {
         return false;
     }
+    // Bytes, not a str slice: a multi-byte character can't split it (P4
+    // gate).
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let hex = hex.as_bytes();
     let Some(tag) = (0..32)
-        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .map(|i| Some(digit(hex[2 * i])? << 4 | digit(hex[2 * i + 1])?))
         .collect::<Option<Vec<u8>>>()
     else {
         return false;
@@ -284,19 +336,23 @@ pub async fn splice_client(
                 && !policy.is_revoked(&entry.id, &entry.cert_serial)
         })
     });
-    let Some((link, _, generation)) = engine.mesh_hub_links().dial_back_to(member) else {
+    let Some((link, generation)) = engine.mesh_hub_links().dial_back_to(member) else {
         return;
     };
     let splices = engine.mesh_splices();
-    if !admitted || !splices.room(member, source.ip()) {
+    let Some(slot) = admitted
+        .then(|| splices.reserve(member, source.ip()))
+        .flatten()
+    else {
         audit(&engine, member, source, "error:PEER_BUSY");
         return;
-    }
+    };
     let splice = splice_id();
     let (deliver, delivered) = oneshot::channel();
     splices.lock().pending.insert(
         splice.clone(),
         Pending {
+            slot,
             member: member.to_string(),
             generation,
             deliver,
@@ -310,22 +366,15 @@ pub async fn splice_client(
         Ok(()) => tokio::time::timeout(DIAL_BACK_WAIT, delivered).await,
         Err(_) => {
             splices.lock().pending.remove(&splice);
+            splices.release(slot);
             return;
         }
     };
     splices.lock().pending.remove(&splice);
     let Ok(Ok(mut target)) = target else {
+        splices.release(slot);
         audit(&engine, member, source, "error:no_dial_back");
         return;
-    };
-    // The client's first bytes, then bytes both ways and nothing else.
-    if target.write_all(&read).await.is_err() {
-        return;
-    }
-    let id = {
-        let mut state = splices.lock();
-        state.next += 1;
-        state.next
     };
     let limits = splices.limits();
     let buckets = [
@@ -337,14 +386,39 @@ pub async fn splice_client(
             .or_insert_with(|| Arc::new(Bucket::new(limits.member_rate, limits.splice_burst)))
             .clone(),
     ];
-    let copy = tokio::spawn(copy_both(client, target, buckets));
-    splices
-        .lock()
-        .live
-        .insert(id, (member.to_string(), source.ip(), copy.abort_handle()));
+    let (go, ready) = oneshot::channel::<()>();
+    let copy = tokio::spawn(async move {
+        // Nothing is forwarded until the slot is live (cancellable
+        // hand-off, P4 gate).
+        if ready.await.is_err() {
+            return;
+        }
+        // The client's first bytes, then bytes both ways and nothing else.
+        if target.write_all(&read).await.is_err() {
+            return;
+        }
+        copy_both(client, target, buckets).await;
+    });
+    // Live only if revocation hasn't taken the slot meanwhile.
+    let promoted = {
+        let mut state = splices.lock();
+        match state.slots.get_mut(&slot) {
+            Some(entry) => {
+                entry.live = true;
+                entry.task = Some(copy.abort_handle());
+                true
+            }
+            None => false,
+        }
+    };
+    if !promoted {
+        copy.abort();
+        return;
+    }
+    let _ = go.send(());
     audit(&engine, member, source, "ok");
     let _ = copy.await;
-    splices.lock().live.remove(&id);
+    splices.release(slot);
 }
 
 /// Copy bytes both ways until either side closes, or neither sends for
@@ -401,7 +475,14 @@ async fn pump<R, W>(
 
 /// A dial-back connection at the hub's front door (C34): match its
 /// preamble to a pending splice, or close it with nothing sent.
-pub async fn accept_dial_back(engine: Arc<Engine>, tcp: TcpStream, address: SocketAddr) {
+pub async fn accept_dial_back(
+    engine: Arc<Engine>,
+    tcp: TcpStream,
+    address: SocketAddr,
+    front_door: tokio::sync::OwnedSemaphorePermit,
+) {
+    // The front-door slot is released only once the preamble is matched.
+    let _front_door = front_door;
     let mut reader = BufReader::new(tcp);
     let mut line = String::new();
     let read = tokio::time::timeout(
@@ -535,32 +616,64 @@ mod tests {
         splices.set_limits(SpliceLimits {
             splices: 3,
             per_target: 2,
-            per_source: 1,
+            per_source: 2,
             pending: 2,
             ..SpliceLimits::default()
         });
-        let ip: IpAddr = "10.0.0.1".parse().unwrap();
-        let pending = |member: &str| Pending {
-            member: member.into(),
-            generation: 1,
-            deliver: oneshot::channel().0,
-        };
-        assert!(splices.room("m-a", ip));
-        splices.lock().pending.insert("1".into(), pending("m-a"));
-        splices.lock().pending.insert("2".into(), pending("m-a"));
-        assert!(!splices.room("m-a", ip), "per target, and pending");
-        splices.lock().pending.remove("2");
-        assert!(splices.room("m-b", ip));
-        let task = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .spawn(async {})
-            .abort_handle();
-        splices.lock().live.insert(9, ("m-b".into(), ip, task));
-        assert!(!splices.room("m-c", ip), "per source");
-        splices.close_member("m-b");
-        assert_eq!(splices.live(), 0);
+        let one: IpAddr = "10.0.0.1".parse().unwrap();
+        let two: IpAddr = "10.0.0.2".parse().unwrap();
+        let a = splices.reserve("m-a", one).unwrap();
+        splices.reserve("m-a", two).unwrap();
+        assert!(splices.reserve("m-a", two).is_none(), "per target");
+        assert!(
+            splices.reserve("m-b", two).is_none(),
+            "pending, counted per reserve"
+        );
+        // A live one frees a pending place, not the others.
+        splices.lock().slots.get_mut(&a).unwrap().live = true;
+        assert!(splices.reserve("m-b", one).is_some());
+        assert!(
+            splices.reserve("m-c", one).is_none(),
+            "in all, and per source"
+        );
+        assert_eq!(splices.live(), 1);
         splices.close_member("m-a");
-        assert!(splices.lock().pending.is_empty());
+        assert_eq!(splices.live(), 0);
+        splices.close_all();
+        assert!(splices.lock().slots.is_empty());
+    }
+
+    #[test]
+    fn given_concurrent_reserves_should_never_pass_the_caps() {
+        let splices = std::sync::Arc::new(Splices::default());
+        splices.set_limits(SpliceLimits {
+            splices: 64,
+            per_target: 64,
+            per_source: 64,
+            pending: 5,
+            ..SpliceLimits::default()
+        });
+        let threads: Vec<_> = (0..32)
+            .map(|i| {
+                let splices = splices.clone();
+                std::thread::spawn(move || {
+                    let ip: IpAddr = format!("10.0.0.{i}").parse().unwrap();
+                    splices.reserve("m-a", ip).is_some()
+                })
+            })
+            .collect();
+        let won = threads
+            .into_iter()
+            .map(|t| t.join().unwrap_or(false))
+            .filter(|won| *won)
+            .count();
+        assert_eq!(won, 5);
+    }
+
+    #[test]
+    fn given_a_multibyte_mac_field_should_refuse_without_panicking() {
+        let line = format!("PUSPLICE 1 s1 m-a {}é\n", "0".repeat(62));
+        assert_eq!(line.split(' ').nth(4).unwrap().trim_end().len(), 64);
+        assert!(!verify_line(&line, &[7u8; 32], "s1", "m-a", "x"));
     }
 }

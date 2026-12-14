@@ -293,8 +293,10 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     }) = client::send_local_request(socket, &Request::MeshStatus).await
     {
         for row in rows.iter_mut().filter(|row| !row.local) {
+            // The newest outbound session: an upgraded route (C38).
             row.route = sessions
                 .iter()
+                .rev()
                 .find(|s| s.member_id == row.member_id && s.direction == "outbound")
                 .and_then(|s| s.route.clone());
         }

@@ -188,8 +188,9 @@ pub fn server_config(
             key: me.certified_key(),
         }));
     // `pu-hub/1` is accepted here and refused after the handshake by a
-    // computer that isn't the hub (C35), so a link to a moved hub fails
-    // with NOT_THE_HUB rather than a bare TLS alert.
+    // computer that isn't the hub (C35): the refusal is audited as
+    // NOT_THE_HUB and the connection closed; the linking member sees the
+    // link fail and keeps retrying.
     config.alpn_protocols = vec![super::ALPN_PEER.to_vec(), super::ALPN_HUB.to_vec()];
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
@@ -351,20 +352,34 @@ pub fn parse_hosts(text: &str) -> Result<Vec<IpAddr>, String> {
     Ok(hosts)
 }
 
-/// This computer's addresses the listener binds by default: private IPv4
-/// and the tailnet, as the bridge does (C21 P2).
 /// The local sockets a hub binds for `hubAddresses` (`host:port`): each
 /// address's IPs that are on this computer's interfaces, of any class (a
 /// hub may be public, ruling 2), never a wildcard. A name or an IP that
 /// isn't local (a router forwarding to this computer) binds nothing here.
-pub async fn hub_sockets(addresses: &[String]) -> Vec<SocketAddr> {
+pub async fn hub_sockets(
+    addresses: &[String],
+    remembered: &mut HashMap<String, Vec<SocketAddr>>,
+) -> Vec<SocketAddr> {
     let local: Vec<IpAddr> = if_addrs::get_if_addrs()
         .map(|interfaces| interfaces.into_iter().map(|i| i.ip()).collect())
         .unwrap_or_default();
+    remembered.retain(|address, _| addresses.contains(address));
     let mut sockets = Vec::new();
     for address in addresses {
-        let Ok(found) = tokio::net::lookup_host(address.as_str()).await else {
-            continue;
+        // A slow or failed lookup keeps what this name resolved to last, so
+        // a DNS hiccup never unbinds a working hub socket (P4 gate).
+        let found = match tokio::time::timeout(
+            super::link::LOOKUP_DEADLINE,
+            tokio::net::lookup_host(address.as_str()),
+        )
+        .await
+        {
+            Ok(Ok(found)) => {
+                let found: Vec<SocketAddr> = found.collect();
+                remembered.insert(address.clone(), found.clone());
+                found
+            }
+            _ => remembered.get(address).cloned().unwrap_or_default(),
         };
         for socket in found {
             if !socket.ip().is_unspecified()
@@ -378,6 +393,8 @@ pub async fn hub_sockets(addresses: &[String]) -> Vec<SocketAddr> {
     sockets
 }
 
+/// This computer's addresses the listener binds by default: private IPv4
+/// and the tailnet, as the bridge does (C21 P2).
 pub fn interface_addresses() -> Vec<IpAddr> {
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -567,18 +584,40 @@ async fn rebind_loop(
     let mut bound: HashMap<SocketAddr, Bound> = HashMap::new();
     let mut failures = BindFailures::default();
     let mut ignored_hub_addresses = false;
+    let mut remembered = HashMap::new();
+    let mut changes = shared.engine.mesh_changes();
+    let mut first = true;
     loop {
+        if !first {
+            // The next rescan, or at once on a mesh change: a hub turned off
+            // stops serving its public face without waiting (P4 gate).
+            tokio::select! {
+                () = tokio::time::sleep(config.rescan) => {}
+                _ = changes.changed() => {}
+            }
+        }
+        first = false;
         let ips = config.hosts.clone().unwrap_or_else(interface_addresses);
         let mut wanted: Vec<SocketAddr> = ips
             .iter()
             .map(|&ip| SocketAddr::new(ip, config.port))
             .collect();
+        let lan = wanted.clone();
         // The hub's own front door (C33 Rev 2.7 ruling 2): only the computer
-        // the policy names binds `hubAddresses`, which may be public. Its
-        // front-door limits are the same accept loop's, before TLS.
+        // the policy names binds `hubAddresses` and the signed hub
+        // addresses, which may be public. Its front-door limits are the same
+        // accept loop's, before TLS.
         let configured = crate::engine::configured_hub_addresses();
         if shared.engine.is_mesh_hub() {
-            for address in hub_sockets(&configured).await {
+            let mut names = configured.clone();
+            if let Some(policy) = shared.engine.mesh_policy() {
+                for address in &policy.hub_addresses {
+                    if !names.contains(address) {
+                        names.push(address.clone());
+                    }
+                }
+            }
+            for address in hub_sockets(&names, &mut remembered).await {
                 if !wanted.contains(&address) {
                     wanted.push(address);
                 }
@@ -602,7 +641,8 @@ async fn rebind_loop(
                     let address = listener.local_addr().unwrap_or(wanted_address);
                     tracing::info!(%address, "mesh listener bound");
                     failures.bound(ip);
-                    let task = tokio::spawn(accept_loop(listener, shared.clone()));
+                    let hub_face = !lan.contains(&wanted_address);
+                    let task = tokio::spawn(accept_loop(listener, shared.clone(), hub_face));
                     bound.insert(wanted_address, Bound { address, task });
                 }
                 // Loud once per address and kind of failure, then quiet
@@ -631,7 +671,6 @@ async fn rebind_loop(
         if changed && let Some(advertising) = &advertising {
             advertising.update(&addresses);
         }
-        tokio::time::sleep(config.rescan).await;
     }
 }
 
@@ -680,7 +719,19 @@ impl Accepting {
     }
 }
 
-async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) {
+/// The key a source is rate-limited by: its address, or on the hub's
+/// public face its IPv6 /64, which one host can fill (P4 gate, ruling c).
+fn rate_key(ip: IpAddr, hub_face: bool) -> String {
+    match ip {
+        IpAddr::V6(v6) if hub_face => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        ip => ip.to_string(),
+    }
+}
+
+async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>, hub_face: bool) {
     loop {
         let (tcp, address) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -695,7 +746,7 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>) 
             shared.refused_before_tls(address, "error:PEER_BUSY:sessions");
             continue;
         }
-        if !shared.per_ip.allow(&address.ip().to_string()) {
+        if !shared.per_ip.allow(&rate_key(address.ip(), hub_face)) {
             shared.refused_before_tls(address, "error:PEER_BUSY:rate");
             continue;
         }
@@ -737,9 +788,11 @@ async fn front_door(
         _ => return,
     }
     if first[0] == super::hub::splice::PREAMBLE[0] {
-        drop(handshake);
+        // The front-door slot is held until the preamble is matched (ruling
+        // c), so unfinished preambles count against the pending reads.
         if shared.engine.is_mesh_hub() {
-            super::hub::splice::accept_dial_back(shared.engine.clone(), tcp, address).await;
+            super::hub::splice::accept_dial_back(shared.engine.clone(), tcp, address, handshake)
+                .await;
         }
         return;
     }

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::mpsc;
 
-use super::peer::{Hello, PeerError, negotiate, read_control_line, write_json};
+use super::peer::{Hello, PeerError, negotiate, write_json};
 use crate::engine::Engine;
 use crate::engine_state::codes::{HUB_UNREACHABLE, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
 
@@ -306,25 +306,47 @@ async fn wait_to_retry(
 
 /// Connect to the hub at one of `addresses` and serve the link until it
 /// ends. `Ok` when an established link ended; `Err` when none was made.
+/// Each address gets the whole setup (TCP, TLS, mux, hello) within one
+/// deadline; a failure anywhere moves on to the next address.
 async fn connect_and_serve(
     engine: &Arc<Engine>,
     hub: &str,
     addresses: &[String],
 ) -> Result<(), PeerError> {
     let identity = engine.mesh_identity().map_err(super::route::refusal)?;
+    // The target this attempt was started for (P4 gate): a link to a hub
+    // the policy has since moved away from is never published.
+    let target = link_target(engine);
     let mut errors = Vec::new();
     for address in addresses {
-        let resolved = match tokio::net::lookup_host(address).await {
-            Ok(found) => found.collect::<Vec<SocketAddr>>(),
-            Err(error) => {
-                errors.push(format!("{address}: {error}"));
-                continue;
-            }
-        };
+        let resolved =
+            match tokio::time::timeout(LOOKUP_DEADLINE, tokio::net::lookup_host(address)).await {
+                Ok(Ok(found)) => found.collect::<Vec<SocketAddr>>(),
+                Ok(Err(error)) => {
+                    errors.push(format!("{address}: {error}"));
+                    continue;
+                }
+                Err(_) => {
+                    errors.push(format!("{address}: no DNS answer"));
+                    continue;
+                }
+            };
         for socket in resolved {
-            match open(engine, &identity, hub, socket).await {
-                Ok(link) => return serve_member(engine, &identity, link).await,
-                Err(error) => errors.push(error.to_string()),
+            let setup =
+                tokio::time::timeout(SETUP_DEADLINE, open(engine, &identity, hub, socket)).await;
+            match setup {
+                Ok(Ok(link)) => {
+                    if link_target(engine) != target {
+                        link.mux.close();
+                        return Err(PeerError::new(
+                            HUB_UNREACHABLE,
+                            "the hub moved while linking",
+                        ));
+                    }
+                    return serve_member(engine, link, target).await;
+                }
+                Ok(Err(error)) => errors.push(error.to_string()),
+                Err(_) => errors.push(format!("{socket}: no link within {SETUP_DEADLINE:?}")),
             }
         }
     }
@@ -334,12 +356,22 @@ async fn connect_and_serve(
     ))
 }
 
-/// An established link before its hello.
+/// A DNS answer for a hub address (P4 gate, ruling f).
+pub const LOOKUP_DEADLINE: Duration = Duration::from_secs(2);
+/// TCP, TLS, the mux greeting, the control channel and both hellos.
+const SETUP_DEADLINE: Duration = Duration::from_secs(10);
+/// The longest control line on a link: a presence list of 256 members.
+const LINE_LIMIT: u64 = 1024 * 1024;
+
+/// An established link, its hello done.
 struct Opened {
     mux: MuxClient,
     hub: MemberCert,
     key: SpliceKey,
     address: SocketAddr,
+    lines: mpsc::Receiver<String>,
+    write: pu_transport::mux::MuxWriter,
+    hub_version: u64,
 }
 
 async fn open(
@@ -348,29 +380,26 @@ async fn open(
     hub: &str,
     address: SocketAddr,
 ) -> Result<Opened, PeerError> {
-    let connect = async {
-        let tcp = tokio::net::TcpStream::connect(address)
-            .await
-            .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}")))?;
-        let _ = tcp.set_nodelay(true);
-        let config = super::edge::client_config_for(
-            &identity.trust,
-            &identity.me,
-            hub,
-            super::edge::system_clock(),
-            super::ALPN_HUB,
-        )
-        .map_err(|e| PeerError::new(PEER_UNREACHABLE, e.to_string()))?;
-        let name = rustls::pki_types::ServerName::try_from(super::server_name(hub))
-            .map_err(|e| PeerError::new(PEER_IDENTITY, e.to_string()))?;
-        tokio_rustls::TlsConnector::from(Arc::new(config))
-            .connect(name, tcp)
-            .await
-            .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}")))
-    };
-    let tls = tokio::time::timeout(HELLO_DEADLINE, connect)
+    let unreachable =
+        |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}"));
+    let tcp = tokio::net::TcpStream::connect(address)
         .await
-        .map_err(|_| PeerError::new(PEER_UNREACHABLE, format!("{address}: no handshake")))??;
+        .map_err(|e| unreachable(&e))?;
+    let _ = tcp.set_nodelay(true);
+    let config = super::edge::client_config_for(
+        &identity.trust,
+        &identity.me,
+        hub,
+        super::edge::system_clock(),
+        super::ALPN_HUB,
+    )
+    .map_err(|e| PeerError::new(PEER_UNREACHABLE, e.to_string()))?;
+    let name = rustls::pki_types::ServerName::try_from(super::server_name(hub))
+        .map_err(|e| PeerError::new(PEER_IDENTITY, e.to_string()))?;
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .map_err(|e| unreachable(&e))?;
     if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_HUB) {
         return Err(PeerError::new(
             PEER_VERSION,
@@ -394,40 +423,91 @@ async fn open(
     let (read, write) = tokio::io::split(tls);
     let mux = MuxClient::handshake(read, write, ClientConfig::default())
         .await
-        .map_err(|e| PeerError::new(PEER_UNREACHABLE, e.to_string()))?;
-    Ok(Opened {
-        mux,
-        hub: cert,
-        key,
-        address,
-    })
+        .map_err(|e| unreachable(&e))?;
+    let setup = async {
+        let (read, mut write) = mux.open().await.map_err(|e| unreachable(&e))?;
+        let mut lines = read_lines(read);
+        let ours = Control::hello(identity);
+        write_json(&mut write, &ours)
+            .await
+            .map_err(|e| unreachable(&e))?;
+        let theirs = lines
+            .recv()
+            .await
+            .ok_or_else(|| PeerError::new(PEER_UNREACHABLE, "the hub sent no hello"))?;
+        let theirs: Control = serde_json::from_str(theirs.trim())
+            .map_err(|e| PeerError::new(PEER_VERSION, format!("not a hub hello: {e}")))?;
+        let hub_version = agree(&ours, &theirs, &cert)?;
+        Ok::<_, PeerError>((lines, write, hub_version))
+    };
+    match setup.await {
+        Ok((lines, write, hub_version)) => Ok(Opened {
+            mux,
+            hub: cert,
+            key,
+            address,
+            lines,
+            write,
+            hub_version,
+        }),
+        Err(error) => {
+            mux.close();
+            Err(error)
+        }
+    }
+}
+
+/// Read control lines off `read` in a task of their own, so a line is
+/// never lost to another `select!` branch winning mid-line (P4 gate). The
+/// channel closes at the end of the stream, on an error, or on a line over
+/// [`LINE_LIMIT`].
+fn read_lines<R: AsyncRead + Unpin + Send + 'static>(read: R) -> mpsc::Receiver<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut read = BufReader::new(read);
+        loop {
+            let mut line = Vec::new();
+            match (&mut read)
+                .take(LINE_LIMIT)
+                .read_until(b'\n', &mut line)
+                .await
+            {
+                Ok(0) | Err(_) => return,
+                Ok(_) if line.last() != Some(&b'\n') => return,
+                Ok(_) => {}
+            }
+            let Ok(line) = String::from_utf8(line) else {
+                return;
+            };
+            if tx.send(line).await.is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// How long until a certificate expiring at `expires_at` (unix seconds).
+fn until_expiry(expires_at: i64) -> Duration {
+    Duration::from_secs(u64::try_from(expires_at.saturating_sub(super::unix_now())).unwrap_or(0))
 }
 
 async fn serve_member(
     engine: &Arc<Engine>,
-    identity: &super::Identity,
     link: Opened,
+    target: Option<(String, Vec<String>)>,
 ) -> Result<(), PeerError> {
     let Opened {
         mux,
         hub,
         key,
         address,
+        mut lines,
+        mut write,
+        hub_version,
     } = link;
     let unreachable = |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, e.to_string());
-    let (read, mut write) = mux.open().await.map_err(|e| unreachable(&e))?;
-    let mut read = BufReader::new(read);
-    let ours = Control::hello(identity);
-    write_json(&mut write, &ours)
-        .await
-        .map_err(|e| unreachable(&e))?;
-    let theirs = tokio::time::timeout(HELLO_DEADLINE, read_control_line(&mut read))
-        .await
-        .map_err(|_| PeerError::new(PEER_UNREACHABLE, "the hub sent no hello"))?
-        .map_err(|e| unreachable(&e))?;
-    let theirs: Control = serde_json::from_str(theirs.trim())
-        .map_err(|e| PeerError::new(PEER_VERSION, format!("not a hub hello: {e}")))?;
-    let hub_version = agree(&ours, &theirs, &hub)?;
     let (tx, mut rx) = mpsc::channel::<Control>(64);
     engine.mesh_link().up(&hub.member_id, address, key, tx);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
@@ -449,12 +529,13 @@ async fn serve_member(
             .await
             .map_err(|e| unreachable(&e))?;
     }
-    let target = link_target(engine);
+    let expiry = tokio::time::sleep(until_expiry(hub.expires_at));
+    tokio::pin!(expiry);
     let mut tick = tokio::time::interval(TICK);
     loop {
         tokio::select! {
-            line = read_control_line(&mut read) => {
-                let Ok(line) = line else { break };
+            line = lines.recv() => {
+                let Some(line) = line else { break };
                 let Ok(control) = serde_json::from_str::<Control>(line.trim()) else {
                     tracing::debug!(%line, "an unknown control line from the hub");
                     continue;
@@ -467,8 +548,23 @@ async fn serve_member(
                 write_json(&mut write, &control).await.map_err(|e| unreachable(&e))?;
             }
             changed_ok = changed.changed() => {
-                if changed_ok.is_err() || link_target(engine) != target {
-                    break; // A moved hub, or no hub: relink.
+                if changed_ok.is_err() {
+                    break;
+                }
+                if link_target(engine) != target {
+                    // A moved hub, or no hub (ruling a): whatever is queued,
+                    // then the new policy itself, go to the old hub first, so
+                    // it and every member linked to it learn of the move.
+                    while let Ok(control) = rx.try_recv() {
+                        let _ = write_json(&mut write, &control).await;
+                    }
+                    if let Some(envelope) = engine.mesh_envelope() {
+                        let _ = write_json(&mut write, &Control::Policy { envelope }).await;
+                    }
+                    let _ = tokio::io::AsyncWriteExt::flush(&mut write).await;
+                    // Let the hub read it before the link closes.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    break;
                 }
                 let ok = write_json(&mut write, &Control::PolicyAvailable { version: my_version(engine) }).await;
                 ok.map_err(|e| unreachable(&e))?;
@@ -486,6 +582,8 @@ async fn serve_member(
                     break;
                 }
             }
+            // The hub's certificate expired (P4 gate): no link outlives it.
+            () = &mut expiry => break,
             _ = mux.closed() => break,
         }
     }
@@ -584,11 +682,13 @@ impl HubLinks {
         members
     }
 
-    /// The link key and sender of `member_id`, for a splice.
-    pub fn dial_back_to(&self, member_id: &str) -> Option<(mpsc::Sender<Control>, SpliceKey, u64)> {
+    /// The sender and generation of `member_id`'s link, for a splice. The
+    /// key stays here: the splice reaches it only through [`Self::key_of`]
+    /// for the preamble check (ruling 9).
+    pub fn dial_back_to(&self, member_id: &str) -> Option<(mpsc::Sender<Control>, u64)> {
         let links = self.lock();
         let link = links.get(member_id)?;
-        Some((link.sender.clone(), link.key, link.generation))
+        Some((link.sender.clone(), link.generation))
     }
 
     /// The key of `member_id`'s link of `generation`, if it is still up.
@@ -692,13 +792,17 @@ impl HubLinks {
     }
 }
 
-/// Only addresses a member may dial (C36 Rev 2.7 ruling 6): the LANP rule
-/// on this side, the mesh port given, at most [`MAX_ADDRESSES`].
-pub fn dialable(addresses: &[String]) -> Vec<SocketAddr> {
+/// Only addresses a member may dial (C36 Rev 2.7 rulings 6, b): the LANP
+/// rule on this side, never loopback (so a hub can't aim a member at its
+/// own services), on the mesh port `mesh_port` (any port only when it is
+/// 0, an ephemeral test listener), at most [`MAX_ADDRESSES`].
+pub fn dialable(addresses: &[String], mesh_port: u16) -> Vec<SocketAddr> {
     addresses
         .iter()
         .filter_map(|address| address.parse::<SocketAddr>().ok())
         .filter(|address| pu_core::mesh::address::bindable(address.ip()))
+        .filter(|address| !address.ip().is_loopback())
+        .filter(|address| mesh_port == 0 || address.port() == mesh_port)
         .take(MAX_ADDRESSES)
         .collect()
 }
@@ -755,9 +859,8 @@ async fn serve_hub_control(
     address: SocketAddr,
 ) {
     let (read, mut write) = tokio::io::split(stream);
-    let mut read = BufReader::new(read);
-    let Ok(Ok(line)) = tokio::time::timeout(HELLO_DEADLINE, read_control_line(&mut read)).await
-    else {
+    let mut lines = read_lines(read);
+    let Ok(Some(line)) = tokio::time::timeout(HELLO_DEADLINE, lines.recv()).await else {
         return;
     };
     let ours = Control::hello(&identity);
@@ -808,10 +911,12 @@ async fn serve_hub_control(
         .is_ok();
     let mut changed = engine.mesh_changes();
     let mut tick = tokio::time::interval(TICK);
+    let expiry = tokio::time::sleep(until_expiry(cert.expires_at));
+    tokio::pin!(expiry);
     while ok {
         tokio::select! {
-            line = read_control_line(&mut read) => {
-                let Ok(line) = line else { break };
+            line = lines.recv() => {
+                let Some(line) = line else { break };
                 let Ok(control) = serde_json::from_str::<Control>(line.trim()) else { continue };
                 let answer = match control {
                     Control::PresenceUpdate { addresses } => {
@@ -849,6 +954,8 @@ async fn serve_hub_control(
                 ok = write_json(&mut write, &Control::PolicyAvailable { version }).await.is_ok();
             }
             _ = closed.changed() => break,
+            // The member's certificate expired (P4 gate).
+            () = &mut expiry => break,
             _ = tick.tick() => {
                 if engine.admit_peer(&cert).is_err() {
                     break;
