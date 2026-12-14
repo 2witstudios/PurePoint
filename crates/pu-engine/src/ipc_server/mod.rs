@@ -27,6 +27,7 @@ type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
 pub(crate) mod conn;
+mod machines;
 mod relay;
 mod signals;
 mod streams;
@@ -205,6 +206,14 @@ impl IpcServer {
 
     pub async fn run(mut self) -> Result<(), std::io::Error> {
         let mut signals = signals::ShutdownSignals::new()?;
+        // The virtual machine sockets (C41) follow the mesh state for as
+        // long as this server runs.
+        let virtual_sockets = AbortOnDrop(tokio::spawn(machines::serve(
+            self.engine.clone(),
+            self.conn_limit.clone(),
+            self.peer_allowed,
+        )));
+        let _virtual_sockets = virtual_sockets;
 
         loop {
             tokio::select! {
@@ -601,6 +610,15 @@ impl IpcServer {
         }
 
         true
+    }
+}
+
+/// A task that ends with its owner.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

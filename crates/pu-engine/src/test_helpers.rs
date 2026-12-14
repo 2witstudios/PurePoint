@@ -329,6 +329,11 @@ pub(crate) struct MeshComputer {
 
 impl MeshComputer {
     fn new(join: impl FnOnce(&pu_core::mesh::store::MeshStore, &TestKey) -> String) -> Self {
+        // A short home: its virtual machine sockets (C41) must fit a Unix
+        // socket path, which macOS's temporary directory would not.
+        #[cfg(unix)]
+        let dir = TempDir::new_in("/tmp").unwrap();
+        #[cfg(not(unix))]
         let dir = TempDir::new().unwrap();
         let home = dir.path().join("home");
         let store = pu_core::mesh::store::MeshStore::new(&home);

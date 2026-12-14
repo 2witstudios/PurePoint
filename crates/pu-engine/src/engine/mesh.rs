@@ -497,6 +497,11 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// The mesh store, when the daemon has one (it may hold no mesh).
+    pub(crate) fn mesh_store_if_any(&self) -> Option<&MeshStore> {
+        self.mesh.get()
+    }
+
     /// This computer's member ID when it holds the mesh root key (an
     /// admin), else `None`: only an admin's refusals carry a grant hint
     /// (C43 ruling 7).

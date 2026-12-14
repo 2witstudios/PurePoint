@@ -1,0 +1,245 @@
+//! Virtual machine sockets (C41) against real peer engines.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
+
+use pu_core::protocol::{ErrorDetail, Request, Response};
+use pu_transport::{Endpoint, PeerIdentity};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::*;
+use crate::mesh::edge::{Limits, ListenConfig, Listener as MeshListener};
+use crate::principal::NOT_GRANTED;
+use crate::test_helpers::MeshComputer;
+
+/// `computer` listening on loopback, and `caller` keeping its address.
+async fn listen(computer: &MeshComputer, caller: &MeshComputer) -> MeshListener {
+    let listener = MeshListener::start(
+        computer.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    caller
+        .store
+        .add_peer(&computer.member_id, &address.to_string())
+        .unwrap();
+    listener
+}
+
+/// Serve `computer`'s virtual sockets until the handle is dropped.
+fn serve_sockets(computer: &MeshComputer) -> AbortOnDrop {
+    AbortOnDrop(tokio::spawn(serve(
+        computer.engine.clone(),
+        Arc::new(Semaphore::new(64)),
+        PeerIdentity::is_same_user,
+    )))
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn path(on: &MeshComputer, member: &str) -> PathBuf {
+    socket_path(on.store.dir(), member)
+}
+
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never: {what}"));
+}
+
+/// A client on a virtual socket.
+struct Client {
+    read: BufReader<pu_transport::ReadHalf>,
+    write: pu_transport::WriteHalf,
+}
+
+impl Client {
+    async fn connect(path: &Path) -> Self {
+        let stream = pu_transport::connect(&Endpoint::for_socket(path).unwrap())
+            .await
+            .unwrap();
+        let (read, write) = stream.into_split();
+        Self {
+            read: BufReader::new(read),
+            write,
+        }
+    }
+
+    async fn line(&mut self) -> Option<Response> {
+        let mut line = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(10), self.read.read_line(&mut line))
+            .await
+            .expect("no line");
+        match read {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+        }
+    }
+
+    async fn send(&mut self, request: &Request) -> Response {
+        let mut line = serde_json::to_vec(request).unwrap();
+        line.push(b'\n');
+        self.write.write_all(&line).await.unwrap();
+        self.line().await.expect("the connection closed")
+    }
+}
+
+fn refusal(response: &Response) -> (&str, ErrorDetail) {
+    match response {
+        Response::Error { code, detail, .. } => {
+            (code, detail.as_deref().cloned().unwrap_or_default())
+        }
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by_one() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let _a_listens = listen(&a, &b).await;
+    let _sockets = serve_sockets(&b);
+    let to_a = path(&b, &a.member_id);
+    until("A's socket on B", || to_a.exists()).await;
+    assert!(
+        !path(&b, &b.member_id).exists(),
+        "no socket for this computer"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&to_a).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "owner-only");
+    }
+
+    let mut client = Client::connect(&to_a).await;
+    // Health is A's, relayed: it names A's machine.
+    match client.send(&Request::Health).await {
+        Response::HealthReport { machine_id, .. } => {
+            assert_eq!(machine_id.as_deref(), Some(a.member_id.as_str()))
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same connection carries the next request: an admin request is
+    // refused here, before any dial, and the connection stays open.
+    let shutdown = client.send(&Request::Shutdown).await;
+    let (code, detail) = refusal(&shutdown);
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(detail.op.as_deref(), Some("shutdown"));
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    let status = client.send(&Request::MeshStatus).await;
+    assert_eq!(
+        refusal(&status).0,
+        NOT_GRANTED,
+        "no Mesh* on a virtual socket"
+    );
+    // A refuses an operation outside B's grants, and says what it was.
+    let kill = client
+        .send(&Request::Kill {
+            project_root: "/nonexistent".into(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: Vec::new(),
+        })
+        .await;
+    let (code, detail) = refusal(&kill);
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(detail.op.as_deref(), Some("kill"));
+    assert_eq!(detail.grant_hint, None, "B holds no root key");
+    // And still the connection answers.
+    assert!(matches!(
+        client.send(&Request::Health).await,
+        Response::HealthReport { .. }
+    ));
+    // A garbled line is answered, not relayed.
+    client.write.write_all(b"{not json\n").await.unwrap();
+    let garbled = client.line().await.unwrap();
+    assert_eq!(refusal(&garbled).0, "PARSE_ERROR");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_member_with_no_route_should_answer_peer_unreachable_per_request() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let _sockets = serve_sockets(&b);
+    let to_a = path(&b, &a.member_id);
+    until("A's socket on B", || to_a.exists()).await;
+
+    let mut client = Client::connect(&to_a).await;
+    let health = client.send(&Request::Health).await;
+    let (code, detail) = refusal(&health);
+    assert_eq!(code, crate::engine_state::codes::PEER_UNREACHABLE);
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    // A second client is accepted meanwhile.
+    let mut other = Client::connect(&to_a).await;
+    assert_eq!(
+        refusal(&other.send(&Request::Health).await).0,
+        crate::engine_state::codes::PEER_UNREACHABLE
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_revoked_member_should_close_its_socket_with_revoked() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    // B learns C's roster entry.
+    b.engine
+        .apply_mesh_policy(&a.store.envelope().unwrap().unwrap())
+        .await
+        .unwrap();
+    let _sockets = serve_sockets(&b);
+    let to_c = path(&b, &c.member_id);
+    until("C's socket on B", || to_c.exists()).await;
+    let mut open = Client::connect(&to_c).await;
+
+    let (envelope, _) = a.store.revoke(&c.member_id, "lost", unix_now()).unwrap();
+    b.engine.apply_mesh_policy(&envelope).await.unwrap();
+
+    let last = open.line().await.expect("a closing line");
+    let (code, detail) = refusal(&last);
+    assert_eq!(code, crate::engine_state::codes::REVOKED);
+    assert_eq!(detail.member_id.as_deref(), Some(c.member_id.as_str()));
+    assert!(open.line().await.is_none(), "then the connection ends");
+    until("C's socket removed", || !to_c.exists()).await;
+    assert!(path(&b, &a.member_id).exists(), "A's stays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_this_computer_leaves_should_close_every_socket_with_not_in_mesh() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let _sockets = serve_sockets(&b);
+    let to_a = path(&b, &a.member_id);
+    until("A's socket on B", || to_a.exists()).await;
+    let mut open = Client::connect(&to_a).await;
+
+    let left = b
+        .engine
+        .handle_request(Request::MeshLeave { forget_root: false })
+        .await;
+    assert!(matches!(left, Response::MeshResult { .. }), "{left:?}");
+
+    let last = open.line().await.expect("a closing line");
+    assert_eq!(refusal(&last).0, crate::engine_state::codes::NOT_IN_MESH);
+    until("A's socket removed", || !to_a.exists()).await;
+}
+
+fn unix_now() -> i64 {
+    super::now()
+}
