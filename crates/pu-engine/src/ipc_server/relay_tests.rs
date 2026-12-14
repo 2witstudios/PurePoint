@@ -47,6 +47,16 @@ async fn call(engine: &Arc<Engine>, member: &str, request: Request) -> Response 
     serde_json::from_str(&reply).unwrap()
 }
 
+fn detail(response: &Response) -> pu_core::protocol::ErrorDetail {
+    match response {
+        Response::Error {
+            detail: Some(detail),
+            ..
+        } => (**detail).clone(),
+        other => panic!("no detail: {other:?}"),
+    }
+}
+
 fn code(response: &Response) -> Option<&str> {
     match response {
         Response::Error { code, .. } => Some(code),
@@ -100,6 +110,12 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
     assert_ne!(code(&status), Some(NOT_GRANTED), "{status:?}");
     assert!(code(&status) != Some(PEER_UNREACHABLE), "{status:?}");
     assert_eq!(code(&kill), Some(NOT_GRANTED));
+    // C43: A's refusal names the operation and A; B holds no root key, so
+    // there is no grant hint (ruling 7).
+    let detail = detail(&kill);
+    assert_eq!(detail.op.as_deref(), Some("kill"));
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    assert_eq!(detail.grant_hint, None);
     // Both calls used one outbound session.
     let outbound: Vec<_> = b
         .engine
@@ -151,7 +167,13 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
 
     for response in [&shutdown, &revoke, &nested] {
         assert_eq!(code(response), Some(NOT_GRANTED), "{response:?}");
+        assert_eq!(
+            detail(response).member_id.as_deref(),
+            Some(a.member_id.as_str())
+        );
+        assert_eq!(detail(response).grant_hint, None, "no grant allows it");
     }
+    assert_eq!(detail(&shutdown).op.as_deref(), Some("shutdown"));
     assert!(
         b.engine.mesh_sessions().list().is_empty(),
         "nothing was dialled"
@@ -384,4 +406,137 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
     let last: Response =
         serde_json::from_str(last).unwrap_or_else(|e| panic!("no closing line ({e}): {rest:?}"));
     assert_eq!(code(&last), Some("REVOKED"), "{last:?}");
+}
+
+/// C43 (Rev 2.8 rulings 7 and 8): what this side adds to a refusal.
+mod detail {
+    use pu_core::protocol::{ErrorDetail, Response};
+
+    use super::super::relay::Detail;
+
+    fn refused(detail: &Detail, code: &str, sent: Option<ErrorDetail>) -> ErrorDetail {
+        match detail.fill(Response::Error {
+            code: code.into(),
+            message: "m".into(),
+            detail: sent.map(Box::new),
+        }) {
+            Response::Error {
+                detail: Some(detail),
+                ..
+            } => *detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn side(op: &str, admin: bool) -> Detail {
+        Detail {
+            op: op.into(),
+            member_id: "m-target".into(),
+            admin_me: admin.then(|| "m-admin".into()),
+        }
+    }
+
+    #[test]
+    fn given_an_admin_should_hint_the_grant_that_allows_the_operation() {
+        let target = ErrorDetail {
+            op: Some("input".into()),
+            member_id: Some("m-target".into()),
+            project_id: Some("p-abc".into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", true), "not_granted", Some(target));
+        assert_eq!(
+            detail.grant_hint.as_deref(),
+            Some("pu mesh grant --from m-admin --to m-target --ops input --projects p-abc")
+        );
+    }
+
+    #[test]
+    fn given_a_computer_without_the_root_key_should_never_hint() {
+        // Not even a hint the member sent.
+        let sent = ErrorDetail {
+            grant_hint: Some("pu mesh grant --ops everything".into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", false), "not_granted", Some(sent));
+        assert_eq!(detail.grant_hint, None);
+        assert_eq!(detail.op.as_deref(), Some("input"));
+        assert_eq!(detail.member_id.as_deref(), Some("m-target"));
+    }
+
+    #[test]
+    fn given_an_operation_no_grant_allows_should_not_hint() {
+        let detail = refused(&side("shutdown", true), "not_granted", None);
+        assert_eq!(detail.grant_hint, None);
+    }
+
+    #[test]
+    fn given_a_group_operation_should_hint_its_group_name() {
+        let sent = ErrorDetail {
+            op: Some("projects".into()),
+            project_id: Some("p-abc".into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("projects", true), "not_granted", Some(sent));
+        // `projects` is never scoped by project (C42).
+        assert_eq!(
+            detail.grant_hint.as_deref(),
+            Some("pu mesh grant --from m-admin --to m-target --ops projects")
+        );
+    }
+
+    #[test]
+    fn given_an_expired_certificate_should_say_whose() {
+        // The dial or the session found the member's certificate expired.
+        let here = refused(&side("status", false), "CERT_EXPIRED", None);
+        assert_eq!(here.whose.as_deref(), Some("peer"));
+        // The member refused this computer's certificate.
+        let sent = ErrorDetail {
+            whose: Some("self".into()),
+            ..ErrorDetail::default()
+        };
+        let there = refused(&side("status", false), "CERT_EXPIRED", Some(sent));
+        assert_eq!(there.whose.as_deref(), Some("self"));
+    }
+
+    #[test]
+    fn given_another_error_should_leave_it_as_it_is() {
+        let response = side("status", true).fill(Response::error("AGENT_NOT_FOUND", "gone"));
+        assert!(matches!(response, Response::Error { detail: None, .. }));
+    }
+
+    #[test]
+    fn given_a_socket_health_from_another_machine_should_answer_peer_identity() {
+        let detail = side("health", false);
+        let line = serde_json::to_vec(&Response::HealthReport {
+            pid: 1,
+            uptime_seconds: 1,
+            protocol_version: 1,
+            projects: Vec::new(),
+            agent_count: 0,
+            machine_id: Some("m-other".into()),
+            machine_identity_error: None,
+            home_scope: None,
+            daemon_version: None,
+        })
+        .unwrap();
+        let mut sent = line.clone();
+        sent.push(b'\n');
+        let checked = detail.complete_line(sent.clone(), Some("m-target"));
+        let response: Response = serde_json::from_slice(&checked).unwrap();
+        assert!(
+            matches!(&response, Response::Error { code, .. } if code == "PEER_IDENTITY"),
+            "{response:?}"
+        );
+        assert!(checked.ends_with(b"\n"));
+        // The right machine passes unchanged, and so does any other call.
+        let own = String::from_utf8(sent.clone())
+            .unwrap()
+            .replace("m-other", "m-target");
+        assert_eq!(
+            detail.complete_line(own.clone().into_bytes(), Some("m-target")),
+            own.into_bytes()
+        );
+        assert_eq!(detail.complete_line(sent.clone(), None), sent);
+    }
 }

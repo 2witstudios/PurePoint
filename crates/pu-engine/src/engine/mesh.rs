@@ -20,7 +20,7 @@ use base64::Engine as _;
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
 use pu_core::mesh::root::{MemberCert, MeshError};
 use pu_core::mesh::store::MeshStore;
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{ErrorDetail, Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
@@ -497,6 +497,18 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// This computer's member ID when it holds the mesh root key (an
+    /// admin), else `None`: only an admin's refusals carry a grant hint
+    /// (C43 ruling 7).
+    pub(crate) fn mesh_admin_member_id(&self) -> Option<String> {
+        if !self.mesh.get()?.holds_root() {
+            return None;
+        }
+        self.mesh_identity()
+            .ok()
+            .map(|identity| identity.me.member_id)
+    }
+
     /// What this computer may call on `member` by the signed policy in
     /// force (C43): a hint, never a decision.
     pub(crate) fn mesh_effective_grants(&self, member: &str) -> Response {
@@ -896,10 +908,25 @@ impl Engine {
         principal: &Principal,
         request: &Request,
     ) -> Result<(), Refusal> {
-        self.refuse_revoked(principal)?;
         let Principal::Peer(peer) = principal else {
             return Ok(());
         };
+        // What a refusal names (C43): the operation, this computer, and the
+        // project when the channel resolved one.
+        let detail = |me: Option<String>, whose: Option<&str>| ErrorDetail {
+            op: Some(crate::principal::operation_name(request)),
+            member_id: me,
+            project_id: match &peer.project {
+                Some(ResolvedProject::Id(id)) => Some(id.clone()),
+                _ => None,
+            },
+            grant_hint: None,
+            whose: whose.map(str::to_string),
+        };
+        if let Err(refusal) = self.refuse_revoked(principal) {
+            let me = self.mesh_identity().ok().map(|id| id.me.member_id);
+            return Err(Box::new(refusal.with_detail(detail(me, None))));
+        }
         let grants = self.peer_grants();
         // The project matters only to a grant or deny that names projects;
         // a peer channel has resolved it already (MESH-ISSUE.29).
@@ -911,7 +938,13 @@ impl Engine {
         };
         principal
             .authorize(request, grants.as_ref(), project.scope())
-            .map_err(|denied| Box::new(denied.into_response()))
+            .map_err(|denied| {
+                let me = grants.as_ref().map(|grants| grants.me.clone());
+                // An expired certificate here is the caller's own: `self`
+                // to the client that reads it (ruling 8).
+                let whose = (denied == crate::principal::Denied::CertExpired).then_some("self");
+                Box::new(denied.into_response().with_detail(detail(me, whose)))
+            })
     }
 
     /// The signed policy, local denies and this computer's member ID, or

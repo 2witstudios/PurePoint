@@ -1071,7 +1071,7 @@ pub struct MeshHubStatus {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MeshFrame {
     Snapshot { members: Vec<MeshMemberState> },
-    Event(MeshMemberState),
+    Event(Box<MeshMemberState>),
 }
 
 /// One computer as this daemon last found it (C44). Every field but
@@ -1725,6 +1725,18 @@ pub struct ErrorDetail {
 }
 
 impl Response {
+    /// This response with `detail` set, if it is an error.
+    pub fn with_detail(self, detail: ErrorDetail) -> Self {
+        match self {
+            Self::Error { code, message, .. } => Self::Error {
+                code,
+                message,
+                detail: Some(Box::new(detail)),
+            },
+            other => other,
+        }
+    }
+
     /// An error without detail.
     pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Error {

@@ -192,7 +192,7 @@ pub fn operation_name(request: &Request) -> String {
         | Request::AddProject { .. }
         | Request::ReopenProject { .. }
         | Request::ReorderProjects { .. } => return OP_PROJECTS.into(),
-        Request::OpenMachineHome { .. }
+        Request::OpenMachineHome
         | Request::SpawnMachineHome { .. }
         | Request::SpawnShell { .. } => return OP_MACHINE_HOME.into(),
         Request::PushRegister { .. } | Request::PushUnregister { .. } => {
@@ -200,8 +200,36 @@ pub fn operation_name(request: &Request) -> String {
         }
         _ => {}
     }
+    snake(variant_name(request))
+}
+
+/// The variants C42 grants by group name, never by their own tag.
+const GROUPED: &[&str] = &[
+    "Init",
+    "AddProject",
+    "ReopenProject",
+    "ReorderProjects",
+    "OpenMachineHome",
+    "SpawnMachineHome",
+    "SpawnShell",
+    "PushRegister",
+    "PushUnregister",
+];
+
+/// Whether a grant naming `op` can allow anything: an operation's name, or
+/// one of C42's group names (a grant hint is offered only for these).
+pub fn is_grantable(op: &str) -> bool {
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
+    [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
+        || PEER_OPERATIONS
+            .iter()
+            .any(|name| !GROUPED.contains(name) && snake(name) == op)
+}
+
+/// `FsWrite` → `fs_write`.
+fn snake(variant: &str) -> String {
     let mut name = String::new();
-    for (index, ch) in variant_name(request).char_indices() {
+    for (index, ch) in variant.char_indices() {
         if ch.is_ascii_uppercase() {
             if index > 0 {
                 name.push('_');
