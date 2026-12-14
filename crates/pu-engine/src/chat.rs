@@ -9162,6 +9162,28 @@ rl.on('line', (line) => {
         (chat, pid_file)
     }
 
+    /// MESH-ISSUE.35: what a stand-in agent that stalled had got to, so a
+    /// failure on a CI runner says where it stopped.
+    async fn what_the_agent_did(
+        chat: &ChatSession,
+        pid_file: &std::path::Path,
+        started: Instant,
+    ) -> String {
+        let snapshot = chat.snapshot().await;
+        format!(
+            "after {:?}; agent pid {:?}; running {}; pid file {}; snapshot {}",
+            started.elapsed(),
+            chat.pid().await,
+            snapshot.is_running(),
+            if pid_file.exists() {
+                "written"
+            } else {
+                "missing"
+            },
+            serde_json::to_string(&snapshot).unwrap_or_default(),
+        )
+    }
+
     async fn left_running(pid_file: &std::path::Path) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let pid: u32 = loop {
@@ -9192,8 +9214,9 @@ rl.on('line', (line) => {
 
         // when: the agent starts a command and exits on its own
         let (_, mut updates) = chat.subscribe().await;
+        let started = Instant::now();
         chat.send("hello").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
+        if tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let update = updates.recv().await.expect("update stream open");
                 if matches!(update.event, Event::TurnEnded { .. }) {
@@ -9203,7 +9226,13 @@ rl.on('line', (line) => {
             chat.exited().await;
         })
         .await
-        .expect("the agent exited");
+        .is_err()
+        {
+            panic!(
+                "the agent did not end its turn and exit: {}",
+                what_the_agent_did(&chat, &pid_file, started).await
+            );
+        }
 
         // then
         assert!(
@@ -9217,11 +9246,17 @@ rl.on('line', (line) => {
         // given: an agent that starts a command and keeps running
         let dir = tempfile::tempdir().unwrap();
         let (chat, pid_file) = node_session(dir.path(), true);
+        let started = Instant::now();
         chat.send("hello").await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !pid_file.exists() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        assert!(
+            pid_file.exists(),
+            "the agent never started its command: {}",
+            what_the_agent_did(&chat, &pid_file, started).await
+        );
 
         // when
         chat.stop().await;
