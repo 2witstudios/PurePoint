@@ -1,22 +1,33 @@
 // The agent chat header and usage popover (Conversation.dc.html, States.dc.html; CHAT-4.2): the
-// title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the
-// usage button with context ring and the cost. Each appears only with its
-// data and capability (model/agentChatSession).
-import { type ReactNode, useEffect, useRef, useState } from 'react';
-import type {
-  ContextBreakdownModel,
-  LimitChipModel,
-  LimitRow,
-  McpRow,
+// title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the limit
+// and shells chips, the cost and ⋯, on one row at every width: items shorten by the header's own
+// width and then move into ⋯, and only the title truncates (Swift `AgentChatHeaderBar`). Under
+// the row, the context line: the bottom border, filled with the share of the context in use and
+// marked where the agent compacts; it opens Usage. Each appears only with its data and capability
+// (model/agentChatSession).
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import {
+  type ContextBreakdownModel,
+  headerOverflow,
+  type LimitChipModel,
+  limitChipText,
+  type LimitRow,
+  type McpRow,
 } from '../../model/agentChatControls.ts';
 import { formatTokens } from '../../model/agentChatFormat.ts';
-import type {
-  ChatStatus,
-  McpSummary,
-  UsageRow,
-  UsageSummary,
+import {
+  type ChatStatus,
+  type ContextLine,
+  type HeaderTier,
+  headerTier,
+  type McpSummary,
+  showsSecondaryChips,
+  statusLabel,
+  type UsageRow,
+  type UsageSummary,
 } from '../../model/agentChatSession.ts';
-import { ChatIcon } from './agentChatParts.tsx';
+import { type ChatMenuItem, ChatIcon } from './agentChatParts.tsx';
+import { AgentChatShells, type ShellsProps, ShellsList } from './AgentChatShells.tsx';
 
 /** The ring of a share of the context, `size` across. */
 function ContextRing({
@@ -80,6 +91,12 @@ export interface UsagePopoverData {
   /** Read the context breakdown when the popover opens (`context_breakdown`). */
   readonly loadBreakdown?: (() => Promise<ContextBreakdownModel | null>) | undefined;
 }
+
+/** Which part of Usage is open: all of it, or with focus on Limits. */
+type UsageOpen = 'usage' | 'limits' | null;
+
+/** The running shells, listed in Usage once the header has no room for their chip. */
+type PopoverShells = ShellsProps | null;
 
 function ContextBreakdown({ model }: { model: ContextBreakdownModel }) {
   return (
@@ -207,10 +224,12 @@ export function UsagePopover({
   data,
   onClose,
   focusLimits = false,
+  shells = null,
 }: {
   data: UsagePopoverData;
   onClose: () => void;
   focusLimits?: boolean;
+  shells?: PopoverShells;
 }) {
   const { usage, model, mcp, account, onCompact, loadBreakdown } = data;
   const limits = data.limits ?? [];
@@ -247,7 +266,7 @@ export function UsagePopover({
           )}
           <div>
             <div className="agent-chat-usage-headline">{usage.headline}</div>
-            <div className="agent-chat-usage-caption">context used</div>
+            <div className="agent-chat-usage-caption">{usage.caption}</div>
           </div>
         </div>
       )}
@@ -261,6 +280,15 @@ export function UsagePopover({
       )}
       {limits.length > 0 && <div className="agent-chat-usage-divider" />}
       {limits.length > 0 && <Limits rows={limits} focus={focusLimits} />}
+      {shells !== null && shells.shells.length > 0 && (
+        <>
+          <div className="agent-chat-usage-divider" />
+          <div className="agent-chat-usage-section">
+            <div className="agent-chat-usage-section-title">Background shells</div>
+            <ShellsList {...shells} />
+          </div>
+        </>
+      )}
       {details && <div className="agent-chat-usage-divider" />}
       {details && (
         <div className="agent-chat-usage-rows">
@@ -294,21 +322,49 @@ export function UsagePopover({
   );
 }
 
-function UsageButton({ data }: { data: UsagePopoverData }) {
-  const [open, setOpen] = useState<'usage' | 'limits' | null>(null);
+/**
+ * The Limit chip ("Limit 87%", "87%", then the clock alone) and, without a context line, a plain
+ * Usage chip; the usage popover opens under them.
+ */
+function UsageAnchor({
+  data,
+  tier,
+  open,
+  openFrom,
+  close,
+  showUsageChip,
+  shells,
+  line,
+}: {
+  data: UsagePopoverData;
+  tier: HeaderTier;
+  open: UsageOpen;
+  /** Open (or, given null, close) the popover, returning focus to `trigger` when it closes. */
+  openFrom: (open: UsageOpen, trigger: HTMLElement | null) => void;
+  /** Close it; `returnFocus` moves focus back to what opened it. */
+  close: (returnFocus: boolean) => void;
+  showUsageChip: boolean;
+  shells: PopoverShells;
+  /** The context line, which opens the popover from outside the anchor. */
+  line: RefObject<HTMLButtonElement | null>;
+}) {
   const anchor = useRef<HTMLSpanElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open === null) return;
-    const close = (event: MouseEvent) => {
-      if (!anchor.current?.contains(event.target as Node)) setOpen(null);
+    const outside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!anchor.current?.contains(target) && !line.current?.contains(target)) close(false);
     };
-    document.addEventListener('mousedown', close);
+    document.addEventListener('mousedown', outside);
     return () => {
-      document.removeEventListener('mousedown', close);
+      document.removeEventListener('mousedown', outside);
     };
-  }, [open]);
+  }, [open, close, line]);
   const { usage, limitChip } = data;
+  const toggle = (which: 'usage' | 'limits', element: HTMLElement) => {
+    openFrom(open === which ? null : which, element);
+  };
+  const chipText = limitChip == null ? null : limitChipText(limitChip, tier);
   return (
     <span className="agent-chat-menu-anchor agent-chat-usage-anchor" ref={anchor}>
       {limitChip != null && (
@@ -318,47 +374,45 @@ function UsageButton({ data }: { data: UsagePopoverData }) {
           aria-label={limitChip.accessibleLabel}
           aria-expanded={open === 'limits'}
           aria-haspopup="dialog"
-          onClick={() => {
-            setOpen((value) => (value === 'limits' ? null : 'limits'));
+          onClick={(event) => {
+            toggle('limits', event.currentTarget);
           }}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowDown' || open === 'limits') return;
             event.preventDefault();
-            setOpen('limits');
+            openFrom('limits', event.currentTarget);
           }}
         >
           <ChatIcon name="clock" size={13} />
-          <span aria-hidden="true">{limitChip.label}</span>
+          {chipText !== null && <span aria-hidden="true">{chipText}</span>}
         </button>
       )}
-      <button
-        ref={button}
-        type="button"
-        className="agent-chat-context"
-        aria-label={usage?.label ?? 'Usage'}
-        aria-expanded={open === 'usage'}
-        aria-haspopup="dialog"
-        onClick={() => {
-          setOpen((value) => (value === 'usage' ? null : 'usage'));
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== 'ArrowDown' || open === 'usage') return;
-          event.preventDefault();
-          setOpen('usage');
-        }}
-      >
-        {usage !== null && usage.percent !== null && (
-          <ContextRing percent={usage.percent} size={16} stroke={5} accent={false} />
-        )}
-        <span aria-hidden="true">{usage?.badge ?? 'Usage'}</span>
-      </button>
+      {showUsageChip && (
+        <button
+          type="button"
+          className="agent-chat-context"
+          aria-label={usage?.label ?? 'Usage'}
+          aria-expanded={open === 'usage'}
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            toggle('usage', event.currentTarget);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowDown' || open === 'usage') return;
+            event.preventDefault();
+            openFrom('usage', event.currentTarget);
+          }}
+        >
+          <span aria-hidden="true">{usage?.badge ?? 'Usage'}</span>
+        </button>
+      )}
       {open !== null && (
         <UsagePopover
           data={data}
           focusLimits={open === 'limits'}
+          shells={shells}
           onClose={() => {
-            setOpen(null);
-            button.current?.focus();
+            close(true);
           }}
         />
       )}
@@ -366,11 +420,13 @@ function UsageButton({ data }: { data: UsagePopoverData }) {
   );
 }
 
-export function StatusPill({ status }: { status: ChatStatus }) {
+export function StatusPill({ status, tier = 'full' }: { status: ChatStatus; tier?: HeaderTier }) {
+  const label = statusLabel(status, tier);
   return (
     <span
       className="agent-chat-status"
       data-kind={status.kind}
+      data-dot-only={label === null ? true : undefined}
       role="status"
       aria-label={status.accessibleLabel}
     >
@@ -379,9 +435,82 @@ export function StatusPill({ status }: { status: ChatStatus }) {
       ) : (
         <span className="agent-chat-status-dot" aria-hidden="true" />
       )}
-      <span aria-hidden="true">{status.label}</span>
+      {label !== null && <span aria-hidden="true">{label}</span>}
     </span>
   );
+}
+
+/**
+ * The header's bottom border with a context window: a 2px track, the fill (pulsing while the agent
+ * compacts) and a red mark where the agent compacts. Its click target is taller than the line.
+ */
+function ContextLineButton({
+  line,
+  expanded,
+  onOpen,
+  buttonRef,
+}: {
+  line: ContextLine;
+  expanded: boolean;
+  onOpen: (element: HTMLElement) => void;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+}) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className="agent-chat-context-line"
+      data-testid="agent-chat-context-line"
+      data-tone={line.tone}
+      title={line.helpText}
+      aria-label={line.accessibleLabel}
+      aria-haspopup="dialog"
+      aria-expanded={expanded}
+      onClick={(event) => {
+        onOpen(event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown' || expanded) return;
+        event.preventDefault();
+        onOpen(event.currentTarget);
+      }}
+    >
+      <span className="agent-chat-context-line-track" aria-hidden="true" />
+      <span
+        className="agent-chat-context-line-fill"
+        aria-hidden="true"
+        style={{ width: `${(line.fraction * 100).toFixed(2)}%` }}
+      />
+      {line.mark !== null && (
+        <span
+          className="agent-chat-context-line-mark"
+          aria-hidden="true"
+          style={{
+            left: `clamp(0px, calc(${(line.mark * 100).toFixed(2)}% - 1px), calc(100% - 2px))`,
+          }}
+        />
+      )}
+    </button>
+  );
+}
+
+/** The header's width tier, from its own width; full until measured. */
+function useHeaderTier() {
+  const element = useRef<HTMLElement>(null);
+  const [tier, setTier] = useState<HeaderTier>('full');
+  useEffect(() => {
+    const target = element.current;
+    if (target === null || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect !== undefined) setTier(headerTier(rect.width));
+    });
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+  return { element, tier };
 }
 
 export function AgentChatHeader({
@@ -390,6 +519,7 @@ export function AgentChatHeader({
   status,
   usage,
   cost,
+  contextLine,
   shells,
   more,
 }: {
@@ -398,24 +528,98 @@ export function AgentChatHeader({
   status: ChatStatus;
   usage: UsagePopoverData | null;
   cost: string | null;
-  /** The background shells chip, when shells run. */
-  shells?: ReactNode;
-  /** The ⋯ menu, when the agent offers anything for it. */
-  more?: ReactNode;
+  /** The bottom border's fill and mark; null keeps a plain border. */
+  contextLine: ContextLine | null;
+  /** The running background shells, when any run. */
+  shells?: ShellsProps | null;
+  /**
+   * The ⋯ menu, given the items the row has no room for (first in the menu); null when there is
+   * nothing to offer.
+   */
+  more?: (overflow: readonly ChatMenuItem[]) => ReactNode;
 }) {
+  const { element, tier } = useHeaderTier();
+  const [open, setOpen] = useState<UsageOpen>(null);
+  const line = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const [close] = useState(() => (returnFocus: boolean) => {
+    setOpen(null);
+    if (returnFocus) trigger.current?.focus();
+  });
+  const openFrom = (value: UsageOpen, element: HTMLElement | null) => {
+    if (value === null) {
+      close(false);
+      return;
+    }
+    trigger.current = element;
+    setOpen(value);
+  };
+  const secondary = showsSecondaryChips(tier);
+  const runningShells = shells != null && shells.shells.length > 0 ? shells : null;
+  const overflow: ChatMenuItem[] = headerOverflow({
+    tier,
+    contextPercent: usage?.usage?.percent ?? null,
+    cost,
+    // The plan chip sits above the composer on Windows at every width, never in the header.
+    plan: null,
+    shellCount: runningShells?.shells.length ?? 0,
+  })
+    .filter((item) => item.kind !== 'usage' || usage !== null)
+    .map((item) => ({
+      id: `overflow-${item.kind}`,
+      label: item.title,
+      ...(item.detail === null ? {} : { detail: item.detail }),
+      accessibleLabel: item.accessibleLabel,
+      onSelect: () => {
+        // ⋯ has taken focus back by now: Esc in Usage returns to it.
+        openFrom(
+          'usage',
+          document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        );
+      },
+    }));
   return (
-    <header className="agent-chat-header">
+    <header
+      className="agent-chat-header"
+      ref={element}
+      data-tier={tier}
+      data-context-line={contextLine !== null ? true : undefined}
+    >
       <div className="agent-chat-header-title">
         <div className="agent-chat-title">{title}</div>
         {subtitle !== '' && <div className="agent-chat-subtitle">{subtitle}</div>}
       </div>
+      {/* Sized to their words on one line: the title gives way, never these. */}
       <div className="agent-chat-header-controls">
-        <StatusPill status={status} />
-        {shells}
-        {usage !== null && <UsageButton data={usage} />}
-        {cost !== null && <span className="agent-chat-cost">{cost}</span>}
-        {more}
+        <StatusPill status={status} tier={tier} />
+        {secondary && runningShells !== null && (
+          <AgentChatShells {...runningShells} short={tier !== 'full'} />
+        )}
+        {usage !== null && (
+          <UsageAnchor
+            data={usage}
+            tier={tier}
+            open={open}
+            openFrom={openFrom}
+            close={close}
+            showUsageChip={contextLine === null && secondary}
+            shells={secondary ? null : runningShells}
+            line={line}
+          />
+        )}
+        {secondary && cost !== null && <span className="agent-chat-cost">{cost}</span>}
+        {more?.(overflow)}
       </div>
+      {contextLine !== null && (
+        <ContextLineButton
+          line={contextLine}
+          expanded={open === 'usage'}
+          buttonRef={line}
+          onOpen={(element) => {
+            openFrom('usage', element);
+          }}
+        />
+      )}
     </header>
   );
 }

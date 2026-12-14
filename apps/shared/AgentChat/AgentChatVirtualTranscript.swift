@@ -97,6 +97,7 @@ nonisolated struct AgentChatDisplayItem: Identifiable, Sendable {
         case undo(AgentChatUndo, disabled: Bool)
         case request(ConversationRequest)
         case working(agentName: String)
+        case compacting(agentName: String, AgentChatCompacting)
         case banner(AgentChatBanner)
     }
 
@@ -136,6 +137,8 @@ nonisolated struct AgentChatDisplayItem: Identifiable, Sendable {
             body = 160
         case .working:
             body = AgentChatTheme.space24
+        case .compacting:
+            body = 44
         case .banner:
             body = 60
         }
@@ -232,6 +235,7 @@ nonisolated enum AgentChatDisplayItemBuilder {
         answering: Set<String> = [],
         canAct: Bool = true,
         showsWorkingIndicator: Bool = false,
+        compacting: AgentChatCompacting? = nil,
         agentName: String = "",
         banner: AgentChatBanner? = nil
     ) -> [AgentChatDisplayItem] {
@@ -318,7 +322,12 @@ nonisolated enum AgentChatDisplayItemBuilder {
                     topSpacing: result.isEmpty ? AgentChatTheme.space32 : AgentChatTheme.space28,
                     bottomSpacing: 0, kind: .request(request)))
             }
-            if showsWorkingIndicator {
+            if let compacting {
+                result.append(AgentChatDisplayItem(
+                    id: "compacting", disclosureScopeId: "compacting", revision: compacting.hashValue,
+                    topSpacing: result.isEmpty ? AgentChatTheme.space32 : AgentChatTheme.space28,
+                    bottomSpacing: 0, kind: .compacting(agentName: agentName, compacting)))
+            } else if showsWorkingIndicator {
                 result.append(AgentChatDisplayItem(
                     id: "working", disclosureScopeId: "working", revision: 0,
                     topSpacing: result.isEmpty ? AgentChatTheme.space32 : AgentChatTheme.space28,
@@ -452,6 +461,7 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
     private var lastAnswering: Set<String> = []
     private var lastCanAct = true
     private var lastWorking = false
+    private var lastCompacting: AgentChatCompacting?
     private var lastAgentName = ""
     private var lastBanner: AgentChatBanner?
     private var cached: [AgentChatDisplayItem] = []
@@ -467,6 +477,7 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
         answering: Set<String> = [],
         canAct: Bool = true,
         showsWorkingIndicator: Bool = false,
+        compacting: AgentChatCompacting? = nil,
         agentName: String = "",
         banner: AgentChatBanner? = nil
     ) -> [AgentChatDisplayItem] {
@@ -480,6 +491,7 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
                 lastAnswering == answering,
                 lastCanAct == canAct,
                 lastWorking == showsWorkingIndicator,
+                lastCompacting == compacting,
                 lastAgentName == agentName,
                 lastBanner == banner
             {
@@ -488,7 +500,8 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
             let built = AgentChatDisplayItemBuilder.build(
                 rows: rows, undo: shownUndo, rewindSnapshot: rewindSnapshot, redoDisabled: redoDisabled,
                 requests: requests, answering: answering, canAct: canAct,
-                showsWorkingIndicator: showsWorkingIndicator, agentName: agentName, banner: banner)
+                showsWorkingIndicator: showsWorkingIndicator, compacting: compacting, agentName: agentName,
+                banner: banner)
             lastRows = rows
             lastUndo = shownUndo
             lastRedoDisabled = redoDisabled
@@ -496,6 +509,7 @@ nonisolated final class AgentChatDisplayItemCache: @unchecked Sendable {
             lastAnswering = answering
             lastCanAct = canAct
             lastWorking = showsWorkingIndicator
+            lastCompacting = compacting
             lastAgentName = agentName
             lastBanner = banner
             cached = built
@@ -642,6 +656,7 @@ struct AgentChatVirtualTranscript: View {
     var canAct: Bool = true
     var onDecide: ((ConversationRequest, ConversationDecision) -> Void)? = nil
     var showsWorkingIndicator: Bool = false
+    var compacting: AgentChatCompacting? = nil
     var banner: AgentChatBanner? = nil
     var onRetry: (() -> Void)? = nil
     var onSignIn: (() -> Void)? = nil
@@ -671,6 +686,7 @@ struct AgentChatVirtualTranscript: View {
             answering: answering,
             canAct: canAct,
             showsWorkingIndicator: showsWorkingIndicator,
+            compacting: compacting,
             agentName: context.agentName,
             banner: banner)
         var resolvedContext = context
@@ -1541,6 +1557,9 @@ private struct VirtualTranscriptRowContent: View {
                 onDecide: { onDecide?(request, $0) })
         case .working(let agentName):
             AgentChatWorkingIndicator(agentName: agentName)
+        case .compacting(let agentName, let compacting):
+            AgentChatCompactionRow(
+                agentName: agentName, sinceMs: compacting.sinceMs, contextUsed: compacting.contextUsed)
         case .banner(let banner):
             AgentChatBannerView(
                 banner: banner, agentName: context.agentName,

@@ -107,6 +107,14 @@ describe('applyConversationEvent', () => {
       'v17:agent',
     );
     expect(snapshot.turn?.usage?.total?.output_tokens).toBe(400);
+    expect(snapshot.session?.usage?.compact_at).toBe(167_000);
+    const compaction = snapshot.items.find((item) => item.type === 'compaction');
+    expect(compaction?.type === 'compaction' ? compaction.stats : undefined).toEqual({
+      trigger: 'auto',
+      tokens_before: 165_200,
+      tokens_after: 13_600,
+      duration_ms: 24_000,
+    });
     expect(snapshot.queued).toEqual([
       { id: 'q2', text: 'then run the linter', state: 'handed_over' },
     ]);

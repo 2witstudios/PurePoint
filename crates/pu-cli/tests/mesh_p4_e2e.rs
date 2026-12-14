@@ -503,7 +503,7 @@ async fn given_a_hub_should_meet_c40() {
         "the splice from C ends"
     );
     assert!(
-        started.elapsed() <= Duration::from_millis(1200),
+        started.elapsed() <= Duration::from_secs(1),
         "{:?}",
         started.elapsed()
     );

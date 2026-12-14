@@ -433,7 +433,13 @@ struct ConversationModelTests {
         #expect(changes[0].hunks[0].oldStart == 12)
         #expect(changes[0].hunks[0].oldLines == 2 && changes[0].hunks[0].newLines == 2)
         let bodies = final.items.map(\.body)
-        #expect(bodies.contains(.compaction(summary: "Parser work so far")))
+        #expect(
+            bodies.contains(
+                .compaction(
+                    summary: "Parser work so far",
+                    stats: ConversationCompactionStats(
+                        trigger: "auto", tokensBefore: 165_200, tokensAfter: 13_600, durationMs: 24_000))))
+        #expect(final.session.usage?.compactAt == 167_000)
         #expect(bodies.contains(.subagent(title: "Explore the parser", agent: "Explore")))
         #expect(
             bodies.contains {

@@ -326,6 +326,9 @@ impl Engine {
     /// hub other than this computer (the hub itself is reached directly at
     /// its addresses).
     pub(crate) async fn mesh_candidates(&self, member_id: &str) -> crate::mesh::route::Candidates {
+        #[cfg(test)]
+        self.mesh_resolutions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut direct = self.mesh_direct_candidates(member_id).await;
         let reported: Vec<String> = if self.is_mesh_hub() {
             self.mesh_hub_links.presence()
@@ -336,10 +339,13 @@ impl Engine {
         .filter(|entry| entry.member_id == member_id)
         .flat_map(|entry| entry.addresses)
         .collect();
-        let mesh_port = pu_core::config::load_global_agent_settings()
-            .ok()
-            .and_then(|settings| settings.mesh_port)
-            .unwrap_or(crate::mesh::edge::DEFAULT_PORT);
+        // Read once, not on every call (MESH-ISSUE.40).
+        let mesh_port = *self.mesh_port.get_or_init(|| {
+            pu_core::config::load_global_agent_settings()
+                .ok()
+                .and_then(|settings| settings.mesh_port)
+                .unwrap_or(crate::mesh::edge::DEFAULT_PORT)
+        });
         for address in crate::mesh::link::dialable(&reported, mesh_port) {
             if !direct.contains(&address) {
                 direct.push(address);
@@ -450,8 +456,12 @@ impl Engine {
                 Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
                 other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
             })?;
-        // A live direct session needs no candidates: no DNS (ruling f).
-        if let Some(route) = self.mesh_routes.open_direct(&member_id)
+        // A live session needs no candidates, so no DNS (ruling f,
+        // MESH-ISSUE.40): a direct one always, a hub one until its next
+        // try at a direct route is due.
+        if let Some(route) = self
+            .mesh_routes
+            .open_settled(&member_id, Default::default())
             && self.admit_peer(&route.session.peer).is_ok()
         {
             return Ok(route);

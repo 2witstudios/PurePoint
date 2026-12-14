@@ -13,19 +13,19 @@ mod replay;
 pub use byo_agent_kit::conversation::{
     Account, ActionReply, ActionResult, ActionToken, Activity, ActivityKind, Attachment,
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, CONVERSATION_SCHEMA_VERSION,
-    Capabilities, CodexSandbox, CommandKind, ContextCategory, Conversation, ConversationAction,
-    Cost, Decision, Delivery, DeliveryState, Diagnostic, DiagnosticSeverity, Driver, DriverError,
-    DriverKind, Effect, EffortOption, Event, FailureKind, FileChange, FileChangeKind, Goal,
-    GoalState, HookOutcome, Hunk, Item, ItemBody, ItemStatus, MAX_TRANSCRIPT_ITEMS, McpServer,
-    McpServerStatus, Mention, ModeOption, ModelOption, ModelUsage, NativeSession, NoticeLevel,
-    OpenOptions, OptionKind, PermissionAction, PermissionMode, PlanEntry, PlanStatus,
-    PreparedAttachment, Question, QuestionOption, QuestionOutcome, QueueState, QueuedMessage,
-    RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow, RemoteControl, RequestKind,
-    RequestOption, RequestStatus, ReviewTarget, RewindOption, RuntimeRequest, SavedPermission,
-    SendIds, Sender, SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, SessionOrigin,
-    SessionSetting, SessionStats, SettingApplies, SettingChoice, SettingKind, Snapshot,
-    SteerOutcome, SubagentProgress, Thread, TokenCounts, ToolCategory, ToolUsage, Turn, TurnStatus,
-    Usage, UserMessage, WebResult, most_constrained, version_parts,
+    Capabilities, CodexSandbox, CommandKind, CompactionStats, CompactionTrigger, ContextCategory,
+    Conversation, ConversationAction, Cost, Decision, Delivery, DeliveryState, Diagnostic,
+    DiagnosticSeverity, Driver, DriverError, DriverKind, Effect, EffortOption, Event, FailureKind,
+    FileChange, FileChangeKind, Goal, GoalState, HookOutcome, Hunk, Item, ItemBody, ItemStatus,
+    MAX_TRANSCRIPT_ITEMS, McpServer, McpServerStatus, Mention, ModeOption, ModelOption, ModelUsage,
+    NativeSession, NoticeLevel, OpenOptions, OptionKind, PermissionAction, PermissionMode,
+    PlanEntry, PlanStatus, PreparedAttachment, Question, QuestionOption, QuestionOutcome,
+    QueueState, QueuedMessage, RATE_LIMIT_WARNING_AT, RateLimit, RateLimitStatus, RateLimitWindow,
+    RemoteControl, RequestKind, RequestOption, RequestStatus, ReviewTarget, RewindOption,
+    RuntimeRequest, SavedPermission, SendIds, Sender, SenderSource, SessionCommand, SessionInfo,
+    SessionInfoUpdate, SessionOrigin, SessionSetting, SessionStats, SettingApplies, SettingChoice,
+    SettingKind, Snapshot, SteerOutcome, SubagentProgress, Thread, TokenCounts, ToolCategory,
+    ToolUsage, Turn, TurnStatus, Usage, UserMessage, WebResult, most_constrained, version_parts,
 };
 pub use byo_agent_kit::conversation::{acp, claude, codex};
 
@@ -146,7 +146,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                     .collect();
                 tool("web_search", query, &found.join("\n"));
             }
-            ItemBody::Compaction { summary } => out.push(rec(
+            ItemBody::Compaction { summary, .. } => out.push(rec(
                 &item.id,
                 RecordKind::Notice,
                 summary.as_deref().unwrap_or("Conversation compacted"),
@@ -256,7 +256,13 @@ mod tests {
                     }],
                 },
             ),
-            ("c", ItemBody::Compaction { summary: None }),
+            (
+                "c",
+                ItemBody::Compaction {
+                    summary: None,
+                    stats: None,
+                },
+            ),
             (
                 "s",
                 ItemBody::Subagent {

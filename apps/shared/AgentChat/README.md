@@ -39,9 +39,15 @@ the builds fails in CI.
   Answer. An MCP form pages through its fields the same way, with Decline / Cancel and Send.
 - `AgentChatHeaderModel.swift` / `AgentChatHeaderBar.swift` (CHAT-3.5): title and subtitle,
   status pill (Ready, "Working · m:ss" from the daemon's turn start, Waiting for you, Failed),
-  context ring and usage popover ("76k of 200k", Input/Cached/Output/Cost, Model, MCP, Account,
-  Compact now), cost (only with `capabilities.cost`), and the plan panel (a header
-  button that opens it in a popover, or a sheet on iPhone, when the window is narrow).
+  usage popover ("76k of 200k", Input/Cached/Output/Cost, Model, MCP, Account, Compact now), cost
+  (only with `capabilities.cost`), and the plan panel (a header button that opens it in a popover,
+  or a sheet on iPhone, when the window is narrow). The row never wraps: `AgentChatHeaderTier`
+  (full ≥600, compact <600, tight <440, minimal <320, by the header's own width) shortens the
+  status, Limit, plan and shells chips and moves cost, plan and shells into ⋯
+  (`AgentChatHeaderOverflow`). The bottom border is the context line (`AgentChatContextLine`):
+  the share of the window in use, with a red mark at `usage.compact_at` when the agent reports
+  it, never estimated. While the agent compacts, `AgentChatCompactionRow` replaces the typing
+  dots; the divider shows `CompactionStats` (`AgentChatCompactionText`).
 - `AgentChatSessionViews.swift` (CLI parity, round 1, `docs/design/mockups/cli-parity/cp02`):
   the header's ⋯ menu (Sessions…, Fork this chat, Rename…, Stats, Saved permissions; Review…
   waits for the round-2 picker), the background shells chip, and the Usage popover's Limits,

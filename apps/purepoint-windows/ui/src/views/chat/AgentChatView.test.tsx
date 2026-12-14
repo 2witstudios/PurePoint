@@ -817,7 +817,7 @@ describe('AgentChatView: header and usage', () => {
     expect(await screen.findByText('Working · 0:48')).toBeInTheDocument();
   });
 
-  it('given usage and the cost capability should show the ring, cost and the popover', async () => {
+  it('given usage and the cost capability should show the context line, cost and the popover', async () => {
     const { client, sent } = daemon(() =>
       idle({
         capabilities: { ...snapshot.capabilities, cost: true, compact: true },
@@ -838,9 +838,10 @@ describe('AgentChatView: header and usage', () => {
     renderChat(client);
 
     const ring = await screen.findByRole('button', {
-      name: 'Context used: 38 percent of 200k tokens',
+      name: 'Context used: 38 percent of 200k tokens.',
     });
-    expect(ring).toHaveTextContent('38%');
+    expect(ring).toHaveAttribute('title', '76k of 200k');
+    expect(screen.queryByText('38%')).not.toBeInTheDocument();
     expect(screen.getByText('$0.42')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
     fireEvent.click(ring);
@@ -865,6 +866,27 @@ describe('AgentChatView: header and usage', () => {
     expect(screen.queryByText('Cost this chat')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Compact now' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
+  });
+
+  it('given the agent compacts should show the live row and turn the context line to the accent', async () => {
+    const { client } = daemon(() =>
+      idle({
+        turn: { id: 't1', status: 'running', acknowledged: true, started_at_ms: 1 },
+        session: {
+          usage: { context_used: 165_000, context_window: 200_000, compact_at: 167_000 },
+          activity: { kind: 'compacting', message: '', since_ms: Date.now() },
+        },
+      }),
+    );
+    renderChat(client);
+    const row = await screen.findByRole('status', {
+      name: 'Claude is compacting the conversation',
+    });
+    expect(row).toHaveTextContent('Claude is summarizing earlier messages (165k tokens)');
+    expect(screen.getByTestId('agent-chat-context-line')).toHaveAttribute(
+      'data-tone',
+      'compacting',
+    );
   });
 
   it('given no usage should show no ring', async () => {

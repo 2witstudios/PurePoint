@@ -170,6 +170,7 @@ struct AgentChatPane: View {
             canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) },
             showsWorkingIndicator: showsWorking,
+            compacting: AgentChatCompacting.from(conversation.snapshot),
             banner: banner,
             onRetry: conversation.retry,
             onSignIn: signIn,
@@ -213,11 +214,10 @@ struct AgentChatPane: View {
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
-        if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
-            && !conversation.transcriptCache.derived(for: conversation.items, projectRoot: root).showsLiveActivity
-        {
-            AgentChatWorkingIndicator(agentName: agentLabel)
-        }
+        AgentChatActivityIndicator(
+            agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
+            showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
+                && !conversation.transcriptCache.derived(for: conversation.items, projectRoot: root).showsLiveActivity)
     }
 
     private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {

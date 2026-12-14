@@ -1080,6 +1080,24 @@ async fn refreshed_until(
     engine.cached_git_identity(root).unwrap()
 }
 
+/// `root`'s identity once a read of it has been kept. The registration's own
+/// read is reported but not kept when it outruns its deadline (a loaded
+/// Windows runner, MESH-ISSUE.41); the daemon's next caller reads again, and
+/// so does this, as inventory would.
+async fn kept_identity(engine: &Engine, root: &str) -> ProjectGitIdentity {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let read = engine.git_identity(root).await;
+        if let Some(kept) = engine.cached_git_identity(root) {
+            return kept;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no read of {root} was kept: {read:?}"
+        );
+    }
+}
+
 /// Waits for the cached identity of `root` to satisfy `done`, without
 /// taking pushes off a receiver.
 async fn until_cached(engine: &Engine, root: &str, done: impl Fn(&ProjectGitIdentity) -> bool) {
@@ -1200,7 +1218,7 @@ async fn given_a_gone_upstream_should_report_it_gone_with_no_counts() {
     let (app, _) = tracked_clone(tmp.path());
     commit(&app, "local");
     let root = register(&engine, &app).await;
-    let before = engine.cached_git_identity(&root).unwrap().upstream.unwrap();
+    let before = kept_identity(&engine, &root).await.upstream.unwrap();
     assert_eq!((before.ahead, before.gone), (1, false));
 
     git(&app, &["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -1233,7 +1251,7 @@ async fn given_the_same_head_and_upstream_the_counts_should_be_reused_without_re
     commit(&app, "local");
     let root = register(&engine, &app).await;
     assert_eq!(
-        upstream(&engine.cached_git_identity(&root).unwrap()),
+        upstream(&kept_identity(&engine, &root).await),
         Some(("origin/main".into(), 1, 0))
     );
     let alternates = app.join(".git/objects/info/alternates");

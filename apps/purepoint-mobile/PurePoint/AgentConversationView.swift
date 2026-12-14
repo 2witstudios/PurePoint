@@ -72,11 +72,10 @@ struct AgentConversationView: View {
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
-        if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
-            && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items)
-        {
-            AgentChatWorkingIndicator(agentName: agentLabel)
-        }
+        AgentChatActivityIndicator(
+            agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
+            showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
+                && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items))
     }
 
     /// The agent's product name, as the placeholder and header name it ("Message Claude").
