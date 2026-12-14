@@ -82,14 +82,20 @@ async fn spawn_terminal(computer: &MeshComputer, root: &str, command: &str) -> S
     agent_id
 }
 
-/// The p99 of 40 `status` calls on `session`, 10 ms apart.
-async fn status_p99(session: &Outbound, root: &str) -> Duration {
+/// How many `status` calls a p99 is taken over. C15's budget is a p99,
+/// so one call in a hundred may be slow; with fewer than a hundred samples
+/// the "p99" is the slowest call, and one scheduler stall on a shared CI
+/// runner fails it.
+const STATUS_SAMPLES: usize = 200;
+
+/// `STATUS_SAMPLES` `status` calls on `session`, 10 ms apart, sorted.
+async fn status_samples(session: &Outbound, root: &str) -> Vec<Duration> {
     let status = Request::Status {
         project_root: root.into(),
         agent_id: None,
     };
     let mut samples = Vec::new();
-    for _ in 0..40 {
+    for _ in 0..STATUS_SAMPLES {
         let started = Instant::now();
         let response = call(session, &status).await;
         samples.push(started.elapsed());
@@ -100,7 +106,16 @@ async fn status_p99(session: &Outbound, root: &str) -> Duration {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     samples.sort();
-    samples[(samples.len() * 99).div_ceil(100) - 1]
+    samples
+}
+
+fn p99(sorted: &[Duration]) -> Duration {
+    sorted[(sorted.len() * 99).div_ceil(100) - 1]
+}
+
+/// The slowest few, for a failure message.
+fn slowest(sorted: &[Duration]) -> &[Duration] {
+    &sorted[sorted.len().saturating_sub(5)..]
 }
 
 /// Two requests at once on one session, one an attach to an agent writing
@@ -124,7 +139,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .to_string();
     let agent = spawn_terminal(&a, &root, &flood_command()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let baseline = status_p99(&session, &root).await;
+    let baseline = status_samples(&session, &root).await;
 
     let (read, mut write) = session.open().await.unwrap();
     write
@@ -153,7 +168,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = streamed.load(std::sync::atomic::Ordering::Relaxed);
 
-    let attached = status_p99(&session, &root).await;
+    let attached = status_samples(&session, &root).await;
     let during = streamed.load(std::sync::atomic::Ordering::Relaxed) - before;
     drop(write);
     attach.abort();
@@ -166,8 +181,12 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .await;
 
     assert!(
-        attached <= baseline + Duration::from_millis(50),
-        "status p99 {attached:?} with the attach, {baseline:?} before it"
+        p99(&attached) <= p99(&baseline) + Duration::from_millis(50),
+        "status p99 {:?} with the attach, {:?} before it (slowest {:?} and {:?})",
+        p99(&attached),
+        p99(&baseline),
+        slowest(&attached),
+        slowest(&baseline)
     );
     assert!(
         during > 64 * 1024,
