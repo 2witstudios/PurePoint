@@ -721,7 +721,7 @@ impl Accepting {
 
 /// The key a source is rate-limited by: its address, or on the hub's
 /// public face its IPv6 /64, which one host can fill (P4 gate, ruling c).
-fn rate_key(ip: IpAddr, hub_face: bool) -> String {
+pub(crate) fn rate_key(ip: IpAddr, hub_face: bool) -> String {
     match ip {
         IpAddr::V6(v6) if hub_face => {
             let s = v6.segments();
@@ -754,7 +754,13 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<Accepting>, 
             shared.refused_before_tls(address, "error:PEER_BUSY:handshakes");
             continue;
         };
-        tokio::spawn(front_door(tcp, address, shared.clone(), handshake));
+        tokio::spawn(front_door(
+            tcp,
+            address,
+            shared.clone(),
+            handshake,
+            hub_face,
+        ));
     }
 }
 
@@ -780,6 +786,7 @@ async fn front_door(
     address: SocketAddr,
     shared: Arc<Accepting>,
     handshake: tokio::sync::OwnedSemaphorePermit,
+    hub_face: bool,
 ) {
     let _ = tcp.set_nodelay(true);
     let mut first = [0u8; 1];
@@ -811,8 +818,15 @@ async fn front_door(
         // Another member's name, at the hub: a session to splice (C34).
         Some(name) if name != own && shared.engine.is_mesh_hub() => {
             drop(handshake);
-            super::hub::splice::splice_client(shared.engine.clone(), tcp, read, address, &name)
-                .await;
+            super::hub::splice::splice_client(
+                shared.engine.clone(),
+                tcp,
+                read,
+                address,
+                &rate_key(address.ip(), hub_face),
+                &name,
+            )
+            .await;
         }
         // This computer's own edge. A name that isn't its own, at a
         // computer that isn't the hub, still meets TLS, which answers
