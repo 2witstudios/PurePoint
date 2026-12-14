@@ -30,6 +30,8 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-14
+
 ### Added
 - Each project now reports which git repository it belongs to: its remote (with any credentials removed), a project ID shared by every checkout of that repository on any computer, and its default branch, current branch and head commit. `pu projects list` shows the remote, and `pu projects list --json` and `pu status --json` include the full identity. A folder with no remote gets an ID of its own. The identity also carries the repository's name as its remote spells it (`PurePoint`, not `purepoint`), and an identity read that times out reports no project ID, so apps keep the last one instead of moving the project. The daemon updates the identity when the remote changes or you switch branches. Protocol 23: update the CLI, daemon and apps together.
 - `pu projects publish <remote> [--push] [--name <remote>]` publishes a project that has no remote: the daemon checks the remote with `git ls-remote` on that computer, adds it (as `origin` by default), and with `--push` pushes and tracks the current branch, using that computer's own git credentials. A URL with a password or token in it is refused, for both publish and clone, so a credential never lands in `.git/config`; an AWS profile in a `codecommit://profile@repo` URL is allowed. Protocol 24.
@@ -41,8 +43,11 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 - On macOS, the project browser now stores its cookies with a key of its own instead of your login keychain, so sign-ins carry between the sign-in window and the pane. Sites you signed in to in the browser pane before this update need one more sign-in.
-
 - Each project's identity now says how its branch stands against its upstream: the upstream (`origin/main`), commits ahead and behind, and when the remote was last fetched. The daemon reads this from local refs and never fetches for it. `pu status --json` and `pu projects list --json` include it as `upstream`, and apps are told when it changes, a fetch that moved nothing included (at most once a second in all, however many projects change at once). A slow or broken upstream read leaves the upstream out without affecting the rest of the project's identity. A branch whose upstream was deleted on the remote and pruned is reported as `gone` instead of as having no upstream. Older apps ignore it.
+- Long chats open, switch and scroll faster on macOS: a long chat draws only its newest page, lets go of history when you leave it, shares parsed Markdown across views, and away from the latest message redraws streamed changes about once a second.
+- Renaming an agent updates its status without the earlier delay.
+- The daemon protocol is now version 24. Update the app, CLI and daemon together on every computer you connect to.
+
 ### Fixed
 - A project whose remote is a plain `codecommit://Repo` (region from the AWS profile) now gets a project ID shared across computers, instead of a local-only one.
 - On the iPhone, a Paste button appears in the browser's driving bar while you have control. It types a password or code copied from another app into the page. Before, pasting needed a hardware keyboard.
