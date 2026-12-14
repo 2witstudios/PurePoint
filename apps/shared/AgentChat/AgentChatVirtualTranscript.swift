@@ -806,6 +806,7 @@ private struct AgentChatVirtualTranscriptRepresentable: NSViewRepresentable {
         private var pendingHeightUpdates: [String: CGFloat] = [:]
         private var heightFlushScheduled = false
 
+        @MainActor
         private struct ContextKey: Equatable {
             let agentName: String
             let projectRoot: String?
