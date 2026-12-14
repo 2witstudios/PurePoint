@@ -2,6 +2,7 @@
 //! hub plan C17–C20).
 
 pub mod address;
+pub mod invite;
 pub mod jcs;
 pub mod join;
 pub mod machine_address;

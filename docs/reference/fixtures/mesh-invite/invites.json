@@ -1,0 +1,158 @@
+{
+  "about": "The device invite a computer shows as a QR code (C46, plan §9 P5 block, Rev 2.8.1 ruling 8). Loaded by pu-core (crates/pu-core/src/mesh/invite_tests.rs) and the iPhone and iPad apps. `now` is the Unix time to check every case at. A payload is compact JSON with keys in this order: type, version, mesh_id, root_sha256, computer, name, endpoints, hub (left out when empty), token, expires_at. `token` is 32 random bytes in unpadded base64url (43 characters); `expires_at` is Unix seconds, after `now` and at most 300 s ahead; `root_sha256` is lowercase hex of SHA-256 over the root certificate's DER; `mesh_id` is x- and `computer` m- followed by 16 lowercase base32 characters; `name` is a roster name (not `local`, no `:`, no whitespace). Each endpoint is host:port ([v6]:port) passing the LANP address rule (apps/purepoint-mobile/address-rule/vectors.json); hub entries are the signed hub_addresses and need only be host:port. At least one endpoint or hub. Unknown fields are refused. `valid` cases parse and re-encode to the same payload; `refused` cases name the refusal code: malformed, type, version, expired, root_sha256, mesh_id, computer, name, token, no_route, endpoint or hub. Type and version are checked before anything else, so a newer invite says `version`.",
+  "now": 1797000000,
+  "valid": [
+    {
+      "name": "a computer on the local network with a hub",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}"
+    },
+    {
+      "name": "no hub: endpoints only, hub left out",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}"
+    },
+    {
+      "name": "hub only: no endpoint this phone can reach directly",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}"
+    },
+    {
+      "name": "an IPv6 private endpoint and a tailnet name",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"[fd00::5]:47950\",\"studio.tail1234.ts.net:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}"
+    },
+    {
+      "name": "expires in exactly the TTL",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000300}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "expired",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1796999999}",
+      "code": "expired"
+    },
+    {
+      "name": "expires now",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000000}",
+      "code": "expired"
+    },
+    {
+      "name": "expires further ahead than the TTL",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000301}",
+      "code": "expired"
+    },
+    {
+      "name": "a newer version",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":2,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "version"
+    },
+    {
+      "name": "another type",
+      "payload": "{\"type\":\"pi-mobile-pairing\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "type"
+    },
+    {
+      "name": "root hash in upper case",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825A5FEB71D0941A71CA8B6C637BF92EB736C01C1F7AAEAC206EAC9E5245D23B\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "root_sha256"
+    },
+    {
+      "name": "root hash too short",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "root_sha256"
+    },
+    {
+      "name": "root hash with colons",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"82:5a:5f:eb:71:d0:94:1a:71:ca:8b:6c:63:7b:f9:2e:b7:36:c0:1c:1f:7a:ae:ac:20:6e:ac:9e:52:45:d2:3b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "root_sha256"
+    },
+    {
+      "name": "malformed mesh ID",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-ABC\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "mesh_id"
+    },
+    {
+      "name": "a device as the computer",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"d-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "computer"
+    },
+    {
+      "name": "name local",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"local\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "name"
+    },
+    {
+      "name": "name with a colon",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"stu:dio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "name"
+    },
+    {
+      "name": "name with a space",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"my studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "name"
+    },
+    {
+      "name": "padded token",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"expires_at\":1797000120}",
+      "code": "token"
+    },
+    {
+      "name": "31-byte token",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expires_at\":1797000120}",
+      "code": "token"
+    },
+    {
+      "name": "token in standard base64",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s\",\"expires_at\":1797000120}",
+      "code": "token"
+    },
+    {
+      "name": "a public endpoint",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"8.8.8.8:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "endpoint"
+    },
+    {
+      "name": "a link-local endpoint",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"169.254.1.2:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "endpoint"
+    },
+    {
+      "name": "an endpoint without a port",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "endpoint"
+    },
+    {
+      "name": "an endpoint with port 0",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:0\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "endpoint"
+    },
+    {
+      "name": "a public DNS name as an endpoint",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"studio.example.com:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "endpoint"
+    },
+    {
+      "name": "a hub without a port",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "hub"
+    },
+    {
+      "name": "no endpoint and no hub",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120}",
+      "code": "no_route"
+    },
+    {
+      "name": "an unknown field",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"token\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"expires_at\":1797000120,\"grants\":[\"input\"]}",
+      "code": "malformed"
+    },
+    {
+      "name": "a missing token",
+      "payload": "{\"type\":\"pu-mesh-invite\",\"version\":1,\"mesh_id\":\"x-abcdefghijklmnop\",\"root_sha256\":\"825a5feb71d0941a71ca8b6c637bf92eb736c01c1f7aaeac206eac9e5245d23b\",\"computer\":\"m-qrstuvwxyz234567\",\"name\":\"studio\",\"endpoints\":[\"192.168.1.20:47950\",\"studio.local:47950\"],\"hub\":[\"hub.example.com:47950\"],\"expires_at\":1797000120}",
+      "code": "malformed"
+    },
+    {
+      "name": "not JSON",
+      "payload": "PU-INVITE:abc",
+      "code": "malformed"
+    }
+  ]
+}
