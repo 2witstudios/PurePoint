@@ -667,10 +667,15 @@ async fn given_a_repeated_splice_should_serve_it_once() {
     assert_eq!(n, 0, "closed with nothing sent");
 }
 
-/// Local `status` latency on `computer`: 30 samples, p99.
-async fn status_p99(computer: &MeshComputer, root: &str) -> Duration {
+/// How many `status` calls a p99 is taken over (MESH-ISSUE.33, .43): with
+/// fewer than a hundred the "p99" is the slowest call, and one scheduler
+/// stall on a shared CI runner fails it.
+const STATUS_SAMPLES: usize = 200;
+
+/// `STATUS_SAMPLES` local `status` calls on `computer`, 5 ms apart, sorted.
+async fn status_samples(computer: &MeshComputer, root: &str) -> Vec<Duration> {
     let mut samples = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..STATUS_SAMPLES {
         let started = tokio::time::Instant::now();
         let response = computer
             .engine
@@ -684,10 +689,19 @@ async fn status_p99(computer: &MeshComputer, root: &str) -> Duration {
             matches!(response, Response::StatusReport { .. }),
             "{response:?}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     samples.sort();
-    samples[(samples.len() * 99).div_ceil(100) - 1]
+    samples
+}
+
+fn p99(sorted: &[Duration]) -> Duration {
+    sorted[(sorted.len() * 99).div_ceil(100) - 1]
+}
+
+/// The slowest few, for a failure message.
+fn slowest(sorted: &[Duration]) -> &[Duration] {
+    &sorted[sorted.len().saturating_sub(5)..]
 }
 
 /// Case 10: floods at the hub's front door stay bounded (C37): 'P'
@@ -729,6 +743,9 @@ async fn given_floods_at_the_front_door_should_stay_bounded() {
         })
         .await;
     assert!(matches!(set, Response::MeshPolicyResult { .. }), "{set:?}");
+    // The same process's status before the flood: the machine's own load,
+    // so it isn't counted as the flood's (MESH-ISSUE.43).
+    let baseline = status_samples(&hub, &root).await;
     // Half the slots on unfinished preambles, half on unfinished hellos.
     let mut held = Vec::new();
     for i in 0..slots {
@@ -750,10 +767,43 @@ async fn given_floods_at_the_front_door_should_stay_bounded() {
             .unwrap_or(0);
         assert_eq!(n, 0);
     }
-    let p99 = status_p99(&hub, &root).await;
+    // Measured while the flood goes on: every slot still held, and new
+    // connections arriving all along, each refused at the front door. A
+    // head-of-line stall in the accept loop, a permit or blocking work on a
+    // worker would show here against the baseline.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flood = {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            let mut refused = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(mut extra) = TcpStream::connect(address).await {
+                    let _ = extra.write_all(b"P").await;
+                    refused += 1;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            refused
+        })
+    };
+    let flooded = status_samples(&hub, &root).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let refused = flood.await.unwrap();
+    eprintln!(
+        "front-door flood: status p99 {:?} (slowest {:?}) vs {:?} before (slowest {:?}); {refused} refused",
+        p99(&flooded),
+        slowest(&flooded),
+        p99(&baseline),
+        slowest(&baseline)
+    );
+    assert!(refused > 100, "the flood went on: {refused} connections");
     assert!(
-        p99 <= Duration::from_millis(50),
-        "the hub's status p99 {p99:?}"
+        p99(&flooded) <= p99(&baseline) + Duration::from_millis(50),
+        "the hub's status p99 {:?} under the flood, {:?} before it (slowest {:?} and {:?})",
+        p99(&flooded),
+        p99(&baseline),
+        slowest(&flooded),
+        slowest(&baseline)
     );
     drop(held);
 }
