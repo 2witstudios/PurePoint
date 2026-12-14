@@ -353,6 +353,31 @@ pub fn parse_hosts(text: &str) -> Result<Vec<IpAddr>, String> {
 
 /// This computer's addresses the listener binds by default: private IPv4
 /// and the tailnet, as the bridge does (C21 P2).
+/// The local sockets a hub binds for `hubAddresses` (`host:port`): each
+/// address's IPs that are on this computer's interfaces, of any class (a
+/// hub may be public, ruling 2), never a wildcard. A name or an IP that
+/// isn't local (a router forwarding to this computer) binds nothing here.
+pub async fn hub_sockets(addresses: &[String]) -> Vec<SocketAddr> {
+    let local: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .map(|interfaces| interfaces.into_iter().map(|i| i.ip()).collect())
+        .unwrap_or_default();
+    let mut sockets = Vec::new();
+    for address in addresses {
+        let Ok(found) = tokio::net::lookup_host(address.as_str()).await else {
+            continue;
+        };
+        for socket in found {
+            if !socket.ip().is_unspecified()
+                && local.contains(&socket.ip())
+                && !sockets.contains(&socket)
+            {
+                sockets.push(socket);
+            }
+        }
+    }
+    sockets
+}
+
 pub fn interface_addresses() -> Vec<IpAddr> {
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -539,25 +564,46 @@ async fn rebind_loop(
     listening: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     advertising: Option<Advertising>,
 ) {
-    let mut bound: HashMap<IpAddr, Bound> = HashMap::new();
+    let mut bound: HashMap<SocketAddr, Bound> = HashMap::new();
     let mut failures = BindFailures::default();
+    let mut ignored_hub_addresses = false;
     loop {
-        let wanted = config.hosts.clone().unwrap_or_else(interface_addresses);
-        bound.retain(|ip, _| wanted.contains(ip));
-        failures.keep(&wanted);
-        for ip in wanted {
-            if bound.contains_key(&ip) {
+        let ips = config.hosts.clone().unwrap_or_else(interface_addresses);
+        let mut wanted: Vec<SocketAddr> = ips
+            .iter()
+            .map(|&ip| SocketAddr::new(ip, config.port))
+            .collect();
+        // The hub's own front door (C33 Rev 2.7 ruling 2): only the computer
+        // the policy names binds `hubAddresses`, which may be public. Its
+        // front-door limits are the same accept loop's, before TLS.
+        let configured = crate::engine::configured_hub_addresses();
+        if shared.engine.is_mesh_hub() {
+            for address in hub_sockets(&configured).await {
+                if !wanted.contains(&address) {
+                    wanted.push(address);
+                }
+            }
+            ignored_hub_addresses = false;
+        } else if !configured.is_empty() && !ignored_hub_addresses {
+            tracing::info!(
+                "hubAddresses is set, but the mesh policy doesn't name this computer the hub: ignored"
+            );
+            ignored_hub_addresses = true;
+        }
+        bound.retain(|address, _| wanted.contains(address));
+        failures.keep(&wanted.iter().map(SocketAddr::ip).collect::<Vec<_>>());
+        for wanted_address in wanted {
+            if bound.contains_key(&wanted_address) {
                 continue;
             }
-            match tokio::net::TcpListener::bind((ip, config.port)).await {
+            let ip = wanted_address.ip();
+            match tokio::net::TcpListener::bind(wanted_address).await {
                 Ok(listener) => {
-                    let address = listener
-                        .local_addr()
-                        .unwrap_or(SocketAddr::new(ip, config.port));
+                    let address = listener.local_addr().unwrap_or(wanted_address);
                     tracing::info!(%address, "mesh listener bound");
                     failures.bound(ip);
                     let task = tokio::spawn(accept_loop(listener, shared.clone()));
-                    bound.insert(ip, Bound { address, task });
+                    bound.insert(wanted_address, Bound { address, task });
                 }
                 // Loud once per address and kind of failure, then quiet
                 // until it changes (every rescan retries).
@@ -566,7 +612,7 @@ async fn rebind_loop(
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => tracing::error!(
                     %ip,
-                    port = config.port,
+                    port = wanted_address.port(),
                     "the mesh port is in use; set meshPort in the daemon config to another port"
                 ),
                 Err(error) => {

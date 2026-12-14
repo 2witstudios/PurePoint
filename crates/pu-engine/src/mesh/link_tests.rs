@@ -333,11 +333,9 @@ async fn given_a_session_through_the_hub_should_splice_it_end_to_end() {
         .expect("B's session on A");
     assert_eq!(spliced.route, crate::mesh::sessions::RouteKind::Hub);
     assert_eq!(hub.engine.mesh_splices().live(), 1);
-    let audit = std::fs::read_to_string(a.home.join("mesh/audit.log")).unwrap_or_default();
-    assert!(
-        audit.contains(&format!("via_hub={}", hub.member_id)),
-        "{audit}"
-    );
+    let read_audit = || std::fs::read_to_string(a.home.join("mesh/audit.log")).unwrap_or_default();
+    let via = format!("via_hub={}", hub.member_id);
+    until("the audit names the hub", || read_audit().contains(&via)).await;
 }
 
 /// C34: a name the hub can't route (not linked, not a member, the hub's

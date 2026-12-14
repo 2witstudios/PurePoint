@@ -1,4 +1,5 @@
 mod agent_lifecycle;
+pub(crate) use mesh::configured_hub_addresses;
 mod attach_file;
 mod build_cache;
 mod channel;

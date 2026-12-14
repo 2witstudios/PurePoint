@@ -42,7 +42,14 @@ pub struct SpliceLimits {
     pub per_target: usize,
     pub per_source: usize,
     pub pending: usize,
+    /// Bytes a second per splice, both ways together, and its burst.
+    pub splice_rate: u64,
+    pub splice_burst: u64,
+    /// Bytes a second across all splices to one member.
+    pub member_rate: u64,
 }
+
+const MIB: u64 = 1024 * 1024;
 
 impl Default for SpliceLimits {
     fn default() -> Self {
@@ -51,6 +58,70 @@ impl Default for SpliceLimits {
             per_target: 8,
             per_source: 8,
             pending: 32,
+            splice_rate: 16 * MIB,
+            splice_burst: 4 * MIB,
+            member_rate: 32 * MIB,
+        }
+    }
+}
+
+impl SpliceLimits {
+    /// The daemon config's `meshHubLimits`; unset or zero keeps a default.
+    pub fn from_settings(settings: &pu_core::config::MeshHubLimits) -> Self {
+        let d = Self::default();
+        let count =
+            |v: Option<u32>, default: usize| v.filter(|&v| v > 0).map_or(default, |v| v as usize);
+        let rate = |v: Option<u32>, default: u64| {
+            v.filter(|&v| v > 0).map_or(default, |v| u64::from(v) * MIB)
+        };
+        Self {
+            splices: count(settings.splices, d.splices),
+            per_target: count(settings.member_splices, d.per_target),
+            per_source: count(settings.source_splices, d.per_source),
+            pending: count(settings.pending, d.pending),
+            splice_rate: rate(settings.splice_mib_per_second, d.splice_rate),
+            splice_burst: d.splice_burst,
+            member_rate: rate(settings.member_mib_per_second, d.member_rate),
+        }
+    }
+}
+
+/// A token bucket: `take` waits until the bytes fit, so an over-rate side
+/// is read more slowly (backpressure), never dropped (C37).
+pub struct Bucket {
+    rate: f64,
+    burst: f64,
+    state: Mutex<(f64, tokio::time::Instant)>,
+}
+
+impl Bucket {
+    pub fn new(rate: u64, burst: u64) -> Self {
+        Self {
+            rate: rate.max(1) as f64,
+            burst: burst.max(1) as f64,
+            state: Mutex::new((burst.max(1) as f64, tokio::time::Instant::now())),
+        }
+    }
+
+    /// Spend `n` bytes, waiting while the bucket is short.
+    pub async fn take(&self, n: usize) {
+        let n = n as f64;
+        loop {
+            let wait = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let now = tokio::time::Instant::now();
+                let (tokens, last) = *state;
+                let tokens =
+                    (tokens + now.duration_since(last).as_secs_f64() * self.rate).min(self.burst);
+                // A chunk larger than the burst goes once the bucket is full.
+                if tokens >= n.min(self.burst) {
+                    *state = (tokens - n, now);
+                    return;
+                }
+                *state = (tokens, now);
+                Duration::from_secs_f64((n.min(self.burst) - tokens) / self.rate)
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 }
@@ -64,6 +135,8 @@ struct Pending {
 #[derive(Default)]
 struct State {
     pending: HashMap<String, Pending>,
+    /// Each member's share of bandwidth, across its splices.
+    member_buckets: HashMap<String, Arc<Bucket>>,
     /// Live splices: id → (target member, source IP, its task).
     live: HashMap<u64, (String, IpAddr, tokio::task::AbortHandle)>,
     next: u64,
@@ -254,7 +327,17 @@ pub async fn splice_client(
         state.next += 1;
         state.next
     };
-    let copy = tokio::spawn(copy_both(client, target));
+    let limits = splices.limits();
+    let buckets = [
+        Arc::new(Bucket::new(limits.splice_rate, limits.splice_burst)),
+        splices
+            .lock()
+            .member_buckets
+            .entry(member.to_string())
+            .or_insert_with(|| Arc::new(Bucket::new(limits.member_rate, limits.splice_burst)))
+            .clone(),
+    ];
+    let copy = tokio::spawn(copy_both(client, target, buckets));
     splices
         .lock()
         .live
@@ -266,14 +349,14 @@ pub async fn splice_client(
 
 /// Copy bytes both ways until either side closes, or neither sends for
 /// [`IDLE`]; then close both together.
-async fn copy_both(mut client: TcpStream, mut target: TcpStream) {
+async fn copy_both(mut client: TcpStream, mut target: TcpStream, buckets: [Arc<Bucket>; 2]) {
     let _ = client.set_nodelay(true);
     let _ = target.set_nodelay(true);
     let (mut client_read, mut client_write) = client.split();
     let (mut target_read, mut target_write) = target.split();
     let last = std::sync::Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
-    let up = pump(&mut client_read, &mut target_write, last.clone());
-    let down = pump(&mut target_read, &mut client_write, last.clone());
+    let up = pump(&mut client_read, &mut target_write, last.clone(), &buckets);
+    let down = pump(&mut target_read, &mut client_write, last.clone(), &buckets);
     let idle = async {
         loop {
             let since = *last.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,8 +374,12 @@ async fn copy_both(mut client: TcpStream, mut target: TcpStream) {
 }
 
 /// Copy `from` to `to`, noting the time of every chunk.
-async fn pump<R, W>(from: &mut R, to: &mut W, last: Arc<std::sync::Mutex<tokio::time::Instant>>)
-where
+async fn pump<R, W>(
+    from: &mut R,
+    to: &mut W,
+    last: Arc<std::sync::Mutex<tokio::time::Instant>>,
+    buckets: &[Arc<Bucket>; 2],
+) where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -303,6 +390,9 @@ where
             Ok(n) => n,
         };
         *last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        for bucket in buckets {
+            bucket.take(n).await;
+        }
         if to.write_all(&buf[..n]).await.is_err() {
             return;
         }
@@ -420,6 +510,25 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn given_a_bucket_should_hold_its_rate_after_the_burst() {
+        let bucket = Bucket::new(1000, 500);
+        let started = tokio::time::Instant::now();
+        bucket.take(500).await; // the burst, at once
+        assert!(started.elapsed() < Duration::from_millis(1));
+        for _ in 0..10 {
+            bucket.take(100).await;
+        }
+        // 1000 bytes past the burst at 1000/s: one second.
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(990) && took <= Duration::from_millis(1100),
+            "{took:?}"
+        );
+        // A chunk over the burst waits for a full bucket, then goes.
+        bucket.take(5000).await;
+    }
+
     #[test]
     fn given_splice_limits_should_count_live_and_pending_per_target_and_source() {
         let splices = Splices::default();
@@ -428,6 +537,7 @@ mod tests {
             per_target: 2,
             per_source: 1,
             pending: 2,
+            ..SpliceLimits::default()
         });
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let pending = |member: &str| Pending {

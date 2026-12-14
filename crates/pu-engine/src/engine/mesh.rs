@@ -598,6 +598,12 @@ impl Engine {
         if self.mesh_link_task.set(()).is_err() {
             return;
         }
+        if let Ok(settings) = pu_core::config::load_global_agent_settings() {
+            self.mesh_splices
+                .set_limits(crate::mesh::hub::splice::SpliceLimits::from_settings(
+                    &settings.mesh_hub_limits,
+                ));
+        }
         tokio::spawn(crate::mesh::link::run(Arc::downgrade(self)));
         // A hub that stops being the hub hands its links the new policy,
         // then closes them (ruling 11).
@@ -1373,7 +1379,7 @@ fn listed(policy: &Policy, cert: &MemberCert) -> Roster {
 
 /// The hub addresses this computer's daemon config names (`hubAddresses`,
 /// or `PU_MESH_HUB_ADDRESSES`, comma-separated), for `pu mesh hub on`.
-fn configured_hub_addresses() -> Vec<String> {
+pub(crate) fn configured_hub_addresses() -> Vec<String> {
     if let Ok(text) = std::env::var("PU_MESH_HUB_ADDRESSES") {
         return text
             .split(',')
