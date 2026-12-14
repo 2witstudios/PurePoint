@@ -991,20 +991,27 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     let status = Command::new("mkfifo").arg(&alternates).status().unwrap();
     assert!(status.success());
 
+    // The read itself costs one upstream deadline, no more. Timed on its
+    // own: registration also arms the file watch, whose cost is the host's
+    // load, not the upstream's (MESH-ISSUE.32).
     let started = std::time::Instant::now();
+    let (direct, _) = read_identity(&app, "install", None, None);
+    let took = started.elapsed();
+    assert_eq!(direct.upstream, None, "the slow upstream is dropped");
+    assert!(
+        took < UPSTREAM_READ_TIMEOUT + Duration::from_millis(900),
+        "within the upstream deadline: {took:?}"
+    );
+
+    // Through the engine, the read finishes inside its own timeout: one
+    // that ran out would have no project ID.
     let root = register(&engine, &app).await;
     let report = inventory(&engine, InventoryKind::Projects).await;
-    let took = started.elapsed();
-
     let identity = &project(&report, &root).identity;
     assert!(identity.project_id.is_some(), "{identity:?}");
     assert_eq!(identity.git_identity_error, None);
     assert_eq!(identity.current_branch.as_deref(), Some("main"));
     assert_eq!(identity.upstream, None, "the slow upstream is dropped");
-    assert!(
-        took < UPSTREAM_READ_TIMEOUT + Duration::from_millis(900),
-        "within the upstream deadline: {took:?}"
-    );
     // Unblocked, the next read (a commit) has its upstream again.
     std::fs::remove_file(&alternates).unwrap();
     commit(&app, "local 2");

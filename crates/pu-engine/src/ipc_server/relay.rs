@@ -27,8 +27,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use super::{IpcReader, IpcWriter, write_response};
 use crate::engine::Engine;
 
-/// How long a relay whose channel ended with its session waits for the
-/// session to record its closing code.
+/// How long a relay whose channel ended unexpectedly (or with its session)
+/// waits for the session to end and record its closing code.
 const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Relay `request` to `member`. The connection ends with the relay.
@@ -69,21 +69,44 @@ pub(super) async fn handle_peer_call(
         // The client is done sending; the answer may still be coming.
         std::future::pending::<()>().await;
     };
+    // A stream ends only when something ends it (its agent, its session);
+    // any other request ends after its answer line.
+    let streamed = !matches!(
+        super::StreamMode::from_request(request),
+        super::StreamMode::None
+    ) || matches!(request, Request::CloneProject { .. });
     let download = async {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut last = b'\n';
+        let mut answered = false;
+        let mut failed = false;
         loop {
             match remote_read.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
                 Ok(n) => {
                     if writer.write_all(&buffer[..n]).await.is_err() {
                         return;
                     }
                     last = buffer[n - 1];
+                    answered |= buffer[..n].contains(&b'\n');
                 }
             }
         }
-        if let Some(code) = route.session.ended_with(SESSION_END_WAIT).await {
+        // An end the request did not explain may be its session closing,
+        // whose code can be recorded a moment after the channel's EOF
+        // (MESH-ISSUE.30): wait briefly for it. An answered request whose
+        // session is open ends at once.
+        let unexpected = failed || streamed || !answered;
+        let wait = if unexpected || route.session.is_closed() {
+            SESSION_END_WAIT
+        } else {
+            std::time::Duration::ZERO
+        };
+        if let Some(code) = route.session.ended_within(wait).await {
             if last != b'\n' {
                 let _ = writer.write_all(b"\n").await;
             }

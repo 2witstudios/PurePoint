@@ -240,9 +240,7 @@ pub async fn serve_inbound<S>(
     let mut control = Some((hello_tx, notice_rx));
     let ingress = super::ingress::Ingress::new(
         engine.clone(),
-        Principal::Peer(PeerContext {
-            cert: peer.cert.clone(),
-        }),
+        Principal::Peer(PeerContext::new(peer.cert.clone())),
         guard.as_ref().map_or(0, |guard| guard.id),
     );
     let connect = {
@@ -567,13 +565,11 @@ impl Outbound {
             .clone()
     }
 
-    /// The code the session ended with, when it has ended: waits up to
-    /// `wait` for the session to record it. `None` while the session is
-    /// open, or when it ended without a code.
-    pub async fn ended_with(&self, wait: Duration) -> Option<String> {
-        if !self.is_closed() {
-            return None;
-        }
+    /// The code the session ended with, waiting up to `wait` for it to end
+    /// and record one (a channel's end can arrive before the session's
+    /// close, MESH-ISSUE.30). `None` when it is still open after `wait`, or
+    /// ended without a code.
+    pub async fn ended_within(&self, wait: Duration) -> Option<String> {
         let mut ended = self.ended.clone();
         let _ = tokio::time::timeout(wait, ended.wait_for(|ended| *ended)).await;
         self.closing_code()

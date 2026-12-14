@@ -133,6 +133,9 @@ pub struct Engine {
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
     /// Outbound mesh sessions, one per member (C22).
     mesh_routes: crate::mesh::route::Routes,
+    /// How many times a request's project was resolved (tests).
+    #[cfg(test)]
+    pub(crate) project_resolutions: std::sync::atomic::AtomicUsize,
     /// The mesh listener while this computer is in a mesh (C21).
     mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
     /// This computer's session identity and TLS server configuration, read
@@ -376,6 +379,8 @@ impl Engine {
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_routes: Default::default(),
+            #[cfg(test)]
+            project_resolutions: Default::default(),
             mesh_listener: std::sync::Mutex::new(None),
             mesh_edge: std::sync::Mutex::new(None),
             mesh_discovery: std::sync::Mutex::new(None),

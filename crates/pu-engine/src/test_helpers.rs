@@ -285,7 +285,7 @@ impl TestMesh {
         let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
         let cert =
             verify_member(&root, &cert, &mesh_id_of_root(&root).unwrap(), unix_now()).unwrap();
-        crate::principal::Principal::Peer(crate::principal::PeerContext { cert })
+        crate::principal::Principal::Peer(crate::principal::PeerContext::new(cert))
     }
 
     /// Grant `peer` `ops` on this computer, limited to `projects`.
@@ -413,6 +413,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
             spki: Vec::new(),
             expires_at: i64::MAX,
         },
+        project: None,
     })
 }
 
