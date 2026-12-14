@@ -22,6 +22,8 @@ nonisolated enum AppPerf {
         case navTerminalSpinner = "nav.terminal.spinner"
         /// From a click on a chat's workspace to the frame that draws its transcript (PERF-NAV-7).
         case navChatContent = "nav.chat.content"
+        /// From a composer keystroke to the frame commit showing it.
+        case chatKeystroke = "chat.keystroke"
         case navFilesContent = "nav.files.content"
         case navWorktreeReview = "nav.worktree.review"
         case sidebarReload = "sidebar.reload"
@@ -38,6 +40,7 @@ nonisolated enum AppPerf {
             case .navTerminalContent: "nav.terminal.content"
             case .navTerminalSpinner: "nav.terminal.spinner"
             case .navChatContent: "nav.chat.content"
+            case .chatKeystroke: "chat.keystroke"
             case .navFilesContent: "nav.files.content"
             case .navWorktreeReview: "nav.worktree.review"
             case .sidebarReload: "sidebar.reload"

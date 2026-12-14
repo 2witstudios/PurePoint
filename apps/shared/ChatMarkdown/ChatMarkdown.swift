@@ -25,15 +25,28 @@ nonisolated enum ChatPerf {
     static func startCounting() { counter.start() }
 
     /// The counts since `startCounting`, which stops.
-    static func stopCounting() -> [String: Int] { counter.stop() }
+    static func stopCounting() -> [String: Int] { counter.stop().counts }
+
+    /// The counts and accumulated milliseconds per measured signpost since `startCounting`, which stops.
+    static func stopMetrics() -> (counts: [String: Int], totalMs: [String: Double]) { counter.stop() }
+
+    /// The counts and milliseconds so far, still counting.
+    static func peekMetrics() -> (counts: [String: Int], totalMs: [String: Double]) { counter.peek() }
 
     /// Runs `work` inside a `name` interval.
     @inline(__always)
     static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
         guard isEnabled else { return try work() }
-        counter.note(name)
+        let start = counter.isActive ? ProcessInfo.processInfo.systemUptime : 0
         let state = signposter.beginInterval(name, id: signposter.makeSignpostID())
-        defer { signposter.endInterval(name, state) }
+        defer {
+            signposter.endInterval(name, state)
+            if start > 0 {
+                counter.note(name, milliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1000)
+            } else {
+                counter.note(name)
+            }
+        }
         return try work()
     }
 
@@ -41,9 +54,16 @@ nonisolated enum ChatPerf {
     @inline(__always)
     static func measure<T>(_ name: StaticString, count: Int, _ work: () throws -> T) rethrows -> T {
         guard isEnabled else { return try work() }
-        counter.note(name)
+        let start = counter.isActive ? ProcessInfo.processInfo.systemUptime : 0
         let state = signposter.beginInterval(name, id: signposter.makeSignpostID(), "\(count)")
-        defer { signposter.endInterval(name, state) }
+        defer {
+            signposter.endInterval(name, state)
+            if start > 0 {
+                counter.note(name, milliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1000)
+            } else {
+                counter.note(name)
+            }
+        }
         return try work()
     }
 
@@ -59,20 +79,38 @@ nonisolated enum ChatPerf {
 nonisolated final class ChatPerfCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [String: Int]?
+    private var totalMs: [String: Double]?
 
-    func start() { lock.withLock { counts = [:] } }
+    var isActive: Bool { lock.withLock { counts != nil } }
 
-    func stop() -> [String: Int] {
+    func start() {
         lock.withLock {
-            defer { counts = nil }
-            return counts ?? [:]
+            counts = [:]
+            totalMs = [:]
         }
     }
 
-    func note(_ name: StaticString) {
+    func stop() -> (counts: [String: Int], totalMs: [String: Double]) {
+        lock.withLock {
+            defer {
+                counts = nil
+                totalMs = nil
+            }
+            return (counts ?? [:], totalMs ?? [:])
+        }
+    }
+
+    /// The running totals without stopping the count, for a perf step that did not finish.
+    func peek() -> (counts: [String: Int], totalMs: [String: Double]) {
+        lock.withLock { (counts ?? [:], totalMs ?? [:]) }
+    }
+
+    func note(_ name: StaticString, milliseconds: Double? = nil) {
         lock.withLock {
             guard counts != nil else { return }
-            counts?["\(name)", default: 0] += 1
+            let key = "\(name)"
+            counts?[key, default: 0] += 1
+            if let milliseconds { totalMs?[key, default: 0] += milliseconds }
         }
     }
 }
@@ -101,9 +139,31 @@ enum ChatMarkdownSegment: Equatable, Sendable {
     case standalone(ChatMarkdownBlock)
 }
 
+/// External entities a parsed Markdown document depends on (for scoped cache invalidation).
+nonisolated struct ChatMarkdownDependencies: Equatable, Sendable {
+    let agentIDs: Set<String>
+    let linkTargets: Set<String>
+
+    static let empty = ChatMarkdownDependencies(agentIDs: [], linkTargets: [])
+}
+
 nonisolated struct ChatMarkdownDocument: Sendable {
     let blocks: [ChatMarkdownBlock]
+    let segments: [ChatMarkdownSegment]
     let inlineContent: [String: AttributedString]
+    let dependencies: ChatMarkdownDependencies
+
+    init(
+        blocks: [ChatMarkdownBlock],
+        inlineContent: [String: AttributedString],
+        segments: [ChatMarkdownSegment]? = nil,
+        dependencies: ChatMarkdownDependencies = .empty
+    ) {
+        self.blocks = blocks
+        self.segments = segments ?? ChatMarkdown.segments(blocks)
+        self.inlineContent = inlineContent
+        self.dependencies = dependencies
+    }
 }
 
 /// Foundation inline parsing cannot be interrupted mid-call. One serial worker
@@ -111,19 +171,20 @@ nonisolated struct ChatMarkdownDocument: Sendable {
 actor ChatMarkdownPreparation {
     nonisolated static let shared = ChatMarkdownPreparation()
     func prepare(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
+        let scoped = ChatAgentNameDisplay.scopedRoster(for: source, from: agentNames)
         let cache = ChatMarkdownDocumentCache.shared
-        if let cached = cache.document(for: source, agentNames: agentNames) { return cached }
-        let document = ChatMarkdown.document(source, agentNames: agentNames)
+        if let cached = cache.document(for: source, agentNames: scoped) { return cached }
+        let document = ChatMarkdown.document(source, agentNames: scoped)
         // A cancelled parse stops part way: keep only whole documents.
-        if !Task.isCancelled { cache.store(document, for: source, agentNames: agentNames) }
+        if !Task.isCancelled { cache.store(document, for: source, agentNames: scoped) }
         return document
     }
 }
 
-/// Parsed documents by source and agent roster, shared by every Markdown view, so a reply drawn
-/// again (a chat switched back to, a page of history revealed) shows its Markdown in the first
-/// frame instead of its plain text followed by a parse and a second layout. Least recently used
-/// documents go first once the sources held pass `costLimit` characters. Safe from any thread.
+/// Parsed documents by source and referenced agent roster, shared by every Markdown view, so a reply
+/// drawn again (a chat switched back to, a page of history revealed, or an unrelated agent spawned)
+/// shows its Markdown in the first frame instead of re-parsing. Least recently used documents go
+/// first once the sources held pass `costLimit` characters. Safe from any thread.
 nonisolated final class ChatMarkdownDocumentCache: @unchecked Sendable {
     static let shared = ChatMarkdownDocumentCache()
     /// About a dozen long chats' worth of replies.
@@ -149,17 +210,21 @@ nonisolated final class ChatMarkdownDocumentCache: @unchecked Sendable {
     var heldCost: Int { lock.withLock { cost } }
 
     func document(for source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument? {
-        let key = Key(source: source, agentNames: agentNames)
-        return lock.withLock {
+        let scoped = ChatAgentNameDisplay.scopedRoster(for: source, from: agentNames)
+        let key = Key(source: source, agentNames: scoped)
+        let result: ChatMarkdownDocument? = lock.withLock {
             guard let entry = entries[key] else { return nil }
             clock += 1
             entries[key] = (entry.document, clock)
             return entry.document
         }
+        ChatPerf.event(result != nil ? "markdown.cacheHit" : "markdown.cacheMiss")
+        return result
     }
 
     func store(_ document: ChatMarkdownDocument, for source: String, agentNames: [String: String] = [:]) {
-        let key = Key(source: source, agentNames: agentNames)
+        let scoped = ChatAgentNameDisplay.scopedRoster(for: source, from: agentNames)
+        let key = Key(source: source, agentNames: scoped)
         lock.withLock {
             clock += 1
             if entries.updateValue((document, clock), forKey: key) == nil { cost += Self.cost(key) }
@@ -187,6 +252,32 @@ nonisolated enum ChatAgentNameDisplay {
         #"`[^\r\n]*"#,
         #"(?<![\w/@\\-])(ag-[a-z0-9]{8})(?![\w/\\-]|\.[\w])"#,
     ].joined(separator: "|"))
+
+    /// Agent IDs referenced in prose (excluding code spans, shell commands, and URLs).
+    static func referencedAgentIDs(in text: String) -> Set<String> {
+        guard text.contains("ag-") else { return [] }
+        var ids: Set<String> = []
+        for match in references.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            if let range = Range(match.range(at: 1), in: text) {
+                ids.insert(String(text[range]))
+            }
+        }
+        return ids
+    }
+
+    /// Only the roster entries actually referenced by `source`, so spawning, closing, or renaming
+    /// unrelated agents does not invalidate cached Markdown documents or views.
+    static func scopedRoster(for source: String, from names: [String: String]) -> [String: String] {
+        guard !names.isEmpty, source.contains("ag-") else { return [:] }
+        let referenced = referencedAgentIDs(in: source)
+        guard !referenced.isEmpty else { return [:] }
+        var scoped: [String: String] = [:]
+        scoped.reserveCapacity(referenced.count)
+        for id in referenced {
+            if let name = names[id], !name.isEmpty { scoped[id] = name }
+        }
+        return scoped
+    }
 
     static func prose(_ text: String, names: [String: String]) -> String {
         guard !names.isEmpty, text.contains("ag-") else { return text }
@@ -238,33 +329,57 @@ nonisolated enum ChatMarkdown {
         return segments
     }
     static func document(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
-        let blocks = parse(source)
-        var inlineContent: [String: AttributedString] = [:]
-        func prepare(_ text: String) {
-            guard !Task.isCancelled, inlineContent[text] == nil else { return }
-            var content = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-            for run in content.runs {
-                if let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self], !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
-                    content[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
+        ChatPerf.measure("markdown.parse") {
+            let blocks = parse(source)
+            let segments = segments(blocks)
+            var inlineContent: [String: AttributedString] = [:]
+            var referencedAgentIDs: Set<String> = []
+            var linkTargets: Set<String> = []
+            func prepare(_ text: String) {
+                guard !Task.isCancelled, inlineContent[text] == nil else { return }
+                var content = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+                for run in content.runs {
+                    if let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self] {
+                        if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                            linkTargets.insert(url.absoluteString)
+                        } else {
+                            content[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
+                        }
+                    }
+                    if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.code) != true {
+                        let span = String(content[run.range].characters)
+                        if span.contains("ag-") {
+                            referencedAgentIDs.formUnion(ChatAgentNameDisplay.referencedAgentIDs(in: span))
+                        }
+                    }
+                }
+                inlineContent[text] = ChatAgentNameDisplay.attributed(content, names: agentNames)
+            }
+            func visit(_ blocks: [ChatMarkdownBlock]) {
+                for block in blocks {
+                    guard !Task.isCancelled else { return }
+                    switch block {
+                    case .paragraph(let text), .heading(_, let text), .listItem(_, _, _, let text): prepare(text)
+                    case .quote(let nested), .listContinuation(_, let nested): visit(nested)
+                    case .table(let headers, _, let rows):
+                        for cell in headers { prepare(cell) }
+                        for row in rows { for cell in row { prepare(cell) } }
+                    case .image(let alt, let url):
+                        linkTargets.insert(url.absoluteString)
+                        if alt.contains("ag-") {
+                            referencedAgentIDs.formUnion(ChatAgentNameDisplay.referencedAgentIDs(in: alt))
+                        }
+                    case .code, .rule: break
+                    }
                 }
             }
-            inlineContent[text] = ChatAgentNameDisplay.attributed(content, names: agentNames)
+            visit(blocks)
+            return ChatMarkdownDocument(
+                blocks: blocks,
+                inlineContent: inlineContent,
+                segments: segments,
+                dependencies: ChatMarkdownDependencies(agentIDs: referencedAgentIDs, linkTargets: linkTargets))
         }
-        func visit(_ blocks: [ChatMarkdownBlock]) {
-            for block in blocks {
-                guard !Task.isCancelled else { return }
-                switch block {
-                case .paragraph(let text), .heading(_, let text), .listItem(_, _, _, let text): prepare(text)
-                case .quote(let nested), .listContinuation(_, let nested): visit(nested)
-                case .table(let headers, _, let rows):
-                    for cell in headers { prepare(cell) }
-                    for row in rows { for cell in row { prepare(cell) } }
-                case .code, .rule, .image: break
-                }
-            }
-        }
-        visit(blocks)
-        return ChatMarkdownDocument(blocks: blocks, inlineContent: inlineContent)
     }
     private struct ParseBudget { var remaining = 256; var cells = 1_200; var truncated = false }
     static func parse(_ source: String) -> [ChatMarkdownBlock] {

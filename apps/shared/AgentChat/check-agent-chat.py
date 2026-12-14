@@ -32,7 +32,7 @@ SOURCES = [
 ]
 VIEWS = [
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
-    root / 'AgentChatTranscriptViews.swift', markdown / 'ChatBubble.swift',
+    root / 'AgentChatTranscriptViews.swift', root / 'AgentChatVirtualTranscript.swift', markdown / 'ChatBubble.swift',
     root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatSessionViews.swift',
     root / 'AgentChatComposerBox.swift', root / 'AgentChatReviewViews.swift',
     root / 'AgentChatScreen.swift',

@@ -43,19 +43,15 @@ struct AgentChatPane: View {
             dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn,
             openAgent: onOpenAgent
         ) {
-            AgentChatTranscript(
-                followKey: conversation.snapshot?.revision ?? 0,
-                historyCursor: conversation.snapshot?.historyCursor,
-                loadOlder: conversation.loadOlder,
-                window: conversation.transcriptWindow
-            ) {
-                transcriptContent(conversation, workspace: place.workspace)
-                if let banner {
-                    AgentChatBannerView(
-                        banner: banner, agentName: agentLabel,
-                        onRetry: conversation.retry, onSignIn: signIn)
-                }
+            #if os(macOS)
+            if AgentChatVirtualTranscriptPreference.isEnabled {
+                virtualTranscript(conversation, workspace: place.workspace, banner: banner)
+            } else {
+                legacyTranscript(conversation, workspace: place.workspace, banner: banner)
             }
+            #else
+            legacyTranscript(conversation, workspace: place.workspace, banner: banner)
+            #endif
         }
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
@@ -69,7 +65,7 @@ struct AgentChatPane: View {
         }
         .task(id: HealthCheck(scope: healthScope, focused: isFocused, phase: scenePhase)) {
             let scope = healthScope
-            guard scenePhase == .active, let project = appState.projectState(forAgentId: agent.id),
+            guard scenePhase == .active, let project = appState.observedProject(forAgentId: agent.id),
                 let client = appState.client(forAgentId: agent.id),
                 let response = try? await client.send(.agentHealth(projectRoot: project.projectRoot)),
                 case .agentHealthReport(let agents) = response, !Task.isCancelled
@@ -96,22 +92,23 @@ struct AgentChatPane: View {
         return HealthScope(socket: clientSocket, agentId: agent.id, failedTurnId: failedTurnId)
     }
 
-    /// The agent's project, its branch (in a worktree) and where it works.
+    /// The agent's project, its branch (in a worktree) and where it works, resolved through
+    /// `AgentIndex` so unrelated agent status/signal ticks do not invalidate this pane.
     private var place: (project: String?, branch: String?, workspace: AgentChatWorkspace?) {
-        guard let project = appState.projectState(forAgentId: agent.id) else { return (nil, nil, nil) }
-        let worktree = project.worktrees.first { $0.agents.contains { $0.id == agent.id } }
+        guard let project = appState.observedProject(forAgentId: agent.id) else { return (nil, nil, nil) }
+        let location = project.agentIndex.slot(for: agent.id)?.location
         let workspace = AgentChatWorkspace(
-            root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
-            client: project.client, baseBranch: worktree?.baseBranch)
-        return (project.projectName, worktree?.branch, workspace)
+            root: location?.worktreePath ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
+            client: project.client, baseBranch: location?.baseBranch)
+        return (project.projectName, location?.branch, workspace)
     }
 
     private var agentNames: [String: String] {
         guard let workspaceProjectId,
               let project = appState.projectState(forId: workspaceProjectId),
-              project === appState.projectState(forAgentId: agent.id),
+              project === appState.observedProject(forAgentId: agent.id),
               !project.isUnavailable else { return [:] }
-        return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return project.agentIndex.roster.names
     }
 
     /// A sidebar click on this chat's workspace lands once the frame drawing its transcript is
@@ -123,6 +120,68 @@ struct AgentChatPane: View {
 
     // MARK: - Transcript
 
+    private func transcriptContext(
+        _ conversation: AgentConversation, workspace: AgentChatWorkspace?
+    ) -> AgentChatTranscriptContext {
+        let root = workspace?.root
+        return AgentChatTranscriptContext(
+            agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
+            deliveriesByMessage: deliveryIndex.value(
+                for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
+            fetchAttachment: conversation.fetchAttachment,
+            onOpenFile: onOpenFile.map { open -> (String) -> Void in
+                { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
+            },
+            agentNames: agentNames,
+            rewind: AgentChatRewindActions(controls: conversation, openAgent: onOpenAgent))
+    }
+
+    #if os(macOS)
+    private func virtualTranscript(
+        _ conversation: AgentConversation, workspace: AgentChatWorkspace?, banner: AgentChatBanner?
+    ) -> some View {
+        let root = workspace?.root
+        let showsWorking = (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
+            && !conversation.transcriptCache.derived(for: conversation.items, projectRoot: root).showsLiveActivity
+        return AgentChatVirtualTranscript(
+            items: conversation.items,
+            context: transcriptContext(conversation, workspace: workspace),
+            requests: conversation.requests,
+            answering: conversation.answering,
+            canAct: conversation.canAct,
+            onDecide: { conversation.respond(to: $0, decision: $1) },
+            showsWorkingIndicator: showsWorking,
+            banner: banner,
+            onRetry: conversation.retry,
+            onSignIn: signIn,
+            followKey: conversation.snapshot?.revision ?? 0,
+            historyCursor: conversation.snapshot?.historyCursor,
+            loadOlder: conversation.loadOlder,
+            cache: conversation.transcriptCache,
+            displayCache: conversation.displayItemCache,
+            disclosureStore: conversation.disclosureStore,
+            heightCache: conversation.heightCache)
+    }
+    #endif
+
+    private func legacyTranscript(
+        _ conversation: AgentConversation, workspace: AgentChatWorkspace?, banner: AgentChatBanner?
+    ) -> some View {
+        AgentChatTranscript(
+            followKey: conversation.snapshot?.revision ?? 0,
+            historyCursor: conversation.snapshot?.historyCursor,
+            loadOlder: conversation.loadOlder,
+            window: conversation.transcriptWindow
+        ) {
+            transcriptContent(conversation, workspace: workspace)
+            if let banner {
+                AgentChatBannerView(
+                    banner: banner, agentName: agentLabel,
+                    onRetry: conversation.retry, onSignIn: signIn)
+            }
+        }
+    }
+
     @ViewBuilder
     private func transcriptContent(_ conversation: AgentConversation, workspace: AgentChatWorkspace?) -> some View {
         let _ = ChatPerf.event("AgentChatPane.transcriptContent")
@@ -131,21 +190,12 @@ struct AgentChatPane: View {
             items: conversation.items,
             window: conversation.transcriptWindow,
             cache: conversation.transcriptCache,
-            context: AgentChatTranscriptContext(
-                agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
-                deliveriesByMessage: deliveryIndex.value(
-                    for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
-                fetchAttachment: conversation.fetchAttachment,
-                onOpenFile: onOpenFile.map { open -> (String) -> Void in
-                    { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
-                },
-                agentNames: agentNames,
-                rewind: AgentChatRewindActions(controls: conversation, openAgent: onOpenAgent)))
+            context: transcriptContext(conversation, workspace: workspace))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
         if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
-            && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items)
+            && !conversation.transcriptCache.derived(for: conversation.items, projectRoot: root).showsLiveActivity
         {
             AgentChatWorkingIndicator(agentName: agentLabel)
         }
@@ -161,7 +211,7 @@ struct AgentChatPane: View {
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.
     private var signIn: (() -> Void)? {
         guard let command = AgentChatBanner.loginCommand(agentType: agent.agentType),
-            let project = appState.projectState(forAgentId: agent.id)
+            let project = appState.observedProject(forAgentId: agent.id)
         else { return nil }
         return { project.createAgent(agent: agent.agentType, prompt: "", selection: nil, command: command) }
     }

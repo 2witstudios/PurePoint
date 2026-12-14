@@ -10,7 +10,7 @@ import UIKit
 
 struct AgentChatComposerBox: View {
     let snapshot: ConversationSnapshot?
-    @Binding var draft: String
+    let draftHandle: AgentChatDraftHandle
     let agentName: String
     let actions: AgentChatActions
     let composerDraft: AgentChatComposerDraft
@@ -19,6 +19,9 @@ struct AgentChatComposerBox: View {
     let onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)?
     var isFocused = false
     var maxTextHeight: CGFloat = 200
+
+    private var draft: String { draftHandle.get() }
+    private var draftBinding: Binding<String> { draftHandle.binding }
 
     @State private var trigger: ChatComposerTrigger?
     /// Where the person closed a menu with Escape; it stays closed for that trigger.
@@ -31,16 +34,40 @@ struct AgentChatComposerBox: View {
     /// The mode chip flashes accent after Shift+Tab, and shakes when the agent refuses.
     @State private var modeFlash = false
     @State private var modeShake = 0
-    @State private var showsOptions = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     /// `/review` opened Review… (Codex).
     @State private var showsReview = false
-    /// The session before the latest model change, to announce what it did to the effort.
-    @State private var settledSession: ConversationSessionInfo?
-    @State private var latestSession: ConversationSessionInfo?
+    /// Only the model/effort slice of `session`, so typing never diffs 300+ slash commands.
+    private struct EffortSessionSlice: Equatable {
+        var currentModel: String?
+        var models: [ConversationOption]
+        var currentEffort: String?
+        var efforts: [ConversationOption]
 
+        init?(_ session: ConversationSessionInfo?) {
+            guard let session else { return nil }
+            currentModel = session.currentModel
+            models = session.models
+            currentEffort = session.currentEffort
+            efforts = session.efforts
+        }
+
+        var sessionInfo: ConversationSessionInfo {
+            var info = ConversationSessionInfo()
+            info.currentModel = currentModel
+            info.models = models
+            info.currentEffort = currentEffort
+            info.efforts = efforts
+            return info
+        }
+    }
+    /// The model/effort state before the latest model change, to announce what it did to effort.
+    @State private var settledEffort: EffortSessionSlice?
+    @State private var latestEffort: EffortSessionSlice?
+
+    private var effortSlice: EffortSessionSlice? { EffortSessionSlice(snapshot?.session) }
     private var gating: AgentChatComposerGating { AgentChatComposerGating(snapshot: snapshot) }
     private var showsAttach: Bool { gating.attachments && actions.upload != nil }
 
@@ -87,24 +114,24 @@ struct AgentChatComposerBox: View {
             if previous?.range.location != current?.range.location { dismissedAt = nil }
         }
         .onChange(of: draft) { _, text in
-            if text.isEmpty { composerDraft.mentions = [] }
+            if text.isEmpty, !composerDraft.mentions.isEmpty { composerDraft.mentions = [] }
         }
-        .onChange(of: snapshot?.session, initial: true) { _, session in
-            latestSession = session
-            // Until the model changes, the settled session follows every other change.
-            if settledSession == nil || settledSession?.currentModel == session?.currentModel {
-                settledSession = session
+        .onChange(of: effortSlice, initial: true) { _, slice in
+            latestEffort = slice
+            // Until the model changes, the settled state follows every other change.
+            if settledEffort == nil || settledEffort?.currentModel == slice?.currentModel {
+                settledEffort = slice
             }
         }
         .task(id: snapshot?.session.currentModel) {
             // Claude re-reads the applied effort after a model change: let it land, then say
             // what the change did to the effort chip.
-            guard let before = settledSession, before.currentModel != snapshot?.session.currentModel else { return }
+            guard let before = settledEffort, before.currentModel != snapshot?.session.currentModel else { return }
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, let after = latestSession else { return }
-            settledSession = after
+            guard !Task.isCancelled, let after = latestEffort else { return }
+            settledEffort = after
             if let text = AgentChatEffortAnnouncement.afterModelChange(
-                from: before, to: after, canSetEffort: snapshot?.capabilities.setEffort == true)
+                from: before.sessionInfo, to: after.sessionInfo, canSetEffort: snapshot?.capabilities.setEffort == true)
             {
                 AgentChatAnnouncer.post(text)
             }
@@ -123,7 +150,7 @@ struct AgentChatComposerBox: View {
                 }
             }
             ChatComposerTextView(
-                text: $draft, isFocused: isFocused, completionOpen: menuOpen, maxHeight: maxTextHeight,
+                text: draftBinding, isFocused: isFocused, completionOpen: menuOpen, maxHeight: maxTextHeight,
                 controller: controller,
                 onSend: send,
                 onTriggerChange: { trigger = $0 },
@@ -216,47 +243,26 @@ struct AgentChatComposerBox: View {
 
     @ViewBuilder
     private var chips: some View {
-        if gating.modeChip, actions.setMode != nil, let session = snapshot?.session {
-            let label = modeLabel(session)
-            optionMenu(
-                options: session.modes, current: session.currentMode, label: label,
-                systemImage: session.currentMode == "plan" ? "list.bullet.clipboard" : "shield", filled: true,
-                accessibilityLabel: "Mode: \(label)", flash: modeFlash,
-                choose: chooseMode)
-            .modifier(AgentChatShake(shakes: modeShake))
-        }
-        if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
-            let label = AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models)
-            optionMenu(
-                options: session.models, current: session.currentModel, label: label,
-                systemImage: nil, filled: false, accessibilityLabel: "Model: \(label)", choose: setModel)
-        }
-        if gating.effortChip, let setEffort = actions.setEffort, let session = snapshot?.session {
-            let label = AgentChatComposerGating.effortLabel(current: session.currentEffort, options: session.efforts)
-            let model = AgentChatUsageSummary.modelLabel(session: session, thread: snapshot?.thread)
-            optionMenu(
-                options: session.efforts, current: session.currentEffort, label: label,
-                systemImage: "gauge.with.dots.needle.33percent", filled: false,
-                accessibilityLabel: "Effort: \(label)",
-                section: model.map { "Effort · \($0)" } ?? "Effort",
-                choose: { effort in
-                    AgentChatAnnouncer.post(AgentChatCommands.setEffort(effort, efforts: session.efforts, set: setEffort))
-                })
-        }
-        if gating.optionsChip, let setSetting = actions.setSetting, let session = snapshot?.session {
-            Button { showsOptions = true } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AgentChatTheme.textSecondary)
-                    .frame(width: 34, height: 34)
-                    .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Options")
-            .popover(isPresented: $showsOptions) {
-                AgentChatOptionsPopover(rows: AgentChatOptionRow.rows(session.settings), set: setSetting)
-            }
-        }
+        AgentChatComposerChips(
+            state: AgentChatComposerChips.State(
+                gating: gating,
+                session: snapshot?.session,
+                thread: snapshot?.thread,
+                modeFlash: modeFlash,
+                modeShake: modeShake,
+                hasSetMode: actions.setMode != nil,
+                hasSetModel: actions.setModel != nil,
+                hasSetEffort: actions.setEffort != nil,
+                hasSetSetting: actions.setSetting != nil),
+            onChooseMode: chooseMode,
+            onChooseModel: { actions.setModel?($0) },
+            onChooseEffort: { effort in
+                guard let setEffort = actions.setEffort, let efforts = snapshot?.session.efforts else { return }
+                AgentChatAnnouncer.post(AgentChatCommands.setEffort(effort, efforts: efforts, set: setEffort))
+            },
+            onSetSetting: { id, value in actions.setSetting?(id, value) }
+        )
+        .equatable()
     }
 
     @ViewBuilder
@@ -295,64 +301,7 @@ struct AgentChatComposerBox: View {
         }
     }
 
-    private func optionMenu(
-        options: [ConversationOption], current: String?, label: String, systemImage: String?, filled: Bool,
-        accessibilityLabel: String, section: String? = nil, flash: Bool = false,
-        choose: @escaping (String) -> Void
-    ) -> some View {
-        Menu {
-            if let section {
-                Section(section) { optionButtons(options, current: current, choose: choose) }
-            } else {
-                optionButtons(options, current: current, choose: choose)
-            }
-        } label: {
-            HStack(spacing: 6) {
-                if let systemImage { Image(systemName: systemImage).font(.system(size: 12, weight: .medium)) }
-                Text(label)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
-            }
-            .font(AgentChatTheme.smallFont)
-            .foregroundStyle(flash ? AgentChatControlsStyle.lightAccent
-                : filled ? AgentChatControlsStyle.buttonText : AgentChatTheme.textSecondary)
-            .padding(.horizontal, filled ? 12 : 10).frame(height: 34)
-            .background(
-                flash ? AgentChatTheme.accent.opacity(0.18) : filled ? AgentChatTheme.chip : Color.clear,
-                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                if flash { RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent) }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-        }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    private func optionButtons(
-        _ options: [ConversationOption], current: String?, choose: @escaping (String) -> Void
-    ) -> some View {
-        ForEach(options) { option in
-            Button {
-                choose(option.id)
-            } label: {
-                if option.id == current {
-                    Label(option.label, systemImage: "checkmark")
-                } else {
-                    Text(option.label)
-                }
-            }
-        }
-    }
-
     // MARK: - Mode (KEY-A)
-
-    private func modeLabel(_ session: ConversationSessionInfo) -> String {
-        AgentChatComposerGating.label(current: session.currentMode, options: session.modes)
-            ?? session.modes.first?.label ?? ""
-    }
 
     private var canCycleMode: Bool {
         gating.modeChip && actions.setMode != nil && !(snapshot?.session.modeCycle.isEmpty ?? true)
@@ -538,7 +487,7 @@ struct AgentChatComposerBox: View {
         if actions.perform != nil, composerDraft.attachments.isEmpty, let capabilities = snapshot?.capabilities,
             AgentChatMenu.opensReview(sending: draft, capabilities: capabilities)
         {
-            draft = ""
+            draftHandle.set("")
             trigger = nil
             showsReview = true
             return
@@ -549,8 +498,9 @@ struct AgentChatComposerBox: View {
     private func submit(
         using action: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool
     ) {
+        let binding = draftBinding
         Task {
-            if await composerDraft.submit(text: $draft, includesAttachments: showsAttach, send: action) {
+            if await composerDraft.submit(text: binding, includesAttachments: showsAttach, send: action) {
                 trigger = nil
             }
         }
@@ -785,6 +735,196 @@ struct AgentChatOptionsPopover: View {
     private func choose(_ row: AgentChatOptionRow, _ value: String) {
         guard let announcement = AgentChatCommands.setSetting(row, value: value, set: set) else { return }
         AgentChatAnnouncer.post(announcement)
+    }
+}
+
+/// Mode, model, effort and Options chips, isolated from `draft` so typing never rebuilds AppKit
+/// `Menu`s or diffs unrelated session metadata (commands, usage, rate limits).
+struct AgentChatComposerChips: View, Equatable {
+    nonisolated struct State: Equatable, Sendable {
+        var showsMode = false
+        var modes: [ConversationOption] = []
+        var currentMode: String?
+        var modeFlash = false
+        var modeShake = 0
+
+        var showsModel = false
+        var models: [ConversationOption] = []
+        var currentModel: String?
+
+        var showsEffort = false
+        var efforts: [ConversationOption] = []
+        var currentEffort: String?
+        var effortSection: String = "Effort"
+
+        var showsOptions = false
+        var settings: [ConversationSetting] = []
+
+        init(
+            gating: AgentChatComposerGating,
+            session: ConversationSessionInfo?,
+            thread: ConversationThread?,
+            modeFlash: Bool,
+            modeShake: Int,
+            hasSetMode: Bool,
+            hasSetModel: Bool,
+            hasSetEffort: Bool,
+            hasSetSetting: Bool
+        ) {
+            guard let session else { return }
+            if gating.modeChip && hasSetMode {
+                showsMode = true
+                modes = session.modes
+                currentMode = session.currentMode
+                self.modeFlash = modeFlash
+                self.modeShake = modeShake
+            }
+            if gating.modelChip && hasSetModel {
+                showsModel = true
+                models = session.models
+                currentModel = session.currentModel
+            }
+            if gating.effortChip && hasSetEffort {
+                showsEffort = true
+                efforts = session.efforts
+                currentEffort = session.currentEffort
+                let model = AgentChatUsageSummary.modelLabel(session: session, thread: thread)
+                effortSection = model.map { "Effort · \($0)" } ?? "Effort"
+            }
+            if gating.optionsChip && hasSetSetting {
+                showsOptions = true
+                settings = session.settings
+            }
+        }
+    }
+
+    let state: State
+    let onChooseMode: (String) -> Void
+    let onChooseModel: (String) -> Void
+    let onChooseEffort: (String) -> Void
+    let onSetSetting: (String, String) -> Void
+
+    @SwiftUI.State private var showsOptions = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state
+    }
+
+    var body: some View {
+        let _ = ChatPerf.event("composer.chips.body")
+        Group {
+            if state.showsMode {
+                let label = AgentChatComposerGating.label(current: state.currentMode, options: state.modes)
+                    ?? state.modes.first?.label ?? ""
+                AgentChatComposerOptionChip(
+                    options: state.modes, current: state.currentMode, label: label,
+                    systemImage: state.currentMode == "plan" ? "list.bullet.clipboard" : "shield",
+                    filled: true, accessibilityLabel: "Mode: \(label)",
+                    section: nil, flash: state.modeFlash, choose: onChooseMode
+                )
+                .equatable()
+                .modifier(AgentChatShake(shakes: state.modeShake))
+            }
+            if state.showsModel {
+                let label = AgentChatComposerGating.modelLabel(current: state.currentModel, options: state.models)
+                AgentChatComposerOptionChip(
+                    options: state.models, current: state.currentModel, label: label,
+                    systemImage: nil, filled: false, accessibilityLabel: "Model: \(label)",
+                    section: nil, flash: false, choose: onChooseModel
+                )
+                .equatable()
+            }
+            if state.showsEffort {
+                let label = AgentChatComposerGating.effortLabel(current: state.currentEffort, options: state.efforts)
+                AgentChatComposerOptionChip(
+                    options: state.efforts, current: state.currentEffort, label: label,
+                    systemImage: "gauge.with.dots.needle.33percent", filled: false,
+                    accessibilityLabel: "Effort: \(label)",
+                    section: state.effortSection, flash: false, choose: onChooseEffort
+                )
+                .equatable()
+            }
+            if state.showsOptions {
+                Button { showsOptions = true } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AgentChatTheme.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Options")
+                .popover(isPresented: $showsOptions) {
+                    AgentChatOptionsPopover(rows: AgentChatOptionRow.rows(state.settings), set: onSetSetting)
+                }
+            }
+        }
+    }
+}
+
+/// One equatable option menu chip so changing effort does not rebuild the model or mode menus.
+private struct AgentChatComposerOptionChip: View, Equatable {
+    let options: [ConversationOption]
+    let current: String?
+    let label: String
+    let systemImage: String?
+    let filled: Bool
+    let accessibilityLabel: String
+    let section: String?
+    let flash: Bool
+    let choose: (String) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.options == rhs.options && lhs.current == rhs.current && lhs.label == rhs.label
+            && lhs.systemImage == rhs.systemImage && lhs.filled == rhs.filled
+            && lhs.accessibilityLabel == rhs.accessibilityLabel && lhs.section == rhs.section
+            && lhs.flash == rhs.flash
+    }
+
+    var body: some View {
+        Menu {
+            if let section {
+                Section(section) { optionButtons }
+            } else {
+                optionButtons
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let systemImage { Image(systemName: systemImage).font(.system(size: 12, weight: .medium)) }
+                Text(label)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .font(AgentChatTheme.smallFont)
+            .foregroundStyle(flash ? AgentChatControlsStyle.lightAccent
+                : filled ? AgentChatControlsStyle.buttonText : AgentChatTheme.textSecondary)
+            .padding(.horizontal, filled ? 12 : 10).frame(height: 34)
+            .background(
+                flash ? AgentChatTheme.accent.opacity(0.18) : filled ? AgentChatTheme.chip : Color.clear,
+                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+            .overlay {
+                if flash { RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent) }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var optionButtons: some View {
+        ForEach(options) { option in
+            Button {
+                choose(option.id)
+            } label: {
+                if option.id == current {
+                    Label(option.label, systemImage: "checkmark")
+                } else {
+                    Text(option.label)
+                }
+            }
+        }
     }
 }
 

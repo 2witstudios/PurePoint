@@ -61,32 +61,75 @@ struct AcpPointGuardChatView: View {
                 }
                 AgentChatScreenContent(
                     snapshot: conversation.snapshot,
-                    draft: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
+                    draftHandle: AgentChatDraftHandle(get: { conversation.draft }, set: { conversation.draft = $0 }),
                     error: conversation.error ?? conversation.snapshot?.turn?.error,
                     answering: conversation.answering,
                     canAct: canAct, actions: conversation.actions,
                     agentName: label, codeHighlighter: .treeSitter, isFocused: isFocused,
                     fallbackTitle: "Point Guard", dropHost: dropHost
                 ) {
+                    let items = conversation.snapshot?.items ?? []
+                    let transcriptContext = AgentChatTranscriptContext(
+                        agentName: label, projectRoot: selection.cwd, turn: conversation.snapshot?.turn,
+                        fetchAttachment: conversation.fetchAttachment)
+                    let showsWorking: Bool = {
+                        guard let snapshot = conversation.snapshot else { return false }
+                        return (snapshot.isStarting || snapshot.isRunning) && snapshot.requests.isEmpty
+                            && !conversation.transcriptCache.derived(for: items, projectRoot: selection.cwd).showsLiveActivity
+                    }()
+                    #if os(macOS)
+                    if AgentChatVirtualTranscriptPreference.isEnabled {
+                        AgentChatVirtualTranscript(
+                            items: items,
+                            context: transcriptContext,
+                            requests: conversation.snapshot?.requests ?? [],
+                            answering: conversation.answering,
+                            canAct: canAct,
+                            onDecide: conversation.respond,
+                            showsWorkingIndicator: showsWorking,
+                            followKey: conversation.snapshot?.revision ?? 0,
+                            historyCursor: conversation.snapshot?.historyCursor,
+                            loadOlder: conversation.loadOlder,
+                            cache: conversation.transcriptCache,
+                            displayCache: conversation.displayItemCache,
+                            disclosureStore: conversation.disclosureStore,
+                            heightCache: conversation.heightCache)
+                    } else {
+                        AgentChatTranscript(
+                            followKey: conversation.snapshot?.revision ?? 0,
+                            historyCursor: conversation.snapshot?.historyCursor,
+                            loadOlder: conversation.loadOlder
+                        ) {
+                            AgentChatTranscriptItems(
+                                items: items,
+                                cache: conversation.transcriptCache,
+                                context: transcriptContext)
+                            AgentChatRequestList(
+                                snapshot: conversation.snapshot, answering: conversation.answering, canAct: canAct,
+                                onDecide: conversation.respond)
+                            if showsWorking {
+                                AgentChatWorkingIndicator(agentName: label)
+                            }
+                        }
+                    }
+                    #else
                     AgentChatTranscript(
                         followKey: conversation.snapshot?.revision ?? 0,
                         historyCursor: conversation.snapshot?.historyCursor,
                         loadOlder: conversation.loadOlder
                     ) {
                         AgentChatTranscriptItems(
-                            items: conversation.snapshot?.items ?? [],
-                            context: AgentChatTranscriptContext(
-                                agentName: label, projectRoot: selection.cwd, turn: conversation.snapshot?.turn,
-                                fetchAttachment: conversation.fetchAttachment))
+                            items: items,
+                            cache: conversation.transcriptCache,
+                            context: transcriptContext)
                         AgentChatRequestList(
                             snapshot: conversation.snapshot, answering: conversation.answering, canAct: canAct,
                             onDecide: conversation.respond)
-                        if let snapshot = conversation.snapshot,
-                           (snapshot.isStarting || snapshot.isRunning), snapshot.requests.isEmpty,
-                           !AgentChatTranscriptBuilder.showsLiveActivity(snapshot.items) {
+                        if showsWorking {
                             AgentChatWorkingIndicator(agentName: label)
                         }
                     }
+                    #endif
                 }
                 .id(target)
             }
@@ -136,6 +179,10 @@ private final class AcpPointGuardConversation {
     private var actionError: String?
     var draft = ""
     private(set) var answering: Set<String> = []
+    @ObservationIgnored let transcriptCache = AgentChatTranscriptCache()
+    @ObservationIgnored let displayItemCache = AgentChatDisplayItemCache()
+    @ObservationIgnored let disclosureStore = AgentChatDisclosureStore()
+    @ObservationIgnored let heightCache = AgentChatTranscriptHeightCache()
     @ObservationIgnored private var relay: Relay?
     @ObservationIgnored private var target: String?
     @ObservationIgnored private var sending = false

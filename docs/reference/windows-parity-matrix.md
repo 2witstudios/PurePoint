@@ -34,6 +34,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentChat/AgentChatTheme.swift` | 144 | `ui/src/theme/tokens.css`, `ui/src/views/chat/agentChat.css` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptModel.swift` | 720 | `ui/src/model/agentChatTranscript.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` | 1493 | `ui/src/views/chat/AgentChatTranscript.tsx`, `ui/src/views/chat/AgentChatCards.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatVirtualTranscript.swift` | 640 | — | — | excluded | macOS AppKit `NSTableView` viewport virtualization (feature-flagged under `PU_VIRTUAL_TRANSCRIPT` / `PP_virtualTranscript`); Windows uses React DOM rendering for `AgentChatTranscript.tsx`. |
 | `apps/shared/AgentChat/AgentChatView.swift` | 111 | `ui/src/views/chat/AgentChatView.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentConversationControls.swift` | 164 | `ui/src/state/agentConversation.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/ChatComposerInput.swift` | 113 | `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
