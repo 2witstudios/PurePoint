@@ -603,7 +603,11 @@ async fn diag_load(label: &str, env: &[(&str, &str)]) {
             window[(n * 99).div_ceil(100) - 1],
             window[n - 1]
         );
-        eprint!("{line}");
+        // Straight to the handle: libtest captures only the print macros.
+        {
+            use std::io::Write as _;
+            let _ = std::io::stderr().write_all(format!("DIAGLINE {line}").as_bytes());
+        }
         if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
             use std::io::Write as _;
             let _ = std::fs::OpenOptions::new()
