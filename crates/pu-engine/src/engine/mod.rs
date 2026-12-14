@@ -155,6 +155,8 @@ pub struct Engine {
     mesh_splices: crate::mesh::hub::Splices,
     /// The link and handover tasks run once per engine.
     mesh_link_task: std::sync::OnceLock<()>,
+    /// Dial-back admission while no listener runs (C34).
+    mesh_dial_back: std::sync::OnceLock<Arc<crate::mesh::edge::Accepting>>,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -383,6 +385,7 @@ impl Engine {
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),
+            mesh_dial_back: std::sync::OnceLock::new(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),

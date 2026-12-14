@@ -6,6 +6,8 @@
 
 pub mod discovery;
 pub mod edge;
+#[cfg(test)]
+mod hostile_hub_tests;
 pub mod hub;
 pub mod ingress;
 #[cfg(test)]

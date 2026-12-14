@@ -578,3 +578,25 @@ async fn given_a_hub_route_should_upgrade_to_direct_when_one_answers() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// C34/C35: a member with no listener (reached only through the hub)
+/// still answers dial-backs, and the hub itself reaches it through its own
+/// front door.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_member_with_no_listener_should_be_reached_through_the_hub_even_by_the_hub() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    start_link(&a);
+    until("a links", || {
+        hub.engine.mesh_hub_links().is_linked(&a.member_id)
+    })
+    .await;
+    for caller in [&b, &hub] {
+        let route = caller.engine.mesh_route(&a.member_id).await.unwrap();
+        assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Hub);
+        assert_eq!(route.session.peer.member_id, a.member_id);
+    }
+}

@@ -48,7 +48,7 @@ impl fmt::Debug for Credentials {
 }
 
 impl Credentials {
-    fn certified_key(&self) -> Arc<CertifiedKey> {
+    pub(crate) fn certified_key(&self) -> Arc<CertifiedKey> {
         Arc::new(CertifiedKey::new(
             vec![CertificateDer::from(self.cert_der.clone())],
             Arc::new(MachineKey(self.key.clone())),
@@ -793,6 +793,20 @@ pub(crate) async fn serve_spliced(
 }
 
 impl Accepting {
+    /// Admission state with `limits` and no listener: a member with its
+    /// listener off still answers dial-backs (C34; it is reached only
+    /// through the hub).
+    pub(crate) fn new(engine: Arc<crate::engine::Engine>, limits: Limits) -> Arc<Self> {
+        Arc::new(Self {
+            engine,
+            limits,
+            per_ip: RateLimit::new(limits.new_per_minute),
+            per_member: RateLimit::new(limits.new_per_minute),
+            refusal_lines: RateLimit::new(1),
+            handshakes: Arc::new(tokio::sync::Semaphore::new(limits.sessions.max(1))),
+        })
+    }
+
     /// C22 step 1 and C25's source rate for a dial-back from `source`
     /// (ruling 7): a handshake slot, or `PEER_BUSY` with nothing dialled.
     pub(crate) fn admit_dial_back(

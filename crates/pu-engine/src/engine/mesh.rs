@@ -344,6 +344,16 @@ impl Engine {
             }
         }
         let mut hub = Vec::new();
+        // The hub reaches a linked member through its own front door: the
+        // splice asks the member to dial back, like any client's (C34).
+        if self.is_mesh_hub() && self.mesh_hub_links.is_linked(member_id) {
+            hub = self
+                .mesh_listening()
+                .iter()
+                .filter_map(|address| address.parse().ok())
+                .collect();
+            return crate::mesh::route::Candidates { direct, hub };
+        }
         let me = self
             .mesh_identity()
             .ok()
@@ -537,9 +547,14 @@ impl Engine {
     /// 7), connect to the hub, prove the link with the preamble, then
     /// answer the client's handshake as a server.
     pub(crate) fn dial_back(self: &Arc<Self>, splice: String, source: String) {
+        // A hub repeating a splice gets nothing (C39 case 9).
+        if !self.mesh_link.first_dial_back(&splice) {
+            tracing::warn!(%splice, "the hub asked twice for one splice; ignored");
+            return;
+        }
         let engine = self.clone();
         tokio::spawn(async move {
-            use crate::engine_state::codes::{PEER_BUSY, PEER_UNREACHABLE};
+            use crate::engine_state::codes::PEER_BUSY;
             use crate::mesh::link::Control;
             let refuse = |code: &str| {
                 let _ = engine.mesh_link.send(Control::DialBackRefused {
@@ -551,10 +566,6 @@ impl Engine {
                 return;
             };
             let accepting = self_accepting(&engine);
-            let Some(accepting) = accepting else {
-                refuse(PEER_UNREACHABLE);
-                return;
-            };
             let handshake = match accepting.admit_dial_back(source) {
                 Ok(handshake) => handshake,
                 Err(why) => {
@@ -1444,12 +1455,25 @@ pub(crate) fn configured_hub_addresses() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// This daemon's listener admission state, for a dial-back (ruling 7).
-fn self_accepting(engine: &Engine) -> Option<Arc<crate::mesh::edge::Accepting>> {
-    engine
+/// This daemon's listener admission state, for a dial-back (ruling 7);
+/// with no listener (`PU_MESH_LISTEN=off`), one of its own with the
+/// configured C25 limits.
+fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
+    if let Some(listener) = engine
         .mesh_listener
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .map(crate::mesh::edge::Listener::accepting)
+    {
+        return listener.accepting();
+    }
+    engine
+        .mesh_dial_back
+        .get_or_init(|| {
+            let limits = pu_core::config::load_global_agent_settings()
+                .map(|settings| crate::mesh::edge::Limits::from_settings(&settings.mesh_limits))
+                .unwrap_or_default();
+            crate::mesh::edge::Accepting::new(engine.clone(), limits)
+        })
+        .clone()
 }

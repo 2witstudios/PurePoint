@@ -131,7 +131,14 @@ pub(crate) fn exported<D>(conn: &rustls::ConnectionCommon<D>) -> Result<SpliceKe
 #[derive(Default)]
 pub struct LinkState {
     inner: std::sync::Mutex<LinkInner>,
+    /// Splice IDs this member already dialled back for (C39 case 9): a
+    /// hub that repeats one gets nothing, so one client's hello is never
+    /// served twice. Bounded; the oldest are forgotten.
+    splices_seen: std::sync::Mutex<std::collections::VecDeque<String>>,
 }
+
+/// Splice IDs remembered against repeats.
+const SPLICES_REMEMBERED: usize = 1024;
 
 #[derive(Default, Clone)]
 struct LinkInner {
@@ -189,6 +196,19 @@ impl LinkState {
             key: Some(key),
             sender: Some(sender),
         };
+    }
+
+    /// Whether `splice` is new: `false` for one already dialled back for.
+    pub fn first_dial_back(&self, splice: &str) -> bool {
+        let mut seen = self.splices_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.iter().any(|known| known == splice) {
+            return false;
+        }
+        if seen.len() >= SPLICES_REMEMBERED {
+            seen.pop_front();
+        }
+        seen.push_back(splice.to_string());
+        true
     }
 
     fn down(&self) {
@@ -483,7 +503,7 @@ fn own_addresses(engine: &Engine) -> Vec<String> {
 }
 
 /// A member's answer to one control line from the hub.
-async fn member_handles(engine: &Arc<Engine>, control: Control) -> Option<Control> {
+pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Option<Control> {
     match control {
         Control::Presence { members } => {
             engine.mesh_link().set_presence(members);
