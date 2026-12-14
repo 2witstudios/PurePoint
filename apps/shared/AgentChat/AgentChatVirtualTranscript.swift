@@ -1361,6 +1361,26 @@ final class VirtualTranscriptTableView: NSTableView {
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
         true
     }
+
+    // Accessibility stays virtualized too. NSTableView's own accessibility answers with a row for
+    // every row and builds that row's cell when a client asks for its children, so one walk of
+    // the tree (VoiceOver, an XCUITest query) hosted and measured every item of a long chat on
+    // the main thread: 800 SwiftUI cells, stalling the app for 15-20 s per query. Clients see
+    // the rows on screen instead, flattened to their content, the way the cells are on screen.
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+
+    override func accessibilityChildren() -> [Any]? {
+        let visible = rows(in: visibleRect)
+        guard visible.length > 0 else { return [] }
+        let cells = (visible.location..<(visible.location + visible.length)).compactMap {
+            view(atColumn: 0, row: $0, makeIfNecessary: false)
+        }
+        return NSAccessibility.unignoredChildren(from: cells)
+    }
+
+    override func accessibilityRows() -> [any NSAccessibilityRow]? { nil }
+
+    override func accessibilityVisibleRows() -> [any NSAccessibilityRow]? { nil }
 }
 
 /// Recycled cell view hosting one SwiftUI display item in the centered transcript column.
