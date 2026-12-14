@@ -390,7 +390,7 @@ pub async fn dial(
     .await
 }
 
-fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {
+pub(crate) fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {
     match *refusal {
         pu_core::protocol::Response::Error { code, message } => PeerError { code, message },
         other => PeerError::new(PEER_UNREACHABLE, format!("{other:?}")),

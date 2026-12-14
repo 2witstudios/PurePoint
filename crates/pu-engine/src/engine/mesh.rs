@@ -174,6 +174,7 @@ impl Engine {
     pub fn start_mesh_edge(self: &Arc<Self>) {
         let _ = self.mesh_self.set(Arc::downgrade(self));
         self.refresh_mesh_edge();
+        self.start_mesh_link();
     }
 
     fn refresh_mesh_edge(&self) {
@@ -263,6 +264,7 @@ impl Engine {
         self.mesh_sessions
             .close_all(crate::engine_state::codes::NOT_IN_MESH);
         self.mesh_routes.close_all();
+        self.mesh_hub_links.close_all();
     }
 
     fn mesh_session_list(&self) -> Vec<pu_core::protocol::MeshSession> {
@@ -277,6 +279,7 @@ impl Engine {
                 },
                 address: info.address,
                 opened_at: info.opened_at,
+                route: Some(info.route.to_string()),
             })
             .collect()
     }
@@ -451,6 +454,106 @@ impl Engine {
             .mesh_edge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.mesh_changed.send_modify(|generation| *generation += 1);
+    }
+
+    /// Told of every change of the mesh state (C35, C36).
+    pub(crate) fn mesh_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.mesh_changed.subscribe()
+    }
+
+    /// The verified policy in force, if any.
+    pub(crate) fn mesh_policy(&self) -> Option<Policy> {
+        self.mesh.get()?.policy().ok()?
+    }
+
+    /// The signed envelope of the policy in force, to hand on (C36).
+    pub(crate) fn mesh_envelope(&self) -> Option<Envelope> {
+        self.mesh.get()?.envelope().ok()?
+    }
+
+    /// Whether the policy in force names this computer the hub (C33).
+    pub(crate) fn is_mesh_hub(&self) -> bool {
+        let Some(hub) = self.mesh_policy().and_then(|policy| policy.hub) else {
+            return false;
+        };
+        self.mesh_identity()
+            .is_ok_and(|identity| identity.me.member_id == hub)
+    }
+
+    /// The hub asked this computer to connect back for a splice (C34).
+    pub(crate) fn dial_back(self: &Arc<Self>, splice: String, source: String) {
+        tracing::debug!(%splice, %source, "a dial-back request (splicing comes in C34)");
+    }
+
+    /// A target refused a dial-back under its C25 caps (ruling 7).
+    pub(crate) fn splice_refused(&self, splice: &str, code: &str) {
+        tracing::debug!(%splice, %code, "a dial-back was refused");
+    }
+
+    /// Keep `listener` as this daemon's mesh listener (tests start their
+    /// own on loopback).
+    #[cfg(test)]
+    pub(crate) fn set_mesh_listener_for_test(&self, listener: crate::mesh::edge::Listener) {
+        *self
+            .mesh_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+
+    /// This member's link to the hub (C35).
+    pub(crate) fn mesh_link(&self) -> &crate::mesh::link::LinkState {
+        &self.mesh_link
+    }
+
+    /// The hub's links (C35).
+    pub(crate) fn mesh_hub_links(&self) -> &crate::mesh::link::HubLinks {
+        &self.mesh_hub_links
+    }
+
+    /// The edge addresses this computer is bound to, `ip:port`.
+    pub(crate) fn mesh_listening_addresses(&self) -> Vec<String> {
+        self.mesh_listening()
+    }
+
+    fn mesh_hub_status(&self) -> Option<pu_core::protocol::MeshHubStatus> {
+        let hub = self.mesh_policy()?.hub?;
+        let is_hub = self.is_mesh_hub();
+        let linked = self
+            .mesh_link
+            .linked()
+            .filter(|(linked_hub, _)| *linked_hub == hub);
+        Some(pu_core::protocol::MeshHubStatus {
+            member_id: hub,
+            is_hub,
+            linked: linked.is_some(),
+            since: linked.map(|(_, since)| since),
+        })
+    }
+
+    /// Start the member's link and the hub's handover watch, once (C35).
+    fn start_mesh_link(self: &Arc<Self>) {
+        if self.mesh_link_task.set(()).is_err() {
+            return;
+        }
+        tokio::spawn(crate::mesh::link::run(Arc::downgrade(self)));
+        // A hub that stops being the hub hands its links the new policy,
+        // then closes them (ruling 11).
+        let engine = Arc::downgrade(self);
+        let mut changed = self.mesh_changes();
+        tokio::spawn(async move {
+            while changed.changed().await.is_ok() {
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                if !engine.is_mesh_hub() && !engine.mesh_hub_links.presence().is_empty() {
+                    tokio::time::sleep(crate::mesh::link::HANDOVER_GRACE).await;
+                    if !engine.is_mesh_hub() {
+                        engine.mesh_hub_links.close_all();
+                    }
+                }
+            }
+        });
     }
 
     fn load_mesh_identity(&self) -> Result<(crate::mesh::Identity, i64), Refusal> {
@@ -741,6 +844,7 @@ impl Engine {
         // state: one at a time (A2).
         let _edit = match request {
             Request::MeshStatus
+            | Request::MeshPresence
             | Request::MeshJoin { bundle: None }
             | Request::MeshPolicyGet
             | Request::MeshAdminExport
@@ -769,6 +873,7 @@ impl Engine {
                     policy: store.policy().map_err(mesh_error)?,
                     sessions: None,
                     listening: None,
+                    hub: None,
                 }
             }
             Request::MeshStatus => {
@@ -782,7 +887,42 @@ impl Engine {
                     policy: store.policy().map_err(mesh_error)?,
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
+                    hub: self.mesh_hub_status(),
                 }
+            }
+            Request::MeshPresence => {
+                let policy = store.policy().map_err(mesh_error)?;
+                let hub = policy.and_then(|policy| policy.hub).ok_or_else(|| {
+                    Box::new(Response::Error {
+                        code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
+                        message: "the mesh policy names no hub".into(),
+                    })
+                })?;
+                let members = if self.is_mesh_hub() {
+                    self.mesh_hub_links.presence()
+                } else if self.mesh_link.linked().is_some() {
+                    self.mesh_link.presence()
+                } else {
+                    return Err(Box::new(Response::Error {
+                        code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
+                        message: format!("this computer has no link to the hub {hub}"),
+                    }));
+                };
+                Response::MeshPresenceResult { hub, members }
+            }
+            Request::MeshHubSet { member, addresses } => {
+                let addresses = if addresses.is_empty() && member.is_some() {
+                    configured_hub_addresses()
+                } else {
+                    addresses
+                };
+                let envelope = store
+                    .set_hub(member.as_deref(), addresses, now)
+                    .map_err(mesh_error)?;
+                tracing::info!(hub = ?member, "signed a new hub");
+                // The change reaches members over the current hub's links
+                // (ruling 11): mesh_changed tells this computer's link.
+                policy_result(envelope, Vec::new())?
             }
             Request::MeshSign { request } => {
                 let (bundle, entry) = store.sign_join(&request, now).map_err(mesh_error)?;
@@ -823,6 +963,7 @@ impl Engine {
                     policy: store.policy().map_err(mesh_error)?,
                     sessions: None,
                     listening: None,
+                    hub: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
@@ -838,6 +979,7 @@ impl Engine {
                     policy: None,
                     sessions: None,
                     listening: None,
+                    hub: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -880,6 +1022,7 @@ impl Engine {
                     policy: store.policy().map_err(mesh_error)?,
                     sessions: None,
                     listening: None,
+                    hub: None,
                 }
             }
             Request::MeshRecover { recovery_key } => {
@@ -893,6 +1036,7 @@ impl Engine {
                     policy: store.policy().map_err(mesh_error)?,
                     sessions: None,
                     listening: None,
+                    hub: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -986,6 +1130,9 @@ impl Engine {
     async fn revoke_member(&self, member_id: &str) {
         let principal = peer_key(member_id);
         self.revoke_now(member_id);
+        // Its link, and every splice to or from it, end too (C36).
+        self.mesh_hub_links.close_member(member_id);
+        self.mesh_splices.close_member(member_id);
         let Some(state) = self.engine_state() else {
             return;
         };
@@ -1160,4 +1307,20 @@ fn listed(policy: &Policy, cert: &MemberCert) -> Roster {
     } else {
         Roster::Absent
     }
+}
+
+/// The hub addresses this computer's daemon config names (`hubAddresses`,
+/// or `PU_MESH_HUB_ADDRESSES`, comma-separated), for `pu mesh hub on`.
+fn configured_hub_addresses() -> Vec<String> {
+    if let Ok(text) = std::env::var("PU_MESH_HUB_ADDRESSES") {
+        return text
+            .split(',')
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    pu_core::config::load_global_agent_settings()
+        .map(|config| config.hub_addresses)
+        .unwrap_or_default()
 }

@@ -210,6 +210,9 @@ request_classes! {
         MeshPeerRemove,
         MeshPeers,
         MeshPeerCall,
+        // The hub (C33, C36, P4).
+        MeshHubSet,
+        MeshPresence,
         // Project registry edits.
         AddProject,
         Init,

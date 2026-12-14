@@ -35,6 +35,11 @@ pub struct GlobalAgentSettings {
     /// The mesh ingress limits (C25 Rev 2.5), read when the daemon starts.
     #[serde(default, skip_serializing_if = "MeshLimits::is_unset")]
     pub mesh_limits: MeshLimits,
+    /// Where this computer answers as the mesh hub, `host:port` (C33 Rev
+    /// 2.7). Bound only while the signed policy names this computer the
+    /// hub; may be public (ruling 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hub_addresses: Vec<String>,
 }
 
 /// The mesh ingress limits (C25 Rev 2.5). An unset or zero value keeps the
@@ -134,6 +139,7 @@ impl Default for GlobalAgentSettings {
             daemon_limits: DaemonLimits::default(),
             mesh_port: None,
             mesh_limits: MeshLimits::default(),
+            hub_addresses: Vec::new(),
         }
     }
 }

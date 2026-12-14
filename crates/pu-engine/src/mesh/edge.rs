@@ -187,7 +187,10 @@ pub fn server_config(
             name: super::server_name(&me.member_id),
             key: me.certified_key(),
         }));
-    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    // `pu-hub/1` is accepted here and refused after the handshake by a
+    // computer that isn't the hub (C35), so a link to a moved hub fails
+    // with NOT_THE_HUB rather than a bare TLS alert.
+    config.alpn_protocols = vec![super::ALPN_PEER.to_vec(), super::ALPN_HUB.to_vec()];
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
@@ -205,6 +208,17 @@ pub fn client_config(
     expected: &str,
     clock: Arc<dyn TimeProvider>,
 ) -> Result<rustls::ClientConfig, Error> {
+    client_config_for(trust, me, expected, clock, super::ALPN_PEER)
+}
+
+/// [`client_config`] offering `alpn` only (`pu-hub/1` for a link, C35).
+pub fn client_config_for(
+    trust: &Trust,
+    me: &Credentials,
+    expected: &str,
+    clock: Arc<dyn TimeProvider>,
+    alpn: &[u8],
+) -> Result<rustls::ClientConfig, Error> {
     let mut config = rustls::ClientConfig::builder_with_details(provider(), clock)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -213,7 +227,7 @@ pub fn client_config(
             expected: expected.to_string(),
         }))
         .with_client_cert_resolver(Arc::new(OwnCert(me.certified_key())));
-    config.alpn_protocols = vec![super::ALPN_PEER.to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     config.resumption = Resumption::disabled();
     config.enable_early_data = false;
     config.enable_secret_extraction = false;
@@ -698,7 +712,8 @@ async fn accept_one(
     };
     // C21: nothing falls back to a default protocol, and `pu-peer/1` is
     // between computers (a device waits for `pu-device/1`, MESH-PHONE).
-    if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
+    let link = tls.get_ref().1.alpn_protocol() == Some(super::ALPN_HUB);
+    if !link && tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
         audit("-", "error:alpn");
         return;
     }
@@ -719,6 +734,25 @@ async fn accept_one(
             _ => "refused".into(),
         };
         audit("-", &format!("error:{code}"));
+        return;
+    }
+    // A link to the hub (C35): only the computer the policy names, and
+    // it holds no session-registry entry (C37 bounds links on their own).
+    if link {
+        if !engine.is_mesh_hub() {
+            audit(
+                "-",
+                &format!("error:{}", crate::engine_state::codes::NOT_THE_HUB),
+            );
+            return;
+        }
+        let Ok(key) =
+            super::link::exported::<rustls::server::ServerConnectionData>(tls.get_ref().1)
+        else {
+            return;
+        };
+        drop(handshake);
+        super::link::serve_hub(engine.clone(), tls, key, cert, address).await;
         return;
     }
     let ours = super::peer::Hello::ours(&identity);

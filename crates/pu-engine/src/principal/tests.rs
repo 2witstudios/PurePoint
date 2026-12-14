@@ -134,6 +134,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_peer_add", "member": "m-x", "address": "10.0.0.2"}),
         json!({"type": "mesh_peer_remove", "member": "m-x"}),
         json!({"type": "mesh_peers"}),
+        json!({"type": "mesh_hub_set", "member": "m-x", "addresses": ["h:1"]}),
+        json!({"type": "mesh_presence"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
     .into_iter()

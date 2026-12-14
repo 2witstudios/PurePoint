@@ -480,6 +480,8 @@ export type Request =
   | { type: 'mesh_peer_add'; member: string; address: string }
   | { type: 'mesh_peer_remove'; member: string }
   | { type: 'mesh_peers' }
+  | { type: 'mesh_hub_set'; member?: string | null; addresses: Array<string> }
+  | { type: 'mesh_presence' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }

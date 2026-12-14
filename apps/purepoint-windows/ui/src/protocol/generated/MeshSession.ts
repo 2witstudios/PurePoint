@@ -17,4 +17,8 @@ export type MeshSession = {
    * Unix seconds.
    */
   opened_at: number;
+  /**
+   * `direct` or `hub` (C38 Rev 2.7). Absent before P4.
+   */
+  route?: string;
 };

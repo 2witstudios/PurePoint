@@ -169,7 +169,9 @@ pub fn negotiate(ours: &Hello, theirs: &Hello, peer: &MemberCert) -> Result<Agre
     })
 }
 
-async fn read_control_line<R: AsyncRead + Unpin>(read: &mut BufReader<R>) -> io::Result<String> {
+pub(crate) async fn read_control_line<R: AsyncRead + Unpin>(
+    read: &mut BufReader<R>,
+) -> io::Result<String> {
     let mut line = Vec::new();
     (&mut *read)
         .take(CONTROL_LINE_LIMIT)
@@ -184,7 +186,7 @@ async fn read_control_line<R: AsyncRead + Unpin>(read: &mut BufReader<R>) -> io:
     String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-async fn write_json<W: AsyncWrite + Unpin, T: Serialize>(
+pub(crate) async fn write_json<W: AsyncWrite + Unpin, T: Serialize>(
     write: &mut W,
     value: &T,
 ) -> io::Result<()> {

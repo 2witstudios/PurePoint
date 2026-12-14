@@ -10,6 +10,7 @@ pub mod hub;
 pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
+pub mod link;
 pub mod peer;
 #[cfg(test)]
 mod peer_tests;
@@ -49,6 +50,9 @@ pub enum Roster {
 
 /// The ALPN value of the computer-to-computer protocol (C21).
 pub const ALPN_PEER: &[u8] = b"pu-peer/1";
+
+/// The ALPN value of a link to the hub (C35).
+pub const ALPN_HUB: &[u8] = b"pu-hub/1";
 
 /// The name a member answers to in TLS (SNI and the certificate's
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).
