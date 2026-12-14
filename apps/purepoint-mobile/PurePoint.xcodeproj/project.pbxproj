@@ -58,6 +58,7 @@
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
 		CC0200000000000000000007 /* AgentConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000007 /* AgentConversationView.swift */; };
 		CC0200000000000000000008 /* PhoneConversationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000008 /* PhoneConversationTests.swift */; };
+		CC0200000000000000000009 /* SecureEnclaveSpikeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */; };
 		CC0200000000000000000005 /* AgentControlScenarios.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000005 /* AgentControlScenarios.swift */; };
 		C35201010000000000000001 /* EditorTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000001 /* EditorTab.swift */; };
 		C35201010000000000000002 /* AppKitShims+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000002 /* AppKitShims+iOS.swift */; };
@@ -161,6 +162,7 @@
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversation.swift; sourceTree = "<group>"; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000008 /* PhoneConversationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversationTests.swift; sourceTree = "<group>"; };
+		CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureEnclaveSpikeTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000005 /* AgentControlScenarios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlScenarios.swift; sourceTree = "<group>"; };
 		C35201020000000000000001 /* EditorTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTab.swift"; path = "../purepoint-macos/purepoint-macos/Models/EditorTab.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000002 /* AppKitShims+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppKitShims+iOS.swift"; path = "../purepoint-macos/purepoint-macos/Platform/AppKitShims+iOS.swift"; sourceTree = SOURCE_ROOT; };
@@ -309,6 +311,7 @@
 				CC0100000000000000000005 /* AgentControlScenarios.swift */,
 				CC0100000000000000000004 /* AgentControlTests.swift */,
 				CC0100000000000000000008 /* PhoneConversationTests.swift */,
+				CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */,
 			);
 			path = PurePointTests;
 			sourceTree = "<group>";
@@ -547,6 +550,7 @@
 				CC0200000000000000000005 /* AgentControlScenarios.swift in Sources */,
 				CC0200000000000000000004 /* AgentControlTests.swift in Sources */,
 				CC0200000000000000000008 /* PhoneConversationTests.swift in Sources */,
+				CC0200000000000000000009 /* SecureEnclaveSpikeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
