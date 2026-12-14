@@ -137,7 +137,13 @@ async fn proxy(
                             kept.extend_from_slice(&chunk);
                         }
                     }
-                    if index == after {
+                    // Drop and Flip hit every chunk from `at` on, so a call
+                    // made after the session opened always meets them.
+                    let hit = match tamper {
+                        Tamper::Drop | Tamper::Flip => index >= after,
+                        _ => index == after,
+                    };
+                    if hit {
                         let middle = chunk.len() / 2;
                         match tamper {
                             Tamper::None => {}
@@ -241,10 +247,17 @@ async fn given_dropped_flipped_or_reordered_bytes_should_fail_visibly() {
                 [PEER_UNREACHABLE, PEER_IDENTITY].contains(&error.code.as_str()),
                 "{tamper:?}@{after}: {error}"
             ),
-            Ok(session) => assert!(
-                health(&session).await.is_none(),
-                "{tamper:?}@{after}: a tampered session answered"
-            ),
+            // Bytes already through before the tamper may carry one call;
+            // the next call meets the tampering, and the session must fail
+            // rather than answer.
+            Ok(session) => {
+                let first = health(&session).await;
+                let second = health(&session).await;
+                assert!(
+                    first.is_none() || second.is_none(),
+                    "{tamper:?}@{after}: a tampered session kept answering"
+                );
+            }
         }
     }
     unharmed(&m.a).await;
