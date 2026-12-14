@@ -234,6 +234,74 @@ pub fn routed_member() -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The route a label is made for: `(member_id, name)` of a mesh computer.
+type Route<'a> = Option<(&'a str, &'a str)>;
+
+/// `id` as a remote call prints it, `<name>:<id>`, so it can be pasted back
+/// as an address (C30); unchanged when the call ran here.
+pub fn label(id: &str) -> String {
+    label_for(routed_member(), id)
+}
+
+fn label_for(route: Route<'_>, id: &str) -> String {
+    match route {
+        Some((_, name)) => format!("{name}:{id}"),
+        None => id.to_string(),
+    }
+}
+
+/// The header before a remote call's text output (C30).
+pub fn header() -> Option<String> {
+    routed_member().map(|(member_id, name)| format!("on {name} ({member_id})"))
+}
+
+/// Add the `machine` object to a remote call's top-level JSON object
+/// (C30). It comes from the route, never from the target's answer, so a
+/// target can't label itself as another computer: any `machine` key the
+/// target sent is replaced.
+pub fn add_machine(value: &mut serde_json::Value) {
+    add_machine_for(routed_member(), value);
+}
+
+fn add_machine_for(route: Route<'_>, value: &mut serde_json::Value) {
+    if let (Some((member_id, name)), Some(object)) = (route, value.as_object_mut()) {
+        object.insert(
+            "machine".into(),
+            serde_json::json!({ "member_id": member_id, "name": name, "local": false }),
+        );
+    }
+}
+
+/// A remote answer with its agent and worktree IDs labelled for text
+/// output (C30); `None` when nothing changes.
+pub fn label_text(response: &pu_core::protocol::Response) -> Option<pu_core::protocol::Response> {
+    label_text_for(routed_member(), response)
+}
+
+fn label_text_for(
+    route: Route<'_>,
+    response: &pu_core::protocol::Response,
+) -> Option<pu_core::protocol::Response> {
+    use pu_core::protocol::Response;
+    route?;
+    let label = |id: &str| label_for(route, id);
+    let mut response = response.clone();
+    match &mut response {
+        Response::AgentStatus(report) => report.id = label(&report.id),
+        Response::KillResult {
+            killed, skipped, ..
+        } => {
+            for id in killed.iter_mut().chain(skipped.iter_mut()) {
+                *id = label(id);
+            }
+        }
+        Response::LogsResult { agent_id, .. } => *agent_id = label(agent_id),
+        Response::ReadResult(report) => report.agent_id = label(&report.agent_id),
+        _ => return None,
+    }
+    Some(response)
+}
+
 /// The mesh as the local daemon reports it (`MeshStatus`): this computer's
 /// member ID and the roster. `None` when it is in no mesh, or its daemon
 /// is too old to say.

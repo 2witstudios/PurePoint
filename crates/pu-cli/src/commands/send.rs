@@ -208,14 +208,26 @@ fn print_receipt(agent_id: &str, delivery: &Delivery, json: bool) -> Result<(), 
         let mut receipt = serde_json::to_value(delivery)?;
         receipt["status"] = serde_json::json!("ok");
         receipt["agent_id"] = serde_json::json!(agent_id);
+        crate::address::add_machine(&mut receipt);
         println!("{receipt}");
     } else {
         println!(
             "{}",
-            output::conversation::format_delivery(agent_id, delivery)
+            output::conversation::format_delivery(&crate::address::label(agent_id), delivery)
         );
     }
     Ok(())
+}
+
+/// What `pu send` prints when a write without a receipt succeeds.
+fn print_sent(agent_id: &str, json: bool) {
+    if json {
+        let mut sent = serde_json::json!({"status": "ok", "agent_id": agent_id});
+        crate::address::add_machine(&mut sent);
+        println!("{sent}");
+    } else {
+        println!("Sent to {}", crate::address::label(agent_id));
+    }
 }
 
 /// `pu send <machine>:<agent>` to a mesh computer (C29, ruling 7): one
@@ -280,14 +292,7 @@ async fn remote(
         (mode, text, keys) => input_request(agent_id, mode, text, no_enter, keys)?,
     };
     output::check_response(client::send_request(socket, &request).await?, json)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({"status": "ok", "agent_id": agent_id})
-        );
-    } else {
-        println!("Sent to {agent_id}");
-    }
+    print_sent(agent_id, json);
     Ok(())
 }
 

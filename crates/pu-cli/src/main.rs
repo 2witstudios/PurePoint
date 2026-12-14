@@ -1738,7 +1738,11 @@ async fn async_main() {
     drop(endpoint);
     if let Err(e) = result {
         if !matches!(e, error::CliError::Reported) {
-            eprintln!("error: {e}");
+            // A remote call's error names the computer it came from (C29).
+            match address::routed_member() {
+                Some((_, name)) => eprintln!("error: {name}: {e}"),
+                None => eprintln!("error: {e}"),
+            }
         }
         std::process::exit(1);
     }
