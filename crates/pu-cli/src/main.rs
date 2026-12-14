@@ -164,9 +164,15 @@ enum Commands {
         /// Summarize every registered project, independent of cwd
         #[arg(long, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
-        /// Show single agent status
+        /// Show single agent status (`<computer>:<agent-id>` for another computer)
         #[arg(long)]
         agent: Option<String>,
+        /// Every computer in the mesh at once: its health and its agents
+        #[arg(long, conflicts_with_all = ["agent", "global", "project", "home"])]
+        mesh: bool,
+        /// With --mesh: seconds to wait for each computer (1-30, default 3)
+        #[arg(long, requires = "mesh", value_name = "SECS")]
+        timeout: Option<u64>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1000,6 +1006,17 @@ fn main() {
         .block_on(Box::pin(async_main()));
 }
 
+/// `pu status --mesh` runs on this computer only (C31): never with
+/// `--machine`, whichever side of the subcommand it is given on.
+fn check_mesh_status_target(cli: &Cli) -> Result<(), error::CliError> {
+    if matches!(cli.command, Commands::Status { mesh: true, .. }) && cli.machine.is_some() {
+        return Err(error::CliError::Other(
+            "`pu status --mesh` runs on this computer and asks every other one; it can't be used with --machine".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The argument a command addresses with `<machine>:<id>` (C28), and the
 /// kind of ID it takes there.
 fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)> {
@@ -1124,6 +1141,11 @@ async fn async_main() {
     }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
+    }
+    // `pu status --mesh` asks this computer's daemon about every other one.
+    if let Err(e) = check_mesh_status_target(&cli) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
     // `<machine>:<id>` (C28, C29): resolved before the socket is chosen.
     if let Err(e) = route_address(&mut cli).await {
@@ -1307,9 +1329,13 @@ async fn async_main() {
         Commands::Status {
             agent,
             global,
+            mesh,
+            timeout,
             json,
         } => {
-            if global {
+            if mesh {
+                commands::mesh_status::run(&socket, timeout, json).await
+            } else if global {
                 commands::inventory::run(
                     &socket,
                     pu_core::protocol::InventoryKind::Summary,
@@ -1822,6 +1848,35 @@ mod tests {
         );
         assert_eq!(slot(&["pu", "status"]), None);
         assert_eq!(slot(&["pu", "spawn", "hello"]), None);
+    }
+
+    #[test]
+    fn given_status_mesh_should_take_a_timeout_and_refuse_other_targets() {
+        let cli =
+            Cli::try_parse_from(["pu", "status", "--mesh", "--timeout", "10", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Status {
+                mesh: true,
+                timeout: Some(10),
+                json: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["pu", "status", "--timeout", "10"]).is_err());
+        for conflict in [
+            &["pu", "status", "--mesh", "--agent", "ag-1"][..],
+            &["pu", "status", "--mesh", "--global"],
+        ] {
+            assert!(Cli::try_parse_from(conflict).is_err(), "{conflict:?}");
+        }
+        for order in [
+            &["pu", "--machine", "studio", "status", "--mesh"][..],
+            &["pu", "status", "--mesh", "--machine", "studio"],
+        ] {
+            let cli = Cli::try_parse_from(order).unwrap();
+            assert!(check_mesh_status_target(&cli).is_err(), "{order:?}");
+        }
     }
 
     #[tokio::test]

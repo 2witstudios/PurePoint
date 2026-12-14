@@ -1,0 +1,425 @@
+//! `pu status --mesh` (C31, MESH-ADDR, Rev 2.6): every computer in the
+//! mesh roster at once, this one first.
+//!
+//! - The roster is the list, not discovery: a computer that can't be
+//!   reached is still a row.
+//! - Each other computer gets `Health` and `Inventory { agents }` through
+//!   the local daemon (two `MeshPeerCall`s, which share its one session to
+//!   that computer). At most [`DIALS`] computers are called at once.
+//! - Each computer has its own deadline (3 s, `--timeout` 1–30). A
+//!   computer past it is `timeout` and its calls are dropped, which closes
+//!   their channels and cancels them there; it never delays the others.
+//! - This computer is read locally, never through the edge.
+//! - Remote states are data: the exit status is 0 when this computer
+//!   answered.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pu_core::mesh::policy::RosterEntry;
+use pu_core::mesh::root::MemberKind;
+use pu_core::protocol::{InventoryKind, Request, Response};
+use serde_json::{Value, json};
+
+use crate::client;
+use crate::daemon_ctrl;
+use crate::error::CliError;
+
+/// Computers called at once (ruling 4).
+pub const DIALS: usize = 8;
+/// Per-computer deadline (ruling 4).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What one computer's row says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// This computer, read locally.
+    SelfLocal,
+    Ok,
+    Unreachable,
+    Timeout,
+    NotGranted,
+    Revoked,
+    Identity,
+    Version,
+    Expired,
+    /// Any other refusal or failure, with its code in the row.
+    Error,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SelfLocal => "self",
+            Self::Ok => "ok",
+            Self::Unreachable => "unreachable",
+            Self::Timeout => "timeout",
+            Self::NotGranted => "not_granted",
+            Self::Revoked => "revoked",
+            Self::Identity => "identity",
+            Self::Version => "version",
+            Self::Expired => "expired",
+            Self::Error => "error",
+        }
+    }
+
+    /// The state an error code puts a computer in (C25, C26).
+    pub fn of_code(code: &str) -> Self {
+        match code {
+            "PEER_UNREACHABLE" => Self::Unreachable,
+            "not_granted" => Self::NotGranted,
+            "REVOKED" => Self::Revoked,
+            "PEER_IDENTITY" => Self::Identity,
+            // An older daemon there doesn't know the call.
+            "PEER_VERSION" | "PARSE_ERROR" => Self::Version,
+            "CERT_EXPIRED" => Self::Expired,
+            _ => Self::Error,
+        }
+    }
+}
+
+/// One computer's row.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub member_id: String,
+    pub name: String,
+    pub local: bool,
+    pub state: State,
+    pub health: Option<Response>,
+    pub agents: Option<Response>,
+    pub error: Option<(String, String)>,
+    pub ms: u128,
+}
+
+impl Row {
+    fn new(entry: &RosterEntry, local: bool) -> Self {
+        Self {
+            member_id: entry.id.clone(),
+            name: entry.name.clone(),
+            local,
+            state: State::Error,
+            health: None,
+            agents: None,
+            error: None,
+            ms: 0,
+        }
+    }
+
+    fn fail(mut self, code: &str, message: &str) -> Self {
+        self.state = State::of_code(code);
+        self.error = Some((code.to_string(), message.to_string()));
+        self
+    }
+}
+
+fn requests() -> (Request, Request) {
+    (
+        Request::Health,
+        Request::Inventory {
+            project_root: None,
+            kind: InventoryKind::Agents,
+            state: None,
+        },
+    )
+}
+
+/// Fill `row` from a computer's two answers.
+fn settle(
+    mut row: Row,
+    health: Result<Response, CliError>,
+    agents: Result<Response, CliError>,
+) -> Row {
+    for answer in [&health, &agents] {
+        match answer {
+            Ok(Response::Error { code, message }) => return row.fail(code, message),
+            Err(CliError::DaemonError { code, message }) => return row.fail(code, message),
+            Err(error) => return row.fail("ERROR", &error.to_string()),
+            Ok(_) => {}
+        }
+    }
+    row.state = if row.local {
+        State::SelfLocal
+    } else {
+        State::Ok
+    };
+    row.health = health.ok();
+    row.agents = agents.ok();
+    row
+}
+
+/// Call one other computer, bounded by `deadline`. `call` is the transport
+/// (the local daemon's relay in use; a stand-in in tests).
+async fn call_one<F, Fut>(entry: RosterEntry, deadline: Duration, call: F) -> Row
+where
+    F: Fn(String, Request) -> Fut,
+    Fut: std::future::Future<Output = Result<Response, CliError>>,
+{
+    let started = Instant::now();
+    let row = Row::new(&entry, false);
+    let (health, agents) = requests();
+    let both = async {
+        tokio::join!(
+            call(entry.id.clone(), health),
+            call(entry.id.clone(), agents)
+        )
+    };
+    let mut row = match tokio::time::timeout(deadline, both).await {
+        Ok((health, agents)) => settle(row, health, agents),
+        Err(_) => {
+            let mut row = row;
+            row.state = State::Timeout;
+            row.error = Some((
+                "TIMEOUT".into(),
+                format!("no answer within {} s", deadline.as_secs_f32()),
+            ));
+            row
+        }
+    };
+    row.ms = started.elapsed().as_millis();
+    row
+}
+
+/// Every other roster computer, called in parallel, [`DIALS`] at a time, in
+/// roster order.
+pub async fn fan_out<F, Fut>(others: Vec<RosterEntry>, deadline: Duration, call: F) -> Vec<Row>
+where
+    F: Fn(String, Request) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Response, CliError>> + Send + 'static,
+{
+    let permits = Arc::new(tokio::sync::Semaphore::new(DIALS));
+    let tasks: Vec<_> = others
+        .into_iter()
+        .map(|entry| {
+            let (permits, call) = (permits.clone(), call.clone());
+            tokio::spawn(async move {
+                // The deadline counts from the dial, not from the wait for a slot.
+                let _permit = permits.acquire_owned().await;
+                call_one(entry, deadline, call).await
+            })
+        })
+        .collect();
+    let mut rows = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        if let Ok(row) = task.await {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), CliError> {
+    let deadline = match timeout {
+        None => DEFAULT_TIMEOUT,
+        Some(secs @ 1..=30) => Duration::from_secs(secs),
+        Some(secs) => {
+            return Err(CliError::Other(format!(
+                "--timeout {secs} is out of range: use 1 to 30 seconds"
+            )));
+        }
+    };
+    daemon_ctrl::ensure_daemon(socket).await?;
+    let mesh = match client::send_local_request(socket, &Request::MeshStatus).await? {
+        Response::MeshResult {
+            mesh: Some(mesh),
+            policy: Some(policy),
+            ..
+        } => Some((mesh, policy)),
+        _ => None,
+    };
+    let Some((mesh, policy)) = mesh else {
+        return not_in_mesh(socket, json).await;
+    };
+    let me = policy
+        .members
+        .iter()
+        .find(|entry| entry.id == mesh.member_id)
+        .cloned()
+        .unwrap_or_else(|| RosterEntry {
+            id: mesh.member_id.clone(),
+            kind: MemberKind::Computer,
+            name: "this computer".into(),
+            cert_serial: String::new(),
+            admin: mesh.admin,
+        });
+    let others: Vec<RosterEntry> = policy
+        .members
+        .iter()
+        .filter(|entry| entry.kind == MemberKind::Computer && entry.id != mesh.member_id)
+        .cloned()
+        .collect();
+    let local = local_row(socket, &me);
+    let socket_owned = socket.to_path_buf();
+    let remote = fan_out(others, deadline, move |member, request| {
+        let socket = socket_owned.clone();
+        async move { client::call_member(&socket, &member, &request).await }
+    });
+    let (local, remote) = tokio::join!(local, remote);
+    let rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
+    if json {
+        let value = json!({
+            "mesh_id": mesh.mesh_id,
+            "policy_version": mesh.policy_version,
+            "computers": rows.iter().map(row_json).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print!("{}", table(&mesh.name, &rows));
+    }
+    match rows.first() {
+        Some(row) if row.state == State::SelfLocal => Ok(()),
+        Some(row) => Err(CliError::Other(format!(
+            "this computer did not answer: {}",
+            row.error
+                .as_ref()
+                .map_or("", |(_, message)| message.as_str())
+        ))),
+        None => Ok(()),
+    }
+}
+
+async fn local_row(socket: &Path, me: &RosterEntry) -> Row {
+    let started = Instant::now();
+    let (health, agents) = requests();
+    let (health, agents) = tokio::join!(
+        client::send_local_request(socket, &health),
+        client::send_local_request(socket, &agents)
+    );
+    let mut row = settle(Row::new(me, true), health, agents);
+    row.ms = started.elapsed().as_millis();
+    row
+}
+
+/// Not in a mesh: say so, then show this computer alone (exit 0).
+async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
+    let me = RosterEntry {
+        id: String::new(),
+        kind: MemberKind::Computer,
+        name: "this computer".into(),
+        cert_serial: String::new(),
+        admin: false,
+    };
+    let row = local_row(socket, &me).await;
+    if json {
+        let value = json!({
+            "mesh_id": null,
+            "error": {"code": "NOT_IN_MESH", "message": "this computer is not in a mesh"},
+            "computers": [row_json(&row)],
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "NOT_IN_MESH: this computer is not in a mesh (see `pu mesh create` or `pu mesh join`)"
+        );
+        print!("{}", table("", &[row]));
+    }
+    Ok(())
+}
+
+fn agents_of(row: &Row) -> &[pu_core::protocol::AgentInventoryEntry] {
+    match &row.agents {
+        Some(Response::Inventory(report)) => &report.agents,
+        _ => &[],
+    }
+}
+
+fn protocol_of(row: &Row) -> Option<u32> {
+    match &row.health {
+        Some(Response::HealthReport {
+            protocol_version, ..
+        }) => Some(*protocol_version),
+        _ => None,
+    }
+}
+
+pub fn row_json(row: &Row) -> Value {
+    let mut value = json!({
+        "machine": {"member_id": row.member_id, "name": row.name, "local": row.local},
+        "state": row.state.as_str(),
+        "ms": row.ms as u64,
+    });
+    let object = value.as_object_mut().expect("an object");
+    if let Some(health) = &row.health {
+        object.insert(
+            "health".into(),
+            serde_json::to_value(health).unwrap_or(Value::Null),
+        );
+    }
+    if row.agents.is_some() {
+        object.insert(
+            "agents".into(),
+            serde_json::to_value(agents_of(row)).unwrap_or(Value::Null),
+        );
+    }
+    if let Some((code, message)) = &row.error {
+        object.insert("error".into(), json!({"code": code, "message": message}));
+    }
+    value
+}
+
+/// The text table, then each computer's agents as addresses (C30).
+pub fn table(mesh_name: &str, rows: &[Row]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if !mesh_name.is_empty() {
+        let _ = writeln!(out, "mesh {mesh_name}");
+    }
+    let width = rows
+        .iter()
+        .map(|row| row.name.len())
+        .max()
+        .unwrap_or(8)
+        .max(8);
+    let _ = writeln!(
+        out,
+        "{:<width$}  {:<12} {:>6}  {:>8}  MEMBER",
+        "COMPUTER", "STATE", "AGENTS", "PROTOCOL"
+    );
+    for row in rows {
+        let agents = if row.agents.is_some() {
+            agents_of(row).len().to_string()
+        } else {
+            "-".into()
+        };
+        let protocol = protocol_of(row).map_or("-".into(), |v| v.to_string());
+        let _ = writeln!(
+            out,
+            "{:<width$}  {:<12} {:>6}  {:>8}  {}",
+            row.name,
+            row.state.as_str(),
+            agents,
+            protocol,
+            if row.member_id.is_empty() {
+                "-"
+            } else {
+                &row.member_id
+            },
+        );
+    }
+    for row in rows {
+        if let Some((code, message)) = &row.error {
+            let _ = writeln!(out, "{}: {code}: {message}", row.name);
+        }
+    }
+    for row in rows.iter().filter(|row| !agents_of(row).is_empty()) {
+        let _ = writeln!(out, "\n{}", row.name);
+        for agent in agents_of(row) {
+            // This computer's agents are plain IDs; others' are addresses.
+            let id = if row.local {
+                agent.id.clone()
+            } else {
+                format!("{}:{}", row.name, agent.id)
+            };
+            let state = serde_json::to_value(agent.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  {id}  {}  {state}", agent.name);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "mesh_status_tests.rs"]
+mod tests;

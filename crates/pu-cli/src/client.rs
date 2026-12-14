@@ -101,6 +101,17 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
     send_raw_request(socket, request).await
 }
 
+/// Send `request` to mesh computer `member` through the local daemon (one
+/// `MeshPeerCall`), whatever this invocation's own route is: `pu status
+/// --mesh` calls every computer this way (C31).
+pub async fn call_member(
+    socket: &Path,
+    member: &str,
+    request: &Request,
+) -> Result<Response, CliError> {
+    exchange(socket, request, line_for(Some(member), request)?).await
+}
+
 /// Send `request` to the local daemon itself, never relayed to a mesh
 /// member: the daemon's own health probe and lifecycle.
 pub async fn send_local_request(socket: &Path, request: &Request) -> Result<Response, CliError> {
