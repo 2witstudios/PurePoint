@@ -437,6 +437,9 @@ impl IpcServer {
         {
             return relay::handle_peer_call(reader, pending, writer, engine, member, call).await;
         }
+        if matches!(request, Request::SubscribeMesh) {
+            return streams::handle_mesh_stream(reader, pending, writer, engine).await;
+        }
         if let Request::CloneProject {
             request_id,
             remote_url,

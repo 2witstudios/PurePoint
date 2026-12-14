@@ -243,3 +243,71 @@ async fn given_this_computer_leaves_should_close_every_socket_with_not_in_mesh()
 fn unix_now() -> i64 {
     super::now()
 }
+
+/// `SubscribeMesh` on the wire (ruling 8): `{type: snapshot, members}`
+/// first, then `{type: event, …entry}`; any request ends the stream and
+/// the connection goes back to request mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_subscribe_mesh_should_send_a_snapshot_then_whole_entry_events() {
+    use crate::ipc_server::conn::IntoConn as _;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (server, client) = super::super::tests::pair().await;
+    let (read, mut write) = server.into_conn();
+    let (client_read, mut client_write) = client.into_conn();
+    let engine = b.engine.clone();
+    let line = serde_json::to_string(&Request::SubscribeMesh).unwrap();
+    let served = tokio::spawn(async move {
+        super::super::IpcServer::dispatch_request_as(
+            &line,
+            &mut BufReader::new(read),
+            &mut Vec::new(),
+            &mut write,
+            &engine,
+            &tokio::sync::Notify::new(),
+            &crate::principal::Principal::Local,
+        )
+        .await
+    });
+    let mut lines = BufReader::new(client_read);
+    let mut next = async || {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(10), lines.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+
+    let snapshot = next().await;
+    assert_eq!(snapshot["type"], "snapshot", "{snapshot}");
+    assert_eq!(snapshot["members"][0]["member_id"], a.member_id.as_str());
+    assert!(snapshot["members"][0]["state"].is_null());
+    let event = next().await;
+    assert_eq!(event["type"], "event", "{event}");
+    assert_eq!(event["member_id"], a.member_id.as_str());
+    assert_eq!(event["state"], "unreachable");
+    assert!(event["since"].is_i64());
+
+    client_write
+        .write_all(b"{\"type\":\"health\"}\n")
+        .await
+        .unwrap();
+    let keep_open = tokio::time::timeout(Duration::from_secs(5), served)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(keep_open, "a request ends the stream, not the connection");
+}
+
+/// A peer can't watch this computer's mesh: `SubscribeMesh` is local only.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_should_refuse_subscribe_mesh() {
+    let (_, response, _) = crate::ipc_server::principal_tests::dispatch_on(
+        Arc::new(Engine::new()),
+        crate::test_helpers::unchecked_peer("m-peer"),
+        &Request::SubscribeMesh,
+    )
+    .await;
+    assert_eq!(refusal(&response).0, NOT_GRANTED);
+}

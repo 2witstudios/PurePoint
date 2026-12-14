@@ -152,6 +152,8 @@ pub struct Engine {
     mesh_changed: tokio::sync::watch::Sender<u64>,
     /// This member's link to the hub (C35).
     mesh_link: crate::mesh::link::LinkState,
+    /// Every roster computer's state for Devices (C44).
+    mesh_monitor: Arc<crate::mesh::monitor::Monitor>,
     /// The links this computer holds while it is the hub (C35).
     mesh_hub_links: crate::mesh::link::HubLinks,
     /// The splices waiting for a dial-back (C34).
@@ -387,6 +389,7 @@ impl Engine {
             mesh_self: std::sync::OnceLock::new(),
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
+            mesh_monitor: Default::default(),
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),

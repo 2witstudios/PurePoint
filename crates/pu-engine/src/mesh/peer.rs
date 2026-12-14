@@ -447,6 +447,9 @@ pub struct Outbound {
     /// The server's verified certificate, checked again on route reuse.
     pub peer: MemberCert,
     pub agreed: Agreed,
+    /// The policy version the peer held when the session opened (its
+    /// hello), for Devices (C44).
+    pub peer_policy_version: u64,
     /// The code the session closed with, once it did (by either side).
     closing: Arc<std::sync::Mutex<Option<String>>>,
     /// Set once the session task has recorded how the session ended.
@@ -486,9 +489,9 @@ impl Outbound {
             let theirs: Hello = serde_json::from_str(line.trim())
                 .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}")))?;
             let agreed = negotiate(&ours, &theirs, &peer)?;
-            Ok::<_, PeerError>((agreed, control_read, control_write))
+            Ok::<_, PeerError>((agreed, theirs.policy_version, control_read, control_write))
         };
-        let (agreed, mut control_read, control_write) =
+        let (agreed, peer_policy_version, mut control_read, control_write) =
             match tokio::time::timeout(hello_deadline, hello).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(error)) => {
@@ -547,6 +550,7 @@ impl Outbound {
             member_id: peer.member_id.clone(),
             peer,
             agreed,
+            peer_policy_version,
             closing,
             ended,
             _task: task,

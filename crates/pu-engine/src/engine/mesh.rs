@@ -497,6 +497,33 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// Subscribe to every roster computer's state (C44, `SubscribeMesh`).
+    pub(crate) fn subscribe_mesh(self: &Arc<Self>) -> crate::mesh::monitor::Subscription {
+        self.mesh_monitor.subscribe(self)
+    }
+
+    /// Who the hub reports online now, from this computer's link or, on
+    /// the hub, its own links (C36); empty without either.
+    pub(crate) fn mesh_presence_now(&self) -> Vec<pu_core::protocol::PresenceEntry> {
+        if self.is_mesh_hub() {
+            self.mesh_hub_links.presence()
+        } else {
+            self.mesh_link.presence()
+        }
+    }
+
+    /// The address of this computer's outbound session to `member_id`.
+    pub(crate) fn mesh_outbound_address(&self, member_id: &str) -> Option<String> {
+        self.mesh_sessions
+            .list()
+            .into_iter()
+            .find(|session| {
+                session.member_id == member_id
+                    && session.direction == crate::mesh::sessions::Direction::Outbound
+            })
+            .map(|session| session.address)
+    }
+
     /// The mesh store, when the daemon has one (it may hold no mesh).
     pub(crate) fn mesh_store_if_any(&self) -> Option<&MeshStore> {
         self.mesh.get()

@@ -1094,3 +1094,60 @@ mod watch_tests {
         assert!(!polling);
     }
 }
+
+/// `SubscribeMesh` (C44, Rev 2.8.1 ruling 8): a snapshot of every other
+/// roster computer, then each change as an event carrying the whole entry.
+/// A subscriber that falls behind gets a fresh snapshot. Any request (or a
+/// hang-up) ends the stream.
+pub(super) async fn handle_mesh_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+) -> bool {
+    use pu_core::protocol::MeshFrame;
+    use tokio::sync::broadcast::error::RecvError;
+
+    async fn send(writer: &mut IpcWriter, frame: &MeshFrame) -> std::io::Result<()> {
+        let mut json = serde_json::to_vec(frame)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        json.push(b'\n');
+        writer.write_all(&json).await
+    }
+
+    let mut subscription = engine.subscribe_mesh();
+    let members = std::mem::take(&mut subscription.snapshot);
+    if send(writer, &MeshFrame::Snapshot { members })
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    loop {
+        tokio::select! {
+            event = subscription.events.recv() => {
+                let frame = match event {
+                    Ok(entry) => MeshFrame::Event(Box::new(entry)),
+                    Err(RecvError::Lagged(_)) => MeshFrame::Snapshot {
+                        members: subscription.resnapshot(),
+                    },
+                    Err(RecvError::Closed) => return false,
+                };
+                if send(writer, &frame).await.is_err() {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                return match frame {
+                    // Any request ends the mesh stream.
+                    Ok(Frame::Line(_)) => true,
+                    Ok(Frame::Eof) | Err(_) => false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        false
+                    }
+                };
+            }
+        }
+    }
+}
