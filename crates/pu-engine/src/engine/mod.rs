@@ -1556,6 +1556,19 @@ impl Engine {
     }
 
     async fn handle_health(&self) -> Response {
+        // Restore without provisioning: a machine that never opened Home has
+        // no scope, and machine views treat its absence as no Home section.
+        // Before the sessions lock, so restore never waits on this holder.
+        // Bounded: a stalled Home initialization (slow storage, held
+        // manifest lock) must not fail health checks for the whole daemon —
+        // a later health call, an app Home open or an ag-home resolve
+        // finishes the restoration instead.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.restore_machine_home(),
+        )
+        .await;
+        let home_scope = self.machine_home.get().map(|home| home.scope.clone());
         let sessions = self.sessions.lock().await;
         let (machine_id, machine_identity_error) = match self.machine_identity() {
             Some(Ok(key)) => (Some(key.machine_id()), None),
@@ -1573,6 +1586,7 @@ impl Engine {
                 .values()
                 .filter(|handle| handle.exit_rx.borrow().is_none())
                 .count(),
+            home_scope,
         }
     }
 

@@ -159,10 +159,12 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Show workspace status
+    /// Show the machine board: every project's agents and worktrees
+    /// (deprecated alias: --global). Use --project for one project's view
+    /// and --agent for a single agent
     Status {
-        /// Summarize every registered project, independent of cwd
-        #[arg(long, conflicts_with_all = ["agent", "project", "home"])]
+        /// Deprecated: machine scope is the default; use --project to narrow
+        #[arg(long, hide = true, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
         /// Show single agent status (`<computer>:<agent-id>` for another computer)
         #[arg(long)]
@@ -1360,22 +1362,16 @@ async fn async_main() {
         }
         Commands::Status {
             agent,
-            global,
+            global: _,
             mesh,
             timeout,
             json,
         } => {
             if mesh {
                 commands::mesh_status::run(&socket, timeout, json).await
-            } else if global {
-                commands::inventory::run(
-                    &socket,
-                    pu_core::protocol::InventoryKind::Summary,
-                    None,
-                    json,
-                )
-                .await
             } else {
+                // `--global` is a deprecated alias: machine scope is the default,
+                // and `--project` narrows to one project.
                 commands::status::run(&socket, agent, json).await
             }
         }

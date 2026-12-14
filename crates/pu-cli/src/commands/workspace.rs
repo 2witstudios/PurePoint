@@ -208,6 +208,9 @@ pub async fn run(socket: &Path, target: Target, command: WorkspaceCommand) -> Re
     )
     .await?;
     let project_root = crate::commands::project_root_string()?;
+    if crate::commands::machine_view::root_is_cwd_fallback() {
+        crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
+    }
     let answer = send(socket, project_root, target.workspace, command).await?;
     print_answer(&answer, target.json)
 }

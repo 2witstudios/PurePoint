@@ -194,10 +194,27 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     )
     .await;
     let wt_id = worktree_agent["agent_id"].as_str().unwrap();
-    let summary = json(&socket, &outside, &["status", "--global", "--json"]).await;
-    assert_eq!(summary["summary"]["running"], 2);
-    assert_eq!(summary["summary"]["worktrees"], 1);
-    assert_eq!(summary["agents"], serde_json::json!([]));
+    let board = json(&socket, &outside, &["status", "--json"]).await;
+    assert_eq!(board["type"], "machine_status");
+    let board_projects = board["projects"].as_array().unwrap();
+    assert_eq!(board_projects.len(), 2);
+    let first_section = board_projects
+        .iter()
+        .find(|p| p["project_root"] == first_s)
+        .unwrap();
+    assert_eq!(first_section["worktrees"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first_section["worktrees"][0]["agents"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    let second_section = board_projects
+        .iter()
+        .find(|p| p["project_root"] == second_s)
+        .unwrap();
+    assert_eq!(second_section["agents"].as_array().unwrap().len(), 1);
     let agents = json(
         &socket,
         &outside,
@@ -289,7 +306,7 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     assert_eq!(assigned["agent_id"], root_id);
     let bench = json(&socket, &outside, &["bench", root_id, "--json"]).await;
     assert_eq!(bench["suspended"][0], root_id);
-    let after = json(&socket, &outside, &["status", "--global", "--json"]).await;
+    let after = json(&socket, &outside, &["agents", "list", "--json"]).await;
     assert_eq!(after["summary"]["running"], 1);
     assert_eq!(after["summary"]["suspended"], 1);
     let scoped = json(
@@ -365,9 +382,25 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     let handle = tokio::spawn(async move {
         server.run().await.unwrap();
     });
-    let restored = json(&socket, &outside, &["status", "--global", "--json"]).await;
-    assert_eq!(restored["summary"]["projects"], 2);
-    assert_eq!(restored["summary"]["running"], 0);
+    let restored = json(&socket, &outside, &["status", "--json"]).await;
+    assert_eq!(restored["type"], "machine_status");
+    let restored_projects = restored["projects"].as_array().unwrap();
+    assert_eq!(restored_projects.len(), 2);
+    let none_running = restored_projects.iter().all(|p| {
+        p["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["status"] != "running")
+            && p["worktrees"].as_array().unwrap().iter().all(|wt| {
+                wt["agents"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|a| a["status"] != "running")
+            })
+    });
+    assert!(none_running);
     wire(&socket, Request::Shutdown).await;
     handle.await.unwrap();
 }
@@ -731,9 +764,195 @@ async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() 
     server.await.unwrap();
 }
 
-/// MESH-PROJ.1: `pu projects list` (human and JSON), `pu status --json` and
-/// the project push show a project's git identity, and never the token in
-/// its remote URL (D-H21).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_any_cwd_plain_status_should_show_the_machine_board_and_project_commands_should_ask_for_one()
+ {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let engine = pu_engine::engine::Engine::with_project_registry(registry).unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let handle = tokio::spawn(async move {
+        server.run().await.unwrap();
+    });
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let first = tmp.path().join("first");
+    let second = tmp.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let first_root = first.canonical().unwrap();
+    let first_s = first_root.to_str().unwrap();
+    let second_root = second.canonical().unwrap();
+    let second_s = second_root.to_str().unwrap();
+    for root in [first_s, second_s] {
+        let result = json(&socket, &outside, &["--project", root, "init", "--json"]).await;
+        assert_eq!(result["created"], true);
+    }
+    let agent = json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            second_s,
+            "spawn",
+            "--root",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--json",
+        ],
+    )
+    .await;
+    let agent_id = agent["agent_id"].as_str().unwrap();
+
+    // Machine board from an unrelated cwd with no inherited project: both
+    // registered projects appear, each with its own agents.
+    let board = json(&socket, &outside, &["status", "--json"]).await;
+    assert_eq!(board["type"], "machine_status");
+    let projects = board["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    let second_section = projects
+        .iter()
+        .find(|p| p["project_root"] == second_s)
+        .expect("board should include the project holding the agent");
+    assert_eq!(second_section["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(second_section["agents"][0]["id"], agent_id);
+    assert!(
+        projects
+            .iter()
+            .find(|p| p["project_root"] == first_s)
+            .expect("board should include the empty project")["worktrees"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // --project narrows back to the single-project report.
+    let scoped = json(
+        &socket,
+        &outside,
+        &["--project", second_s, "status", "--json"],
+    )
+    .await;
+    assert_ne!(scoped["type"], "machine_status");
+    assert_eq!(scoped["agents"].as_array().unwrap().len(), 1);
+
+    // A folder-inherent command from an unregistered cwd names the real
+    // options instead of surfacing a manifest error.
+    let rejected = cli(&socket, &outside, &["spawn", "--json"]).await;
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("not a project this daemon serves"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(first_s), "{stderr}");
+    // The same command with an explicit project proceeds past the check.
+    let routed = cli(
+        &socket,
+        &outside,
+        &["--project", second_s, "spawn", "--json"],
+    )
+    .await;
+    let routed_stderr = String::from_utf8_lossy(&routed.stderr);
+    assert!(
+        !routed_stderr.contains("not a project this daemon serves"),
+        "{routed_stderr}"
+    );
+
+    // Machine pulse and diff cover both projects from an unrelated cwd.
+    let pulse = json(&socket, &outside, &["pulse", "--json"]).await;
+    assert_eq!(pulse["type"], "machine_pulse");
+    assert_eq!(pulse["projects"].as_array().unwrap().len(), 2);
+    let diff = json(&socket, &outside, &["diff", "--json"]).await;
+    assert_eq!(diff["type"], "machine_diff");
+    assert_eq!(diff["projects"].as_array().unwrap().len(), 2);
+
+    // A worktree target resolves across the machine: the owning project's
+    // section renders, projects without it stay out of the report as healthy
+    // nonmatches, and a target nobody owns is an error, not a success.
+    git(&first, &["init", "-b", "main"]).await;
+    git(
+        &first,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )
+    .await;
+    let lane = json(
+        &socket,
+        &outside,
+        &[
+            "--project",
+            first_s,
+            "spawn",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "diff-lane",
+            "--json",
+        ],
+    )
+    .await;
+    let wt_target = lane["worktree_id"].as_str().unwrap().to_owned();
+    let targeted = json(
+        &socket,
+        &outside,
+        &["diff", "--worktree", &wt_target, "--json"],
+    )
+    .await;
+    assert_eq!(targeted["type"], "machine_diff");
+    let targeted_projects = targeted["projects"].as_array().unwrap();
+    assert_eq!(targeted_projects.len(), 1, "{targeted}");
+    assert_eq!(targeted_projects[0]["project_root"], first_s);
+    let missing = cli(
+        &socket,
+        &outside,
+        &["diff", "--worktree", "wt-nowhere", "--json"],
+    )
+    .await;
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("not found on any registered project"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    json(
+        &socket,
+        &outside,
+        &[
+            "kill",
+            "--agent",
+            lane["agent_id"].as_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+
+    // Machine definition lists label each project's locals and hoist globals.
+    let templates = json(&socket, &outside, &["prompt", "list", "--json"]).await;
+    assert_eq!(templates["type"], "machine_templates");
+    assert!(templates["global"].is_array());
+    for section in templates["projects"].as_array().unwrap() {
+        assert_eq!(section["templates"], serde_json::json!([]));
+    }
+
+    json(&socket, &outside, &["kill", "--agent", agent_id, "--json"]).await;
+    wire(&socket, Request::Shutdown).await;
+    handle.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_token() {
     const TOKEN: &str = "ghp_CLITESTSECRET0123456789";
@@ -803,8 +1022,6 @@ async fn given_a_token_bearing_remote_cli_should_show_its_identity_without_the_t
     handle.abort();
 }
 
-/// MESH-DIVERGE (C16): `pu status --json` shows the checkout's branch
-/// against its upstream, from local refs only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_branch_ahead_of_its_upstream_status_json_should_show_it() {
     let tmp = tempfile::TempDir::new().unwrap();

@@ -88,6 +88,12 @@ export type Response =
        * needs re-enrolment).
        */
       machine_identity_error?: string | null;
+      /**
+       * The machine Home workspace's scope, when this daemon has restored
+       * one (a machine that never opened Home has none). Absent from older
+       * daemons; machine views use it to scope Home sessions.
+       */
+      home_scope?: string | null;
     }
   | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }

@@ -726,6 +726,7 @@ mod tests {
             agent_count: 0,
             machine_id: None,
             machine_identity_error: None,
+            home_scope: None,
         };
         assert_eq!(
             classify(Ok(report(PROTOCOL_VERSION))),

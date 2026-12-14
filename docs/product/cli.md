@@ -35,7 +35,7 @@ Key behaviors:
 |---|---|---|
 | `pu init` | `--json` | Add the current project to the daemon (same as `pu projects add`) |
 | `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--no-trigger`, `--trigger`, `--chat`, `--terminal`, `--json` | Spawn an agent (in worktree or root), as a terminal or a chat ([conversation.md](conversation.md)) |
-| `pu status` | `--global`, `--agent <id>`, `--json` | Show project, global summary, or agent status |
+| `pu status` | `--project <root>`, `--agent <id>`, `--global` (deprecated alias), `--json` | Machine board by default: totals plus one section per registered project; `--project` narrows to one project, `--agent` shows one agent |
 | `pu projects list` | `--global`, `--json` | List daemon-known projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
 | `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project for every client of its owning daemon. Keeps the checkout, Git data and `.pu/`. Refuses while agents run unless `--suspend-agents` |
@@ -66,29 +66,29 @@ Key behaviors:
 | `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu health` | `--json` | Check daemon health |
 | `pu daemon proxy` | `--mux`; honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels; `--mux` carries many connections as channels of one session. Never starts the daemon (see below) |
-| `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |
-| `pu diff` | `--worktree <id>`, `--stat`, `--json` | Show git diffs across worktrees |
-| `pu watch` | `--interval <ms>` (default 800) | Live TUI dashboard |
+| `pu pulse` | `--project <root>`, `--json` | Machine pulse by default (per-project agent runtimes and git stats); `--project` narrows to one project |
+| `pu diff` | `--project <root>`, `--worktree <id>`, `--stat`, `--json` | Machine diff by default (labeled sections per project); `--project` narrows |
+| `pu watch` | `--project <root>`, `--interval <ms>` (default 800 project, 2000 machine) | Live TUI dashboard across every project by default; `--project` narrows |
 | `pu clean` | `--worktree <id>`, `--all`, `--local-only`, `--json` | Remove worktrees, agents, and branches. Pass `--local-only` to keep remote branches. |
-| `pu prompt list` | `--json` | List saved prompt templates |
-| `pu prompt show <name>` | `--json` | Show prompt template details |
-| `pu prompt create <name>` | `--body`, `--description`, `--agent`, `--scope`, `--json` | Create prompt template |
-| `pu prompt delete <name>` | `--scope`, `--json` | Delete prompt template |
+| `pu prompt list` | `--project <root>`, `--json` | Machine list by default: globals once plus each project's locals, labeled; `--project` narrows |
+| `pu prompt show <name>` | `--project <root>`, `--json` | Show template details; resolves from anywhere via the global scope |
+| `pu prompt create <name>` | `--body`, `--description`, `--agent`, `--scope`, `--json` | Create template; `--scope global` needs no project |
+| `pu prompt delete <name>` | `--scope`, `--json` | Delete template; `--scope global` needs no project |
 | `pu agent list` | `--json` | List agent definitions |
 | `pu agent show <name>` | `--json` | Show agent definition details |
 | `pu agent create <name>` | `--agent-type`, `--template`, `--inline-prompt`, `--command`, `--tags`, `--scope`, `--json` | Create agent definition |
 | `pu agent delete <name>` | `--scope`, `--json` | Delete agent definition |
-| `pu swarm list` | `--json` | List swarm definitions |
-| `pu swarm show <name>` | `--json` | Show swarm definition details |
-| `pu swarm create <name>` | `--worktrees`, `--worktree-template`, `--roster AGENT:ROLE:QTY`, `--include-terminal`, `--scope`, `--json` | Create swarm definition |
-| `pu swarm delete <name>` | `--scope`, `--json` | Delete swarm definition |
-| `pu swarm run <name>` | `--var KEY=VALUE`, `--json` | Execute a swarm |
-| `pu schedule list` | `--json` | List schedules |
-| `pu schedule show <name>` | `--json` | Show schedule details |
-| `pu schedule create <name>` | `--recurrence`, `--start-at`, `--trigger`, `--trigger-name`, `--trigger-prompt`, `--agent`, `--var KEY=VALUE`, `--scope`, `--json` | Create schedule |
-| `pu schedule delete <name>` | `--scope`, `--json` | Delete schedule |
-| `pu schedule enable <name>` | `--json` | Enable schedule |
-| `pu schedule disable <name>` | `--json` | Disable schedule |
+| `pu swarm list` | `--project <root>`, `--json` | Machine list by default (globals once, locals per project); `--project` narrows |
+| `pu swarm show <name>` | `--project <root>`, `--json` | Show swarm details; resolves from anywhere via the global scope |
+| `pu swarm create <name>` | `--worktrees`, `--worktree-template`, `--roster AGENT:ROLE:QTY`, `--include-terminal`, `--scope`, `--json` | Create swarm; `--scope global` needs no project |
+| `pu swarm delete <name>` | `--scope`, `--json` | Delete swarm; `--scope global` needs no project |
+| `pu swarm run <name>` | `--var KEY=VALUE`, `--json` | Execute a swarm (project-bound) |
+| `pu schedule list` | `--project <root>`, `--json` | Machine list by default (globals once, locals per project); `--project` narrows |
+| `pu schedule show <name>` | `--project <root>`, `--json` | Show schedule details; resolves from anywhere via the global scope |
+| `pu schedule create <name>` | `--recurrence`, `--start-at`, `--trigger`, `--trigger-name`, `--trigger-prompt`, `--agent`, `--var KEY=VALUE`, `--scope`, `--json` | Create schedule; `--scope global` needs no project |
+| `pu schedule delete <name>` | `--scope`, `--json` | Delete schedule; `--scope global` needs no project |
+| `pu schedule enable <name>` | `--json` | Enable schedule; resolves from anywhere via the global scope |
+| `pu schedule disable <name>` | `--json` | Disable schedule; resolves from anywhere via the global scope |
 | `pu workspace` | `--all`, `--json` | Show your workspace: panes (`p<id>`), their tabs (`t<id>`), who opened each, and where the person is; `--all` lists the other workspaces |
 | `pu pane split [p<id>]` | `--below` | Split a pane (default: the one showing your chat); refused under 480pt wide or past three panes |
 | `pu pane close p<id>` | | Close a pane and its tabs |
@@ -99,10 +99,10 @@ Key behaviors:
 | `pu tab close t<id>` | | Close a tab; the agent it shows keeps running |
 | `pu workspace\|pane\|tab` | `--workspace <id>`, `--json` | Act on that workspace instead of your own; print the app's structured answer. Refused and not-found answers exit 1 |
 | `pu browser show [url]` | `--tab <id>`, `--json` | Show a page to the person in your workspace (a local file opens as `file://`) |
-| `pu trigger list` | `--json` | List trigger definitions |
-| `pu trigger show <name>` | `--json` | Show trigger details |
-| `pu trigger create <name>` | `--on <event>`, `--inject`, `--gate`, `--description`, `--scope`, `--json` | Create trigger definition |
-| `pu trigger delete <name>` | `--scope`, `--json` | Delete trigger definition |
+| `pu trigger list` | `--project <root>`, `--json` | Machine list by default (globals once, locals per project); `--project` narrows |
+| `pu trigger show <name>` | `--project <root>`, `--json` | Show trigger details; resolves from anywhere via the global scope |
+| `pu trigger create <name>` | `--on <event>`, `--inject`, `--gate`, `--description`, `--scope`, `--json` | Create trigger; `--scope global` needs no project |
+| `pu trigger delete <name>` | `--scope`, `--json` | Delete trigger; `--scope global` needs no project |
 | `pu trigger assign <agent_id> <trigger_name>` | `--json` | Assign trigger to idle agent |
 | `pu gate <event>` | `--project-root` | Evaluate git hook gates (pre-commit, pre-push) |
 | `pu machine list` | `--json` | List machines registered in `~/.pu/machines.json` |
@@ -137,10 +137,12 @@ Key behaviors:
 - REQ-CLI-005: Given a targeted agent ID without an explicit --project scope, status/kill/bench/play/trigger assign should resolve ownership in the daemon. Duplicate durable IDs should require project scope; a mismatched live owner should reject the operation.
 - REQ-CLI-006: Given --project ROOT, project commands should prefer it over PU_PROJECT_ROOT and cwd; global session commands should validate that scope before acting. Existing channel/gate --project-root flags retain their explicit routing behavior.
 - REQ-CLI-007: Given unreadable projects or unowned persisted agents, inventory should report project errors and unknown states instead of inventing running agents or an exhaustive zero. Known live sessions remain visible, including standalone shells.
+- REQ-CLI-008: Given any cwd and no explicit scope, `pu status` should render a machine board — per-project sections with live working/idle/waiting signals, an unavailable marker for projects that fail, and a Home & standalone section listing sessions with no project — while `--project` renders the single-project view, `--agent` resolves ownership daemon-wide, and the board's JSON groups sections by project (`machine_status`). Given a folder-inherent command resolving its project from an unserved cwd, it should refuse listing the daemon's registered projects rather than reporting a manifest error.
+- REQ-CLI-009: Given any cwd and no explicit scope, `pulse`, `diff`, `watch` and every definition `list` should answer machine-wide through the same bounded fan-out, labeling each project's section and hoisting global-scope definitions once; `--project` narrows to one project. Given `--scope global` on a definition create or delete, the command should succeed without any project root; given a scope-less definition lookup (`show`, `enable`, `disable`) from an unserved cwd, it should resolve through the global scope. Machine views over `--machine` answer for that machine's registry, while project-bound commands (spawn, `--scope local` writes) still require `--project` there.
 
 Interfaces: global `--project ROOT` and `--socket PATH` flags; `Inventory { project_root?: string, kind: summary|projects|agents|worktrees, state?: running|suspended|broken|unknown }`; `ResolveAgent { agent_id, project_root?: string }`. Inventory returns observation time, scope, completeness, whole-scope counts, project availability, and requested flat records in deterministic order. Running counts derive from live session exit receivers; AI and terminal subtotals are separate. Legacy targeted requests with an empty project_root request daemon ownership resolution. Standalone shells have null ownership and support status/logs/input/attach/kill; resumable project operations return UNSUPPORTED_AGENT_OPERATION for them.
 
-Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supplied. Ordinary `pu status` remains project-scoped. Bulk operations retain project scope. `pu init` sends Init to the daemon so already-initialized projects also register. The CLI does not install global plugin files when connected to a custom socket.
+Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supplied. Ordinary `pu status` answers for the whole machine from any cwd: a machine board assembled by the CLI with one per-project Status request per registered project (bounded concurrency, no new IPC), with `--project` narrowing to the single-project view and `--global` kept as a deprecated alias. Folder-inherent commands that fall back to the cwd refuse with the daemon's registered projects listed when the cwd is not served. Bulk operations retain project scope. `pu init` sends Init to the daemon so already-initialized projects also register. The CLI does not install global plugin files when connected to a custom socket.
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 

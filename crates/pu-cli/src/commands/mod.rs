@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod kill;
 pub mod logs;
 pub mod machine;
+pub mod machine_view;
 pub mod mesh;
 pub mod mesh_status;
 pub mod phone;
