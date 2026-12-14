@@ -1042,6 +1042,12 @@ pub enum Response {
         agent_id: String,
         project_root: Option<String>,
         worktree_id: Option<String>,
+        /// Chat or terminal, from the owning project's manifest (C29, Rev
+        /// 2.6): a remote `pu send` picks its one write from it. Absent from
+        /// an older daemon, or when the manifest can't be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        mode: Option<crate::types::AgentMode>,
     },
     /// The registered projects in their new order.
     ProjectOrder {

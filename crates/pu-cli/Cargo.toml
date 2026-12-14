@@ -45,4 +45,5 @@ path = "src/bin/point_guard_lock.rs"
 
 [dev-dependencies]
 pu-engine = { path = "../pu-engine" }
+tokio = { workspace = true, features = ["io-std", "test-util"] }
 tempfile = "3"

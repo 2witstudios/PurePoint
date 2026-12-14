@@ -1277,6 +1277,35 @@ impl Engine {
             None => Err(Self::agent_not_found(id)),
         }
     }
+
+    /// Agent `id`'s mode (C29): from its live session, else `root`'s
+    /// manifest; `None` when neither says.
+    pub(super) async fn agent_mode(
+        &self,
+        root: Option<&str>,
+        id: &str,
+    ) -> Option<pu_core::types::AgentMode> {
+        use pu_core::types::AgentMode;
+        // A live session says for itself, with or without a manifest.
+        if self.live_chat(id).is_some() {
+            return Some(AgentMode::Chat);
+        }
+        if self.sessions.lock().await.contains_key(id) {
+            return Some(AgentMode::Terminal);
+        }
+        let (root, id) = (PathBuf::from(root?), id.to_string());
+        tokio::task::spawn_blocking(move || {
+            pu_core::manifest::read_manifest(&root)
+                .ok()?
+                .all_agents()
+                .into_iter()
+                .find(|agent| agent.id == id)
+                .map(|agent| agent.mode)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
 }
 
 /// Requests that may still name a root too broad to be a project (`/`,

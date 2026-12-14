@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
+mod address;
 mod client;
 mod commands;
 mod daemon_ctrl;
@@ -165,9 +166,15 @@ enum Commands {
         /// Deprecated: machine scope is the default; use --project to narrow
         #[arg(long, hide = true, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
-        /// Show single agent status
+        /// Show single agent status (`<computer>:<agent-id>` for another computer)
         #[arg(long)]
         agent: Option<String>,
+        /// Every computer in the mesh at once: its health and its agents
+        #[arg(long, conflicts_with_all = ["agent", "global", "project", "home"])]
+        mesh: bool,
+        /// With --mesh: seconds to wait for each computer (1-30, default 3)
+        #[arg(long, requires = "mesh", value_name = "SECS")]
+        timeout: Option<u64>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1001,6 +1008,165 @@ fn main() {
         .block_on(Box::pin(async_main()));
 }
 
+/// `pu status --mesh` runs on this computer only (C31): never with
+/// `--machine`, whichever side of the subcommand it is given on.
+fn check_mesh_status_target(cli: &Cli) -> Result<(), error::CliError> {
+    if matches!(cli.command, Commands::Status { mesh: true, .. }) && cli.machine.is_some() {
+        return Err(error::CliError::Other(
+            "`pu status --mesh` runs on this computer and asks every other one; it can't be used with --machine".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The argument a command addresses with `<machine>:<id>` (C28), and the
+/// kind of ID it takes there.
+fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)> {
+    use address::IdKind;
+    match command {
+        Commands::Status {
+            agent: Some(id), ..
+        }
+        | Commands::Kill {
+            agent: Some(id), ..
+        }
+        | Commands::Attach { agent_id: id }
+        | Commands::Read { agent_id: id, .. }
+        | Commands::Logs { agent_id: id, .. }
+        | Commands::Send { agent_id: id, .. }
+        | Commands::Wait { agent_id: id, .. } => Some((id, IdKind::Agent)),
+        Commands::Kill {
+            worktree: Some(id), ..
+        } => Some((id, IdKind::Worktree)),
+        _ => None,
+    }
+}
+
+/// Arguments that name an agent or a worktree, whatever the command.
+const TARGET_ARGS: &[&str] = &[
+    "agent_id",
+    "agent",
+    "worktree",
+    "worktree_id",
+    "parent_worktree",
+];
+
+/// The command (as `pu <name>`) that was given a `<machine>:<id>` address in
+/// one of its target arguments ([`TARGET_ARGS`]) although it doesn't take
+/// one; `None` when no target argument holds an address.
+fn addressed_elsewhere(args: impl IntoIterator<Item = String>) -> Option<String> {
+    use clap::CommandFactory as _;
+    let matches = Cli::command().try_get_matches_from(args).ok()?;
+    let mut names = Vec::new();
+    let mut current = &matches;
+    while let Some((name, sub)) = current.subcommand() {
+        names.push(name.to_string());
+        current = sub;
+    }
+    let addressed = current.ids().any(|id| {
+        TARGET_ARGS.contains(&id.as_str())
+            && current
+                .get_raw(id.as_str())
+                .into_iter()
+                .flatten()
+                .any(|value| value.to_str().and_then(address::parse).is_some())
+    });
+    addressed.then(|| names.join(" "))
+}
+
+/// Resolve a `<machine>:<id>` target and choose its route (C28, C29):
+/// this computer runs as usual; an SSH machine is `--machine <name>`; a
+/// mesh computer relays every request through the local daemon. The
+/// argument is left as the bare ID.
+async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
+    use address::{Target, resolve};
+    use error::CliError;
+    let Some((slot, kind)) = address_slot(&mut cli.command) else {
+        // Commands that don't take an address refuse the form rather than
+        // send `mini:ag-x` on as an ID.
+        // Only target arguments count, never free text such as a name or a
+        // prompt (review nit).
+        if let Some(name) = addressed_elsewhere(std::env::args()) {
+            return Err(CliError::Other(address::not_addressable(&name)));
+        }
+        return Ok(());
+    };
+    let Some(parsed) = address::parse(slot) else {
+        return Ok(());
+    };
+    if parsed.kind != kind {
+        return Err(CliError::Other(format!(
+            "{slot} names a {}, but this takes a {} ID",
+            match parsed.kind {
+                address::IdKind::Agent => "agent",
+                address::IdKind::Worktree => "worktree",
+            },
+            match kind {
+                address::IdKind::Agent => "agent (ag-…)",
+                address::IdKind::Worktree => "worktree (wt-…)",
+            },
+        )));
+    }
+    let (machine, id) = (parsed.machine.to_string(), parsed.id.to_string());
+    if let Some(flag) = cli.machine.as_deref() {
+        // `--machine` is SSH; beside an address it must name the same one.
+        address::check_machine_flag(flag, &parsed).map_err(CliError::Other)?;
+        *slot = id;
+        return Ok(());
+    }
+    let target = if machine == address::LOCAL {
+        Target::Local
+    } else {
+        let socket = match &cli.socket {
+            Some(socket) => socket.clone(),
+            None => {
+                pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?
+            }
+        };
+        // Not in a mesh (no membership on disk): only SSH names resolve, and
+        // the local daemon isn't started for them.
+        let mesh = if address::has_membership(&socket) {
+            if cli.socket.is_none() {
+                daemon_ctrl::ensure_daemon(&socket).await?;
+            }
+            address::local_mesh(&socket).await?
+        } else {
+            None
+        };
+        let registry = machine_target::load_registry().unwrap_or_default();
+        let places = address::Places {
+            mesh: mesh
+                .as_ref()
+                .map(|(me, roster)| address::MeshView { me, roster }),
+            ssh: &registry.machines,
+        };
+        resolve(&machine, places).map_err(|e| CliError::DaemonError {
+            code: e.code.into(),
+            message: e.message,
+        })?
+    };
+    *slot = id;
+    match &target {
+        Target::Local => {}
+        Target::Ssh { name } => {
+            if cli.socket.is_some() {
+                return Err(CliError::Other(format!(
+                    "{name} is an SSH machine; --socket can't be used with it"
+                )));
+            }
+            cli.machine = Some(name.clone());
+        }
+        Target::Mesh { member_id, .. } => {
+            if let Some(note) = target.note() {
+                eprintln!("{note}");
+            }
+            client::set_mesh_member(member_id.clone());
+        }
+    }
+    address::set_routed(target);
+    Ok(())
+}
+
 async fn async_main() {
     let mut cli = Cli::parse();
     // `pu spawn --at <machine>` is `--machine` (plan §9 C6).
@@ -1009,6 +1175,16 @@ async fn async_main() {
     }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
+    }
+    // `pu status --mesh` asks this computer's daemon about every other one.
+    if let Err(e) = check_mesh_status_target(&cli) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    // `<machine>:<id>` (C28, C29): resolved before the socket is chosen.
+    if let Err(e) = route_address(&mut cli).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
     if let Commands::MigrateWorktrees {
         all,
@@ -1187,11 +1363,17 @@ async fn async_main() {
         Commands::Status {
             agent,
             global: _,
+            mesh,
+            timeout,
             json,
         } => {
-            // `--global` is a deprecated alias: machine scope is the default,
-            // and `--project` narrows to one project.
-            commands::status::run(&socket, agent, json).await
+            if mesh {
+                commands::mesh_status::run(&socket, timeout, json).await
+            } else {
+                // `--global` is a deprecated alias: machine scope is the default,
+                // and `--project` narrows to one project.
+                commands::status::run(&socket, agent, json).await
+            }
         }
         Commands::Projects { action } => commands::projects::run(&socket, action).await,
         Commands::Agents { action } => {
@@ -1610,7 +1792,14 @@ async fn async_main() {
     drop(endpoint);
     if let Err(e) = result {
         if !matches!(e, error::CliError::Reported) {
-            eprintln!("error: {e}");
+            // An error from the remote call names the computer it came from
+            // (C29); one raised here doesn't (review nit).
+            match (address::routed_member(), &e) {
+                (Some((_, name)), error::CliError::DaemonError { .. }) => {
+                    eprintln!("error: {name}: {e}")
+                }
+                _ => eprintln!("error: {e}"),
+            }
         }
         std::process::exit(1);
     }
@@ -1652,6 +1841,132 @@ async fn connect_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_an_addressable_command_should_expose_its_target_slot() {
+        let slot = |args: &[&str]| {
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            address_slot(&mut cli.command).map(|(id, kind)| (id.clone(), kind))
+        };
+        use address::IdKind::{Agent, Worktree};
+        assert_eq!(
+            slot(&["pu", "read", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "logs", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "attach", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "send", "m:ag-1", "hi"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "wait", "m:ag-1", "--request-id", "r1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "status", "--agent", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "kill", "--agent", "m:ag-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
+        assert_eq!(
+            slot(&["pu", "kill", "--worktree", "m:wt-1"]),
+            Some(("m:wt-1".into(), Worktree))
+        );
+        assert_eq!(slot(&["pu", "status"]), None);
+        assert_eq!(slot(&["pu", "spawn", "hello"]), None);
+    }
+
+    #[test]
+    fn given_an_address_only_in_free_text_should_not_refuse_the_command() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "spawn", "--name", "fix:ag-12", "hi"])),
+            None
+        );
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "spawn", "look at mini:ag-1"])),
+            None
+        );
+        assert_eq!(
+            addressed_elsewhere(args(&["pu", "stop", "mini:ag-1"])).as_deref(),
+            Some("stop")
+        );
+        assert_eq!(addressed_elsewhere(args(&["pu", "stop", "ag-1"])), None);
+    }
+
+    #[test]
+    fn given_status_mesh_should_take_a_timeout_and_refuse_other_targets() {
+        let cli =
+            Cli::try_parse_from(["pu", "status", "--mesh", "--timeout", "10", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Status {
+                mesh: true,
+                timeout: Some(10),
+                json: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["pu", "status", "--timeout", "10"]).is_err());
+        for conflict in [
+            &["pu", "status", "--mesh", "--agent", "ag-1"][..],
+            &["pu", "status", "--mesh", "--global"],
+        ] {
+            assert!(Cli::try_parse_from(conflict).is_err(), "{conflict:?}");
+        }
+        for order in [
+            &["pu", "--machine", "studio", "status", "--mesh"][..],
+            &["pu", "status", "--mesh", "--machine", "studio"],
+        ] {
+            let cli = Cli::try_parse_from(order).unwrap();
+            assert!(check_mesh_status_target(&cli).is_err(), "{order:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_local_address_should_run_here_with_the_bare_id() {
+        let mut cli = Cli::try_parse_from(["pu", "read", "local:ag-1"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(matches!(&cli.command, Commands::Read { agent_id, .. } if agent_id == "ag-1"));
+        assert_eq!(cli.machine, None);
+        assert_eq!(client::mesh_member(), None);
+    }
+
+    #[tokio::test]
+    async fn given_a_plain_id_or_path_should_leave_it_alone() {
+        let mut cli = Cli::try_parse_from(["pu", "send", "ag-1", "C:\\x"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(
+            matches!(&cli.command, Commands::Send { agent_id, text: Some(t), .. }
+                if agent_id == "ag-1" && t == "C:\\x")
+        );
+    }
+
+    #[tokio::test]
+    async fn given_the_wrong_kind_of_id_or_another_machine_flag_should_refuse() {
+        let mut cli = Cli::try_parse_from(["pu", "kill", "--worktree", "local:ag-1"]).unwrap();
+        let error = route_address(&mut cli).await.unwrap_err().to_string();
+        assert!(error.contains("worktree (wt-"), "{error}");
+        let mut cli =
+            Cli::try_parse_from(["pu", "--machine", "studio", "read", "mini:ag-1"]).unwrap();
+        let error = route_address(&mut cli).await.unwrap_err().to_string();
+        assert!(error.contains("different computers"), "{error}");
+        // The same name on both is the SSH machine, with the bare ID.
+        let mut cli =
+            Cli::try_parse_from(["pu", "--machine", "studio", "read", "studio:ag-1"]).unwrap();
+        route_address(&mut cli).await.unwrap();
+        assert!(matches!(&cli.command, Commands::Read { agent_id, .. } if agent_id == "ag-1"));
+        assert_eq!(cli.machine.as_deref(), Some("studio"));
+    }
 
     #[test]
     fn given_chat_control_commands_should_parse_their_arguments() {

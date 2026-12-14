@@ -389,6 +389,7 @@ impl MeshStore {
     ) -> Result<(MeshSummary, String), MeshError> {
         let _lock = self.lock()?;
         let mesh_name = mesh_name.unwrap_or(member_name);
+        crate::mesh::join::check_member_name(member_name)?;
         if let Some(resumed) = self.resume_create(member_spki, mesh_name)? {
             return Ok(resumed);
         }

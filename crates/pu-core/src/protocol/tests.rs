@@ -3410,3 +3410,32 @@ fn given_health_report_machine_identity_should_be_additive_on_the_wire() {
         "m-cvmlefwxx7jt253v"
     );
 }
+
+/// C29: `AgentResolved.mode` is optional; an older daemon's answer has none.
+#[test]
+fn given_agent_resolved_should_carry_mode_and_read_its_absence_as_none() {
+    let resolved = Response::AgentResolved {
+        agent_id: "ag-x".into(),
+        project_root: Some("/p".into()),
+        worktree_id: None,
+        mode: Some(crate::types::AgentMode::Terminal),
+    };
+    let json = serde_json::to_string(&resolved).unwrap();
+    assert!(json.contains("\"mode\":\"terminal\""), "{json}");
+    let back = serde_json::from_str::<Response>(&json).unwrap();
+    assert!(
+        matches!(
+            back,
+            Response::AgentResolved {
+                mode: Some(crate::types::AgentMode::Terminal),
+                ..
+            }
+        ),
+        "{back:?}"
+    );
+    let old: Response = serde_json::from_str(
+        r#"{"type":"agent_resolved","agent_id":"ag-x","project_root":null,"worktree_id":null}"#,
+    )
+    .unwrap();
+    assert!(matches!(old, Response::AgentResolved { mode: None, .. }));
+}

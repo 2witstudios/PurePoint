@@ -63,6 +63,12 @@ fn health() -> serde_json::Value {
     json!({"type": "health"})
 }
 
+/// An operation outside the default reads (P3 ruling 6), so a peer needs a
+/// grant for it.
+fn pulse() -> serde_json::Value {
+    json!({"type": "pulse", "project_root": "/p"})
+}
+
 /// One instance of every admin request.
 fn admin_samples() -> Vec<Request> {
     let root = "/nonexistent/mesh-ops";
@@ -353,17 +359,26 @@ async fn given_a_peer_principal_should_reach_no_admin_request() {
 async fn given_a_peer_should_reach_an_operation_only_through_the_signed_policy() {
     let mesh = crate::test_helpers::TestMesh::new();
     let engine = Engine::new();
-    let granted = mesh.peer("granted", &["health"]);
+    let granted = mesh.peer("granted", &["pulse"]);
     let bare = mesh.peer("bare", &[]);
-    // No mesh state in this daemon: nothing is allowed.
-    assert_not_granted(&engine.handle_request_as(&granted, request(health())).await);
+    // No mesh state in this daemon: nothing is allowed, not even a read.
+    assert_not_granted(&engine.handle_request_as(&granted, request(pulse())).await);
+    assert_not_granted(&engine.handle_request_as(&bare, request(health())).await);
     mesh.install(&engine);
-    let response = engine.handle_request_as(&granted, request(health())).await;
+    // Granted, the request reaches the operation (which then answers for
+    // itself: "/p" is no project here).
+    let response = engine.handle_request_as(&granted, request(pulse())).await;
+    assert!(
+        !matches!(&response, Response::Error { code, .. } if code == NOT_GRANTED),
+        "{response:?}"
+    );
+    assert_not_granted(&engine.handle_request_as(&bare, request(pulse())).await);
+    // The default reads need no grant between computers (P3 ruling 6).
+    let response = engine.handle_request_as(&bare, request(health())).await;
     assert!(
         matches!(response, Response::HealthReport { .. }),
         "{response:?}"
     );
-    assert_not_granted(&engine.handle_request_as(&bare, request(health())).await);
 }
 
 /// P0 gate A6, under the signed policy: a peer with no grant of its own
@@ -372,7 +387,9 @@ async fn given_a_peer_should_reach_an_operation_only_through_the_signed_policy()
 fn given_a_peer_with_no_grants_should_get_only_the_default_reads() {
     let status = request(json!({"type": "status", "project_root": "/p"}));
     assert!(ask(&[], &status).is_ok());
-    for sample in [request(health())]
+    // P3 ruling 6: the widened reads need no grant either.
+    assert!(ask(&[], &request(health())).is_ok());
+    for sample in [request(pulse())]
         .into_iter()
         .chain(explicit_grant_samples())
     {
@@ -401,7 +418,7 @@ fn given_an_explicit_grant_operation_should_need_its_own_grant() {
         tags, expected,
         "a sample for every explicit-grant operation"
     );
-    assert_eq!(ask(&["*"], &request(health())), Err(Denied::NotGranted));
+    assert_eq!(ask(&["*"], &request(pulse())), Err(Denied::NotGranted));
     for sample in &samples {
         assert_eq!(classify(sample), RequestClass::Operation, "{sample:?}");
         assert!(needs_explicit_grant(sample), "{sample:?}");
@@ -432,9 +449,9 @@ fn given_a_clone_dir_suggestion_should_be_a_plain_peer_operation() {
 /// apply per request; unreadable policy fails closed.
 #[test]
 fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
-    let health = request(health());
+    let health = request(pulse());
     // Project scope: only the named project, and never an unidentified one.
-    let mut scoped = grant(&["health"]);
+    let mut scoped = grant(&["pulse"]);
     scoped.projects = Some(vec!["p-one".into()]);
     let grants = grants_with(vec![scoped]);
     assert!(
@@ -451,7 +468,7 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         Err(Denied::NotGranted)
     );
     // Expiry.
-    let mut expired = grant(&["health"]);
+    let mut expired = grant(&["pulse"]);
     expired.expires_at = Some(1_000);
     assert_eq!(
         peer().authorize(
@@ -462,10 +479,10 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         Err(Denied::NotGranted)
     );
     // A local deny narrows the policy.
-    let mut denied = granted(&["health"]);
+    let mut denied = granted(&["pulse"]);
     denied.local.deny.push(pu_core::mesh::policy::Deny {
         from: Some(PEER.into()),
-        ops: Some(vec!["health".into()]),
+        ops: Some(vec!["pulse".into()]),
         projects: None,
     });
     assert_eq!(
@@ -478,26 +495,26 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
     stale.serial = "s-old".into();
     let as_peer = |cert: MemberCert| Principal::Peer(PeerContext { cert });
     assert_eq!(
-        as_peer(stale).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
+        as_peer(stale).authorize(&health, Some(&granted(&["pulse"])), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     let mut foreign = cert(PEER);
     foreign.mesh_id = "x-other".into();
     assert_eq!(
-        as_peer(foreign).authorize(&health, Some(&granted(&["health"])), ProjectScope::None),
+        as_peer(foreign).authorize(&health, Some(&granted(&["pulse"])), ProjectScope::None),
         Err(Denied::NotGranted)
     );
     let mut old = cert(PEER);
     old.expires_at = 1_000;
     // Expired: CERT_EXPIRED (C25), not not_granted.
-    let expired = as_peer(old).authorize(&health, Some(&granted(&["health"])), ProjectScope::None);
+    let expired = as_peer(old).authorize(&health, Some(&granted(&["pulse"])), ProjectScope::None);
     assert_eq!(expired, Err(Denied::CertExpired));
     assert!(matches!(
         Denied::CertExpired.into_response(),
         Response::Error { code, .. } if code == crate::engine_state::codes::CERT_EXPIRED
     ));
     // Revoked in the policy: REVOKED.
-    let mut revoked = granted(&["health"]);
+    let mut revoked = granted(&["pulse"]);
     revoked.policy.revoked.push(pu_core::mesh::policy::Revoked {
         id: Some(PEER.into()),
         cert_serial: None,
@@ -558,4 +575,30 @@ fn given_a_project_deny_and_an_unidentified_project_should_refuse() {
     );
     assert!(denied.scoped_by_project());
     assert!(!granted(&["health"]).scoped_by_project());
+}
+
+/// P3 ruling 12.2: health is a default read with no project to deny, so a
+/// peer's answer lists no project roots; a local one still does.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_health_should_list_no_project_roots() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Engine::new();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().to_string_lossy().to_string();
+    engine
+        .handle_request(request(json!({"type": "init", "project_root": root})))
+        .await;
+    let bare = mesh.peer("bare", &[]);
+    mesh.install(&engine);
+    let Response::HealthReport { projects, .. } = engine.handle_request(request(health())).await
+    else {
+        panic!()
+    };
+    assert!(!projects.is_empty(), "the local answer lists the project");
+    let response = engine.handle_request_as(&bare, request(health())).await;
+    let Response::HealthReport { projects, .. } = &response else {
+        panic!("{response:?}")
+    };
+    assert!(projects.is_empty(), "{response:?}");
+    assert!(!serde_json::to_string(&response).unwrap().contains(&root));
 }

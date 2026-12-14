@@ -63,9 +63,18 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
 
 pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliError> {
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(response)?);
+        let mut value = serde_json::to_value(response)?;
+        crate::address::add_machine(&mut value);
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
+    // A remote call (C30): the computer once, then its IDs as addresses.
+    static HEADER: std::sync::Once = std::sync::Once::new();
+    if let Some(header) = crate::address::header() {
+        HEADER.call_once(|| println!("{header}"));
+    }
+    let labelled = crate::address::label_text(response);
+    let response = labelled.as_ref().unwrap_or(response);
     match response {
         Response::Resync | Response::PtySize { .. } => {}
         Response::PushDevices { devices } => {

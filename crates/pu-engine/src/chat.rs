@@ -6421,6 +6421,7 @@ done
             id: Some("ag-sender".into()),
             name: Some("Sender".into()),
             worktree_id: Some("wt-sender".into()),
+            machine: None,
         });
         chat.submit_tracked(id, fingerprint, message, SubmitMode::Fifo)
             .await

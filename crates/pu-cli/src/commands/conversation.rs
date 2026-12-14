@@ -35,7 +35,7 @@ impl Stream {
         let stream = client::connect(socket).await.map_err(CliError::Io)?;
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
-        let request = serde_json::to_string(&Request::ConversationSubscribe {
+        let request = client::request_line(&Request::ConversationSubscribe {
             limit: Default::default(),
             agent_id: agent_id.to_owned(),
         })?;

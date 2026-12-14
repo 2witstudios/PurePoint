@@ -225,7 +225,8 @@ pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
 /// BUSY, and a slow one times out, so only an absent daemon looks like this,
 /// and waiting cannot make one appear.
 async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
-    let probe = crate::client::send_request(socket, &Request::Health);
+    // The local daemon itself, even when the command addresses a mesh member.
+    let probe = crate::client::send_local_request(socket, &Request::Health);
     // A relayed probe pays for an ssh handshake first.
     #[cfg(windows)]
     let limit = if crate::machine_target::relay_for(socket).is_some() {

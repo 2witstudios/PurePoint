@@ -30,6 +30,41 @@ pub enum Principal {
 }
 
 impl Principal {
+    /// Drop what a peer can only claim (P3 ruling 12.1): a submission's
+    /// `sender_agent_id` (which this computer would resolve against its own
+    /// agents) and `ui` (the person at this computer). The sender is the
+    /// calling computer, from its certificate.
+    pub fn strip_peer_claims(&self, request: &mut Request) {
+        if !matches!(self, Self::Peer(_)) {
+            return;
+        }
+        match request {
+            Request::ConversationSubmit {
+                sender_agent_id,
+                ui,
+                ..
+            }
+            | Request::ConversationSubmitSteered {
+                sender_agent_id,
+                ui,
+                ..
+            } => {
+                *sender_agent_id = None;
+                *ui = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// The calling mesh member's ID, from its verified certificate; `None`
+    /// for a local client.
+    pub fn peer_member_id(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::Peer(peer) => Some(peer.member_id()),
+        }
+    }
+
     /// The principal as operation records and the revocation fence name it:
     /// `local`, or `peer:<member ID>`.
     pub fn key(&self) -> String {
