@@ -1502,16 +1502,8 @@ mod launch_tests {
         let root = tmp.path().join("project");
         let tools = root.join("relative-tools");
         std::fs::create_dir_all(&tools).unwrap();
-        std::fs::write(
-            root.join("pu-test-sibling.cmd"),
-            "@echo ok > sibling-ran.txt\r\n",
-        )
-        .unwrap();
-        std::fs::write(
-            tools.join("pu-test-on-path.cmd"),
-            "@echo ok > path-tool-ran.txt\r\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("pu-test-sibling.cmd"), "@echo ok > %1\r\n").unwrap();
+        std::fs::write(tools.join("pu-test-on-path.cmd"), "@echo ok > %1\r\n").unwrap();
         let project_root = root.to_string_lossy().into_owned();
         let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
         let inherited_path = std::env::var_os("PATH").unwrap_or_default();
@@ -1561,9 +1553,13 @@ mod launch_tests {
             };
 
             for resume in [false, true] {
-                for marker in ["sibling-ran.txt", "path-tool-ran.txt", "check-done.txt"] {
-                    let _ = std::fs::remove_file(root.join(marker));
-                }
+                // Fresh marker names on every pass (MESH-ISSUE.34). Deleting and
+                // rewriting one name races a scanner that still holds the old
+                // file open: it stays delete-pending, and recreating it is
+                // refused, so a tool that ran looked as if it had not.
+                let tag = format!("{kind}-{resume}");
+                let [sibling, path_tool, done] =
+                    ["sibling", "path-tool", "check-done"].map(|name| format!("{name}-{tag}.txt"));
                 if resume {
                     let result = engine
                         .handle_request(Request::Suspend {
@@ -1587,19 +1583,22 @@ mod launch_tests {
                 }
                 let result = engine.handle_request(Request::Input {
                     agent_id: agent_id.clone(),
-                    data: b"pu-test-sibling.cmd & pu-test-on-path.cmd & echo done>check-done.txt\r".to_vec(),
+                    data: format!(
+                        "pu-test-sibling.cmd {sibling} & pu-test-on-path.cmd {path_tool} & echo done>{done}\r"
+                    )
+                    .into_bytes(),
                     submit: false,
                     cancel_on_disconnect: false,
                 }).await;
                 assert!(matches!(result, Response::Ok), "{result:?}");
                 tokio::time::timeout(Duration::from_secs(15), async {
-                    while !root.join("check-done.txt").exists() {
+                    while !root.join(&done).exists() {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                 })
                 .await
                 .unwrap_or_else(|_| panic!("{kind} resumed={resume} never ran its command"));
-                for marker in ["sibling-ran.txt", "path-tool-ran.txt"] {
+                for marker in [&sibling, &path_tool] {
                     assert_eq!(
                         root.join(marker).exists(),
                         allows_project_tools,
