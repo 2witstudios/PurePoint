@@ -36,6 +36,8 @@ struct MeshErrorsFixtureTests {
             if row.grantable { actual["grantable"] = true }
             if row.securityEvent { actual["securityEvent"] = true }
             if row.removesMeshRows { actual["removesMeshRows"] = true }
+            if let byWhose = row.messageWhose { actual["messageWhose"] = ["self": byWhose.current, "peer": byWhose.peer] }
+            if row.devicesOnly { actual["devicesOnly"] = true }
             #expect(NSDictionary(dictionary: actual) == NSDictionary(dictionary: expected), "\(row.code)")
         }
     }

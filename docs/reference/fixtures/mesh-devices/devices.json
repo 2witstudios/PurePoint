@@ -1,5 +1,5 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, rtt_ms?, since, policy_version?, error?: {code, message}}). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's states plus `linking`, has no state and no probe fields. `route` is `direct` or `hub`, else null. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps the entries skipped for `identity`, `rule` or `timeout`. `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
   "cases": [
     {
       "name": "outside a mesh: this computer, SSH machines and paired phones",
@@ -29,11 +29,17 @@
             "name": "Desk",
             "source": "this",
             "admin": false,
+            "certNotAfter": null,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -44,11 +50,17 @@
             "name": "Build box",
             "source": "ssh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": "build.local"
@@ -61,6 +73,7 @@
             "name": "Old iPhone",
             "source": "lanp",
             "admin": false,
+            "certNotAfter": null,
             "note": "Paired to Desk only"
           }
         ]
@@ -75,7 +88,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-studio",
@@ -87,13 +101,15 @@
           "id": "m-attic",
           "kind": "computer",
           "name": "Attic",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1798000000
         },
         {
           "id": "d-phone",
           "kind": "device",
           "name": "iPhone",
-          "admin": false
+          "admin": false,
+          "cert_not_after": 1799000000
         },
         {
           "id": "d-ipad",
@@ -113,11 +129,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -128,11 +150,17 @@
             "name": "Attic",
             "source": "mesh",
             "admin": true,
+            "certNotAfter": 1798000000,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -143,11 +171,17 @@
             "name": "studio",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -160,6 +194,7 @@
             "name": "Couch iPad",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "note": null
           },
           {
@@ -168,13 +203,14 @@
             "name": "iPhone",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": 1799000000,
             "note": null
           }
         ]
       }
     },
     {
-      "name": "a snapshot then events: each event replaces its member's entry",
+      "name": "a snapshot then events: each event replaces its member's whole entry",
       "thisMember": "m-this",
       "thisName": "",
       "roster": [
@@ -182,7 +218,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-studio",
@@ -194,13 +231,15 @@
           "id": "m-attic",
           "kind": "computer",
           "name": "Attic",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1798000000
         },
         {
           "id": "d-phone",
           "kind": "device",
           "name": "iPhone",
-          "admin": false
+          "admin": false,
+          "cert_not_after": 1799000000
         },
         {
           "id": "d-ipad",
@@ -224,8 +263,11 @@
               "member_id": "m-attic",
               "state": "ok",
               "route": "direct",
+              "address": "192.168.1.20:7743",
               "rtt_ms": 4,
               "since": 90,
+              "last_seen": 95,
+              "daemon_version": "0.15.1",
               "policy_version": 7
             }
           ]
@@ -237,7 +279,22 @@
           "route": "hub",
           "rtt_ms": 38,
           "since": 120,
-          "policy_version": 7
+          "daemon_version": "0.15.1",
+          "policy_version": 7,
+          "tried": [
+            {
+              "candidate": "10.0.0.4:7743",
+              "skipped": "timeout"
+            },
+            {
+              "candidate": "studio.local:7743",
+              "skipped": "rule"
+            },
+            {
+              "candidate": "203.0.113.9:7743",
+              "skipped": "sideways"
+            }
+          ]
         },
         {
           "type": "event",
@@ -258,11 +315,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -273,11 +336,17 @@
             "name": "Attic",
             "source": "mesh",
             "admin": true,
+            "certNotAfter": 1798000000,
             "state": "unreachable",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 130,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": {
               "code": "PEER_UNREACHABLE",
               "message": "no candidate answered"
@@ -291,11 +360,26 @@
             "name": "studio",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "ok",
+            "checking": false,
             "route": "hub",
+            "address": null,
             "rttMs": 38,
             "since": 120,
+            "lastSeen": null,
+            "daemonVersion": "0.15.1",
             "policyVersion": 7,
+            "tried": [
+              {
+                "candidate": "10.0.0.4:7743",
+                "skipped": "timeout"
+              },
+              {
+                "candidate": "studio.local:7743",
+                "skipped": "rule"
+              }
+            ],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -308,6 +392,7 @@
             "name": "Couch iPad",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "note": null
           },
           {
@@ -316,6 +401,7 @@
             "name": "iPhone",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": 1799000000,
             "note": null
           }
         ]
@@ -330,7 +416,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-studio",
@@ -342,13 +429,15 @@
           "id": "m-attic",
           "kind": "computer",
           "name": "Attic",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1798000000
         },
         {
           "id": "d-phone",
           "kind": "device",
           "name": "iPhone",
-          "admin": false
+          "admin": false,
+          "cert_not_after": 1799000000
         },
         {
           "id": "d-ipad",
@@ -389,11 +478,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -404,11 +499,17 @@
             "name": "Attic",
             "source": "mesh",
             "admin": true,
+            "certNotAfter": 1798000000,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -419,11 +520,17 @@
             "name": "studio",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "revoked",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 5,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": {
               "code": "REVOKED",
               "message": "revoked"
@@ -439,6 +546,7 @@
             "name": "Couch iPad",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "note": null
           },
           {
@@ -447,6 +555,7 @@
             "name": "iPhone",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": 1799000000,
             "note": null
           }
         ]
@@ -461,7 +570,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-studio",
@@ -473,13 +583,15 @@
           "id": "m-attic",
           "kind": "computer",
           "name": "Attic",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1798000000
         },
         {
           "id": "d-phone",
           "kind": "device",
           "name": "iPhone",
-          "admin": false
+          "admin": false,
+          "cert_not_after": 1799000000
         },
         {
           "id": "d-ipad",
@@ -518,11 +630,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -533,11 +651,17 @@
             "name": "Attic",
             "source": "mesh",
             "admin": true,
+            "certNotAfter": 1798000000,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -548,11 +672,17 @@
             "name": "studio",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": "studio.local"
@@ -563,11 +693,17 @@
             "name": "Build box",
             "source": "ssh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": "build.local"
@@ -578,11 +714,17 @@
             "name": "Elsewhere",
             "source": "ssh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": "10.0.0.9"
@@ -595,6 +737,7 @@
             "name": "Couch iPad",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "note": null
           },
           {
@@ -603,6 +746,7 @@
             "name": "iPhone",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": 1799000000,
             "note": null
           }
         ]
@@ -617,7 +761,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-studio",
@@ -629,13 +774,15 @@
           "id": "m-attic",
           "kind": "computer",
           "name": "Attic",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1798000000
         },
         {
           "id": "d-phone",
           "kind": "device",
           "name": "iPhone",
-          "admin": false
+          "admin": false,
+          "cert_not_after": 1799000000
         },
         {
           "id": "d-ipad",
@@ -688,11 +835,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -703,11 +856,17 @@
             "name": "Attic",
             "source": "mesh",
             "admin": true,
+            "certNotAfter": 1798000000,
             "state": "ok",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": 9,
             "since": 2,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -718,11 +877,17 @@
             "name": "studio",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": true,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -735,6 +900,7 @@
             "name": "Couch iPad",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "note": null
           },
           {
@@ -743,6 +909,7 @@
             "name": "iPhone",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": 1799000000,
             "note": null
           }
         ]
@@ -757,7 +924,8 @@
           "id": "m-this",
           "kind": "computer",
           "name": "Desk",
-          "admin": true
+          "admin": true,
+          "cert_not_after": 1797000000
         },
         {
           "id": "m-expired",
@@ -843,11 +1011,17 @@
             "name": "Desk",
             "source": "this",
             "admin": true,
+            "certNotAfter": 1797000000,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -858,11 +1032,17 @@
             "name": "expired",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "expired",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": true,
             "sshHost": null
@@ -873,11 +1053,17 @@
             "name": "identity",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "identity",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": true,
             "sshHost": null
@@ -888,11 +1074,17 @@
             "name": "not_granted",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "not_granted",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -903,11 +1095,17 @@
             "name": "revoked",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "revoked",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": true,
             "sshHost": null
@@ -918,11 +1116,17 @@
             "name": "timeout",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "timeout",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": true,
             "sshHost": null
@@ -933,11 +1137,17 @@
             "name": "version",
             "source": "mesh",
             "admin": false,
+            "certNotAfter": null,
             "state": "version",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": true,
             "sshHost": null
@@ -981,11 +1191,17 @@
             "name": "Desk",
             "source": "this",
             "admin": false,
+            "certNotAfter": null,
             "state": "self",
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": null
@@ -996,11 +1212,17 @@
             "name": "Studio over SSH",
             "source": "ssh",
             "admin": false,
+            "certNotAfter": null,
             "state": null,
+            "checking": false,
             "route": null,
+            "address": null,
             "rttMs": null,
             "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
             "policyVersion": null,
+            "tried": [],
             "error": null,
             "offline": false,
             "sshHost": "studio.local"
@@ -1013,9 +1235,126 @@
             "name": "Old iPhone",
             "source": "lanp",
             "admin": false,
+            "certNotAfter": null,
             "note": "Paired to Desk only"
           }
         ]
+      }
+    },
+    {
+      "name": "a hub route has no address, even if one is sent",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true,
+          "cert_not_after": 1797000000
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "studio",
+          "admin": false
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": true,
+          "cert_not_after": 1798000000
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-studio",
+              "state": "ok",
+              "route": "hub",
+              "address": "203.0.113.9:7743",
+              "since": 1
+            },
+            {
+              "member_id": "m-attic",
+              "state": "linking",
+              "since": 1
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "certNotAfter": 1797000000,
+            "state": "self",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": true,
+            "certNotAfter": 1798000000,
+            "state": null,
+            "checking": true,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "studio",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "ok",
+            "checking": false,
+            "route": "hub",
+            "address": null,
+            "rttMs": null,
+            "since": 1,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": []
       }
     }
   ]

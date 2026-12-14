@@ -34,16 +34,20 @@ describe('mesh devices (docs/reference/fixtures/mesh-devices)', () => {
     });
   }
 
-  it('given an event, should leave the earlier entries untouched', () => {
-    const before = new Map([['m-a', { member_id: 'm-a', state: 'ok', since: 1 }]]);
+  it("given an event, should replace that member's whole entry and leave the rest", () => {
+    const before = new Map([
+      ['m-a', { member_id: 'm-a', state: 'ok', since: 1 }],
+      ['m-b', { member_id: 'm-b', state: 'ok', route: 'direct', rtt_ms: 4, since: 1 }],
+    ]);
     const after = applyMeshStream(before, {
       type: 'event',
       member_id: 'm-b',
-      state: 'linking',
+      state: 'unreachable',
       since: 2,
     });
-    expect(before.size).toBe(1);
-    expect([...after.keys()]).toEqual(['m-a', 'm-b']);
-    expect(after.get('m-b')).toEqual({ member_id: 'm-b', state: 'linking', since: 2 });
+    expect(before.get('m-b')?.rtt_ms).toBe(4);
+    expect(after.get('m-a')).toBe(before.get('m-a'));
+    // No partial merge: the old route and round trip are gone.
+    expect(after.get('m-b')).toEqual({ member_id: 'm-b', state: 'unreachable', since: 2 });
   });
 });

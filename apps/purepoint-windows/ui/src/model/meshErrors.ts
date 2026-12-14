@@ -1,5 +1,5 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/MeshErrors.swift (C43, plan §9 P5 block,
-// Rev 2.8): what a client shows when the mesh refuses it. One table for every client,
+// Rev 2.8.1): what a client shows when the mesh refuses it. One table for every client,
 // docs/reference/fixtures/mesh-errors/errors.json.
 
 /** The serde-optional `Error.detail` on a mesh refusal (C43). Older daemons send none. */
@@ -9,6 +9,8 @@ export interface MeshErrorDetail {
   readonly project_id?: string | null;
   /** The command an admin would run; filled only when this computer is an admin (ruling 7). */
   readonly grant_hint?: string | null;
+  /** Whose certificate expired, on `CERT_EXPIRED` (ruling 8). */
+  readonly whose?: string | null;
 }
 
 /** How a refused computer is tried again. */
@@ -35,6 +37,10 @@ export interface MeshErrorRow {
   readonly securityEvent?: boolean;
   /** This computer left: every mesh row goes, SSH machines stay. */
   readonly removesMeshRows?: boolean;
+  /** `CERT_EXPIRED`: the message by detail.whose; any other or none keeps `message`. */
+  readonly messageWhose?: { readonly self: string; readonly peer: string };
+  /** Shown only in Devices. */
+  readonly devicesOnly?: boolean;
 }
 
 export const MESH_ERRORS: readonly MeshErrorRow[] = [
@@ -95,6 +101,10 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     offline: true,
     retry: 'none',
     action: { kind: 'ask_admin', label: 'Ask an admin to renew it' },
+    messageWhose: {
+      self: "This computer's mesh certificate has expired.",
+      peer: "<name>'s mesh certificate has expired.",
+    },
   },
   {
     code: 'NOT_IN_MESH',
@@ -104,6 +114,23 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     retry: 'none',
     action: null,
     removesMeshRows: true,
+  },
+  {
+    code: 'HUB_UNREACHABLE',
+    title: "Can't reach the hub",
+    message: "This computer's hub link is down. Direct routes still work.",
+    offline: false,
+    retry: 'reconnect',
+    action: null,
+  },
+  {
+    code: 'NOT_THE_HUB',
+    title: "<name> isn't the hub",
+    message: '<name> has a stale hub address. The next policy apply fixes it.',
+    offline: false,
+    retry: 'policy_apply',
+    action: null,
+    devicesOnly: true,
   },
 ];
 
@@ -148,9 +175,14 @@ export function presentMeshError(
         ? { kind: 'ask_admin', label: 'Ask an admin' }
         : { kind: 'grant', label: 'Grant…', copy: hint };
   }
+  const whose = detail?.whose;
+  const message =
+    row.messageWhose !== undefined && (whose === 'self' || whose === 'peer')
+      ? row.messageWhose[whose]
+      : row.message;
   return {
     title: fill(row.title),
-    message: fill(row.message),
+    message: fill(message),
     action,
     offline: row.offline,
     retry: row.retry,

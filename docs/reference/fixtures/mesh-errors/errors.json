@@ -1,5 +1,5 @@
 {
-  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8 and ruling 7). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `PEER_IDENTITY` is logged as a security event. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly.",
+  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly.",
   "codes": [
     {
       "code": "not_granted",
@@ -66,6 +66,10 @@
       "action": {
         "kind": "ask_admin",
         "label": "Ask an admin to renew it"
+      },
+      "messageWhose": {
+        "self": "This computer's mesh certificate has expired.",
+        "peer": "<name>'s mesh certificate has expired."
       }
     },
     {
@@ -76,6 +80,23 @@
       "retry": "none",
       "action": null,
       "removesMeshRows": true
+    },
+    {
+      "code": "HUB_UNREACHABLE",
+      "title": "Can't reach the hub",
+      "message": "This computer's hub link is down. Direct routes still work.",
+      "offline": false,
+      "retry": "reconnect",
+      "action": null
+    },
+    {
+      "code": "NOT_THE_HUB",
+      "title": "<name> isn't the hub",
+      "message": "<name> has a stale hub address. The next policy apply fixes it.",
+      "offline": false,
+      "retry": "policy_apply",
+      "action": null,
+      "devicesOnly": true
     }
   ],
   "cases": [
@@ -275,12 +296,70 @@
       }
     },
     {
-      "name": "expired certificate: ask an admin to renew",
+      "name": "expired certificate without whose: the generic message",
       "code": "CERT_EXPIRED",
       "computerName": "Studio",
       "detail": {
         "op": "status",
         "member_id": "m-studio"
+      },
+      "expect": {
+        "title": "Certificate expired",
+        "message": "A mesh certificate has expired.",
+        "action": {
+          "kind": "ask_admin",
+          "label": "Ask an admin to renew it"
+        },
+        "offline": true,
+        "retry": "none"
+      }
+    },
+    {
+      "name": "this computer's certificate expired",
+      "code": "CERT_EXPIRED",
+      "computerName": "Studio",
+      "detail": {
+        "op": "status",
+        "member_id": "m-studio",
+        "whose": "self"
+      },
+      "expect": {
+        "title": "Certificate expired",
+        "message": "This computer's mesh certificate has expired.",
+        "action": {
+          "kind": "ask_admin",
+          "label": "Ask an admin to renew it"
+        },
+        "offline": true,
+        "retry": "none"
+      }
+    },
+    {
+      "name": "the other computer's certificate expired",
+      "code": "CERT_EXPIRED",
+      "computerName": "Studio",
+      "detail": {
+        "op": "status",
+        "member_id": "m-studio",
+        "whose": "peer"
+      },
+      "expect": {
+        "title": "Certificate expired",
+        "message": "Studio's mesh certificate has expired.",
+        "action": {
+          "kind": "ask_admin",
+          "label": "Ask an admin to renew it"
+        },
+        "offline": true,
+        "retry": "none"
+      }
+    },
+    {
+      "name": "an unknown whose reads as absent",
+      "code": "CERT_EXPIRED",
+      "computerName": "Studio",
+      "detail": {
+        "whose": "both"
       },
       "expect": {
         "title": "Certificate expired",
@@ -304,6 +383,32 @@
         "action": null,
         "offline": true,
         "retry": "none"
+      }
+    },
+    {
+      "name": "the hub link is down: online, direct routes still work",
+      "code": "HUB_UNREACHABLE",
+      "computerName": null,
+      "detail": null,
+      "expect": {
+        "title": "Can't reach the hub",
+        "message": "This computer's hub link is down. Direct routes still work.",
+        "action": null,
+        "offline": false,
+        "retry": "reconnect"
+      }
+    },
+    {
+      "name": "not the hub: a stale hub address, fixed by the next policy apply",
+      "code": "NOT_THE_HUB",
+      "computerName": "Attic",
+      "detail": null,
+      "expect": {
+        "title": "Attic isn't the hub",
+        "message": "Attic has a stale hub address. The next policy apply fixes it.",
+        "action": null,
+        "offline": false,
+        "retry": "policy_apply"
       }
     },
     {

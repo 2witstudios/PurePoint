@@ -1,19 +1,11 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift (C44, plan §9 P5
-// block, Rev 2.8): the deviceCatalog's mesh rows for Settings › Devices, from the roster, the
+// block, Rev 2.8.1, ruling 8): the deviceCatalog's mesh rows for Settings › Devices, from the roster, the
 // SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
-/** C31's states plus `linking` (C44). */
+/** C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). */
 export type MeshComputerState =
-  | 'ok'
-  | 'unreachable'
-  | 'timeout'
-  | 'not_granted'
-  | 'revoked'
-  | 'identity'
-  | 'version'
-  | 'expired'
-  | 'linking';
+  'ok' | 'unreachable' | 'timeout' | 'not_granted' | 'revoked' | 'identity' | 'version' | 'expired';
 
 const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
   'ok',
@@ -24,8 +16,17 @@ const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
   'identity',
   'version',
   'expired',
-  'linking',
 ]);
+
+/** Why a route candidate was skipped. */
+export type MeshSkipReason = 'identity' | 'rule' | 'timeout';
+
+const SKIP_REASONS: ReadonlySet<string> = new Set<MeshSkipReason>(['identity', 'rule', 'timeout']);
+
+export interface MeshTriedRoute {
+  readonly candidate: string;
+  readonly skipped: MeshSkipReason;
+}
 
 /** States whose row turns offline; not_granted stays online (C43). */
 const OFFLINE: ReadonlySet<string> = new Set([
@@ -42,16 +43,23 @@ export interface MeshRosterMember {
   readonly kind: 'computer' | 'device';
   readonly name: string;
   readonly admin: boolean;
+  /** Certificate expiry, Unix seconds; absent from an older daemon. */
+  readonly cert_not_after?: number | null;
 }
 
-/** One SubscribeMesh entry, as C44 lists it. */
+/** One SubscribeMesh entry (C44, ruling 8). */
 export interface MeshMemberEntry {
   readonly member_id: string;
   readonly state: string;
   readonly route?: string | null;
+  /** The direct route's `ip:port`. */
+  readonly address?: string | null;
   readonly rtt_ms?: number | null;
   readonly since: number;
+  readonly last_seen?: number | null;
+  readonly daemon_version?: string | null;
   readonly policy_version?: number | null;
+  readonly tried?: readonly { readonly candidate: string; readonly skipped: string }[] | null;
   readonly error?: { readonly code: string; readonly message: string } | null;
 }
 
@@ -90,12 +98,21 @@ export interface MeshComputerRow {
   readonly name: string;
   readonly source: 'this' | 'mesh' | 'ssh';
   readonly admin: boolean;
+  readonly certNotAfter: number | null;
   /** `self` for this computer; null before the first probe or for an SSH-only machine. */
   readonly state: MeshComputerState | 'self' | null;
+  /** A mesh computer not probed yet: the row shows "Checking…". */
+  readonly checking: boolean;
   readonly route: 'direct' | 'hub' | null;
+  /** The direct route's `ip:port`; null on the hub route. */
+  readonly address: string | null;
   readonly rttMs: number | null;
   readonly since: number | null;
+  readonly lastSeen: number | null;
+  readonly daemonVersion: string | null;
   readonly policyVersion: number | null;
+  /** The candidates skipped, each with its reason. */
+  readonly tried: readonly MeshTriedRoute[];
   readonly error: { readonly code: string; readonly message: string } | null;
   readonly offline: boolean;
   /** The SSH host of a machines.json entry that is this computer. */
@@ -108,6 +125,7 @@ export interface MeshDeviceRow {
   readonly name: string;
   readonly source: 'mesh' | 'lanp';
   readonly admin: boolean;
+  readonly certNotAfter: number | null;
   readonly note: string | null;
 }
 
@@ -138,7 +156,20 @@ function byName(a: { name: string; id: string }, b: { name: string; id: string }
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-/** Settings › Devices' mesh rows (C44). */
+/** No probe answer: every probe field empty. */
+const UNPROBED = {
+  route: null,
+  address: null,
+  rttMs: null,
+  since: null,
+  lastSeen: null,
+  daemonVersion: null,
+  policyVersion: null,
+  tried: [],
+  error: null,
+} as const;
+
+/** Settings › Devices' mesh rows (C44, ruling 8). */
 export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCatalog {
   const { thisMember, roster, ssh, entries } = inputs;
   const me = thisMember === null ? undefined : roster.find((member) => member.id === thisMember);
@@ -150,12 +181,10 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       name: thisName,
       source: 'this',
       admin: me?.admin ?? false,
+      certNotAfter: me?.cert_not_after ?? null,
       state: 'self',
-      route: null,
-      rttMs: null,
-      since: null,
-      policyVersion: null,
-      error: null,
+      checking: false,
+      ...UNPROBED,
       offline: false,
       sshHost: null,
     },
@@ -180,11 +209,21 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       name: member.name,
       source: 'mesh',
       admin: member.admin,
+      certNotAfter: member.cert_not_after ?? null,
       state,
+      checking: state === null,
       route,
+      address: route === 'direct' ? (known?.address ?? null) : null,
       rttMs: known?.rtt_ms ?? null,
       since: known?.since ?? null,
+      lastSeen: known?.last_seen ?? null,
+      daemonVersion: known?.daemon_version ?? null,
       policyVersion: known?.policy_version ?? null,
+      tried: (known?.tried ?? []).flatMap((tried) =>
+        SKIP_REASONS.has(tried.skipped)
+          ? [{ candidate: tried.candidate, skipped: tried.skipped as MeshSkipReason }]
+          : [],
+      ),
       error: known?.error ?? null,
       offline: state !== null && OFFLINE.has(state),
       sshHost: machine?.host ?? null,
@@ -198,12 +237,10 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       name: machine.name,
       source: 'ssh',
       admin: false,
+      certNotAfter: null,
       state: null,
-      route: null,
-      rttMs: null,
-      since: null,
-      policyVersion: null,
-      error: null,
+      checking: false,
+      ...UNPROBED,
       offline: false,
       sshHost: machine.host,
     });
@@ -218,6 +255,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
         name: member.name,
         source: 'mesh' as const,
         admin: member.admin,
+        certNotAfter: member.cert_not_after ?? null,
         note: null,
       })),
     ...inputs.lanpPhones.map((phone) => ({
@@ -226,6 +264,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       name: phone.name,
       source: 'lanp' as const,
       admin: false,
+      certNotAfter: null,
       note: `Paired to ${thisName} only`,
     })),
   ];

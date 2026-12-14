@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8). One table for
+/// What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1). One table for
 /// every client: docs/reference/fixtures/mesh-errors/errors.json. Windows:
 /// `ui/src/model/meshErrors.ts`.
 nonisolated enum MeshErrors {
@@ -11,16 +11,20 @@ nonisolated enum MeshErrors {
         var projectId: String?
         /// The command an admin would run; filled only when this computer is an admin (ruling 7).
         var grantHint: String?
+        /// Whose certificate expired, on `CERT_EXPIRED` (ruling 8): `self` or `peer`.
+        var whose: String?
 
-        init(op: String? = nil, memberId: String? = nil, projectId: String? = nil, grantHint: String? = nil) {
+        init(op: String? = nil, memberId: String? = nil, projectId: String? = nil, grantHint: String? = nil,
+             whose: String? = nil) {
             self.op = op
             self.memberId = memberId
             self.projectId = projectId
             self.grantHint = grantHint
+            self.whose = whose
         }
 
         private enum CodingKeys: String, CodingKey {
-            case op
+            case op, whose
             case memberId = "member_id"
             case projectId = "project_id"
             case grantHint = "grant_hint"
@@ -29,7 +33,9 @@ nonisolated enum MeshErrors {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
-            self.init(op: field(.op), memberId: field(.memberId), projectId: field(.projectId), grantHint: field(.grantHint))
+            self.init(
+                op: field(.op), memberId: field(.memberId), projectId: field(.projectId), grantHint: field(.grantHint),
+                whose: field(.whose))
         }
     }
 
@@ -66,6 +72,17 @@ nonisolated enum MeshErrors {
         var securityEvent = false
         /// This computer left: every mesh row goes, SSH machines stay.
         var removesMeshRows = false
+        /// `CERT_EXPIRED`: the message by detail.whose; any other or none keeps `message`.
+        var messageWhose: WhoseMessages?
+        /// Shown only in Devices.
+        var devicesOnly = false
+    }
+
+    struct WhoseMessages: Equatable, Sendable {
+        /// `whose: self`, this computer's certificate.
+        let current: String
+        /// `whose: peer`, the other computer's.
+        let peer: String
     }
 
     static let table: [Row] = [
@@ -84,9 +101,18 @@ nonisolated enum MeshErrors {
         Row(code: "PEER_BUSY", title: "<name> is busy", message: "<name> is at its limit. Trying again shortly.",
             offline: false, retry: .backoff, action: nil),
         Row(code: "CERT_EXPIRED", title: "Certificate expired", message: "A mesh certificate has expired.",
-            offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to renew it")),
+            offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to renew it"),
+            messageWhose: WhoseMessages(
+                current: "This computer's mesh certificate has expired.",
+                peer: "<name>'s mesh certificate has expired.")),
         Row(code: "NOT_IN_MESH", title: "Not in a mesh", message: "This computer left the mesh.",
             offline: true, retry: .none, action: nil, removesMeshRows: true),
+        Row(code: "HUB_UNREACHABLE", title: "Can't reach the hub",
+            message: "This computer's hub link is down. Direct routes still work.", offline: false,
+            retry: .reconnect, action: nil),
+        Row(code: "NOT_THE_HUB", title: "<name> isn't the hub",
+            message: "<name> has a stale hub address. The next policy apply fixes it.", offline: false,
+            retry: .policyApply, action: nil, devicesOnly: true),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.
@@ -114,7 +140,13 @@ nonisolated enum MeshErrors {
         if row.grantable {
             action = nonEmpty(detail?.grantHint).map { .grant(label: "Grant…", copy: $0) } ?? .askAdmin(label: "Ask an admin")
         }
+        let message: String
+        switch (row.messageWhose, detail?.whose) {
+        case (let byWhose?, "self"): message = byWhose.current
+        case (let byWhose?, "peer"): message = byWhose.peer
+        default: message = row.message
+        }
         return Presentation(
-            title: fill(row.title), message: fill(row.message), action: action, offline: row.offline, retry: row.retry)
+            title: fill(row.title), message: fill(message), action: action, offline: row.offline, retry: row.retry)
     }
 }

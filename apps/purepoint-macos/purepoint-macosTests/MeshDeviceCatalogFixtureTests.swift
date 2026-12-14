@@ -16,7 +16,7 @@ struct MeshDeviceCatalogFixtureTests {
         let roster = (input["roster"] as? [[String: Any]] ?? []).map {
             MeshDeviceCatalog.RosterMember(
                 id: $0["id"] as? String ?? "", kind: $0["kind"] as? String ?? "", name: $0["name"] as? String ?? "",
-                admin: $0["admin"] as? Bool ?? false)
+                admin: $0["admin"] as? Bool ?? false, certNotAfter: ($0["cert_not_after"] as? NSNumber)?.int64Value)
         }
         let ssh = (input["ssh"] as? [[String: Any]] ?? []).map {
             MeshDeviceCatalog.SSHMachine(
@@ -43,8 +43,11 @@ struct MeshDeviceCatalogFixtureTests {
             "computers": catalog.computers.map { row -> [String: Any] in
                 [
                     "id": row.id, "memberId": value(row.memberId), "name": row.name, "source": row.source.rawValue,
-                    "admin": row.admin, "state": value(row.state?.rawValue), "route": value(row.route?.rawValue),
-                    "rttMs": value(row.rttMs), "since": value(row.since), "policyVersion": value(row.policyVersion),
+                    "admin": row.admin, "certNotAfter": value(row.certNotAfter), "state": value(row.state?.rawValue),
+                    "checking": row.checking, "route": value(row.route?.rawValue), "address": value(row.address),
+                    "rttMs": value(row.rttMs), "since": value(row.since), "lastSeen": value(row.lastSeen),
+                    "daemonVersion": value(row.daemonVersion), "policyVersion": value(row.policyVersion),
+                    "tried": row.tried.map { ["candidate": $0.candidate, "skipped": $0.skipped.rawValue] },
                     "error": value(row.error.map { ["code": $0.code, "message": $0.message] }),
                     "offline": row.offline, "sshHost": value(row.sshHost),
                 ]
@@ -52,7 +55,7 @@ struct MeshDeviceCatalogFixtureTests {
             "devices": catalog.devices.map { row -> [String: Any] in
                 [
                     "id": row.id, "memberId": value(row.memberId), "name": row.name, "source": row.source.rawValue,
-                    "admin": row.admin, "note": value(row.note),
+                    "admin": row.admin, "certNotAfter": value(row.certNotAfter), "note": value(row.note),
                 ]
             },
         ]
@@ -69,11 +72,14 @@ struct MeshDeviceCatalogFixtureTests {
         }
     }
 
-    @Test func givenAnEventShouldReplaceOnlyItsMembersEntry() {
+    @Test func givenAnEventShouldReplaceItsMembersWholeEntryAndLeaveTheRest() {
         let first = MeshDeviceCatalog.Entry(memberId: "m-a", state: "ok", since: 1)
+        let second = MeshDeviceCatalog.Entry(memberId: "m-b", state: "ok", route: "direct", rttMs: 4, since: 1)
         let entries = MeshDeviceCatalog.apply(
-            .event(MeshDeviceCatalog.Entry(memberId: "m-b", state: "linking", since: 2)), to: ["m-a": first])
-        #expect(entries.keys.sorted() == ["m-a", "m-b"])
+            .event(MeshDeviceCatalog.Entry(memberId: "m-b", state: "unreachable", since: 2)),
+            to: ["m-a": first, "m-b": second])
         #expect(entries["m-a"] == first)
+        // No partial merge: the old route and round trip are gone.
+        #expect(entries["m-b"] == MeshDeviceCatalog.Entry(memberId: "m-b", state: "unreachable", since: 2))
     }
 }
