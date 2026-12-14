@@ -172,9 +172,12 @@ fn submit_request(
     steer: bool,
     queue: bool,
 ) -> Request {
+    // A remote send names no sender (P3 ruling 11, fallback C): the target
+    // would resolve this ID against its own agents, and only the calling
+    // computer is verified. The verified sender comes with Sender.machine.
     let sender_agent_id = std::env::var("PU_AGENT_ID")
         .ok()
-        .filter(|id| !id.is_empty());
+        .filter(|id| !id.is_empty() && client::mesh_member().is_none());
     if steer {
         Request::ConversationSubmitSteered {
             expected_session_id: None,
@@ -564,6 +567,21 @@ mod tests {
             *seen.lock().unwrap(),
             ["resolve_agent", "conversation_interrupt"]
         );
+    }
+
+    #[test]
+    fn given_no_mesh_route_should_keep_the_local_sender() {
+        // The mesh route is process-wide, so only the local half is
+        // testable here; C32 proves the remote half carries none.
+        assert!(client::mesh_member().is_none());
+        // SAFETY: no other test in this binary reads PU_AGENT_ID.
+        unsafe { std::env::set_var("PU_AGENT_ID", "ag-me") };
+        let request = submit_request("ag-x", "r1", "hi", false, false);
+        unsafe { std::env::remove_var("PU_AGENT_ID") };
+        assert!(matches!(
+            request,
+            Request::ConversationSubmit { sender_agent_id: Some(id), .. } if id == "ag-me"
+        ));
     }
 
     #[cfg(unix)]
