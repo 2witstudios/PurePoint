@@ -2,6 +2,7 @@
 // the design's icons, a clock that ticks only while something runs, lezer highlighting
 // for code and diffs, the Copy button and the dropdown menus for mode and model.
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -319,6 +320,10 @@ export interface ChatMenuItem {
   readonly disabled?: boolean;
   /** Draw the detail on its own line under the label (rewind options). */
   readonly stacked?: boolean;
+  /** A rule after this item, closing a group (the header's overflow items in ⋯). */
+  readonly separatorAfter?: boolean;
+  /** The accessibility label, when the label and detail do not read well together. */
+  readonly accessibleLabel?: string;
   readonly onSelect: () => void;
 }
 
@@ -467,33 +472,38 @@ export function ChatMenuButton({
             </div>
           )}
           {items.map((item, index) => (
-            <div
-              key={item.id}
-              id={`${id}-${String(index)}`}
-              role={item.selected === undefined ? 'menuitem' : 'menuitemradio'}
-              aria-checked={item.selected}
-              aria-disabled={item.disabled === true ? true : undefined}
-              className="agent-chat-menu-row"
-              data-active={index === active}
-              data-stacked={item.stacked === true ? true : undefined}
-              onMouseEnter={() => {
-                setActive(index);
-              }}
-              onMouseDown={(event) => {
-                event.preventDefault();
-              }}
-              onClick={() => {
-                choose(item);
-              }}
-            >
-              <span className="agent-chat-menu-check" aria-hidden="true">
-                {item.selected === true && <ChatIcon name="check" size={13} strokeWidth={2.4} />}
-              </span>
-              <span className="agent-chat-menu-label">{item.label}</span>
-              {item.detail !== undefined && item.detail !== '' && (
-                <span className="agent-chat-menu-detail">{item.detail}</span>
+            <Fragment key={item.id}>
+              <div
+                id={`${id}-${String(index)}`}
+                role={item.selected === undefined ? 'menuitem' : 'menuitemradio'}
+                aria-label={item.accessibleLabel}
+                aria-checked={item.selected}
+                aria-disabled={item.disabled === true ? true : undefined}
+                className="agent-chat-menu-row"
+                data-active={index === active}
+                data-stacked={item.stacked === true ? true : undefined}
+                onMouseEnter={() => {
+                  setActive(index);
+                }}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                }}
+                onClick={() => {
+                  choose(item);
+                }}
+              >
+                <span className="agent-chat-menu-check" aria-hidden="true">
+                  {item.selected === true && <ChatIcon name="check" size={13} strokeWidth={2.4} />}
+                </span>
+                <span className="agent-chat-menu-label">{item.label}</span>
+                {item.detail !== undefined && item.detail !== '' && (
+                  <span className="agent-chat-menu-detail">{item.detail}</span>
+                )}
+              </div>
+              {item.separatorAfter === true && index < items.length - 1 && (
+                <div className="agent-chat-menu-separator" role="separator" />
               )}
-            </div>
+            </Fragment>
           ))}
         </div>
       )}

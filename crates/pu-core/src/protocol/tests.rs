@@ -3006,7 +3006,11 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
         })
         .unwrap(),
         serde_json::to_value(Event::Unqueued { id: "q1".into() }).unwrap(),
-        serde_json::to_value(ItemBody::Compaction { summary: None }).unwrap(),
+        serde_json::to_value(ItemBody::Compaction {
+            summary: None,
+            stats: None,
+        })
+        .unwrap(),
         serde_json::to_value(RateLimitStatus::Limited).unwrap(),
     ];
 

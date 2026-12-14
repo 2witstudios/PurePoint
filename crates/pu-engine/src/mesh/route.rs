@@ -104,7 +104,6 @@ struct Reached {
     tls: TlsStream<TcpStream>,
     cert: MemberCert,
     address: SocketAddr,
-    route: RouteKind,
 }
 
 /// Dial one candidate: TCP, then TLS expecting `member_id`.
@@ -156,12 +155,7 @@ async fn attempt(
             format!("{address}: the server is not a computer"),
         ));
     }
-    Ok(Reached {
-        tls,
-        cert,
-        address,
-        route: RouteKind::Direct,
-    })
+    Ok(Reached { tls, cert, address })
 }
 
 /// The `Error` code a failed handshake is reported with.
@@ -208,17 +202,77 @@ fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     error
 }
 
-/// Race `candidates` for `member_id` (C23, C38): the first TLS connection
-/// to that member wins. Direct candidates go `race` at a time, `stagger`
-/// apart; hub candidates one at a time, from `hub_delay` after the first
-/// direct start (at once with none), outside the direct cap so a hung
-/// direct address never holds the hub route back.
+/// One candidate all the way to a working session (MESH-ISSUE.40): TCP,
+/// TLS with the expected member, the policy check, registration and the
+/// C22 hello. Only a session whose hello has passed can win the race, so
+/// a route that stalls in its hello never costs a call another candidate
+/// could have served.
+async fn open_session(
+    engine: Arc<Engine>,
+    identity: Identity,
+    member_id: String,
+    address: SocketAddr,
+    route: RouteKind,
+    ticket: super::sessions::Ticket,
+    limits: DialLimits,
+) -> Result<(Outbound, RouteKind), PeerError> {
+    let label = |error: PeerError| match route {
+        RouteKind::Hub => PeerError {
+            message: format!("hub route: {}", error.message),
+            ..error
+        },
+        RouteKind::Direct => error,
+    };
+    let reached = attempt(identity.clone(), member_id.clone(), address, limits)
+        .await
+        .map_err(label)?;
+    // The client runs the server checks too: a revoked server, another mesh's
+    // certificate, or a revoked certificate gets no session. A revocation or
+    // leave that lands before or after this check still wins at registration.
+    engine.admit_peer(&reached.cert).map_err(refusal)?;
+    let guard = engine
+        .mesh_sessions()
+        .register(
+            &member_id,
+            Direction::Outbound,
+            &reached.address.to_string(),
+            super::unix_now(),
+            Caps::default(),
+            ticket,
+        )
+        .map_err(|full| match full {
+            super::sessions::Full::Closed { code } => {
+                PeerError::new(&code, "the session was closed before it opened")
+            }
+            _ => PeerError::new(PEER_UNREACHABLE, "the session could not register"),
+        })?;
+    engine.mesh_sessions().set_route(guard.id, route);
+    Outbound::start(
+        reached.tls,
+        reached.cert,
+        Hello::ours(&identity),
+        guard,
+        limits.hello,
+    )
+    .await
+    .map(|session| (session, route))
+    .map_err(label)
+}
+
+/// Race `candidates` for `member_id` (C23, C38): the first to complete the
+/// handshake *and* the hello with the expected member wins; the others are
+/// dropped, closing their sessions. Direct candidates go `race` at a time,
+/// `stagger` apart; hub candidates one at a time, from `hub_delay` after
+/// the first direct start (at once with none), outside the direct cap so
+/// a hung direct address never holds the hub route back.
 async fn race(
+    engine: &Arc<Engine>,
     identity: &Identity,
     member_id: &str,
     candidates: &Candidates,
+    ticket: super::sessions::Ticket,
     limits: DialLimits,
-) -> Result<Reached, PeerError> {
+) -> Result<(Outbound, RouteKind), PeerError> {
     let started = Instant::now();
     let hub_from = if candidates.direct.is_empty() {
         Duration::ZERO
@@ -230,9 +284,20 @@ async fn race(
     let mut hub_running = 0usize;
     let mut errors = Vec::new();
     let mut started_last: Option<Instant> = None;
+    // The whole path is bounded per candidate: handshake plus hello.
+    let open = |address: SocketAddr, route: RouteKind| {
+        let task = open_session(
+            engine.clone(),
+            identity.clone(),
+            member_id.to_string(),
+            address,
+            route,
+            ticket,
+            limits,
+        );
+        async move { (route, task.await) }
+    };
     loop {
-        // Start the next candidate once the stagger has passed, while fewer
-        // than `race` are running.
         let direct_running = running.len() - hub_running;
         let can_start = next < candidates.direct.len() && direct_running < limits.race.max(1);
         let wait = match (can_start, started_last) {
@@ -247,23 +312,19 @@ async fn race(
         }
         tokio::select! {
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
-                running.spawn(attempt(identity.clone(), member_id.to_string(), candidates.direct[next], limits));
+                running.spawn(open(candidates.direct[next], RouteKind::Direct));
                 next += 1;
                 started_last = Some(Instant::now());
             }
             () = tokio::time::sleep(hub_wait.unwrap_or(Duration::ZERO)), if hub_wait.is_some() => {
-                let attempt = attempt(identity.clone(), member_id.to_string(), candidates.hub[next_hub], limits);
-                running.spawn(async move {
-                    attempt.await.map(|reached| Reached { route: RouteKind::Hub, ..reached })
-                        .map_err(|error| PeerError { message: format!("hub route: {}", error.message), ..error })
-                });
+                running.spawn(open(candidates.hub[next_hub], RouteKind::Hub));
                 next_hub += 1;
                 hub_running += 1;
             }
             Some(done) = running.join_next(), if !running.is_empty() => match done {
-                Ok(Ok(reached)) => return Ok(reached),
-                Ok(Err(error)) => {
-                    if error.message.starts_with("hub route:") {
+                Ok((_, Ok(won))) => return Ok(won),
+                Ok((route, Err(error))) => {
+                    if route == RouteKind::Hub {
                         hub_running = hub_running.saturating_sub(1);
                     }
                     tracing::debug!(member_id, %error, "a mesh candidate failed");
@@ -446,11 +507,18 @@ impl Routes {
             .clone()
     }
 
-    /// The open route to `member_id`, if a direct one is up: a call reuses
-    /// it without resolving candidates (P4 gate, ruling f).
-    pub fn open_direct(&self, member_id: &str) -> Option<Arc<Route>> {
-        self.open_route(member_id)
-            .filter(|route| route.kind == RouteKind::Direct)
+    /// The open route to `member_id` that a call can take without
+    /// resolving any candidate (P4 gate ruling f, MESH-ISSUE.40): a direct
+    /// one, or a hub one whose next try at a direct route isn't due yet.
+    pub fn open_settled(&self, member_id: &str, limits: DialLimits) -> Option<Arc<Route>> {
+        self.open_route(member_id).filter(|route| {
+            route.kind == RouteKind::Direct
+                || route
+                    .upgrade_tried
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some_and(|at| at.elapsed() < limits.upgrade_every)
+        })
     }
 
     fn open_route(&self, member_id: &str) -> Option<Arc<Route>> {
@@ -513,7 +581,7 @@ impl Routes {
 
 /// Dial `member_id` and open a session (C22 client side).
 pub async fn dial(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     member_id: &str,
     candidates: &[SocketAddr],
     limits: DialLimits,
@@ -525,7 +593,7 @@ pub async fn dial(
 
 /// [`dial`] over direct and hub candidates (C38), saying which won.
 pub async fn dial_kind(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     member_id: &str,
     candidates: &Candidates,
     limits: DialLimits,
@@ -535,37 +603,7 @@ pub async fn dial_kind(
     // connection.
     let ticket = engine.mesh_sessions().ticket(member_id);
     let identity = engine.mesh_identity().map_err(refusal)?;
-    let reached = race(&identity, member_id, candidates, limits).await?;
-    // The client runs the server checks too: a revoked server, another mesh's
-    // certificate, or a revoked certificate gets no session. A revocation or
-    // leave that lands before or after this check still wins at registration.
-    engine.admit_peer(&reached.cert).map_err(refusal)?;
-    let guard = engine
-        .mesh_sessions()
-        .register(
-            member_id,
-            Direction::Outbound,
-            &reached.address.to_string(),
-            super::unix_now(),
-            Caps::default(),
-            ticket,
-        )
-        .map_err(|full| match full {
-            super::sessions::Full::Closed { code } => {
-                PeerError::new(&code, "the session was closed before it opened")
-            }
-            _ => PeerError::new(PEER_UNREACHABLE, "the session could not register"),
-        })?;
-    engine.mesh_sessions().set_route(guard.id, reached.route);
-    Outbound::start(
-        reached.tls,
-        reached.cert,
-        Hello::ours(&identity),
-        guard,
-        limits.hello,
-    )
-    .await
-    .map(|session| (session, reached.route))
+    race(engine, &identity, member_id, candidates, ticket, limits).await
 }
 
 pub(crate) fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {

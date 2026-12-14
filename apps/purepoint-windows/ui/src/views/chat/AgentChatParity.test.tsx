@@ -771,7 +771,7 @@ describe('header status, limits, usage and shells', () => {
     const popover = screen.getByTestId('agent-chat-usage');
     expect(
       await within(popover).findByRole('img', {
-        name: 'Context: System prompt 3.1k, Messages 47.6k, free 149.3k',
+        name: 'Context: System prompt 3.1k, Messages 47.6k, free 149k',
       }),
     ).toBeInTheDocument();
     fireEvent.click(within(popover).getByRole('button', { name: 'Sign in to github' }));

@@ -1415,10 +1415,17 @@ mod tests {
         holder.join().unwrap();
         wait_for_empty_trash(&root_path).await;
         // The budgets are the macOS daemon's; a Windows CI runner spends
-        // more than that starting the two git processes alone.
+        // more than that starting the two git processes alone. The held trash
+        // lock, not the reply budget, shows the reply did not wait for the
+        // files. Inside the full parallel suite the reply comes 69-97 ms after
+        // the request on a Mac (21 ms alone), and a loaded Linux runner once
+        // took 322.7 ms (MESH-ISSUE.36), so the reply has 500 ms there.
         if cfg!(unix) {
             assert!(row_gone < Duration::from_millis(100), "{row_gone:?}");
-            assert!(replied < Duration::from_millis(300), "{replied:?}");
+            assert!(
+                replied < Duration::from_millis(500),
+                "replied after {replied:?}, the row gone after {row_gone:?}"
+            );
         }
     }
 

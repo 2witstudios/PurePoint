@@ -818,3 +818,84 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
     );
     drop(sessions);
 }
+
+/// MESH-ISSUE.40: a call over a live hub route resolves nothing until its
+/// next try at a direct route is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_live_hub_route_should_resolve_no_candidates_per_call() {
+    let (_hub, a, b, _, _) = hub_mesh().await;
+    let first = b.engine.mesh_route(&a.member_id).await.unwrap();
+    assert_eq!(first.kind, crate::mesh::sessions::RouteKind::Hub);
+    let resolved = b
+        .engine
+        .mesh_resolutions
+        .load(std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..5 {
+        let again = b.engine.mesh_route(&a.member_id).await.unwrap();
+        assert!(Arc::ptr_eq(&again, &first));
+    }
+    assert_eq!(
+        b.engine
+            .mesh_resolutions
+            .load(std::sync::atomic::Ordering::Relaxed),
+        resolved,
+        "no candidate resolved for a call over the live hub route"
+    );
+}
+
+/// MESH-ISSUE.40: the race's winner is chosen after the hello. A candidate
+/// that completes TLS as the expected member and then never says hello
+/// doesn't win; a later candidate that completes both does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_candidate_stalling_its_hello_should_lose_to_one_that_completes() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let a_address = listen(&a).await;
+    // A's own credentials behind a server that finishes TLS and goes quiet.
+    let identity = a.engine.mesh_identity().unwrap();
+    let config = crate::mesh::edge::server_config(
+        &identity.trust,
+        &identity.me,
+        crate::mesh::edge::system_clock(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mute_address = mute.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = mute.accept().await {
+            if let Ok(tls) = acceptor.accept(tcp).await {
+                held.push(tls);
+            }
+        }
+    });
+    let started = tokio::time::Instant::now();
+    let (session, _) = crate::mesh::route::dial_kind(
+        &b.engine,
+        &a.member_id,
+        &crate::mesh::route::Candidates {
+            direct: vec![mute_address, a_address],
+            hub: vec![],
+        },
+        crate::mesh::route::DialLimits::default(),
+    )
+    .await
+    .expect("the candidate that says hello wins");
+    assert_eq!(session.peer.member_id, a.member_id);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "not after the mute one's hello deadline: {:?}",
+        started.elapsed()
+    );
+    let (read, mut write) = session.open().await.unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    write.write_all(b"{\"type\":\"health\"}\n").await.unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(read)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert!(line.contains("health_report"), "{line}");
+}

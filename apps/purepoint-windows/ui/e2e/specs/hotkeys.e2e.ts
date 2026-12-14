@@ -65,6 +65,25 @@ async function markerKept(): Promise<string> {
   return `marker ${String(page.marker)}: the page loaded again (${page.type}) at ${new Date(page.loadedAt).toISOString()}, ${cause}`;
 }
 
+/** The JSON object in `pu status --json` output whose id is `agentId`, or why there is none. */
+function findAgent(stdout: string, agentId: string): string {
+  const visit = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(visit).find((found) => found !== undefined);
+    if (value === null || typeof value !== 'object') return undefined;
+    const record = value as Record<string, unknown>;
+    if (record.id === agentId || record.agent_id === agentId) return record;
+    return Object.values(record)
+      .map(visit)
+      .find((found) => found !== undefined);
+  };
+  try {
+    const found = visit(JSON.parse(stdout));
+    return found === undefined ? 'not listed' : JSON.stringify(found);
+  } catch {
+    return stdout;
+  }
+}
+
 async function focus(selector: string): Promise<void> {
   const found = await browser.execute((sel: string) => {
     const element = document.querySelector<HTMLElement>(sel);
@@ -196,16 +215,26 @@ describe('Hotkeys', () => {
     });
     agentId = await fixture.spawnTerminal(`node ${echoScript} echo ${log}`);
     await selectAgentWorkspace();
-    await browser.waitUntil(
-      async () =>
-        (
-          (await browser.execute(
-            (id) => (window as unknown as HookWindow).__puTerminals.text(id),
-            agentId,
-          )) ?? ''
-        ).includes('ECHO READY'),
-      { timeout: 30_000, timeoutMsg: 'the echo program never started' },
-    );
+    const shown = async (): Promise<string | null> =>
+      browser.execute((id) => (window as unknown as HookWindow).__puTerminals.text(id), agentId);
+    try {
+      await browser.waitUntil(async () => ((await shown()) ?? '').includes('ECHO READY'), {
+        timeout: 30_000,
+      });
+    } catch {
+      // The program creates its log before it prints ECHO READY: a log means it ran and the
+      // pane never showed it; none means it never started (MESH-ISSUE.39).
+      const status = await fixture.pu(['status', '--json']).catch((e: unknown) => ({
+        stdout: String(e),
+      }));
+      const agent = findAgent(status.stdout, agentId);
+      throw new Error(
+        `the echo program never showed ECHO READY: ${existsSync(log) ? 'it created its log' : 'it never created its log'}; ` +
+          `the pane shows ${JSON.stringify(await shown())}; ` +
+          `marker ${String(await browser.execute(() => (window as unknown as HookWindow).__puHotkeyMarker ?? null))}; ` +
+          `pu status: ${agent.trim().slice(0, 800)}`,
+      );
+    }
   });
 
   it('application: New Agent, Settings and Open Project', async () => {

@@ -4,12 +4,15 @@
 // question or plan card is labelled. Each value is shown only when the agent sent the data and
 // supports the control (CHATUI-004). Pure, mirroring the shared Swift views (apps/shared/AgentChat).
 import type {
+  Activity,
   AgentHealth,
+  CompactionStats,
   FileChange,
   Item,
   RequestOption,
   RuntimeRequest,
   Snapshot,
+  Usage,
 } from '../protocol';
 import {
   contextPercent,
@@ -93,6 +96,8 @@ export interface ChatStatus {
   readonly accessibleLabel: string;
   /** A spinner instead of the dot: the agent is waiting to try again or compacting. */
   readonly spinner: boolean;
+  /** The running clock alone ("0:48"), while working, reviewing, retrying or compacting. */
+  readonly clock?: string;
 }
 
 function countdown(at: number | undefined, now: number): number | null {
@@ -135,6 +140,7 @@ export function chatStatus(
       return {
         kind: 'warning',
         label: `Retrying${count} · ${String(since)}`,
+        clock: String(since),
         accessibleLabel:
           attempt === undefined
             ? 'Status: Retrying'
@@ -168,6 +174,7 @@ export function chatStatus(
         label: `Compacting · ${String(since)}`,
         accessibleLabel: 'Status: Compacting',
         spinner: true,
+        clock: String(since),
       };
     case 'error':
       return {
@@ -187,11 +194,13 @@ export function chatStatus(
     return { kind: 'ready', label: 'Ready', accessibleLabel: 'Status: Ready', spinner: false };
   }
   const word = reviewing ? 'Reviewing' : 'Working';
+  const clock = formatClock(elapsedSeconds(turn.started_at_ms, now));
   return {
     kind: 'working',
-    label: `${word} · ${formatClock(elapsedSeconds(turn.started_at_ms, now))}`,
+    label: `${word} · ${clock}`,
     accessibleLabel: `Status: ${word}`,
     spinner: false,
+    clock,
   };
 }
 
@@ -218,6 +227,10 @@ export interface UsageSummary {
   readonly label: string;
   /** "76k of 200k", or "76k" without a window. */
   readonly headline: string;
+  /** Where the agent compacts by itself, when it says; null otherwise. */
+  readonly compactAt: number | null;
+  /** Under the headline: "context used · compacts at 167k", or "context used". */
+  readonly caption: string;
   readonly rows: readonly UsageRow[];
 }
 
@@ -260,6 +273,11 @@ export function usageSummary(snapshot: Snapshot | null): UsageSummary | null {
         : `Context used: ${String(percent)} percent of ${formatTokens(window)} tokens`,
     headline:
       window === null ? formatTokens(used) : `${formatTokens(used)} of ${formatTokens(window)}`,
+    compactAt: usage.compact_at ?? null,
+    caption:
+      usage.compact_at === undefined
+        ? 'context used'
+        : `context used · compacts at ${formatTokens(usage.compact_at)}`,
     rows,
   };
 }
@@ -299,6 +317,162 @@ export function mcpSummary(snapshot: Snapshot | null): McpSummary | null {
 export function accountPlan(snapshot: Snapshot | null): string | null {
   const plan = snapshot?.session?.account?.plan;
   return plan === undefined || plan.trim() === '' ? null : plan;
+}
+
+// MARK: - Header that never wraps, and the context line
+
+/**
+ * How much of the header row fits, from the header's own width (Swift `AgentChatHeaderTier`).
+ * Every item keeps one line at its own width; as the pane narrows, items shorten in a fixed order
+ * and then move into ⋯. The title is the only thing that truncates.
+ * - full (600 and up): every item with its words.
+ * - compact (below 600): status keeps only its timer, "Limit 87%" becomes "87%", shells shorten.
+ * - tight (below 440): status is its dot; cost, plan and shells move into ⋯.
+ * - minimal (below 320): the Limit chip is its icon alone.
+ */
+export type HeaderTier = 'minimal' | 'tight' | 'compact' | 'full';
+
+export const HEADER_FULL_MIN_WIDTH = 600;
+export const HEADER_COMPACT_MIN_WIDTH = 440;
+export const HEADER_TIGHT_MIN_WIDTH = 320;
+
+export function headerTier(width: number): HeaderTier {
+  if (width >= HEADER_FULL_MIN_WIDTH) return 'full';
+  if (width >= HEADER_COMPACT_MIN_WIDTH) return 'compact';
+  if (width >= HEADER_TIGHT_MIN_WIDTH) return 'tight';
+  return 'minimal';
+}
+
+/** Cost, the plan chip and the shells chip stay in the row; below, they are ⋯ menu items. */
+export function showsSecondaryChips(tier: HeaderTier): boolean {
+  return tier === 'full' || tier === 'compact';
+}
+
+/**
+ * The pill's words at a width; null leaves the dot (or spinner) alone. Running states keep their
+ * timer to the compact width; Compacting keeps its word to the tight width, since a compaction
+ * otherwise looks like a long call.
+ */
+export function statusLabel(status: ChatStatus, tier: HeaderTier): string | null {
+  switch (tier) {
+    case 'full':
+      return status.label;
+    case 'compact':
+      if (status.kind === 'compacting') return `Compacting · ${status.clock ?? ''}`;
+      return status.clock ?? null;
+    case 'tight':
+      return status.kind === 'compacting' ? 'Compacting' : null;
+    case 'minimal':
+      return null;
+  }
+}
+
+/**
+ * The fill's colour: green with room, amber from 75% of the way to the mark, red from 95%;
+ * neutral without a mark (the agent does not say where it compacts); accent while compacting.
+ */
+export type ContextLineTone = 'room' | 'near' | 'critical' | 'neutral' | 'compacting';
+
+/**
+ * The context line: the header's bottom border, filled left to right with the share of the
+ * context in use, with a mark where the agent compacts when the agent says where that is.
+ */
+export interface ContextLine {
+  /** Share of the window in use, 0–1. */
+  readonly fraction: number;
+  /** Where the agent compacts, as a share of the window; null when the agent does not say. */
+  readonly mark: number | null;
+  readonly tone: ContextLineTone;
+  readonly used: number;
+  readonly window: number;
+  readonly compactAt: number | null;
+  /** The hover text: "110k of 200k · compacts at 167k (57k left)". */
+  readonly helpText: string;
+  /** "Context used: 55 percent of 200k tokens. Compacts at 167k." */
+  readonly accessibleLabel: string;
+}
+
+export const CONTEXT_NEAR_AT = 0.75;
+export const CONTEXT_CRITICAL_AT = 0.95;
+
+/** Null without a context window: the border stays a plain rule. */
+export function contextLine(usage: Usage | undefined, compacting = false): ContextLine | null {
+  const window = usage?.context_window;
+  if (usage === undefined || window === undefined || window <= 0) return null;
+  const used = Math.max(0, usage.context_used);
+  const fraction = Math.min(1, used / window);
+  const reported = usage.compact_at;
+  const compactAt = reported !== undefined && reported > 0 && reported <= window ? reported : null;
+  let tone: ContextLineTone;
+  if (compacting) {
+    tone = 'compacting';
+  } else if (compactAt !== null) {
+    const toMark = used / compactAt;
+    tone = toMark >= CONTEXT_CRITICAL_AT ? 'critical' : toMark >= CONTEXT_NEAR_AT ? 'near' : 'room';
+  } else {
+    tone = 'neutral';
+  }
+  const base = `${formatTokens(used)} of ${formatTokens(window)}`;
+  const label = `Context used: ${String(Math.round(fraction * 100))} percent of ${formatTokens(window)} tokens.`;
+  return {
+    fraction,
+    mark: compactAt === null ? null : compactAt / window,
+    tone,
+    used,
+    window,
+    compactAt,
+    helpText:
+      compactAt === null
+        ? base
+        : `${base} · compacts at ${formatTokens(compactAt)} (${formatTokens(Math.max(0, compactAt - used))} left)`,
+    accessibleLabel:
+      compactAt === null ? label : `${label} Compacts at ${formatTokens(compactAt)}.`,
+  };
+}
+
+// MARK: - Compaction
+
+/** The live compaction's start, from the session's activity; null when the agent is not compacting. */
+export function compactingSince(activity: Activity | undefined): number | null {
+  return activity?.kind === 'compacting' ? activity.since_ms : null;
+}
+
+/** The live row's title: "Compacting the conversation · 0:21". */
+export function compactionLiveTitle(seconds: number): string {
+  return `Compacting the conversation · ${formatClock(seconds)}`;
+}
+
+/**
+ * "Claude is summarizing earlier messages (165k tokens) to free its context. It carries on when
+ * it's done."
+ */
+export function compactionLiveDetail(agentName: string, contextUsed: number | undefined): string {
+  const tokens =
+    contextUsed !== undefined && contextUsed > 0 ? ` (${formatTokens(contextUsed)} tokens)` : '';
+  return `${agentName} is summarizing earlier messages${tokens} to free its context. It carries on when it's done.`;
+}
+
+/**
+ * "Compacted automatically · 165k → 13.6k tokens · 0:24", "Compacted · 38.6k → 13.6k tokens ·
+ * 0:05"; "Earlier messages summarized" when the agent says nothing about it.
+ */
+export function compactionDivider(stats: CompactionStats | undefined): string {
+  if (stats === undefined) return 'Earlier messages summarized';
+  const parts = [stats.trigger === 'auto' ? 'Compacted automatically' : 'Compacted'];
+  if (stats.tokens_before !== undefined && stats.tokens_after !== undefined) {
+    parts.push(`${formatTokens(stats.tokens_before)} → ${formatTokens(stats.tokens_after)} tokens`);
+  }
+  if (stats.duration_ms !== undefined) {
+    parts.push(formatClock(Math.floor((stats.duration_ms + 500) / 1000)));
+  }
+  return parts.length === 1 && stats.trigger === undefined
+    ? 'Earlier messages summarized'
+    : parts.join(' · ');
+}
+
+/** The divider read in full: "Compacted automatically, 165k to 13.6k tokens, 0:24". */
+export function compactionDividerLabel(stats: CompactionStats | undefined): string {
+  return compactionDivider(stats).replaceAll(' → ', ' to ').replaceAll(' · ', ', ');
 }
 
 // MARK: - Banners

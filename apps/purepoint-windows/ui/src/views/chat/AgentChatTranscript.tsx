@@ -1,9 +1,16 @@
 // The agent chat transcript (Conversation.dc.html, States.dc.html; CHAT-4.1): user bubbles on the
 // right, one full-width section per agent turn holding the "Thought" line, activity groups,
 // markdown text with highlighted code, diff cards, subagent cards and the live running line, and
-// the compaction divider and notices across the column. The grouping is model/agentChatTranscript.
+// the compaction divider (with what it freed) and notices across the column, and while the agent
+// compacts, the live compaction row at the end. The grouping is model/agentChatTranscript.
 import { Fragment, type ReactNode, memo, useRef, useState } from 'react';
-import { truncateMiddle } from '../../model/agentChatFormat.ts';
+import { elapsedSeconds, truncateMiddle } from '../../model/agentChatFormat.ts';
+import {
+  compactionDivider,
+  compactionDividerLabel,
+  compactionLiveDetail,
+  compactionLiveTitle,
+} from '../../model/agentChatSession.ts';
 import {
   questionLine,
   subagentAccessibleLabel,
@@ -512,14 +519,22 @@ const Section = memo(function Section({
         </div>
       );
     }
-    case 'compaction':
+    case 'compaction': {
+      const stats = section.item.type === 'compaction' ? section.item.stats : undefined;
       return (
-        <div className="agent-chat-divider" role="separator">
+        <div
+          className="agent-chat-divider"
+          role="separator"
+          aria-label={compactionDividerLabel(stats)}
+        >
           <span className="agent-chat-divider-line" />
-          Earlier messages summarized
+          <span className="agent-chat-divider-text" aria-hidden="true">
+            {compactionDivider(stats)}
+          </span>
           <span className="agent-chat-divider-line" />
         </div>
       );
+    }
     case 'notice': {
       const { item } = section;
       const canRetry =
@@ -600,5 +615,40 @@ export function AgentChatTranscript({
         </Fragment>
       ))}
     </>
+  );
+}
+
+/**
+ * While the agent compacts: what is happening and for how long, at the end of the transcript, so
+ * a compaction does not look like a long call (Swift `AgentChatCompactionRow`).
+ */
+export function AgentChatCompactionRow({
+  agentName,
+  sinceMs,
+  contextUsed,
+  now,
+}: {
+  agentName: string;
+  sinceMs: number;
+  contextUsed: number | undefined;
+  now: number;
+}) {
+  return (
+    <div
+      className="agent-chat-compaction-row"
+      role="status"
+      aria-label={`${agentName} is compacting the conversation`}
+      data-testid="agent-chat-compaction-row"
+    >
+      <span className="agent-chat-compaction-spinner" aria-hidden="true" />
+      <span className="agent-chat-compaction-copy" aria-hidden="true">
+        <span className="agent-chat-compaction-title">
+          {compactionLiveTitle(elapsedSeconds(sinceMs, now))}
+        </span>
+        <span className="agent-chat-compaction-detail">
+          {compactionLiveDetail(agentName, contextUsed)}
+        </span>
+      </span>
+    </div>
   );
 }

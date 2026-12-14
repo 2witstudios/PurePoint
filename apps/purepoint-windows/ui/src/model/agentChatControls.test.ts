@@ -4,7 +4,9 @@ import { inTimeZone } from '../test/timeZone.ts';
 import {
   contextBreakdown,
   effortChip,
+  headerOverflow,
   limitChip,
+  limitChipText,
   limitRows,
   mcpRows,
   modeLabel,
@@ -25,6 +27,7 @@ import {
   shellName,
   shellRunningText,
   shellsChipText,
+  shellsShortChipText,
   undidText,
   undoAfter,
   undoIsCurrent,
@@ -204,10 +207,18 @@ describe('limits', () => {
           { id: 'weekly', label: 'Weekly limit', status: 'ok', utilization: 0.5 },
         ],
       }),
-    ).toEqual({ label: 'Limit 86%', accessibleLabel: 'Usage limit 86 percent used. Show limits' });
+    ).toEqual({
+      label: 'Limit 86%',
+      accessibleLabel: 'Usage limit 86 percent used. Show limits',
+      percent: 86,
+    });
     expect(
       limitChip({ rate_limits: [{ id: 'w', label: 'Weekly limit', status: 'limited' }] }),
-    ).toEqual({ label: 'Limit', accessibleLabel: 'Usage limit reached. Show limits' });
+    ).toEqual({
+      label: 'Limit',
+      accessibleLabel: 'Usage limit reached. Show limits',
+      percent: null,
+    });
   });
 
   it('given a Codex window at 80% or more should warn though the agent says ok', () => {
@@ -295,7 +306,7 @@ describe('contextBreakdown', () => {
     expect(model.segments[3]?.tokens).toBe(116_300);
     expect(model.segments[0]?.share).toBeCloseTo(1.55);
     expect(model.accessibleLabel).toBe(
-      'Context: System prompt 3.1k, Autocompact buffer 33k, Messages 47.6k, free 116.3k',
+      'Context: System prompt 3.1k, Autocompact buffer 33k, Messages 47.6k, free 116k',
     );
   });
 
@@ -628,5 +639,56 @@ describe('forksFromMessage', () => {
     expect(forksFromMessage(snapshot, 'u2')).toBe(true);
     expect(forksFromMessage({ ...snapshot, omitted_items: 3 }, 'u1')).toBe(true);
     expect(forksFromMessage({ ...snapshot, thread: { driver: 'acp' } }, 'u2')).toBe(false);
+  });
+});
+
+describe('header at each width', () => {
+  it('given each tier the Limit chip should shorten to its icon', () => {
+    const chip = limitChip({
+      rate_limits: [{ id: 'five_hour', label: '5-hour', status: 'warning', utilization: 0.87 }],
+    });
+    if (chip === null) throw new Error('no chip');
+    expect(limitChipText(chip, 'full')).toBe('Limit 87%');
+    expect(limitChipText(chip, 'compact')).toBe('87%');
+    expect(limitChipText(chip, 'tight')).toBe('87%');
+    expect(limitChipText(chip, 'minimal')).toBeNull();
+    const reached = limitChip({ rate_limits: [{ id: 'w', label: 'Weekly', status: 'limited' }] });
+    if (reached === null) throw new Error('no chip');
+    expect(limitChipText(reached, 'compact')).toBe('Limit');
+  });
+
+  it('given the tight width should move usage, plan and shells into the more menu', () => {
+    const options = {
+      contextPercent: 35,
+      cost: '$47.96',
+      plan: { done: 1, total: 2 },
+      shellCount: 1,
+    };
+    const tight = headerOverflow({ ...options, tier: 'tight' });
+    expect(tight.map((item) => item.kind)).toEqual(['usage', 'plan', 'shells']);
+    expect(tight.map((item) => item.title)).toEqual(['Usage…', 'Plan', 'Background shells']);
+    expect(tight.map((item) => item.detail)).toEqual(['35% · $47.96', '1 of 2', '1']);
+    expect(tight[0]?.accessibleLabel).toBe('Usage…, 35% · $47.96');
+    expect(headerOverflow({ ...options, tier: 'minimal', cost: null })[0]?.detail).toBe('35%');
+    expect(headerOverflow({ ...options, tier: 'minimal', contextPercent: null })[0]?.detail).toBe(
+      '$47.96',
+    );
+    const empty = headerOverflow({
+      tier: 'minimal',
+      contextPercent: null,
+      cost: null,
+      plan: null,
+      shellCount: 0,
+    });
+    expect(empty.map((item) => item.detail)).toEqual([null]);
+    expect(empty[0]?.accessibleLabel).toBe('Usage…');
+    expect(headerOverflow({ ...options, tier: 'compact' })).toEqual([]);
+    expect(headerOverflow({ ...options, tier: 'full' })).toEqual([]);
+  });
+
+  it('given running shells should shorten the chip to the count', () => {
+    expect(shellsChipText(2).label).toBe('2 shells');
+    expect(shellsShortChipText(2)).toBe('2');
+    expect(shellsShortChipText(0)).toBeNull();
   });
 });

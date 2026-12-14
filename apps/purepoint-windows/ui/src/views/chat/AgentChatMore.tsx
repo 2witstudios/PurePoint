@@ -8,7 +8,7 @@ import { type MoreAction, type MoreMenuItem, sessionRows } from '../../model/age
 import { formatCost, formatTokens } from '../../model/agentChatFormat.ts';
 import type { ActionResult, SavedPermission, SessionStats } from '../../protocol';
 import type { AgentConversation } from '../../state/agentConversation.ts';
-import { ChatIcon, ChatMenuButton, ChatPopover } from './agentChatParts.tsx';
+import { ChatIcon, type ChatMenuItem, ChatMenuButton, ChatPopover } from './agentChatParts.tsx';
 
 export interface MoreMenuProps {
   readonly items: readonly MoreMenuItem[];
@@ -27,6 +27,11 @@ export interface MoreMenuProps {
   /** A turn runs: Review… waits, shown disabled with "After this turn" (decision 17). */
   readonly reviewWaits?: boolean | undefined;
   readonly announce: (text: string) => void;
+  /**
+   * What the header row has no room for at its width (Usage…, Plan, Background shells), first
+   * and above a rule (model/agentChatControls `headerOverflow`).
+   */
+  readonly overflow?: readonly ChatMenuItem[] | undefined;
 }
 
 type Panel = Exclude<MoreAction, 'fork' | 'review'>;
@@ -374,7 +379,7 @@ const PANEL_LABEL: Record<Panel, string> = {
   saved_permissions: 'Saved permissions',
 };
 
-/** ⋯ and the popovers it opens. Hidden by the caller when `items` is empty. */
+/** ⋯ and the popovers it opens. Hidden by the caller when `items` and `overflow` are empty. */
 export function AgentChatMoreMenu(props: MoreMenuProps) {
   const [panel, setPanel] = useState<Panel | null>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -406,6 +411,13 @@ export function AgentChatMoreMenu(props: MoreMenuProps) {
         }
       },
     }));
+  const overflow = props.overflow ?? [];
+  const entries: ChatMenuItem[] = [
+    ...overflow.map((item, index) =>
+      index === overflow.length - 1 ? { ...item, separatorAfter: true } : item,
+    ),
+    ...items,
+  ];
   const close = (returnFocus: boolean) => {
     setPanel(null);
     if (returnFocus) button.current?.focus();
@@ -415,7 +427,7 @@ export function AgentChatMoreMenu(props: MoreMenuProps) {
       <ChatMenuButton
         label="More options"
         className="agent-chat-icon-button agent-chat-more"
-        items={items}
+        items={entries}
         align="end"
         buttonRef={button}
       >

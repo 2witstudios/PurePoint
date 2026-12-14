@@ -162,6 +162,11 @@ pub struct Engine {
     mesh_link_task: std::sync::OnceLock<()>,
     /// Dial-back admission while no listener runs (C34).
     mesh_dial_back: std::sync::OnceLock<Arc<crate::mesh::edge::Accepting>>,
+    /// `meshPort`, read once (it takes a daemon restart to change).
+    mesh_port: std::sync::OnceLock<u16>,
+    /// How many times call candidates were resolved (tests).
+    #[cfg(test)]
+    pub(crate) mesh_resolutions: std::sync::atomic::AtomicUsize,
     /// Durable runs, control and operations (MESH-STATE); unset when the
     /// daemon has no state home (most unit tests).
     engine_state: std::sync::OnceLock<crate::engine_state::EngineState>,
@@ -394,6 +399,9 @@ impl Engine {
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),
             mesh_dial_back: std::sync::OnceLock::new(),
+            mesh_port: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            mesh_resolutions: Default::default(),
             engine_state: std::sync::OnceLock::new(),
             run_states: Arc::default(),
             controls: Default::default(),

@@ -20,6 +20,7 @@ import type {
 } from '../protocol';
 import { isConversationRunning, mostConstrained } from './conversation.ts';
 import { ageText, formatTokens } from './agentChatFormat.ts';
+import { type HeaderTier, showsSecondaryChips } from './agentChatSession.ts';
 
 // MARK: - Effort (REQ-CHATUI-061)
 
@@ -127,6 +128,8 @@ export interface LimitChipModel {
   /** "Limit 86%". */
   readonly label: string;
   readonly accessibleLabel: string;
+  /** The most-used warning window's share, 0–100; null when the agent gives none. */
+  readonly percent: number | null;
 }
 
 function percentOf(utilization: number | undefined): number | null {
@@ -150,11 +153,25 @@ export function limitChip(session: SessionInfo | undefined): LimitChipModel | nu
   if (worst === undefined) return null;
   const percent = percentOf(worst.utilization);
   return percent === null
-    ? { label: 'Limit', accessibleLabel: 'Usage limit reached. Show limits' }
+    ? { label: 'Limit', accessibleLabel: 'Usage limit reached. Show limits', percent: null }
     : {
         label: `Limit ${String(percent)}%`,
         accessibleLabel: `Usage limit ${String(percent)} percent used. Show limits`,
+        percent,
       };
+}
+
+/** The Limit chip's words at a width: "Limit 87%", then "87%", then the icon alone (null). */
+export function limitChipText(chip: LimitChipModel, tier: HeaderTier): string | null {
+  switch (tier) {
+    case 'full':
+      return chip.label;
+    case 'compact':
+    case 'tight':
+      return chip.percent === null ? 'Limit' : `${String(chip.percent)}%`;
+    case 'minimal':
+      return null;
+  }
 }
 
 /** "4:00 PM" today, "Thu 9:00 AM" within a week, else "Dec 10, 10:46 PM". */
@@ -306,6 +323,55 @@ export function mcpRows(servers: readonly McpServer[], actions: boolean): McpRow
   });
 }
 
+// MARK: - Header overflow
+
+export type HeaderOverflowKind = 'usage' | 'plan' | 'shells';
+
+export interface HeaderOverflowItem {
+  readonly kind: HeaderOverflowKind;
+  readonly title: string;
+  /** The value on the right: "35% · $47.96", "3 of 5", "2". */
+  readonly detail: string | null;
+  /** "Usage…, 35% · $47.96". */
+  readonly accessibleLabel: string;
+}
+
+/**
+ * What the ⋯ menu adds below the compact width, for the items the row no longer has room for
+ * (Swift `AgentChatHeaderOverflow`): Usage… (context percent and cost), Plan and Background
+ * shells. Empty while the row still shows them.
+ */
+export function headerOverflow(options: {
+  readonly tier: HeaderTier;
+  /** The context's share in use, 0–100; null without a window. */
+  readonly contextPercent: number | null;
+  readonly cost: string | null;
+  readonly plan: { readonly done: number; readonly total: number } | null;
+  readonly shellCount: number;
+}): HeaderOverflowItem[] {
+  if (showsSecondaryChips(options.tier)) return [];
+  const item = (kind: HeaderOverflowKind, title: string, detail: string | null) => ({
+    kind,
+    title,
+    detail,
+    accessibleLabel: detail === null ? title : `${title}, ${detail}`,
+  });
+  const usage = [
+    options.contextPercent === null ? null : `${String(options.contextPercent)}%`,
+    options.cost,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(' · ');
+  const items = [item('usage', 'Usage…', usage === '' ? null : usage)];
+  const { plan } = options;
+  if (plan !== null) {
+    items.push(item('plan', 'Plan', `${String(plan.done)} of ${String(plan.total)}`));
+  }
+  const shells = shellsShortChipText(options.shellCount);
+  if (shells !== null) items.push(item('shells', 'Background shells', shells));
+  return items;
+}
+
 // MARK: - ⋯ menu and sessions
 
 export type MoreAction = 'sessions' | 'fork' | 'rename' | 'review' | 'stats' | 'saved_permissions';
@@ -411,6 +477,11 @@ export function shellsChipText(count: number): { label: string; accessibleLabel:
     label: `${String(count)} shell${plural}`,
     accessibleLabel: `${String(count)} background shell${plural} running`,
   };
+}
+
+/** The compact shells chip: "2"; null at zero. */
+export function shellsShortChipText(count: number): string | null {
+  return count === 0 ? null : String(count);
 }
 
 /** What a shell row names: its command, else its description. */
