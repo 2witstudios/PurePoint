@@ -53,6 +53,7 @@ fn path(on: &MeshComputer, member: &str) -> PathBuf {
     socket_path(on.store.dir(), member)
 }
 
+#[cfg(unix)]
 async fn until(what: &str, mut check: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !check() {
