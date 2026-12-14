@@ -497,6 +497,47 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// What this computer may call on `member` by the signed policy in
+    /// force (C43): a hint, never a decision.
+    pub(crate) fn mesh_effective_grants(&self, member: &str) -> Response {
+        let state = match self.mesh_edge_state() {
+            Ok(state) => state,
+            Err(refusal) => return *refusal,
+        };
+        let policy = &state.policy;
+        let target = match policy.resolve_member(member, "name") {
+            Ok(entry) => entry.id.clone(),
+            Err(error) => return mesh_error(error),
+        };
+        let me = &state.identity.me.member_id;
+        let Some(from) = policy.member(me) else {
+            // A certificate newer than this policy: the default reads.
+            return Response::MeshEffectiveGrantsResult {
+                member_id: target,
+                all: false,
+                ops: pu_core::mesh::policy::DEFAULT_READS
+                    .iter()
+                    .map(|op| pu_core::mesh::policy::EffectiveOp {
+                        op: op.to_string(),
+                        projects: None,
+                    })
+                    .collect(),
+            };
+        };
+        match pu_core::mesh::policy::effective_grants(policy, from, &target, now()) {
+            None => Response::MeshEffectiveGrantsResult {
+                member_id: target,
+                all: true,
+                ops: Vec::new(),
+            },
+            Some(ops) => Response::MeshEffectiveGrantsResult {
+                member_id: target,
+                all: false,
+                ops,
+            },
+        }
+    }
+
     /// What this computer presents and trusts in a mesh session:
     /// `NOT_IN_MESH` without a membership.
     pub(crate) fn mesh_identity(&self) -> Result<crate::mesh::Identity, Refusal> {

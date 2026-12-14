@@ -909,6 +909,18 @@ pub enum Request {
     /// Who the hub reports online, and where (C36). `HUB_UNREACHABLE`
     /// without a link to the hub.
     MeshPresence,
+    /// What this computer may call on `member` (an ID or roster name) by the
+    /// signed policy in force (C43): a hint for greying out actions, never
+    /// a decision. Answered by `MeshEffectiveGrantsResult`.
+    MeshEffectiveGrants {
+        member: String,
+    },
+    /// Every roster computer's state, route and health (C44, Rev 2.8.1
+    /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
+    /// time one computer's entry changes. While a subscriber is open the
+    /// daemon probes each computer's `Health` every 30 s, and at once on a
+    /// policy apply. Local only.
+    SubscribeMesh,
     /// Send `request` to `member` over this computer's session to it, and
     /// relay its response lines (and stream, if it opens one) back on this
     /// connection. Errors before the relay starts are this daemon's own:
@@ -1051,6 +1063,79 @@ pub struct MeshHubStatus {
     pub since: Option<i64>,
 }
 
+/// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
+/// snapshot of every roster computer but this one; each event replaces
+/// its member's whole entry (no partial merges).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MeshFrame {
+    Snapshot { members: Vec<MeshMemberState> },
+    Event(MeshMemberState),
+}
+
+/// One computer as this daemon last found it (C44). Every field but
+/// `member_id` and `since` is optional; `state` is `null` until the first
+/// probe ("Checking…").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshMemberState {
+    pub member_id: String,
+    /// A C31 state: `ok`, `unreachable`, `timeout`, `not_granted`,
+    /// `revoked`, `identity`, `version`, `expired` or `error`.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// `direct` or `hub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub route: Option<String>,
+    /// The direct route's `ip:port`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub address: Option<String>,
+    /// The last probe's round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rtt_ms: Option<u64>,
+    /// Unix seconds since `state` last changed.
+    pub since: i64,
+    /// When the hub last saw it (C36), Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_seen: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub daemon_version: Option<String>,
+    /// The policy version it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub policy_version: Option<u64>,
+    /// Routes the last dial skipped, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tried: Option<Vec<TriedRoute>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<MeshMemberError>,
+}
+
+/// A route candidate the last dial skipped (C44).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TriedRoute {
+    pub candidate: String,
+    /// `identity`, `rule` or `timeout`.
+    pub skipped: String,
+}
+
+/// Why the last probe failed (C44).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshMemberError {
+    pub code: String,
+    pub message: String,
+}
+
 /// One member as the hub reports it (C36). Addresses are hints, never
 /// trust anchors; `observed` is for display only and never dialled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1121,6 +1206,10 @@ pub enum Response {
         /// daemons; machine views use it to scope Home sessions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         home_scope: Option<String>,
+        /// The daemon's release version (C44's `daemon_version`). Absent
+        /// from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_version: Option<String>,
     },
     MachineHome {
         scope: String,
@@ -1546,6 +1635,16 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         hub: Option<MeshHubStatus>,
+    },
+    /// What this computer may call on `member_id` (C43). `all`: this
+    /// computer is an admin, so every operation; `ops` is empty then.
+    MeshEffectiveGrantsResult {
+        member_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        all: bool,
+        #[serde(default)]
+        ops: Vec<crate::mesh::policy::EffectiveOp>,
     },
     /// Who the hub reports online (C36).
     MeshPresenceResult {

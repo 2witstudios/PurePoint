@@ -393,6 +393,17 @@ impl MeshStore {
         Ok(local)
     }
 
+    /// The mesh directory (`~/.pu/mesh`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Whether this computer keeps the root key (an admin), without
+    /// reading or unsealing it.
+    pub fn holds_root(&self) -> bool {
+        self.path("root.key").exists()
+    }
+
     /// The root, if this computer is an admin.
     pub fn root(&self) -> Result<Option<MeshRoot>, MeshError> {
         let Some(cert) = self.pinned_root()? else {
@@ -473,6 +484,7 @@ impl MeshStore {
                 name: member_name.to_string(),
                 cert_serial: member.serial.clone(),
                 admin: true,
+                cert_not_after: Some(member.expires_at),
             },
             now,
         );
@@ -565,6 +577,7 @@ impl MeshStore {
             name: request.name.clone(),
             cert_serial: member.serial.clone(),
             admin,
+            cert_not_after: Some(member.expires_at),
         };
         policy.members.retain(|existing| existing.id != entry.id);
         policy.members.push(entry.clone());
@@ -741,6 +754,7 @@ impl MeshStore {
 
     /// `pu mesh grant` on an admin.
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
+        super::policy::check_grant(&grant)?;
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);

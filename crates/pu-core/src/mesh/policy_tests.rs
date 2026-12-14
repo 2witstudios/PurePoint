@@ -19,6 +19,7 @@ fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
         name: id.into(),
         cert_serial: serial.into(),
         admin,
+        cert_not_after: None,
     }
 }
 

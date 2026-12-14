@@ -21,6 +21,7 @@ async fn local_clean(local_reply: Value) -> std::process::Output {
             let request: Value = serde_json::from_str(line.trim()).unwrap();
             let response = match request["type"].as_str().unwrap() {
                 "health" => serde_json::to_value(Response::HealthReport {
+                    daemon_version: None,
                     home_scope: None,
                     protocol_version: PROTOCOL_VERSION,
                     pid: 1,

@@ -89,6 +89,7 @@ fn given_json_mode_should_produce_valid_json() {
 #[test]
 fn given_health_report_should_not_panic() {
     let resp = Response::HealthReport {
+        daemon_version: None,
         home_scope: None,
         pid: 42,
         uptime_seconds: 3600,

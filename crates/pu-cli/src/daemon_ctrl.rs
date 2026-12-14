@@ -1056,6 +1056,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let sock = tmp.path().join("old.sock");
             let reply = serde_json::to_string(&Response::HealthReport {
+                daemon_version: None,
                 home_scope: None,
                 pid: 1,
                 uptime_seconds: 0,
@@ -1120,6 +1121,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("old.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            daemon_version: None,
             home_scope: None,
             pid: 1,
             uptime_seconds: 0,
@@ -1151,6 +1153,7 @@ mod tests {
 
     fn health_reply(protocol_version: u32) -> String {
         serde_json::to_string(&Response::HealthReport {
+            daemon_version: None,
             home_scope: None,
             pid: 1,
             uptime_seconds: 0,
@@ -1353,6 +1356,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("old.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            daemon_version: None,
             home_scope: None,
             pid: 1,
             uptime_seconds: 0,
@@ -1492,6 +1496,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let sock = tmp.path().join("late.sock");
         let reply = serde_json::to_string(&Response::HealthReport {
+            daemon_version: None,
             home_scope: None,
             pid: 1,
             uptime_seconds: 0,

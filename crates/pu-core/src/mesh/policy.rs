@@ -39,6 +39,115 @@ pub const DEFAULT_READS: &[&str] = &[
 /// so an admin's narrowing of them holds. A local deny removes any read.
 pub const BASELINE_READS: &[&str] = &["health", "inventory", "resolve_agent", "agent_health"];
 
+/// Operation names that cover a group of requests (C42, Rev 2.8 ruling 2).
+/// Each is granted by name only, never by a default.
+///
+/// `projects`: `Init`, `AddProject`, `ReopenProject`, `ReorderProjects` on
+/// the target. Never project-scoped: a grant naming it with `projects` is
+/// refused.
+pub const OP_PROJECTS: &str = "projects";
+/// `machine_home`: `OpenMachineHome`, `SpawnMachineHome`, `SpawnShell`. A
+/// shell with the target owner's authority outside any project.
+pub const OP_MACHINE_HOME: &str = "machine_home";
+/// `push_register`: `PushRegister` and `PushUnregister` of this client's
+/// notification token on the target.
+pub const OP_PUSH_REGISTER: &str = "push_register";
+
+/// The presets an admin grants from Devices (C42): each expands into named
+/// operations in the signed policy, so no preset name is on the wire.
+pub mod presets {
+    /// Read everything, change nothing. An attach without `input` is
+    /// read-only (one `attach` op, ruling 1).
+    pub const VIEW: &[&str] = &[
+        "status",
+        "read",
+        "logs",
+        "health",
+        "inventory",
+        "resolve_agent",
+        "agent_health",
+        "subscribe_projects",
+        "subscribe_status",
+        "subscribe_workspace",
+        "subscribe_fs",
+        "attach",
+        "conversation_get",
+        "conversation_poll",
+        "conversation_subscribe",
+        "conversation_attachment_read",
+        "diff",
+        "pulse",
+        "fs_list",
+        "fs_stat",
+        "fs_read",
+        "channel_read",
+    ];
+    /// View, plus driving agents and terminals.
+    pub const CONTROL: &[&str] = &[
+        "input",
+        "resize",
+        "claim_size",
+        "spawn",
+        "kill",
+        "suspend",
+        "resume",
+        "rename",
+        "conversation_send",
+        "conversation_submit",
+        "conversation_submit_steered",
+        "conversation_steer",
+        "conversation_steer_tracked",
+        "conversation_unqueue",
+        "conversation_interrupt",
+        "conversation_respond",
+        "conversation_retry",
+        "conversation_compact",
+        "conversation_set_model",
+        "conversation_set_mode",
+        "conversation_set_effort",
+        "conversation_set_setting",
+        "conversation_action",
+        "channel_send",
+        "channel_edit",
+        "channel_react",
+    ];
+    /// Control, plus changing the computer: its projects, files, git and
+    /// shells (`machine_home` is here, not in Control: ruling 2).
+    pub const MANAGE: &[&str] = &[
+        super::OP_PROJECTS,
+        super::OP_MACHINE_HOME,
+        super::OP_PUSH_REGISTER,
+        "fs_write",
+        "fs_delete",
+        "git_exec",
+        "clone_project",
+        "cancel_clone",
+        "publish_project",
+        "create_worktree",
+        "nested_worktree",
+        "delete_worktree",
+        "delete_worktree_local",
+        "attach_file",
+    ];
+
+    /// The operations preset `name` (`view`, `control` or `manage`) grants,
+    /// each including the ones below it.
+    pub fn ops(name: &str) -> Option<Vec<String>> {
+        let layers: &[&[&str]] = match name {
+            "view" => &[VIEW],
+            "control" => &[VIEW, CONTROL],
+            "manage" => &[VIEW, CONTROL, MANAGE],
+            _ => return None,
+        };
+        Some(
+            layers
+                .iter()
+                .flat_map(|layer| layer.iter().map(|op| op.to_string()))
+                .collect(),
+        )
+    }
+}
+
 /// Grant targets for every computer or every device.
 pub const ALL_COMPUTERS: &str = "*computers";
 pub const ALL_DEVICES: &str = "*devices";
@@ -83,6 +192,12 @@ pub struct RosterEntry {
     pub name: String,
     pub cert_serial: String,
     pub admin: bool,
+    /// When the member's certificate expires, Unix seconds (C17 signs it;
+    /// Rev 2.8.1 ruling 8). Absent from entries signed before P5; an older
+    /// member ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cert_not_after: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +489,93 @@ pub fn authorize(
     } else {
         Decision::NotGranted
     }
+}
+
+/// One operation a member may call on another, as the signed policy says
+/// (C43's `MeshEffectiveGrants`). `projects: None` is every project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EffectiveOp {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub projects: Option<Vec<String>>,
+}
+
+/// What `from` may call on computer `to` by the signed policy at `now`: a
+/// hint for clients to grey out actions (C43). The target's `local.json`
+/// may narrow it further, and the target alone decides. `None` means
+/// everything (`from` is an admin); a revoked or unlisted `from` gets
+/// nothing but what an unlisted computer gets.
+pub fn effective_grants(
+    policy: &Policy,
+    from: &RosterEntry,
+    to: &str,
+    now: i64,
+) -> Option<Vec<EffectiveOp>> {
+    if policy.is_revoked(&from.id, &from.cert_serial) {
+        return Some(Vec::new());
+    }
+    if policy.member(&from.id).is_some_and(|entry| entry.admin) {
+        return None;
+    }
+    let peer = MemberCert {
+        member_id: from.id.clone(),
+        kind: from.kind,
+        mesh_id: policy.mesh_id.clone(),
+        serial: from.cert_serial.clone(),
+        spki: Vec::new(),
+        expires_at: i64::MAX,
+    };
+    let mut ops: Vec<EffectiveOp> = Vec::new();
+    let mut add = |op: &str, projects: Option<&Vec<String>>| match ops
+        .iter_mut()
+        .find(|known| known.op == op)
+    {
+        Some(known) => match (&mut known.projects, projects) {
+            (Some(_), None) => known.projects = None,
+            (Some(have), Some(more)) => {
+                for project in more {
+                    if !have.contains(project) {
+                        have.push(project.clone());
+                    }
+                }
+            }
+            (None, _) => {}
+        },
+        None => ops.push(EffectiveOp {
+            op: op.to_string(),
+            projects: projects.cloned(),
+        }),
+    };
+    if from.kind == MemberKind::Computer {
+        for op in BASELINE_READS {
+            add(op, None);
+        }
+    }
+    for grant in &policy.grants {
+        if matches_from(&grant.from, &peer)
+            && (grant.to == to || grant.to == ALL_COMPUTERS)
+            && grant.expires_at.is_none_or(|at| now < at)
+        {
+            for op in &grant.ops {
+                add(op, grant.projects.as_ref());
+            }
+        }
+    }
+    Some(ops)
+}
+
+/// Why a grant can't be signed as given (C42): `projects` is never scoped
+/// by project.
+pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
+    if grant.projects.is_some() && grant.ops.iter().any(|op| op == OP_PROJECTS) {
+        return Err(MeshError::Policy(format!(
+            "`{OP_PROJECTS}` adds and orders projects, so it can't be limited to projects: \
+             grant it without --projects"
+        )));
+    }
+    Ok(())
 }
 
 fn matches_from(from: &str, peer: &MemberCert) -> bool {

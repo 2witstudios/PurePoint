@@ -31,53 +31,7 @@ pub const DIALS: usize = 8;
 /// Per-computer deadline (ruling 4).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What one computer's row says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    /// This computer, read locally.
-    SelfLocal,
-    Ok,
-    Unreachable,
-    Timeout,
-    NotGranted,
-    Revoked,
-    Identity,
-    Version,
-    Expired,
-    /// Any other refusal or failure, with its code in the row.
-    Error,
-}
-
-impl State {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SelfLocal => "self",
-            Self::Ok => "ok",
-            Self::Unreachable => "unreachable",
-            Self::Timeout => "timeout",
-            Self::NotGranted => "not_granted",
-            Self::Revoked => "revoked",
-            Self::Identity => "identity",
-            Self::Version => "version",
-            Self::Expired => "expired",
-            Self::Error => "error",
-        }
-    }
-
-    /// The state an error code puts a computer in (C25, C26).
-    pub fn of_code(code: &str) -> Self {
-        match code {
-            "PEER_UNREACHABLE" => Self::Unreachable,
-            "not_granted" => Self::NotGranted,
-            "REVOKED" => Self::Revoked,
-            "PEER_IDENTITY" => Self::Identity,
-            // An older daemon there doesn't know the call.
-            "PEER_VERSION" | "PARSE_ERROR" => Self::Version,
-            "CERT_EXPIRED" => Self::Expired,
-            _ => Self::Error,
-        }
-    }
-}
+pub use pu_core::mesh::reach::State;
 
 /// One computer's row.
 #[derive(Debug, Clone)]
@@ -274,6 +228,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
             name: "this computer".into(),
             cert_serial: String::new(),
             admin: mesh.admin,
+            cert_not_after: None,
         });
     let others: Vec<RosterEntry> = policy
         .members
@@ -346,6 +301,7 @@ async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
         name: "this computer".into(),
         cert_serial: String::new(),
         admin: false,
+        cert_not_after: None,
     };
     let row = local_row(socket, &me).await;
     if json {

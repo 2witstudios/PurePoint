@@ -450,6 +450,7 @@ pub(crate) mod tests {
             machine_id: None,
             machine_identity_error: None,
             home_scope: None,
+            daemon_version: None,
         })
         .unwrap()
     }

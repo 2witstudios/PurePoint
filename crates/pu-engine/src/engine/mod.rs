@@ -952,6 +952,12 @@ impl Engine {
             | Request::MeshPeers
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
+            Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            // A stream the connection that sent it serves (ipc_server).
+            Request::SubscribeMesh => Response::error(
+                "INVALID_ARGUMENT",
+                "SubscribeMesh is served over a daemon connection",
+            ),
             // Relayed by the connection that sent it (ipc_server).
             Request::MeshPeerCall { .. } => Response::Error {
                 code: "INVALID_ARGUMENT".into(),
@@ -1616,6 +1622,7 @@ impl Engine {
                 .filter(|handle| handle.exit_rx.borrow().is_none())
                 .count(),
             home_scope,
+            daemon_version: Some(pu_core::VERSION.to_string()),
         }
     }
 

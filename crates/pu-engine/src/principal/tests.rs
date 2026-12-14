@@ -75,11 +75,7 @@ fn admin_samples() -> Vec<Request> {
     [
         json!({"type": "shutdown"}),
         json!({"type": "recover_run", "agent_id": "ag-x", "mark_interrupted": true}),
-        json!({"type": "add_project", "project_root": root, "scope": "s"}),
-        json!({"type": "init", "project_root": root}),
-        json!({"type": "reopen_project", "project_root": root}),
         json!({"type": "remove_project", "project_root": root, "suspend_agents": false}),
-        json!({"type": "reorder_projects", "project_roots": [root]}),
         json!({"type": "get_global_agent_settings"}),
         json!({"type": "update_global_agent_settings"}),
         json!({"type": "update_agent_config", "project_root": root, "agent_name": "claude", "remove": true}),
@@ -102,14 +98,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "save_trigger", "project_root": root, "name": "t", "on": "agent_idle",
                "sequence": [], "variables": {}, "scope": "local"}),
         json!({"type": "delete_trigger", "project_root": root, "name": "t", "scope": "local"}),
-        json!({"type": "push_register", "device": {"device_id": "device-0001", "label": "l",
-               "relay": "https://relay.invalid", "ticket": "t", "preview_key": "k"}}),
-        json!({"type": "push_unregister", "device_id": "device-0001"}),
         json!({"type": "push_devices"}),
         json!({"type": "push_test", "device_id": "device-0001"}),
-        json!({"type": "open_machine_home"}),
-        json!({"type": "spawn_machine_home", "scope": "s", "request_id": "r", "launch": health()}),
-        json!({"type": "spawn_shell", "cwd": "/"}),
         json!({"type": "point_guard_conversation", "authorization": "x", "session": "s",
                "request": health()}),
         json!({"type": "evaluate_hook_gate", "project_root": root, "worktree_path": root,
@@ -136,6 +126,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_peers"}),
         json!({"type": "mesh_hub_set", "member": "m-x", "addresses": ["h:1"]}),
         json!({"type": "mesh_presence"}),
+        json!({"type": "mesh_effective_grants", "member": "m-x"}),
+        json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
     .into_iter()
@@ -159,6 +151,7 @@ fn cert(member_id: &str) -> MemberCert {
 
 fn entry(member_id: &str, admin: bool) -> RosterEntry {
     RosterEntry {
+        cert_not_after: None,
         id: member_id.into(),
         kind: MemberKind::Computer,
         name: member_id.into(),
@@ -215,8 +208,44 @@ fn explicit_grant_samples() -> Vec<Request> {
         json!({"type": "cancel_clone", "request_id": "c1"}),
     ]
     .into_iter()
+    .chain(grouped_samples().into_iter().map(|(sample, _)| sample))
     .map(request)
     .collect()
+}
+
+/// The C42 requests (Rev 2.8 ruling 2) and the group name a grant names.
+fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
+    let root = "/nonexistent/mesh-ops";
+    vec![
+        (
+            json!({"type": "add_project", "project_root": root, "scope": "s"}),
+            "projects",
+        ),
+        (json!({"type": "init", "project_root": root}), "projects"),
+        (
+            json!({"type": "reopen_project", "project_root": root}),
+            "projects",
+        ),
+        (
+            json!({"type": "reorder_projects", "project_roots": [root]}),
+            "projects",
+        ),
+        (json!({"type": "open_machine_home"}), "machine_home"),
+        (
+            json!({"type": "spawn_machine_home", "scope": "s", "request_id": "r", "launch": health()}),
+            "machine_home",
+        ),
+        (json!({"type": "spawn_shell", "cwd": "/"}), "machine_home"),
+        (
+            json!({"type": "push_register", "device": {"device_id": "device-0001", "label": "l",
+                   "relay": "https://relay.invalid", "ticket": "t", "preview_key": "k"}}),
+            "push_register",
+        ),
+        (
+            json!({"type": "push_unregister", "device_id": "device-0001"}),
+            "push_register",
+        ),
+    ]
 }
 
 fn assert_not_granted(response: &Response) {
@@ -537,13 +566,75 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
 
 #[test]
 fn given_every_variant_should_name_its_operation_by_its_wire_tag() {
+    let grouped: BTreeSet<String> = grouped_samples()
+        .into_iter()
+        .map(|(sample, _)| sample["type"].as_str().unwrap().to_owned())
+        .collect();
     let samples = admin_samples()
         .into_iter()
         .chain(explicit_grant_samples())
-        .chain([request(health())]);
+        .chain([request(health())])
+        .filter(|sample| !grouped.contains(&tag_of(sample)));
     for sample in samples {
         assert_eq!(operation_name(&sample), tag_of(&sample));
     }
+}
+
+/// C42 (Rev 2.8 ruling 2): adding and ordering projects, machine Home and
+/// shells, and a client's own push token are each one grant by group name,
+/// which covers its requests and nothing else. Removing a project, listing
+/// push devices and test pushes stay local.
+#[test]
+fn given_a_c42_group_grant_should_cover_its_requests_only() {
+    for (sample, group) in grouped_samples() {
+        let sample = request(sample);
+        assert_eq!(operation_name(&sample), group, "{sample:?}");
+        assert!(ask(&[group], &sample).is_ok(), "{sample:?}");
+        // Its own tag is no grant (unless the group is named after it).
+        if tag_of(&sample) != group {
+            assert_eq!(ask(&[&tag_of(&sample)], &sample), Err(Denied::NotGranted));
+        }
+        let other = ["projects", "machine_home", "push_register"]
+            .into_iter()
+            .filter(|name| *name != group)
+            .collect::<Vec<_>>();
+        assert_eq!(ask(&other, &sample), Err(Denied::NotGranted), "{sample:?}");
+    }
+    for local in [
+        json!({"type": "remove_project", "project_root": "/p", "suspend_agents": false}),
+        json!({"type": "push_devices"}),
+        json!({"type": "push_test", "device_id": "device-0001"}),
+    ] {
+        let local = request(local);
+        assert_eq!(classify(&local), RequestClass::Admin, "{local:?}");
+        assert_eq!(
+            ask(&["projects", "machine_home", "push_register"], &local),
+            Err(Denied::NotGranted)
+        );
+    }
+}
+
+/// Every operation a preset grants is one a peer can call, by the name a
+/// grant uses (C42): a preset never names an admin request or a typo.
+#[test]
+fn given_the_presets_should_name_only_peer_operations() {
+    let names: BTreeSet<String> = PEER_OPERATIONS
+        .iter()
+        .map(|name| wire_tag(name))
+        .chain(["projects", "machine_home", "push_register"].map(String::from))
+        .collect();
+    let manage = pu_core::mesh::policy::presets::ops("manage").unwrap();
+    for op in &manage {
+        assert!(names.contains(op), "{op} is not a peer operation");
+    }
+    let control = pu_core::mesh::policy::presets::ops("control").unwrap();
+    assert!(
+        !control.iter().any(|op| op == "machine_home"),
+        "Manage only"
+    );
+    assert!(control.iter().any(|op| op == "input"));
+    let view = pu_core::mesh::policy::presets::ops("view").unwrap();
+    assert!(view.iter().any(|op| op == "attach") && !view.iter().any(|op| op == "input"));
 }
 
 /// Review #1: a deny naming projects refuses a request whose project this

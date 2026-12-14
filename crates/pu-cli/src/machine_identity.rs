@@ -97,6 +97,7 @@ mod tests {
 
     fn health(machine_id: Option<&str>, error: Option<&str>) -> Response {
         Response::HealthReport {
+            daemon_version: None,
             home_scope: None,
             pid: 1,
             uptime_seconds: 0,

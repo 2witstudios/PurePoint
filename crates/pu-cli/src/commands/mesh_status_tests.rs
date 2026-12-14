@@ -2,6 +2,7 @@ use super::*;
 
 fn computer(id: &str, name: &str) -> RosterEntry {
     RosterEntry {
+        cert_not_after: None,
         id: id.into(),
         kind: MemberKind::Computer,
         name: name.into(),

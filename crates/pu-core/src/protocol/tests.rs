@@ -686,6 +686,7 @@ fn given_project_order_should_round_trip() {
 fn given_health_report_should_round_trip() {
     let resp = Response::HealthReport {
         home_scope: None,
+        daemon_version: None,
         pid: 1234,
         uptime_seconds: 3600,
         protocol_version: PROTOCOL_VERSION,
@@ -3390,6 +3391,7 @@ fn given_health_report_machine_identity_should_be_additive_on_the_wire() {
     // Absent fields are skipped, so older clients see the same reply.
     let none = Response::HealthReport {
         home_scope: None,
+        daemon_version: None,
         pid: 1,
         uptime_seconds: 2,
         protocol_version: PROTOCOL_VERSION,
@@ -3402,6 +3404,7 @@ fn given_health_report_machine_identity_should_be_additive_on_the_wire() {
     assert!(json.get("machine_id").is_none() && json.get("machine_identity_error").is_none());
     let some = Response::HealthReport {
         home_scope: None,
+        daemon_version: None,
         pid: 1,
         uptime_seconds: 2,
         protocol_version: PROTOCOL_VERSION,
