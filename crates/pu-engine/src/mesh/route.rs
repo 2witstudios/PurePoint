@@ -8,6 +8,13 @@
 //!   server gets no session) and runs the hello.
 //! - A second request for a member while its dial is pending waits for it.
 //! - A session with no request channel open for 10 minutes is closed.
+//! - P4 (C38 Rev 2.7): the hub route is a candidate too. It starts
+//!   [`DialLimits::hub_delay`] after the first direct one (at once when
+//!   there is none), so a direct path gets the first chance; every route
+//!   ends in the same end-to-end handshake with the expected member. A
+//!   session on the hub route is replaced by a direct one when a direct
+//!   candidate answers later (tried at most once a minute); open channels
+//!   stay where they are.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -25,7 +32,7 @@ use tokio_rustls::client::TlsStream;
 use super::Identity;
 use super::edge::{client_config, system_clock};
 use super::peer::{Hello, Outbound, PeerError};
-use super::sessions::{Caps, Direction};
+use super::sessions::{Caps, Direction, RouteKind};
 use crate::engine::Engine;
 use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
 
@@ -42,6 +49,40 @@ pub struct DialLimits {
     pub stagger: Duration,
     /// A session with no request open this long is closed (10 min).
     pub idle: Duration,
+    /// The hub route starts this long after the first direct candidate
+    /// (C38 Rev 2.7 ruling 5: 750 ms).
+    pub hub_delay: Duration,
+    /// How often a session on the hub route tries a direct one (60 s).
+    pub upgrade_every: Duration,
+}
+
+/// Where a member may be reached (C38): its direct addresses, in order,
+/// and the hub's addresses, for a spliced session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Candidates {
+    pub direct: Vec<SocketAddr>,
+    pub hub: Vec<SocketAddr>,
+}
+
+impl From<&[SocketAddr]> for Candidates {
+    fn from(direct: &[SocketAddr]) -> Self {
+        Self {
+            direct: direct.to_vec(),
+            hub: Vec::new(),
+        }
+    }
+}
+
+impl<const N: usize> From<&[SocketAddr; N]> for Candidates {
+    fn from(direct: &[SocketAddr; N]) -> Self {
+        Self::from(&direct[..])
+    }
+}
+
+impl Candidates {
+    pub fn is_empty(&self) -> bool {
+        self.direct.is_empty() && self.hub.is_empty()
+    }
 }
 
 impl Default for DialLimits {
@@ -52,6 +93,8 @@ impl Default for DialLimits {
             race: 3,
             stagger: Duration::from_millis(250),
             idle: Duration::from_secs(10 * 60),
+            hub_delay: Duration::from_millis(750),
+            upgrade_every: Duration::from_secs(60),
         }
     }
 }
@@ -61,6 +104,7 @@ struct Reached {
     tls: TlsStream<TcpStream>,
     cert: MemberCert,
     address: SocketAddr,
+    route: RouteKind,
 }
 
 /// Dial one candidate: TCP, then TLS expecting `member_id`.
@@ -112,7 +156,12 @@ async fn attempt(
             format!("{address}: the server is not a computer"),
         ));
     }
-    Ok(Reached { tls, cert, address })
+    Ok(Reached {
+        tls,
+        cert,
+        address,
+        route: RouteKind::Direct,
+    })
 }
 
 /// The `Error` code a failed handshake is reported with.
@@ -137,51 +186,86 @@ fn classify(address: SocketAddr, error: &std::io::Error) -> PeerError {
 
 /// The error a dial reports when every candidate failed: the most telling
 /// one (an identity or expiry beats an unreachable address).
-fn most_telling(errors: Vec<PeerError>) -> PeerError {
+fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     let rank = |error: &PeerError| match error.code.as_str() {
         PEER_IDENTITY => 0,
         CERT_EXPIRED => 1,
         _ => 2,
     };
-    errors
+    let hub_down = hub_tried
+        && errors
+            .iter()
+            .any(|e| e.code == PEER_UNREACHABLE && e.message.starts_with("hub route:"));
+    let mut error = errors
         .into_iter()
         .min_by_key(rank)
-        .unwrap_or_else(|| PeerError::new(PEER_UNREACHABLE, "no address is known for this member"))
+        .unwrap_or_else(|| PeerError::new(PEER_UNREACHABLE, "no address is known for this member"));
+    // Ruling 8: one code for a call that found no route; the detail says
+    // the hub route was down too.
+    if hub_down && error.code == PEER_UNREACHABLE && !error.message.starts_with("hub route:") {
+        error.message = format!("{}; the hub route was down", error.message);
+    }
+    error
 }
 
-/// Race `candidates` for `member_id` (C23): the first TLS connection to
-/// that member wins.
+/// Race `candidates` for `member_id` (C23, C38): the first TLS connection
+/// to that member wins. Direct candidates go `race` at a time, `stagger`
+/// apart; hub candidates one at a time, from `hub_delay` after the first
+/// direct start (at once with none), outside the direct cap so a hung
+/// direct address never holds the hub route back.
 async fn race(
     identity: &Identity,
     member_id: &str,
-    candidates: &[SocketAddr],
+    candidates: &Candidates,
     limits: DialLimits,
 ) -> Result<Reached, PeerError> {
+    let started = Instant::now();
+    let hub_from = if candidates.direct.is_empty() {
+        Duration::ZERO
+    } else {
+        limits.hub_delay
+    };
     let mut running = JoinSet::new();
-    let mut next = 0;
+    let (mut next, mut next_hub) = (0, 0);
+    let mut hub_running = 0usize;
     let mut errors = Vec::new();
     let mut started_last: Option<Instant> = None;
     loop {
         // Start the next candidate once the stagger has passed, while fewer
         // than `race` are running.
-        let can_start = next < candidates.len() && running.len() < limits.race.max(1);
+        let direct_running = running.len() - hub_running;
+        let can_start = next < candidates.direct.len() && direct_running < limits.race.max(1);
         let wait = match (can_start, started_last) {
             (false, _) => None,
             (true, None) => Some(Duration::ZERO),
             (true, Some(last)) => Some(limits.stagger.saturating_sub(last.elapsed())),
         };
-        if running.is_empty() && wait.is_none() {
-            return Err(most_telling(errors));
+        let hub_wait = (next_hub < candidates.hub.len() && hub_running == 0)
+            .then(|| hub_from.saturating_sub(started.elapsed()));
+        if running.is_empty() && wait.is_none() && hub_wait.is_none() {
+            return Err(most_telling(errors, !candidates.hub.is_empty()));
         }
         tokio::select! {
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
-                running.spawn(attempt(identity.clone(), member_id.to_string(), candidates[next], limits));
+                running.spawn(attempt(identity.clone(), member_id.to_string(), candidates.direct[next], limits));
                 next += 1;
                 started_last = Some(Instant::now());
+            }
+            () = tokio::time::sleep(hub_wait.unwrap_or(Duration::ZERO)), if hub_wait.is_some() => {
+                let attempt = attempt(identity.clone(), member_id.to_string(), candidates.hub[next_hub], limits);
+                running.spawn(async move {
+                    attempt.await.map(|reached| Reached { route: RouteKind::Hub, ..reached })
+                        .map_err(|error| PeerError { message: format!("hub route: {}", error.message), ..error })
+                });
+                next_hub += 1;
+                hub_running += 1;
             }
             Some(done) = running.join_next(), if !running.is_empty() => match done {
                 Ok(Ok(reached)) => return Ok(reached),
                 Ok(Err(error)) => {
+                    if error.message.starts_with("hub route:") {
+                        hub_running = hub_running.saturating_sub(1);
+                    }
                     tracing::debug!(member_id, %error, "a mesh candidate failed");
                     errors.push(error);
                 }
@@ -194,8 +278,12 @@ async fn race(
 /// An outbound session and how much it is used.
 pub struct Route {
     pub session: Outbound,
+    /// Direct, or spliced by the hub (C38).
+    pub kind: RouteKind,
     open: AtomicUsize,
     idle_since: std::sync::Mutex<Instant>,
+    /// When a direct dial last tried to replace this hub route.
+    upgrade_tried: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Route {
@@ -252,9 +340,10 @@ impl Routes {
         &self,
         engine: &Arc<Engine>,
         member_id: &str,
-        candidates: &[SocketAddr],
+        candidates: impl Into<Candidates>,
         limits: DialLimits,
     ) -> Result<Arc<Route>, PeerError> {
+        let candidates: Candidates = candidates.into();
         self.start_reaper(engine, limits.idle);
         let gate = self
             .dialling
@@ -275,18 +364,73 @@ impl Routes {
                     .remove(member_id);
                 return Err(refusal(refused));
             }
+            self.maybe_upgrade(engine, member_id, &route, &candidates, limits);
             return Ok(route);
         }
+        let (session, kind) = dial_kind(engine, member_id, &candidates, limits).await?;
         let route = Arc::new(Route {
-            session: dial(engine, member_id, candidates, limits).await?,
+            session,
+            kind,
             open: AtomicUsize::new(0),
             idle_since: std::sync::Mutex::new(Instant::now()),
+            upgrade_tried: std::sync::Mutex::new(Some(Instant::now())),
         });
         self.routes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(member_id.to_string(), route.clone());
         Ok(route)
+    }
+
+    /// A session on the hub route tries a direct one in the background,
+    /// at most once a minute; on success new requests use it, and the hub
+    /// session idles out (C38).
+    fn maybe_upgrade(
+        &self,
+        engine: &Arc<Engine>,
+        member_id: &str,
+        route: &Arc<Route>,
+        candidates: &Candidates,
+        limits: DialLimits,
+    ) {
+        if route.kind != RouteKind::Hub || candidates.direct.is_empty() {
+            return;
+        }
+        {
+            let mut tried = route
+                .upgrade_tried
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if tried.is_some_and(|at| at.elapsed() < limits.upgrade_every) {
+                return;
+            }
+            *tried = Some(Instant::now());
+        }
+        let engine = engine.clone();
+        let member_id = member_id.to_string();
+        let direct = Candidates {
+            direct: candidates.direct.clone(),
+            hub: Vec::new(),
+        };
+        tokio::spawn(async move {
+            let Ok((session, kind)) = dial_kind(&engine, &member_id, &direct, limits).await else {
+                return;
+            };
+            let upgraded = Arc::new(Route {
+                session,
+                kind,
+                open: AtomicUsize::new(0),
+                idle_since: std::sync::Mutex::new(Instant::now()),
+                upgrade_tried: std::sync::Mutex::new(None),
+            });
+            tracing::info!(member_id, "a direct route replaced the hub route");
+            engine
+                .mesh_routes()
+                .routes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(member_id, upgraded);
+        });
     }
 
     fn open_route(&self, member_id: &str) -> Option<Arc<Route>> {
@@ -354,6 +498,18 @@ pub async fn dial(
     candidates: &[SocketAddr],
     limits: DialLimits,
 ) -> Result<Outbound, PeerError> {
+    dial_kind(engine, member_id, &Candidates::from(candidates), limits)
+        .await
+        .map(|(session, _)| session)
+}
+
+/// [`dial`] over direct and hub candidates (C38), saying which won.
+pub async fn dial_kind(
+    engine: &Engine,
+    member_id: &str,
+    candidates: &Candidates,
+    limits: DialLimits,
+) -> Result<(Outbound, RouteKind), PeerError> {
     // Take the ticket before loading identity and racing dials so a
     // revocation or leave+rejoin while dialling cannot register the stale
     // connection.
@@ -380,6 +536,7 @@ pub async fn dial(
             }
             _ => PeerError::new(PEER_UNREACHABLE, "the session could not register"),
         })?;
+    engine.mesh_sessions().set_route(guard.id, reached.route);
     Outbound::start(
         reached.tls,
         reached.cert,
@@ -388,6 +545,7 @@ pub async fn dial(
         limits.hello,
     )
     .await
+    .map(|session| (session, reached.route))
 }
 
 pub(crate) fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {
@@ -403,13 +561,31 @@ mod tests {
 
     #[test]
     fn given_failed_candidates_should_report_the_most_telling_error() {
-        let error = most_telling(vec![
-            PeerError::new(PEER_UNREACHABLE, "a"),
-            PeerError::new(PEER_IDENTITY, "b"),
-            PeerError::new(CERT_EXPIRED, "c"),
-        ]);
+        let error = most_telling(
+            vec![
+                PeerError::new(PEER_UNREACHABLE, "a"),
+                PeerError::new(PEER_IDENTITY, "b"),
+                PeerError::new(CERT_EXPIRED, "c"),
+            ],
+            false,
+        );
         assert_eq!(error.code, PEER_IDENTITY);
-        assert_eq!(most_telling(Vec::new()).code, PEER_UNREACHABLE);
+        assert_eq!(most_telling(Vec::new(), false).code, PEER_UNREACHABLE);
+        // Ruling 8: no route at all is PEER_UNREACHABLE, saying the hub
+        // route was down too.
+        let both = most_telling(
+            vec![
+                PeerError::new(PEER_UNREACHABLE, "10.0.0.2:47950: refused"),
+                PeerError::new(PEER_UNREACHABLE, "hub route: 1.2.3.4:47950: closed"),
+            ],
+            true,
+        );
+        assert_eq!(both.code, PEER_UNREACHABLE);
+        assert!(
+            both.message.contains("the hub route was down"),
+            "{}",
+            both.message
+        );
     }
 
     /// C21 Rev 2.5.2: a server refusing our SNI answers `access_denied`

@@ -432,3 +432,149 @@ async fn given_a_target_at_its_session_cap_should_refuse_the_dial_back() {
     })
     .await;
 }
+
+/// Three computers: H the hub, A and B linked to it; A listens.
+async fn hub_mesh() -> (
+    MeshComputer,
+    MeshComputer,
+    MeshComputer,
+    SocketAddr,
+    SocketAddr,
+) {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    let a_address = listen(&a).await;
+    set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
+    start_link(&a);
+    start_link(&b);
+    until("both link", || {
+        hub.engine.mesh_hub_links().is_linked(&a.member_id)
+            && hub.engine.mesh_hub_links().is_linked(&b.member_id)
+    })
+    .await;
+    (hub, a, b, hub_address, a_address)
+}
+
+/// A TCP listener that accepts and never answers: a direct candidate that
+/// hangs until the handshake deadline.
+async fn black_hole() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = listener.accept().await {
+            held.push(tcp);
+        }
+    });
+    address
+}
+
+/// C38: with only the hub route, the router reaches A through it and
+/// marks the session `hub`; a hung direct candidate costs only the hub
+/// delay (750 ms), not its 5 s deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hung_direct_candidate_should_win_on_the_hub_route_after_its_delay() {
+    let (_hub, a, b, hub_address, _) = hub_mesh().await;
+    let candidates = crate::mesh::route::Candidates {
+        direct: vec![black_hole().await],
+        hub: vec![hub_address],
+    };
+    let started = tokio::time::Instant::now();
+    let route = b
+        .engine
+        .mesh_routes()
+        .route(
+            &b.engine,
+            &a.member_id,
+            candidates,
+            crate::mesh::route::DialLimits::default(),
+        )
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Hub);
+    assert!(
+        took >= Duration::from_millis(700) && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+    let status = b.engine.handle_request(Request::MeshStatus).await;
+    let Response::MeshResult {
+        sessions: Some(sessions),
+        ..
+    } = status
+    else {
+        panic!("{status:?}")
+    };
+    assert_eq!(sessions[0].route.as_deref(), Some("hub"), "{sessions:?}");
+}
+
+/// C36/C38: A's reported address reaches B through presence and is dialled
+/// directly; it wins before the hub route starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_reported_address_should_win_directly_before_the_hub_route() {
+    let (_hub, a, b, _, a_address) = hub_mesh().await;
+    until("B sees A's address", || {
+        b.engine
+            .mesh_link()
+            .presence()
+            .iter()
+            .any(|entry| entry.member_id == a.member_id && !entry.addresses.is_empty())
+    })
+    .await;
+    let candidates = b.engine.mesh_candidates(&a.member_id).await;
+    assert_eq!(candidates.direct, vec![a_address]);
+    assert!(!candidates.hub.is_empty());
+    let route = b.engine.mesh_route(&a.member_id).await.unwrap();
+    assert_eq!(route.kind, crate::mesh::sessions::RouteKind::Direct);
+}
+
+/// C38: a session on the hub route is replaced by a direct one when a
+/// direct candidate answers later; the hub session is left to idle out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_route_should_upgrade_to_direct_when_one_answers() {
+    let (_hub, a, b, hub_address, a_address) = hub_mesh().await;
+    let limits = crate::mesh::route::DialLimits {
+        upgrade_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let routes = b.engine.mesh_routes();
+    let first = routes
+        .route(
+            &b.engine,
+            &a.member_id,
+            crate::mesh::route::Candidates {
+                direct: vec![],
+                hub: vec![hub_address],
+            },
+            limits,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.kind, crate::mesh::sessions::RouteKind::Hub);
+    let with_direct = crate::mesh::route::Candidates {
+        direct: vec![a_address],
+        hub: vec![hub_address],
+    };
+    let again = routes
+        .route(&b.engine, &a.member_id, with_direct.clone(), limits)
+        .await
+        .unwrap();
+    assert!(
+        Arc::ptr_eq(&again, &first),
+        "the open hub route serves this request"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let now = routes
+            .route(&b.engine, &a.member_id, with_direct.clone(), limits)
+            .await
+            .unwrap();
+        if now.kind == crate::mesh::sessions::RouteKind::Direct {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never upgraded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

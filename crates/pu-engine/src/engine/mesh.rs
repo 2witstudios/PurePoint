@@ -321,7 +321,58 @@ impl Engine {
     /// The addresses to dial `member_id` at (C23): the kept ones first, each
     /// resolved and held to the address rule, then those DNS-SD found for
     /// this mesh.
-    pub(crate) async fn mesh_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
+    /// Where `member_id` may be reached (C23, C38): explicit peers, DNS-SD,
+    /// then the addresses the hub reports for it (LANP-checked here, and
+    /// never the observed one, ruling 6) as direct candidates; and the
+    /// hub's own addresses, for a spliced session, when the policy names a
+    /// hub other than this computer (the hub itself is reached directly at
+    /// its addresses).
+    pub(crate) async fn mesh_candidates(&self, member_id: &str) -> crate::mesh::route::Candidates {
+        let mut direct = self.mesh_direct_candidates(member_id).await;
+        let reported: Vec<String> = if self.is_mesh_hub() {
+            self.mesh_hub_links.presence()
+        } else {
+            self.mesh_link.presence()
+        }
+        .into_iter()
+        .filter(|entry| entry.member_id == member_id)
+        .flat_map(|entry| entry.addresses)
+        .collect();
+        for address in crate::mesh::link::dialable(&reported) {
+            if !direct.contains(&address) {
+                direct.push(address);
+            }
+        }
+        let mut hub = Vec::new();
+        let me = self
+            .mesh_identity()
+            .ok()
+            .map(|identity| identity.me.member_id);
+        if let Some(policy) = self.mesh_policy()
+            && let Some(hub_id) = &policy.hub
+            && Some(hub_id) != me.as_ref()
+        {
+            let mut resolved = Vec::new();
+            for address in &policy.hub_addresses {
+                if let Ok(found) = tokio::net::lookup_host(address.as_str()).await {
+                    resolved.extend(found.filter(|a| !a.ip().is_unspecified()));
+                }
+            }
+            if hub_id == member_id {
+                // The hub answers its own name at its front door.
+                for address in resolved {
+                    if !direct.contains(&address) {
+                        direct.push(address);
+                    }
+                }
+            } else {
+                hub = resolved;
+            }
+        }
+        crate::mesh::route::Candidates { direct, hub }
+    }
+
+    async fn mesh_direct_candidates(&self, member_id: &str) -> Vec<std::net::SocketAddr> {
         let hints = self
             .mesh
             .get()
@@ -382,7 +433,7 @@ impl Engine {
             ));
         }
         self.mesh_routes
-            .route(self, &member_id, &candidates, Default::default())
+            .route(self, &member_id, candidates, Default::default())
             .await
     }
 
