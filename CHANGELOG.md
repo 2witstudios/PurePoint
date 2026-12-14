@@ -30,6 +30,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+- A mesh can have a hub: `pu mesh hub on --address <host:port>` on an admin makes this computer the hub (`pu mesh hub set <computer> --address …` names another, `pu mesh hub off` removes it). Every other computer keeps one link to the hub, reconnecting by itself after network loss, sleep or a hub restart, and gets new mesh policies through it. `pu mesh hub presence` shows who the hub reports online, and `pu mesh status` shows the hub and whether this computer is linked. Losing the hub never stops a computer's agents.
+
 ## [0.15.1] — 2026-12-14
 
 ### Added
