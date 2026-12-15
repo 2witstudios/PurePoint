@@ -704,7 +704,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         let session = try await open(port)
         defer { session.close() }
         XCTAssertEqual(session.hello, MeshDeviceHello(features: ["terminals"], policyVersion: 8))
-        XCTAssertTrue(session.policyIsNewer, "the hello's policy 8 is newer than the cached 7: the caller refreshes")
+        XCTAssertEqual(session.policyNotice, .newer(ours: 7, theirs: 8), "the hello's policy 8 is newer than the cached 7")
         XCTAssertEqual(session.route, "127.0.0.1:\(port)")
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")
         XCTAssertNil(server.proofSignature)
@@ -766,7 +766,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         defer { session.close() }
         XCTAssertNil(server.proofSignature)
         XCTAssertTrue(try XCTUnwrap(server.request).hasPrefix("GET /v1 HTTP/1.1"), "nothing ahead of the upgrade")
-        XCTAssertTrue(session.policyIsNewer)
+        XCTAssertEqual(session.policyNotice, .newer(ours: 7, theirs: 8))
     }
 
     /// Review 1, the other way: a B2 certificate never dials without its proof, and never with
@@ -869,7 +869,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         defer { server.stop() }
         let session = try await open(port)
         defer { session.close() }
-        XCTAssertFalse(session.policyIsNewer)
+        XCTAssertNil(session.policyNotice)
     }
 
     func testGivenAHelloForAnotherComputerTheSessionShouldEnd() async throws {

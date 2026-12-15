@@ -834,6 +834,8 @@ struct HomeView: View {
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
+    /// Replaces the Point Guard row: a mesh device session has no Point Guard chat.
+    var header: AnyView? = nil
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
     @State private var launchTarget: WorkspaceTarget?
@@ -847,7 +849,7 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                pointGuardRow
+                if let header { header } else { pointGuardRow }
                 notices
                 if model.permission != .off {
                     // Project-first (MESH-TREE.3): project → checkout (branch, computer badge) →

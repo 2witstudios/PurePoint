@@ -75,6 +75,14 @@ enum AttachmentImport {
 
 struct ConnectionView: View {
     @ObservedObject var model: ChatModel
+    @ObservedObject var mesh: PhoneMesh
+    @ObservedObject var membership: MeshMembershipModel
+    @State private var joining: MeshJoinTarget?
+    /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
+    @State private var afterScanner: MeshJoinTarget?
+    init(model: ChatModel, mesh: PhoneMesh) {
+        self.model = model; self.mesh = mesh; membership = mesh.membership
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var enrollment = ""
     @State private var showScanner = false
@@ -131,6 +139,7 @@ struct ConnectionView: View {
                     }.listRowBackground(Theme.surface)
                     PhonePushSection()
                 }
+                PhoneMeshSections(mesh: mesh, showJoin: { joining = MeshJoinTarget(invite: nil) })
                 Section {
                     Button { Task { await openScanner() } } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
                         .disabled(requestingCamera || model.pairing).accessibilityIdentifier("devices-add-scan")
@@ -146,7 +155,7 @@ struct ConnectionView: View {
                     }
                     if let error = model.pairingError { Text(error).foregroundStyle(Theme.danger).textSelection(.enabled) }
                 } header: { Text(model.machines.isEmpty ? "Add computer" : "Add another computer") } footer: {
-                    Text("On a Mac, open Devices in PurePoint and choose Add device. On Linux, run pu phone pair, or pu phone pair --text for a code to paste. Keep this iPhone on the same Wi-Fi or Tailscale network as the computer.")
+                    Text("On a Mac, open Devices in PurePoint and choose Add device. On Linux, run pu phone pair, or pu phone pair --text for a code to paste. To join a mesh, scan the invite a mesh computer shows. Keep this iPhone on the same Wi-Fi or Tailscale network as the computer.")
                 }.listRowBackground(Theme.surface)
                 if let error = model.error { Section { Label { Text(error).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning) } }.listRowBackground(Theme.surface) }
             }
@@ -162,18 +171,41 @@ struct ConnectionView: View {
             } message: {
                 Text("Choose a name to recognize this computer on your iPhone. Up to 60 characters.")
             }
-            .sheet(isPresented: $showScanner) {
-                PairingScannerView { code in
-                    showScanner = false; model.pair(code)
+            .sheet(isPresented: $showScanner, onDismiss: {
+                // One sheet can't present while another is dismissing; present the join after.
+                if let next = afterScanner { afterScanner = nil; joining = next }
+            }) {
+                PairingScannerView { scan in
+                    showScanner = false; accept(scan, scanned: true)
                 }
             }
+            .sheet(item: $joining) { target in
+                NavigationStack { MeshJoinView(model: membership, invite: target.invite, done: { joining = nil }) }
+            }
+            .onAppear { membership.resumePendingJoin() }
+            .onReceive(mesh.connection.$computer.dropFirst()) { computer in if computer != nil { dismiss() } }
         }
     }
-    /// Paste and manual entry share the scanner's validation through `PairingCode.read`.
+    /// Paste and manual entry share the scanner's validation through `PhoneScan.read`.
     @MainActor private func pairPasted(_ text: String) {
-        switch PairingCode.read(text, from: .pasted) {
-        case .success(let code): enrollment = ""; model.pair(code)
+        switch PhoneScan.read(text, from: .pasted) {
+        case .success(let scan): enrollment = ""; accept(scan)
         case .failure(let failure): model.pairingError = failure.message
+        }
+    }
+    @MainActor private func accept(_ scan: PhoneScan, scanned: Bool = false) {
+        switch scan {
+        case .pairing(let code): model.pair(code)
+        case .meshInvite(let invite):
+            guard membership.membership == nil else {
+                model.pairingError = "This iPhone is already in a mesh. Leave it first to join another."
+                return
+            }
+            model.pairingError = nil
+            // A join already under way is shown, not replaced.
+            let target = MeshJoinTarget(invite: membership.isJoining ? nil : invite)
+            membership.acknowledge()
+            if scanned { afterScanner = target } else { joining = target }
         }
     }
     @MainActor private func pasteFromClipboard() {
@@ -181,6 +213,10 @@ struct ConnectionView: View {
         pairPasted(text)
     }
     @MainActor private func openScanner() async {
+        #if DEBUG
+        // UI tests: the simulator has no camera scanner; `TestScan` stands in for it.
+        if TestScan.payload != nil { showScanner = true; return }
+        #endif
         guard DataScannerViewController.isSupported else { model.pairingError = "QR scanning is unavailable on this device. Tap Paste code or enter the code manually (including in the simulator)."; return }
         requestingCamera = true
         defer { requestingCamera = false }
@@ -194,17 +230,17 @@ struct ConnectionView: View {
 private struct PairingScannerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
-    let onPair: (PairingCode) -> Void
+    let onScan: (PhoneScan) -> Void
     var body: some View {
         NavigationStack {
-            QRScanner(onPair: onPair, onError: { error = $0 })
+            scanner
                 .ignoresSafeArea(edges: .bottom)
                 .overlay {
                     VStack(spacing: 0) {
                         Spacer()
                         Viewfinder().stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round)).frame(width: 236, height: 236)
                         Spacer()
-                        Text("Point at the pairing QR on your computer").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
+                        Text("Point at the pairing or mesh invite QR on your computer").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .safeAreaInset(edge: .bottom) {
@@ -216,6 +252,32 @@ private struct PairingScannerView: View {
         }
     }
 }
+
+extension PairingScannerView {
+    @ViewBuilder fileprivate var scanner: some View {
+        #if DEBUG
+        if let payload = TestScan.payload {
+            Button("Scan the test code") {
+                switch PhoneScan.read(payload, from: .scanned) {
+                case .success(let scan): onScan(scan)
+                case .failure(let failure): error = failure.message
+                }
+            }.accessibilityIdentifier("test-scan")
+        } else {
+            QRScanner(onScan: onScan, onError: { error = $0 })
+        }
+        #else
+        QRScanner(onScan: onScan, onError: { error = $0 })
+        #endif
+    }
+}
+
+#if DEBUG
+/// A QR payload a UI test gives in place of the camera (`PUREPOINT_TEST_SCAN`).
+enum TestScan {
+    static var payload: String? { ProcessInfo.processInfo.environment["PUREPOINT_TEST_SCAN"] }
+}
+#endif
 
 /// Four rounded corner brackets marking where to hold the QR code.
 private struct Viewfinder: Shape {
@@ -234,22 +296,22 @@ private struct Viewfinder: Shape {
 }
 
 private struct QRScanner: UIViewControllerRepresentable {
-    let onPair: (PairingCode) -> Void
+    let onScan: (PhoneScan) -> Void
     let onError: (String) -> Void
     func makeUIViewController(context: Context) -> ScannerController {
-        ScannerController(onPair: onPair, onError: onError)
+        ScannerController(onScan: onScan, onError: onError)
     }
     func updateUIViewController(_ uiViewController: ScannerController, context: Context) {}
     static func dismantleUIViewController(_ uiViewController: ScannerController, coordinator: ()) { uiViewController.scanner.stopScanning() }
 
     final class ScannerController: UIViewController, DataScannerViewControllerDelegate {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .accurate, recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isPinchToZoomEnabled: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
-        private let onPair: (PairingCode) -> Void
+        private let onScan: (PhoneScan) -> Void
         private let onError: (String) -> Void
         private var finished = false
         private var lastPayload: String?
-        init(onPair: @escaping (PairingCode) -> Void, onError: @escaping (String) -> Void) {
-            self.onPair = onPair; self.onError = onError
+        init(onScan: @escaping (PhoneScan) -> Void, onError: @escaping (String) -> Void) {
+            self.onScan = onScan; self.onError = onError
             super.init(nibName: nil, bundle: nil)
         }
         required init?(coder: NSCoder) { fatalError("Not used") }
@@ -275,8 +337,12 @@ private struct QRScanner: UIViewControllerRepresentable {
             for item in items {
                 guard case .barcode(let barcode) = item, let payload = barcode.payloadStringValue, payload != lastPayload else { continue }
                 lastPayload = payload
-                guard case .success(let code) = PairingCode.read(payload, from: .scanned) else { onError("This code is expired or unsupported. Create a new pairing code on the computer."); continue }
-                finished = true; scanner.stopScanning(); onPair(code); return
+                let scan: PhoneScan
+                switch PhoneScan.read(payload, from: .scanned) {
+                case .success(let read): scan = read
+                case .failure(let failure): onError(failure.message); continue
+                }
+                finished = true; scanner.stopScanning(); onScan(scan); return
             }
         }
     }

@@ -60,6 +60,8 @@ private struct DevicesList: View {
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
 
+            MeshDevicesBox(mesh: appState.deviceMesh)
+
             if chat.pairedMacs.selected != nil {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
