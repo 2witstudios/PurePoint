@@ -590,10 +590,13 @@ async fn given_a_parked_connection_whose_bridge_went_should_use_the_next() {
     let (_listener, address) = listen(&a).await;
     let path = crate::mesh::device::socket_path(&a.engine).unwrap();
     let endpoint = pu_transport::Endpoint::for_socket(&path).unwrap();
+    let mut tries = 0;
     let gone = loop {
         if let Ok(stream) = pu_transport::connect(&endpoint).await {
             break stream;
         }
+        tries += 1;
+        assert!(tries < 200, "the daemon serves the hand-off socket");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     for _ in 0..100 {
