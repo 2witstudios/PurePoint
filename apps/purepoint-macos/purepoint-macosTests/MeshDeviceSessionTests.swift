@@ -154,6 +154,77 @@ final class MeshDeviceTrustTests: XCTestCase {
     }
 }
 
+// MARK: - Ruling 34: the Secure Enclave key in the certificate
+
+/// A policy envelope signed by the fixture root, listing `device` with `cert`.
+private nonisolated func envelope(device: String, cert: Data) throws -> Data {
+    let policy: [String: Any] = [
+        "mesh_id": F.meshId, "name": "home", "version": 7, "issued_at": 1_796_000_000, "hub": NSNull(), "revoked": [],
+        "grants": [], "members": [
+            ["id": F.computer, "kind": "computer", "name": "studio", "cert_serial": "01", "admin": true],
+            ["id": device, "kind": "device", "name": "iphone", "cert_serial": try XCTUnwrap(X509(der: cert)).serialHex, "admin": false],
+        ],
+    ]
+    let sig = try P256.Signing.PrivateKey(rawRepresentation: F.rootKey).signature(for: try MeshJSON.canonical(policy))
+    return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy,
+                                                      "sig": sig.derRepresentation.base64EncodedString()])
+}
+
+private nonisolated func pem(_ der: Data) -> String {
+    "-----BEGIN CERTIFICATE-----\n" + der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        + "\n-----END CERTIFICATE-----\n"
+}
+
+final class MeshEnclaveCertificateTests: XCTestCase {
+    private let tlsKey = SoftwareKey(try! P256.Signing.PrivateKey(rawRepresentation: F.deviceKey))
+    private let enclaveKey = SoftwareKey(try! P256.Signing.PrivateKey(rawRepresentation: F.otherDeviceKey))
+
+    private func spki(_ key: SoftwareKey) throws -> Data { try XCTUnwrap(MeshMemberID.p256SPKI(x963: key.publicKeyX963())) }
+
+    func testGivenTheExtensionTheMemberIDShouldDeriveFromTheEnclaveKey() throws {
+        XCTAssertEqual(try XCTUnwrap(X509(der: F.b2DeviceCert)).enclave, .present(try spki(enclaveKey)))
+        XCTAssertEqual(try XCTUnwrap(X509(der: F.deviceCert)).enclave, .absent)
+        let member = try MeshCertificates.verifySessionMember(root: F.root, member: F.b2DeviceCert, meshID: F.meshId, now: fixtureNow).get()
+        XCTAssertEqual(member.memberID, F.otherDevice, "the Secure Enclave key's ID, not the TLS key's")
+        XCTAssertEqual(member.spki, try spki(tlsKey))
+        XCTAssertEqual(member.enclaveSPKI, try spki(enclaveKey))
+        XCTAssertNil(try MeshCertificates.verifySessionMember(root: F.root, member: F.deviceCert, meshID: F.meshId, now: fixtureNow)
+            .get().enclaveSPKI)
+    }
+
+    func testGivenTheExtensionOnAComputerOrMalformedShouldRefuse() {
+        XCTAssertEqual(MeshCertificates.verifySessionMember(root: F.root, member: F.b2ComputerCert, meshID: F.meshId, now: fixtureNow)
+            .map(\.memberID), .failure(.keyMismatch), "only a device carries a Secure Enclave key")
+        XCTAssertEqual(trust().verifyComputer(chain: [F.b2ComputerCert], computer: "m-llvpyfvlix2oh4bq", now: fixtureNow).map(\.memberID),
+                       .failure(.keyMismatch))
+        XCTAssertEqual(MeshCertificates.verifySessionMember(root: F.root, member: F.b2MalformedCert, meshID: F.meshId, now: fixtureNow)
+            .map(\.memberID), .failure(.malformed))
+    }
+
+    /// The approval of a B2 request: the certificate is over the TLS key and names the Secure
+    /// Enclave key the request did.
+    func testGivenB2TheApprovalShouldCarryTheRequestsEnclaveKey() throws {
+        let invite = MeshInvite(meshID: F.meshId, rootSHA256: MeshCertificates.hexSHA256(F.root), computer: F.computer, name: "studio",
+                                endpoints: ["192.168.1.20:47950"], hub: [], token: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+                                expiresAt: fixtureNow + 120)
+        let b2 = try MeshEnclaveProofJoinSigner(tlsKey: tlsKey, enclaveKey: enclaveKey)
+            .signedJoinRequest(name: "iphone", issuedAt: fixtureNow, nonce: Data(count: 16))
+        XCTAssertEqual(b2.memberID, F.otherDevice)
+        func bundle(_ cert: Data, device: String) throws -> MeshJoinBundle {
+            MeshJoinBundle(memberCertPEM: pem(cert), rootCertPEM: pem(F.root), policyEnvelope: try envelope(device: device, cert: cert))
+        }
+        let approved = MeshCertificates.verifyBundle(try bundle(F.b2DeviceCert, device: F.otherDevice), invite: invite, request: b2, now: fixtureNow)
+        XCTAssertEqual(approved.map(\.memberID), .success(F.otherDevice))
+        // A certificate without the extension isn't this B2 device's.
+        XCTAssertEqual(MeshCertificates.verifyBundle(try bundle(F.deviceCert, device: F.device), invite: invite, request: b2, now: fixtureNow)
+            .map(\.memberID), .failure(.wrongDevice))
+        // An outcome A request (TLS key only) isn't approved by a certificate naming another enclave key.
+        let a = try MeshKeyJoinSigner(key: tlsKey).signedJoinRequest(name: "iphone", issuedAt: fixtureNow, nonce: Data(count: 16))
+        XCTAssertEqual(MeshCertificates.verifyBundle(try bundle(F.b2DeviceCert, device: F.otherDevice), invite: invite, request: a, now: fixtureNow)
+            .map(\.memberID), .failure(.wrongDevice))
+    }
+}
+
 // MARK: - The upgrade
 
 final class MeshDeviceUpgradeTests: XCTestCase {

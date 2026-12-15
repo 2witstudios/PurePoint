@@ -265,6 +265,8 @@ nonisolated struct MeshMemberCertificate: Equatable, Sendable {
     let spki: Data
     let notBefore: Int64
     let notAfter: Int64
+    /// B2's Secure Enclave key (ruling 34), the SPKI the member ID derives from; nil under A.
+    var enclaveSPKI: Data? = nil
 }
 
 /// Why a certificate or an approval was refused.
@@ -322,13 +324,15 @@ nonisolated enum MeshCertificates {
         case let .failure(failure): return .failure(failure)
         }
         let member: MeshMemberCertificate
-        // Under B2 the member ID derives from the Secure Enclave key, not the certificate's (ruling 20).
-        let identity = request.identitySPKI == request.certificateSPKI ? nil : request.identitySPKI
-        switch verifySessionMember(root: rootDER, member: memberDER, meshID: invite.meshID, now: now, identitySPKI: identity) {
+        switch verifySessionMember(root: rootDER, member: memberDER, meshID: invite.meshID, now: now) {
         case let .success(checked): member = checked
         case let .failure(failure): return .failure(failure)
         }
-        guard member.kind == .device, member.memberID == request.memberID, member.spki == request.certificateSPKI
+        // Under B2 the certificate carries the Secure Enclave key the request named (rulings 20 and
+        // 34); under A it carries none.
+        let enclave = request.identitySPKI == request.certificateSPKI ? nil : request.identitySPKI
+        guard member.kind == .device, member.memberID == request.memberID, member.spki == request.certificateSPKI,
+              member.enclaveSPKI == enclave
         else { return .failure(.wrongDevice) }
         return verifyPolicy(bundle.policyEnvelope, rootSPKI: rootSPKI, meshID: invite.meshID, member: member).map { version in
             MeshEnrollment(meshID: invite.meshID, memberID: member.memberID, memberCertDER: memberDER, rootCertDER: rootDER,
@@ -344,10 +348,11 @@ nonisolated enum MeshCertificates {
 
     /// `pu_core::mesh::root::verify_session_member`: a certificate up to five minutes before its
     /// `not_before` is accepted, one at or past its `not_after` never is; then the chain to `root`,
-    /// both EKUs, the `pu://<mesh>/<kind>/<id>` binding, and the member ID derived from the key
-    /// (`identitySPKI` when the ID comes from another key, B2).
-    static func verifySessionMember(root: Data, member: Data, meshID: String, now: Int64,
-                                    identitySPKI: Data? = nil) -> Result<MeshMemberCertificate, MeshCertificateFailure> {
+    /// both EKUs, the `pu://<mesh>/<kind>/<id>` binding, and the member ID derived from the key: a
+    /// B2 device's from the Secure Enclave key in its extension (ruling 34), which only a device
+    /// certificate may carry.
+    static func verifySessionMember(root: Data, member: Data, meshID: String,
+                                    now: Int64) -> Result<MeshMemberCertificate, MeshCertificateFailure> {
         guard let cert = X509(der: member), let commonName = cert.commonName, cert.spki.count == 91,
               MeshMemberID.p256SPKI(x963: cert.spki.suffix(65)) == cert.spki
         else { return .failure(.malformed) }
@@ -362,10 +367,14 @@ nonisolated enum MeshCertificates {
         guard let kind = [MeshMemberCertificate.Kind.computer, .device].first(where: {
             cert.uris.contains("pu://\(meshID)/\($0.rawValue)/\(commonName)")
         }) else { return .failure(.notAMember) }
+        if case .malformed = cert.enclave { return .failure(.malformed) }
+        let enclave: Data? = if case let .present(spki) = cert.enclave { spki } else { nil }
+        if enclave != nil, kind != .device { return .failure(.keyMismatch) }
         let prefix: MeshMemberID.Prefix = kind == .computer ? .computer : .device
-        guard MeshMemberID.derive(prefix, spki: identitySPKI ?? cert.spki) == commonName else { return .failure(.keyMismatch) }
+        guard MeshMemberID.derive(prefix, spki: enclave ?? cert.spki) == commonName else { return .failure(.keyMismatch) }
         return .success(MeshMemberCertificate(memberID: commonName, kind: kind, meshID: meshID, serial: cert.serialHex,
-                                              spki: cert.spki, notBefore: cert.notBefore, notAfter: cert.notAfter))
+                                              spki: cert.spki, notBefore: cert.notBefore, notAfter: cert.notAfter,
+                                              enclaveSPKI: enclave))
     }
 
     /// The policy version, when the envelope is format 1, ES256 and signed by the root over its
@@ -443,6 +452,21 @@ nonisolated struct X509 {
     let spki: Data
     let uris: [String]
     let extendedKeyUsages: [String]
+    /// B2's Secure Enclave key extension (ruling 34).
+    let enclave: Enclave
+
+    enum Enclave: Equatable {
+        case absent
+        /// The extension's SPKI: one DER SubjectPublicKeyInfo of a P-256 key, nothing after it.
+        case present(Data)
+        /// The extension is there but isn't one P-256 SPKI, or appears twice.
+        case malformed
+    }
+
+    /// OID 2.25.31565491684413047661678529808063948213 (ruling 34), compared as its content bytes:
+    /// its UUID arc is past what `oid(_:)` decodes.
+    static let enclaveSPKIOID: [UInt8] = [0x69, 0xAF, 0xBF, 0xA5, 0xB9, 0xB0, 0x8A, 0xD2, 0xA4, 0xFB, 0xB7, 0xC5, 0xC0,
+                                          0xDB, 0xA6, 0xA5, 0xF9, 0xCB, 0x35]
 
     init?(der: Data) {
         var reader = DERReader(Array(der))
@@ -464,6 +488,7 @@ nonisolated struct X509 {
         self.spki = Data(spki.whole)
         commonName = Self.commonName(subject.body)
         var uris: [String] = [], usages: [String] = []
+        var enclave = Enclave.absent
         while let element = fields.read() {
             guard element.tag == 0xA3 else { continue }  // extensions
             var wrapper = DERReader(element.body)
@@ -475,6 +500,17 @@ nonisolated struct X509 {
                 if parts.peek == 0x01 { _ = parts.read() }  // critical
                 guard let value = parts.read(tag: 0x04) else { return nil }
                 var inner = DERReader(value.body)
+                if oid.body == Self.enclaveSPKIOID {
+                    if enclave != .absent { enclave = .malformed; continue }
+                    let element = inner.read(tag: 0x30)
+                    let spki = element.map { Data($0.whole) }
+                    if let spki, inner.peek == nil, spki.count == 91, MeshMemberID.p256SPKI(x963: spki.suffix(65)) == spki {
+                        enclave = .present(spki)
+                    } else {
+                        enclave = .malformed
+                    }
+                    continue
+                }
                 switch Self.oid(oid.body) {
                 case "2.5.29.17":  // subjectAltName
                     guard let names = inner.read(tag: 0x30) else { return nil }
@@ -493,6 +529,7 @@ nonisolated struct X509 {
         }
         self.uris = uris
         extendedKeyUsages = usages
+        self.enclave = enclave
     }
 
     private static func commonName(_ name: [UInt8]) -> String? {
