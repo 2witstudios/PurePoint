@@ -135,7 +135,7 @@ describe('AppState publish (MESH-PROJ.3)', () => {
   });
 
   it('given a new project, should keep its place, its closed row and its selected row', async () => {
-    const { app, storage, expansion, project } = setup();
+    const { app, expansion, project } = setup();
     app.store.setState({ projectGroupOrder: ['p-first', LOCAL_ID, 'p-last'] });
     expansion.getState().setExpanded(projectGroupRowKey(LOCAL_ID), false);
     app.updateActiveProject(selection.projectGroup(LOCAL_ID, project.projectId));
@@ -143,11 +143,7 @@ describe('AppState publish (MESH-PROJ.3)', () => {
     await app.publishProject(project, publishRequest);
 
     expect(app.store.getState().projectGroupOrder).toEqual(['p-first', PUBLISHED_ID, 'p-last']);
-    expect(JSON.parse(storage.map.get('PurePointProjectGroupOrder') ?? '[]')).toEqual([
-      'p-first',
-      PUBLISHED_ID,
-      'p-last',
-    ]);
+
     expect([...expansion.getState().closedRowKeys]).toEqual([projectGroupRowKey(PUBLISHED_ID)]);
     expect(app.activeSidebarSelection).toEqual(
       selection.projectGroup(PUBLISHED_ID, project.projectId),

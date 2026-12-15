@@ -151,7 +151,13 @@ export function meshStreamChangesRoster(
   message: MeshStreamMessage,
   listed: ReadonlySet<string>,
 ): boolean {
-  if (message.type === 'pending' || message.type === 'device_sessions') return false;
+  if (
+    message.type === 'pending' ||
+    message.type === 'device_sessions' ||
+    message.type === 'project_settings'
+  ) {
+    return false;
+  }
   return message.type === 'snapshot' || !listed.has(message.member_id);
 }
 

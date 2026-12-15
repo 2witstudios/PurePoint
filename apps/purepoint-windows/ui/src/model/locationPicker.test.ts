@@ -6,7 +6,6 @@ import {
   defaultLocation,
   fetchFailureMessage,
   fetchFirstFlags,
-  lastLocationKey,
   locationOptions,
   showsLocationPicker,
   localBaseChoiceLabel,
@@ -15,7 +14,6 @@ import {
 import type { CheckoutLocation, ProjectCheckout, ProjectGroup } from './projectGroup.ts';
 import type { ProjectSnapshot } from './sidebarItem.ts';
 import { decodeWorktreeFetchFailed } from '../services/daemonConnection.ts';
-import { createLastLocationStore } from '../state/lastLocationStore.ts';
 
 const CREATE_FIXTURE =
   '{"type":"create_worktree","project_root":"/Users/me/notes","name":"feature","base":"main","fetch_base":true}';
@@ -190,24 +188,6 @@ describe('the picker default', () => {
 
   it('should have no default when no location is reachable', () => {
     expect(defaultLocation(locationOptions(group([ATTIC]), SPEAKS_24), null, null)).toBeNull();
-  });
-
-  it('should keep the choice per project ID under lastLocation.<project_id>', () => {
-    const map = new Map<string, string>();
-    const storage = {
-      getItem: (key: string) => map.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        map.set(key, value);
-      },
-    } as unknown as Storage;
-    const store = createLastLocationStore(storage);
-    store.set('p-abcdefghijklmnop', 's1');
-    store.set('p-other', 'local');
-    expect(map.get('lastLocation.p-abcdefghijklmnop')).toBe('s1');
-    expect(lastLocationKey('p-other')).toBe('lastLocation.p-other');
-    expect(createLastLocationStore(storage).get('p-abcdefghijklmnop')).toBe('s1');
-    expect(createLastLocationStore(storage).get('p-other')).toBe('local');
-    expect(createLastLocationStore(storage).get('p-unknown')).toBeNull();
   });
 });
 

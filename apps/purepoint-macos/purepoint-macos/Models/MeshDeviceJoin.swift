@@ -50,9 +50,9 @@ nonisolated enum MeshDeviceJoin {
     /// them, and an event, keep it.
     static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
         switch frame {
-        case .snapshot(_, let pending, _): pending ?? current
+        case .snapshot(_, let pending, _, _): pending ?? current
         case .pending(let pending): pending
-        case .event, .deviceSessions: current
+        case .event, .deviceSessions, .projectSettings: current
         }
     }
 
@@ -102,9 +102,9 @@ nonisolated enum MeshDeviceJoin {
     /// a snapshot without them, and any other frame, keep it.
     static func sessions(after frame: MeshDeviceCatalog.StreamMessage, current: [Session]) -> [Session] {
         switch frame {
-        case .snapshot(_, _, let sessions): sessions ?? current
+        case .snapshot(_, _, let sessions, _): sessions ?? current
         case .deviceSessions(let sessions): sessions
-        case .event, .pending: current
+        case .event, .pending, .projectSettings: current
         }
     }
 

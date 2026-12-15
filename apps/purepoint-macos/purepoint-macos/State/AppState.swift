@@ -171,7 +171,7 @@ final class AppState {
     @ObservationIgnored private let toastSleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     /// Whether `restoreProjects()` follows the local daemon's project list (off in tests).
-    @ObservationIgnored private let followsLocalDaemon: Bool
+    @ObservationIgnored let followsLocalDaemon: Bool
     #if os(macOS)
     @ObservationIgnored private var binaryWatcher: ManifestWatcher?
     #endif
@@ -193,11 +193,12 @@ final class AppState {
     /// Each opened root's canonical path, resolved once rather than on every report.
     @ObservationIgnored private var canonicalRoots: [String: String] = [:]
     #endif
-    /// Project order by project ID on this client; `projectGroupOrderRevision` makes a move
-    /// observable to the sidebar.
-    @ObservationIgnored let projectGroupOrder: ProjectGroupOrderStore
-    /// The last location chosen for a new worktree in each project, on this client (C6).
-    @ObservationIgnored let lastLocations: LastLocationStore
+    /// The hub-side project settings (MESH-PROJ.6): the project order and each project's last
+    /// location, as shown. The local daemon's SubscribeMesh stream sets it; a change made here
+    /// shows at once and is put back to `daemonProjectSettings` if the daemon refuses it.
+    var projectSettings = ProjectSettings()
+    /// The document as the local daemon last sent it.
+    @ObservationIgnored var daemonProjectSettings = ProjectSettings()
     /// This computer's daemon as the Local checkouts show it, from the live connection to it:
     /// online while the project subscription is up, "Daemon stopped" when it could not be
     /// started or is lost mid-session (stopped, crashed, restarting) until it is back. The
@@ -228,7 +229,6 @@ final class AppState {
     func noteLocalDaemonProtocol(_ version: Int?) {
         if localDaemonProtocol != version { localDaemonProtocol = version }
     }
-    private(set) var projectGroupOrderRevision = 0
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
@@ -244,12 +244,8 @@ final class AppState {
         service: any WorkspaceService = DaemonWorkspaceService(),
         startProject: @escaping @MainActor (ProjectState) -> Void = { $0.startWatching() },
         followsLocalDaemon: Bool = true,
-        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        projectGroupOrder: ProjectGroupOrderStore? = nil,
-        lastLocations: LastLocationStore? = nil
+        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
-        self.projectGroupOrder = projectGroupOrder ?? ProjectGroupOrderStore()
-        self.lastLocations = lastLocations ?? .shared
         self.service = service
         self.startProject = startProject
         self.followsLocalDaemon = followsLocalDaemon
@@ -661,7 +657,7 @@ final class AppState {
             openProject(owner ?? root, resumingSuspendedAgents: resuming, fromRegistry: true)
         }
         // The daemon's list is in its saved order. Projects are shown in this client's order by
-        // project ID (`projectGroupOrder`), which starts from this one.
+        // project ID (the hub-side `projectSettings.order`), which starts from this one.
         sortLocalProjects(by: roots)
         lastLocalProjects = registered
         // An identity-aware push (MESH-PROJ.1) carries each root's git identity; an older one names roots only,
@@ -714,9 +710,9 @@ final class AppState {
             }
     }
 
-    /// The sidebar's projects, one per project ID, in this client's order.
+    /// The sidebar's projects, one per project ID, in the hub-side order (MESH-PROJ.6).
     var projectGroups: [ProjectGroup] {
-        ProjectGrouping.groups(projectCheckouts, order: projectGroupOrder.order)
+        ProjectGrouping.groups(projectCheckouts, order: projectSettings.order)
     }
 
     /// The project a group row stands for, by its project ID.
@@ -725,9 +721,11 @@ final class AppState {
     }
 
     /// Move a whole project, every checkout with it, to `index` among the projects. The order
-    /// is this client's (D-H18) until a hub syncs it.
+    /// is the hub-side one (MESH-PROJ.6), so every client of the mesh shows it.
     func moveProjectGroup(_ groupId: String, to index: Int) {
-        if projectGroupOrder.move(groupId, to: index, in: projectGroups) { projectGroupOrderRevision += 1 }
+        guard let next = ProjectGroupOrder.moving(groupId, to: index, in: projectGroups, saved: projectSettings.order)
+        else { return }
+        updateProjectSettings(.order(next))
     }
 
     /// Move a whole project to just before another (nil: to the end), as a drop places it.
@@ -765,7 +763,9 @@ final class AppState {
         guard !groupKeys.contains(old) else { return }
         // `new` is live again: a rename away from it is stale.
         projectGroupRenames.removeValue(forKey: new)
-        if projectGroupOrder.rename(old, to: new) { projectGroupOrderRevision += 1 }
+        if let order = ProjectGroupOrder.renaming(old, to: new, in: projectSettings.order) {
+            updateProjectSettings(.order(order))
+        }
         // Another checkout already in `new` means its row was on screen with its own state.
         if groupKeys.filter({ $0 == new }).count <= 1 {
             projectGroupRenames[old] = new
@@ -994,7 +994,8 @@ final class AppState {
         }
         let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: speaksProjectPlacement)
         let choice = WorktreeLocationPicker.defaultOption(
-            options, stored: lastLocations.location(projectId: group.id), pinnedCheckout: checkout.projectId)
+            options, stored: pickerLocation(stored: projectSettings.lastLocations[group.id]),
+            pinnedCheckout: checkout.projectId)
         newWorktree = NewWorktreeModel(
             projectId: group.id, projectName: group.name, kind: kind, options: options, showsPicker: true,
             selectedId: choice?.id)
@@ -1026,7 +1027,7 @@ final class AppState {
         create: ((ProjectState, NewWorktreeKind, WorktreeFetch) -> Void)? = nil
     ) {
         guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
-        lastLocations.save(option.locationId, projectId: model.projectId)
+        updateProjectSettings(.lastLocation(projectId: model.projectId, location: storedLocation(of: option)))
         model.beginCreate()
         let fetch = WorktreeFetch(
             fetchBase: !allowLocalBase && fetchesBase(at: checkout),

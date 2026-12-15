@@ -67,15 +67,15 @@ private func titles(_ entries: [SidebarMenuEntry]) -> [String: Bool] {
 @Suite(.serialized)
 @MainActor
 struct PublishProjectTests {
-    /// An app whose order is saved in its own suite, with `projects` as its Local checkouts.
+    /// An app with `order` as its hub-side project order and `projects` as its Local checkouts.
     private func app(
-        _ projects: [ProjectState], machines: [MachineState] = [], order: [String] = [], suite: String
+        _ projects: [ProjectState], machines: [MachineState] = [], order: [String] = []
     ) throws -> AppState {
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.set(order, forKey: ProjectGroupOrderStore.storageKey)
-        let app = AppState(
-            service: PublishTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false,
-            projectGroupOrder: ProjectGroupOrderStore(defaults: defaults))
+        let app = AppState(service: PublishTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        app.projectSettings = ProjectSettings(order: order)
+        app.daemonProjectSettings = app.projectSettings
+        // The daemon takes every change (MESH-PROJ.6); the order shown is what the tests check.
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"ok"}"#.utf8) }
         for project in projects { project.appState = app }
         for machine in machines {
             for project in machine.projects { project.appState = app }
@@ -207,11 +207,9 @@ struct PublishProjectTests {
     // MARK: - Success and UI state
 
     @Test func givenAPublishedCheckoutShouldJoinItsNewProjectAtOnceKeepingItsSlotAndSelection() async throws {
-        let suite = "pp-publish-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let notes = checkout("/Users/me/notes", identity: unpublished)
         let other = checkout("/Users/me/other", identity: ProjectIdentity(projectId: "p-other", remoteKey: "h/other"))
-        let app = try app([other, notes], order: ["p-other", localOnlyId, "p-z"], suite: suite)
+        let app = try app([other, notes], order: ["p-other", localOnlyId, "p-z"])
         let before = SidebarTree.build(projects: app.projects, machines: [], workspacesByProject: [:])
         let checkoutKeyBefore = try #require(before.first { $0.id == SidebarNode.projectGroupID(localOnlyId) })
             .children.first?.rowKey
@@ -237,7 +235,7 @@ struct PublishProjectTests {
         #expect(notes.groupKey == publishedId)
         #expect(app.projectGroups.map(\.id) == ["p-other", publishedId])
         // (a) The new ID took the old one's slot.
-        #expect(app.projectGroupOrder.order == ["p-other", publishedId, "p-z"])
+        #expect(app.projectSettings.order == ["p-other", publishedId, "p-z"])
         // (c) The project row selection followed, still pinned to the same checkout.
         let moved = SidebarSelection.projectGroup(publishedId, checkout: notes.projectId)
         #expect(app.activeSidebarSelection == moved)
@@ -250,12 +248,10 @@ struct PublishProjectTests {
     }
 
     @Test func givenAPublishThatJoinsAnotherComputersProjectShouldKeepThatProjectsPlaceAndRow() async throws {
-        let suite = "pp-publish-join-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let notes = checkout("/Users/me/notes", identity: unpublished)
         let remote = checkout("/srv/notes", machine: UUID(), identity: published)
         let studio = machine("studio", projects: [remote])
-        let app = try app([notes], machines: [studio], order: [localOnlyId, publishedId], suite: suite)
+        let app = try app([notes], machines: [studio], order: [localOnlyId, publishedId])
         app.updateActiveProject(for: .projectGroup(localOnlyId, checkout: notes.projectId))
 
         app.beginPublish(notes)
@@ -269,42 +265,39 @@ struct PublishProjectTests {
         #expect(group.checkouts.count == 2)
         #expect(app.projectGroups.map(\.id) == [publishedId])
         // The project already had a slot: the old ID is dropped, not given a second one.
-        #expect(app.projectGroupOrder.order == [publishedId])
+        #expect(app.projectSettings.order == [publishedId])
         // Its row was already on screen with its own expansion, so nothing is carried over.
         #expect(app.projectGroupRenames.isEmpty)
         #expect(app.activeSidebarSelection == .projectGroup(publishedId, checkout: notes.projectId))
     }
 
     @Test func givenAFailedPublishShouldLeaveTheCheckoutAndItsStateAlone() async throws {
-        let suite = "pp-publish-fail-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let notes = checkout("/Users/me/notes", identity: unpublished)
-        let app = try app([notes], order: [localOnlyId], suite: suite)
+        let app = try app([notes], order: [localOnlyId])
         app.beginPublish(notes)
         let model = try #require(app.publishProject)
         model.remoteURL = "nowhere"
         await app.confirmPublish(model) { _ in .error(code: "INVALID_REMOTE", message: "no such host") }
         #expect(app.publishProject === model)
         #expect(notes.groupKey == localOnlyId)
-        #expect(app.projectGroupOrder.order == [localOnlyId])
+        #expect(app.projectSettings.order == [localOnlyId])
         #expect(app.projectGroupRenames.isEmpty)
     }
 
     @Test func givenTheSameRenameTwiceOrAnUnchangedIDShouldChangeNothingMore() throws {
-        let suite = "pp-publish-idem-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let notes = checkout("/Users/me/notes", identity: unpublished)
-        let app = try app([notes], order: ["p-a", localOnlyId], suite: suite)
+        let app = try app([notes], order: ["p-a", localOnlyId])
         notes.applyIdentity(published)
-        #expect(app.projectGroupOrder.order == ["p-a", publishedId])
-        let revision = app.projectGroupOrderRevision
+        #expect(app.projectSettings.order == ["p-a", publishedId])
+        // Nothing left to rename, so no change is sent.
+        #expect(ProjectGroupOrder.renaming(localOnlyId, to: publishedId, in: app.projectSettings.order) == nil)
+        #expect(ProjectGroupOrder.renaming(publishedId, to: publishedId, in: app.projectSettings.order) == nil)
         app.migrateProjectGroup(from: localOnlyId, to: publishedId)
         app.migrateProjectGroup(from: publishedId, to: publishedId)
-        #expect(app.projectGroupOrder.order == ["p-a", publishedId])
-        #expect(app.projectGroupOrderRevision == revision)
+        #expect(app.projectSettings.order == ["p-a", publishedId])
         // A group that still has checkouts keeps its own state.
         app.migrateProjectGroup(from: publishedId, to: "p-elsewhere")
-        #expect(app.projectGroupOrder.order == ["p-a", publishedId])
+        #expect(app.projectSettings.order == ["p-a", publishedId])
     }
 
     @Test func givenAClosedProjectRowWhoseIDChangedShouldStayClosedUnderItsNewKey() throws {
