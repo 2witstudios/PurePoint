@@ -93,6 +93,17 @@ fn label_text_for(
         }
         Response::LogsResult { agent_id, .. } => *agent_id = label(agent_id),
         Response::ReadResult(report) => report.agent_id = label(&report.agent_id),
+        Response::SpawnResult {
+            agent_id,
+            worktree_id,
+            ..
+        } => {
+            *agent_id = label(agent_id);
+            if let Some(id) = worktree_id {
+                *id = label(id);
+            }
+        }
+        Response::ResumeResult { agent_id, .. } => *agent_id = label(agent_id),
         _ => return None,
     }
     Some(response)

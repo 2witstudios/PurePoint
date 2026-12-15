@@ -56,6 +56,12 @@ impl Principal {
         }
     }
 
+    /// Whether this is a mesh peer: what it launches runs for another
+    /// computer (MESH-BRIDGE).
+    pub fn is_peer(&self) -> bool {
+        matches!(self, Self::Peer(_))
+    }
+
     /// The calling mesh member's ID, from its verified certificate; `None`
     /// for a local client.
     pub fn peer_member_id(&self) -> Option<&str> {
@@ -277,6 +283,9 @@ request_classes! {
         // state (C43, C44, P5): this computer's own view.
         MeshEffectiveGrants,
         SubscribeMesh,
+        // Where a project's worktrees can go (MESH-PLACE): this computer's
+        // view of the mesh, and its own default location.
+        ProjectLocations,
         // Device sign-in (C46): invites and an admin's decisions.
         MeshDeviceInvite,
         MeshDevicePending,

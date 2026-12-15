@@ -148,6 +148,7 @@ impl Engine {
         scope: &str,
         request_id: &str,
         mut launch: Request,
+        remote: bool,
     ) -> Response {
         if request_id.is_empty()
             || request_id.len() > 80
@@ -228,7 +229,7 @@ impl Engine {
             return home_error(error);
         }
         drop(_admission);
-        let response = self.dispatch_spawn(launch, None).await;
+        let response = self.dispatch_spawn(launch, None, remote).await;
         receipt.response = Some(response.clone());
         if let Err(error) = save_receipt(path, &receipt).await {
             tracing::error!(%error, request_id, "could not complete Home launch receipt");

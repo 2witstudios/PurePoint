@@ -110,6 +110,10 @@ pub struct Launch {
     /// jobs) keeps running too. Even when set, a process that still has
     /// processes of its own running is never stopped for being idle.
     pub idle_stop: Option<Duration>,
+    /// macOS: the host process starts responsible for itself (C14 Rev
+    /// 2.2.6), as [`crate::run_responsibility::disclaims`] decides for who
+    /// the chat was launched for.
+    pub disclaim: bool,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -3380,6 +3384,7 @@ impl ChatSession {
             &args,
             env,
             Path::new(&self.launch.cwd),
+            self.launch.disclaim,
         )
         .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         command
@@ -4858,14 +4863,14 @@ pub(crate) fn agent_command(
     args: &[String],
     env: &[(String, String)],
     cwd: &Path,
+    disclaim: bool,
 ) -> std::io::Result<Command> {
     let program = unix_agent_program(command, env, cwd)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
     // macOS: start through the daemon's trampoline, which becomes the program
     // in place, responsible for itself (C14 Rev 2.2.6).
     #[cfg(target_os = "macos")]
-    if crate::run_responsibility::local_runs_disclaim()
-        && let Some(trampoline) = crate::guardian::responsibility::trampoline()
+    if disclaim && let Some(trampoline) = crate::guardian::responsibility::trampoline()
     {
         let mut cmd = Command::new(trampoline);
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
@@ -4914,6 +4919,7 @@ pub(crate) fn agent_command(
     args: &[String],
     env: &[(String, String)],
     cwd: &Path,
+    _disclaim: bool,
 ) -> std::io::Result<Command> {
     let (program, rest) = crate::pty_manager::windows_launch(command, args, env, cwd)?;
     let mut cmd = Command::from(pu_core::process::command(program));
@@ -5421,6 +5427,7 @@ done
             origin: None,
             host_capabilities: Capabilities::default(),
             idle_stop: Some(IDLE_STOP),
+            disclaim: false,
         }
     }
 

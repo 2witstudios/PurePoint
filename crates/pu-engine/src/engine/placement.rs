@@ -398,7 +398,7 @@ impl Engine {
     /// Serializes PurePoint's base fetches of the repository at `root`,
     /// keyed by its git common dir so linked checkouts of one repository
     /// share the lock (their remote-tracking refs are shared).
-    async fn lock_repository_fetch(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn lock_repository_fetch(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         let key = local_git(
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             root,
@@ -423,7 +423,7 @@ impl Engine {
     /// The identifying remote's name (D-H17), as git reads the config:
     /// `origin`, else the only remote, else the remote the default branch
     /// tracks.
-    async fn identifying_remote_name(&self, project_root: &str) -> Option<String> {
+    pub(super) async fn identifying_remote_name(&self, project_root: &str) -> Option<String> {
         let root = Path::new(project_root);
         let names = local_git(&["remote"], root).await.ok()?;
         let names: Vec<&str> = names

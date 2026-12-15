@@ -353,6 +353,11 @@ pub struct SpawnConfig {
     /// A run's cgroup leaf (`cgroup.procs`, open for writing): the child
     /// joins it before exec (C14, Linux). `None` everywhere else.
     pub cgroup_procs: Option<std::sync::Arc<std::fs::File>>,
+    /// macOS: start the process responsible for itself, so the guardian
+    /// follows everything it starts (C14 Rev 2.2.6): see
+    /// [`crate::run_responsibility::disclaims`]. A spawn that asks for it
+    /// fails rather than start without it. Ignored elsewhere.
+    pub disclaim: bool,
 }
 
 /// Variables an agent never inherits from the daemon. A daemon started
@@ -386,6 +391,7 @@ impl SpawnConfig {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
+            disclaim: crate::run_responsibility::local_runs_disclaim(),
         }
     }
 }
@@ -548,10 +554,17 @@ impl NativePtyHost {
         // so the guardian can follow everything it starts (C14 Rev 2.2.6).
         // Prepared before the fork: the child allocates nothing.
         #[cfg(target_os = "macos")]
-        let disclaim = crate::run_responsibility::local_runs_disclaim()
-            .then(crate::guardian::responsibility::DisclaimingExec::new)
-            .flatten()
-            .map(|exec| (exec, crate::guardian::responsibility::Argv::new(&c_args)));
+        let disclaim = if config.disclaim {
+            let exec = crate::guardian::responsibility::DisclaimingExec::new().ok_or_else(|| {
+                std::io::Error::other(
+                    "this macOS refused a spawn that disclaims responsibility, so the run \
+                     could outlive the daemon",
+                )
+            })?;
+            Some((exec, crate::guardian::responsibility::Argv::new(&c_args)))
+        } else {
+            None
+        };
         let (exit_tx, exit_rx) = watch::channel(None);
 
         // Fork — safe because:
@@ -972,6 +985,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1011,6 +1025,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1034,6 +1049,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1062,6 +1078,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1090,6 +1107,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1113,6 +1131,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1140,6 +1159,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1172,6 +1192,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1197,6 +1218,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1237,6 +1259,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1267,6 +1290,7 @@ mod tests {
             cols: 80,
             rows: 24,
             cgroup_procs: None,
+            disclaim: false,
         }
     }
 
@@ -1425,6 +1449,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1484,6 +1509,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();

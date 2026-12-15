@@ -237,6 +237,21 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         allow_local_base: bool,
+        /// Start the new worktree at exactly this commit (MESH-BRIDGE, R2
+        /// source preparation): the receiver takes it from its own objects or
+        /// fetches it from one of its sources (the identifying remote; later
+        /// the hub mirror), verifies it, and otherwise answers
+        /// `SOURCE_UNAVAILABLE` and creates nothing. Never a branch tip in
+        /// its place. `base` still names the branch the worktree is based on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        base_commit: Option<String>,
+        /// The caller's operation ID (C11, MESH-BRIDGE): a repeat with the
+        /// same request returns the first one's answer instead of launching
+        /// again; with another request it is `OP_CONFLICT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        op_id: Option<String>,
     },
     /// Local Point Guard bridge only. The inner request is an allowlisted conversation
     /// operation; it cannot resolve a manifest agent or another host.
@@ -471,6 +486,10 @@ pub enum Request {
     Resume {
         project_root: String,
         agent_id: String,
+        /// The caller's operation ID, as on `Spawn` (MESH-BRIDGE).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        op_id: Option<String>,
     },
     Logs {
         agent_id: String,
@@ -980,6 +999,18 @@ pub enum Request {
     /// a decision. Answered by `MeshEffectiveGrantsResult`.
     MeshEffectiveGrants {
         member: String,
+    },
+    /// Where `project_root`'s new worktrees can go (MESH-PLACE): this
+    /// computer and each mesh computer, with that project's checkout there
+    /// and whether this computer may spawn there. With `set_default`
+    /// (`local` or a member ID or roster name), first record it as the
+    /// project's default location. Answered by `ProjectLocations`. Local
+    /// only: it is this computer's view.
+    ProjectLocations {
+        project_root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        set_default: Option<String>,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
     /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
@@ -1775,6 +1806,7 @@ pub enum Response {
         #[serde(default)]
         ops: Vec<crate::mesh::policy::EffectiveOp>,
     },
+    ProjectLocations(ProjectLocationsReport),
     /// Who the hub reports online (C36).
     MeshPresenceResult {
         hub: String,

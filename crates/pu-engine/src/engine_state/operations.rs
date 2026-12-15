@@ -273,3 +273,56 @@ impl super::EngineState {
             .await
     }
 }
+
+/// The kinds of a launch request a caller named by its own op ID
+/// (MESH-BRIDGE): its receipt holds the answer it got.
+pub const LAUNCH_KINDS: [&str; 2] = ["launch:spawn", "launch:resume"];
+
+impl super::EngineState {
+    /// Record launch request `op_id` of `principal` before it runs, or find
+    /// the earlier record of the same one (`OP_CONFLICT` for another
+    /// request under that ID).
+    pub async fn begin_launch_request(
+        &self,
+        principal: &str,
+        op_id: &str,
+        kind: &str,
+        payload_digest: &str,
+    ) -> Result<OpBegin, StateError> {
+        let (principal, op_id, kind, digest) = (
+            principal.to_string(),
+            op_id.to_string(),
+            kind.to_string(),
+            payload_digest.to_string(),
+        );
+        let ttl = self.receipt_ttl_ms();
+        self.call(move |conn| {
+            begin(
+                conn,
+                &principal,
+                Some(&op_id),
+                &kind,
+                &digest,
+                None,
+                super::now_ms(),
+                ttl,
+            )
+        })
+        .await
+    }
+
+    /// At start, before any request: a launch request an earlier daemon
+    /// accepted but never answered may or may not have launched, so its
+    /// receipt becomes `unknown` and a repeat is never run again (R2).
+    /// Returns how many.
+    pub async fn settle_unanswered_launches(&self) -> Result<usize, StateError> {
+        self.call(|conn| {
+            Ok(conn.execute(
+                "UPDATE operations SET state = 'unknown'
+                 WHERE state = 'accepted' AND kind IN (?1, ?2)",
+                params![LAUNCH_KINDS[0], LAUNCH_KINDS[1]],
+            )?)
+        })
+        .await
+    }
+}

@@ -1379,6 +1379,7 @@ done
                 origin: None,
                 host_capabilities: Default::default(),
                 idle_stop: Some(super::IDLE_STOP),
+                disclaim: false,
             },
             stored,
             Some(store),

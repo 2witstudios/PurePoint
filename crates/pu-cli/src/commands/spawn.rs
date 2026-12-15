@@ -38,8 +38,12 @@ pub async fn run(
     mode: Option<pu_core::types::AgentMode>,
     home: bool,
     fetch_base: FetchBase,
+    op_id: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
+    // `--at <computer>` in the mesh (MESH-PLACE): requests go through the
+    // local daemon's router to it.
+    let at_member = client::mesh_member().map(str::to_owned);
     daemon_ctrl::ensure_daemon(socket).await?;
     if fetch_base.fetch || fetch_base.allow_local_base {
         daemon_ctrl::ensure_protocol(
@@ -60,7 +64,8 @@ pub async fn run(
         && worktree.is_none()
         && !top_level
         && base.is_none()
-        && !crate::machine_target::is_remote();
+        && !crate::machine_target::is_remote()
+        && at_member.is_none();
     let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
         let root = commands::worktrees::project()?;
         let parent = if infer_parent {
@@ -72,9 +77,24 @@ pub async fn run(
     })
     .await
     .map_err(std::io::Error::other)??;
-    if crate::commands::machine_view::root_is_cwd_fallback() {
+    if crate::commands::machine_view::root_is_cwd_fallback() && at_member.is_none() {
         crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
     }
+    // At a mesh computer: its checkout of this project, and for a new
+    // worktree the exact commit to start from (MESH-BRIDGE).
+    let placed = match &at_member {
+        Some(_) if !home => Some(
+            place(
+                socket,
+                &project_root,
+                base.clone(),
+                !root && worktree.is_none() && parent_worktree.is_none(),
+                fetch_base,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
     let project_root_path = std::path::PathBuf::from(&project_root);
 
     // Parse --var KEY=VALUE pairs
@@ -115,6 +135,16 @@ pub async fn run(
         None => vec![],
     };
 
+    let (project_root, base, base_commit) = match placed {
+        Some(placed) => (placed.root, placed.base, placed.commit),
+        None => (project_root, base, None),
+    };
+    // A launch through the mesh names its operation, so a retry after a
+    // dropped connection gets the first answer instead of a second agent.
+    let op_id = match &at_member {
+        Some(_) => Some(op_id.unwrap_or_else(|| format!("o-{}", pu_core::id::session_id()))),
+        None => None,
+    };
     let spawn = Request::Spawn {
         prefer_chat: Default::default(),
         mode,
@@ -139,6 +169,8 @@ pub async fn run(
         // Rev 2.1: the local base overrides fetching.
         fetch_base: fetch_base.fetch && !fetch_base.allow_local_base,
         allow_local_base: fetch_base.allow_local_base,
+        base_commit,
+        op_id: op_id.clone(),
     };
     let request = if home {
         Request::SpawnMachineHome {
@@ -156,7 +188,11 @@ pub async fn run(
             None => spawn,
         }
     };
-    let resp = match client::send_request(socket, &request).await? {
+    let sent = match &op_id {
+        Some(op_id) => send_once(socket, &request, op_id).await?,
+        None => client::send_request(socket, &request).await?,
+    };
+    let resp = match sent {
         Response::Error { code, .. }
             if code == "PARSE_ERROR" && matches!(&request, Request::NestedWorktree { .. }) =>
         {
@@ -171,6 +207,142 @@ pub async fn run(
     let resp = output::check_response(resp, json)?;
     output::print_response(&resp, json)?;
     Ok(())
+}
+
+/// Where a spawn at a mesh computer goes there.
+struct Placed {
+    /// That computer's checkout of this project.
+    root: String,
+    base: Option<String>,
+    /// The exact commit a new worktree starts at.
+    commit: Option<String>,
+}
+
+/// Find the mesh computer's checkout of the project at `local_root` (by its
+/// project ID, C1), and for a new worktree resolve `base` here to the exact
+/// commit it starts at. With `--fetch` that computer fetches the base from
+/// its remote instead and pins what it fetched.
+async fn place(
+    socket: &Path,
+    local_root: &str,
+    base: Option<String>,
+    new_worktree: bool,
+    fetch_base: FetchBase,
+) -> Result<Placed, CliError> {
+    use pu_core::protocol::InventoryKind;
+    let here = client::send_local_request(
+        socket,
+        &Request::Inventory {
+            project_root: Some(local_root.to_owned()),
+            kind: InventoryKind::Projects,
+            state: None,
+        },
+    )
+    .await?;
+    let identity = match output::check_response(here, false)? {
+        Response::Inventory(report) => report.projects.into_iter().next().map(|p| p.identity),
+        other => return Err(CliError::Other(format!("unexpected inventory answer: {other:?}"))),
+    }
+    .unwrap_or_default();
+    let name = crate::address::routed_member().map_or("that computer", |(_, name)| name);
+    let Some(project_id) = identity.project_id.clone() else {
+        return Err(CliError::Other(
+            "this project has no git remote, so it is only on this computer: publish it \
+             first (`pu projects publish <url> --push`)"
+                .into(),
+        ));
+    };
+    let there = client::send_request(
+        socket,
+        &Request::Inventory {
+            project_root: None,
+            kind: InventoryKind::Projects,
+            state: None,
+        },
+    )
+    .await?;
+    let checkouts: Vec<String> = match output::check_response(there, false)? {
+        Response::Inventory(report) => report
+            .projects
+            .into_iter()
+            .filter(|p| p.identity.project_id.as_deref() == Some(project_id.as_str()))
+            .map(|p| p.project_root)
+            .collect(),
+        other => return Err(CliError::Other(format!("unexpected inventory answer: {other:?}"))),
+    };
+    let Some(root) = checkouts.first().cloned() else {
+        let url = identity.remote_url.as_deref().unwrap_or("<remote>");
+        return Err(CliError::Other(format!(
+            "{name} has no checkout of this project ({project_id}): clone it there first \
+             (`pu projects clone {url}` on {name}, or Open at {name} in the app)"
+        )));
+    };
+    if checkouts.len() > 1 {
+        eprintln!("{name} has this project at {}; using {root}", checkouts.join(", "));
+    }
+    if !new_worktree || fetch_base.fetch || fetch_base.allow_local_base {
+        return Ok(Placed {
+            root,
+            base,
+            commit: None,
+        });
+    }
+    let base = base.or(identity.current_branch);
+    let rev = base.as_deref().unwrap_or("HEAD");
+    let commit = local_commit(local_root, rev).await?;
+    eprintln!(
+        "starting at {name} from {rev} at {} (this computer's commit; {name} fetches it if it lacks it)",
+        &commit[..commit.len().min(12)]
+    );
+    Ok(Placed {
+        root,
+        base,
+        commit: Some(commit),
+    })
+}
+
+/// The full commit `rev` names in the repository at `root`.
+async fn local_commit(root: &str, rev: &str) -> Result<String, CliError> {
+    let output = tokio::process::Command::from(pu_core::git_env::git())
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{rev}^{{commit}}"))
+        .output()
+        .await?;
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || commit.is_empty() {
+        return Err(CliError::Other(format!("{rev} names no commit in {root}")));
+    }
+    Ok(commit)
+}
+
+/// Codes after which a mesh call may or may not have reached its target.
+const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY"];
+
+/// Send a launch that carries `op_id`; when the connection fails, ask once
+/// more with the same ID (the target answers a repeat from its receipt, so
+/// this never launches twice), then say how to ask again.
+async fn send_once(socket: &Path, request: &Request, op_id: &str) -> Result<Response, CliError> {
+    let in_doubt = |sent: &Result<Response, CliError>| match sent {
+        Ok(Response::Error { code, .. }) => IN_DOUBT.contains(&code.as_str()),
+        Ok(_) => false,
+        Err(CliError::Io(_)) => true,
+        Err(_) => false,
+    };
+    let first = client::send_request(socket, request).await;
+    if !in_doubt(&first) {
+        return first;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let second = client::send_request(socket, request).await;
+    if in_doubt(&second) {
+        eprintln!(
+            "the spawn may have started (operation {op_id}); repeat this command with \
+             `--op-id {op_id}` to get its answer without launching again"
+        );
+    }
+    second
 }
 
 pub async fn machine_home_scope(socket: &Path) -> Result<String, CliError> {

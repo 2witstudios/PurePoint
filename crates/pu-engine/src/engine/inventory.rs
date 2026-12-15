@@ -1167,6 +1167,7 @@ impl Engine {
             | Request::Resume {
                 project_root,
                 agent_id: id,
+                op_id: _,
             }
             | Request::Rename {
                 project_root,
@@ -2626,7 +2627,7 @@ mod tests {
         .unwrap();
         let remove = engine.handle_remove_project(&root, true);
         let launch = engine.handle_prepared_request(spawn);
-        let resume = engine.handle_resume(&root, &id);
+        let resume = engine.handle_resume(&root, &id, false);
         tokio::pin!(remove, launch, resume);
         // Queue removal before both launch requests, without depending on sleeps.
         let wait = std::future::poll_fn(|cx| {

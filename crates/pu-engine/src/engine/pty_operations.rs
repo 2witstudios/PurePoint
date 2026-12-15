@@ -859,6 +859,7 @@ mod tests {
                     cols: 120,
                     rows: 40,
                     cgroup_procs: None,
+                    disclaim: false,
                 })
                 .await
                 .unwrap();
@@ -1032,6 +1033,7 @@ mod tests {
                 cols: 120,
                 rows: 40,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();

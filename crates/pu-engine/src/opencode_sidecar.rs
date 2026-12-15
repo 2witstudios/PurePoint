@@ -138,7 +138,13 @@ impl Sidecar {
         let mut args = launch.args.clone();
         args.extend(api::launch_args().iter().map(|a| (*a).to_owned()));
         let mut command =
-            crate::chat::agent_command(&launch.command, &args, &launch.env, &directory)
+            crate::chat::agent_command(
+                &launch.command,
+                &args,
+                &launch.env,
+                &directory,
+                crate::run_responsibility::local_runs_disclaim(),
+            )
                 .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
         command
             .current_dir(&directory)

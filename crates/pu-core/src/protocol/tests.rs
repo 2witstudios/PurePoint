@@ -356,6 +356,8 @@ fn given_spawn_request_with_all_fields_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -412,6 +414,8 @@ fn given_spawn_request_with_no_auto_true_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -452,6 +456,8 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -484,6 +490,8 @@ fn given_spawn_request_with_plan_mode_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1119,6 +1127,7 @@ fn given_resume_request_should_round_trip() {
     let req = Request::Resume {
         project_root: "/test".into(),
         agent_id: "ag-abc".into(),
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1126,6 +1135,7 @@ fn given_resume_request_should_round_trip() {
         Request::Resume {
             project_root,
             agent_id,
+            op_id: _,
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(agent_id, "ag-abc");

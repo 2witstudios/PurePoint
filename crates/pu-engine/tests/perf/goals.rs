@@ -736,6 +736,7 @@ async fn launch3(ctx: &Ctx) -> Result<Samples> {
                         .request(&Request::Resume {
                             project_root: root(p),
                             agent_id: agent.clone(),
+                            op_id: None,
                         })
                         .await
                 }))

@@ -45,6 +45,19 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
             .await
         }
         ProjectsAction::Clone { remote, dir, json } => clone(socket, remote, dir, json).await,
+        ProjectsAction::Location { location, json } => {
+            let project_root = resolve(None, RootDefault::Explicit)?;
+            daemon_ctrl::ensure_daemon(socket).await?;
+            send(
+                socket,
+                Request::ProjectLocations {
+                    project_root,
+                    set_default: location,
+                },
+                json,
+            )
+            .await
+        }
         ProjectsAction::Remove {
             path,
             suspend_agents,
@@ -163,4 +176,31 @@ fn resolve(path: Option<String>, default: RootDefault) -> Result<String, CliErro
         return Ok(path);
     }
     Ok(std::path::absolute(&path)?.to_string_lossy().into_owned())
+}
+
+/// `pu projects location`: one line per location, the default marked.
+pub fn location_lines(report: &pu_core::protocol::ProjectLocationsReport) -> String {
+    let mut text = String::new();
+    if let Some(id) = &report.project_id {
+        text.push_str(&format!("project {id}\n"));
+    }
+    for option in &report.locations {
+        let mark = if option.key == report.default_location {
+            "*"
+        } else {
+            " "
+        };
+        let place = if option.key == option.name {
+            option.name.clone()
+        } else {
+            format!("{} ({})", option.name, option.key)
+        };
+        let checkout = option.checkout.as_deref().unwrap_or("no checkout");
+        let spawn = if option.can_spawn { "" } else { ", no spawn grant" };
+        text.push_str(&format!(
+            "{mark} {place}  {}  {checkout}{spawn}\n",
+            option.state
+        ));
+    }
+    text
 }

@@ -85,9 +85,17 @@ enum Commands {
         /// (the explicit choice after a failed --fetch)
         #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
         allow_local_base: bool,
-        /// The computer to run on: the same as --machine
-        #[arg(long = "at", value_name = "MACHINE", conflicts_with_all = ["machine", "socket"])]
+        /// Where to run: `local`, a computer in the mesh (its name or ID), or
+        /// a registered SSH machine. In the mesh the new worktree starts at
+        /// exactly the base's commit here, which that computer fetches from
+        /// its own sources
+        #[arg(long = "at", value_name = "LOCATION", conflicts_with_all = ["machine"])]
         at: Option<String>,
+        /// Repeat an earlier spawn by its operation ID: its answer comes back
+        /// and nothing is launched twice (printed when a remote spawn's
+        /// connection drops)
+        #[arg(long, value_name = "ID", requires = "at")]
+        op_id: Option<String>,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -809,6 +817,15 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show where this project's new worktrees can go (this computer and
+    /// each computer in the mesh, with its checkout there), or set the
+    /// default location to `local` or a computer
+    Location {
+        /// `local`, or a mesh computer's name or ID
+        location: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project from this daemon on every device; its files are kept
     Remove {
         /// Project folder (default: --project, then the current directory)
@@ -1034,7 +1051,8 @@ fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)
         | Commands::Read { agent_id: id, .. }
         | Commands::Logs { agent_id: id, .. }
         | Commands::Send { agent_id: id, .. }
-        | Commands::Wait { agent_id: id, .. } => Some((id, IdKind::Agent)),
+        | Commands::Wait { agent_id: id, .. }
+        | Commands::Play { agent_id: id, .. } => Some((id, IdKind::Agent)),
         Commands::Kill {
             worktree: Some(id), ..
         } => Some((id, IdKind::Worktree)),
@@ -1079,7 +1097,6 @@ fn addressed_elsewhere(args: impl IntoIterator<Item = String>) -> Option<String>
 /// mesh computer relays every request through the local daemon. The
 /// argument is left as the bare ID.
 async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
-    use address::{Target, resolve};
     use error::CliError;
     let Some((slot, kind)) = address_slot(&mut cli.command) else {
         // Commands that don't take an address refuse the form rather than
@@ -1114,39 +1131,55 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
         *slot = id;
         return Ok(());
     }
-    let target = if machine == address::LOCAL {
-        Target::Local
-    } else {
-        let socket = match &cli.socket {
-            Some(socket) => socket.clone(),
-            None => {
-                pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?
-            }
-        };
-        // Not in a mesh (no membership on disk): only SSH names resolve, and
-        // the local daemon isn't started for them.
-        let mesh = if address::has_membership(&socket) {
-            if cli.socket.is_none() {
-                daemon_ctrl::ensure_daemon(&socket).await?;
-            }
-            address::local_mesh(&socket).await?
-        } else {
-            None
-        };
-        let registry = machine_target::load_registry().unwrap_or_default();
-        let places = address::Places {
-            mesh: mesh
-                .as_ref()
-                .map(|(me, roster)| address::MeshView { me, roster }),
-            ssh: &registry.machines,
-        };
-        resolve(&machine, places).map_err(|e| CliError::DaemonError {
-            code: e.code.into(),
-            message: e.message,
-            detail: None,
-        })?
-    };
+    let target = resolve_machine(cli.socket.clone(), &machine).await?;
     *slot = id;
+    route_to(cli, target)
+}
+
+/// Where `<machine>` (`local`, a mesh computer, or an SSH machine) is, by
+/// the C28 resolution order.
+async fn resolve_machine(
+    custom_socket: Option<std::path::PathBuf>,
+    machine: &str,
+) -> Result<address::Target, error::CliError> {
+    use address::{Target, resolve};
+    use error::CliError;
+    if machine == address::LOCAL {
+        return Ok(Target::Local);
+    }
+    let socket = match &custom_socket {
+        Some(socket) => socket.clone(),
+        None => pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?,
+    };
+    // Not in a mesh (no membership on disk): only SSH names resolve, and
+    // the local daemon isn't started for them.
+    let mesh = if address::has_membership(&socket) {
+        if custom_socket.is_none() {
+            daemon_ctrl::ensure_daemon(&socket).await?;
+        }
+        address::local_mesh(&socket).await?
+    } else {
+        None
+    };
+    let registry = machine_target::load_registry().unwrap_or_default();
+    let places = address::Places {
+        mesh: mesh
+            .as_ref()
+            .map(|(me, roster)| address::MeshView { me, roster }),
+        ssh: &registry.machines,
+    };
+    resolve(machine, places).map_err(|e| CliError::DaemonError {
+        code: e.code.into(),
+        message: e.message,
+        detail: None,
+    })
+}
+
+/// Send this invocation to `target`: SSH through `--machine`, a mesh
+/// computer through the local daemon's router (C29).
+fn route_to(cli: &mut Cli, target: address::Target) -> Result<(), error::CliError> {
+    use address::Target;
+    use error::CliError;
     match &target {
         Target::Local => {}
         Target::Ssh { name } => {
@@ -1170,9 +1203,18 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
 
 async fn async_main() {
     let mut cli = Cli::parse();
-    // `pu spawn --at <machine>` is `--machine` (plan §9 C6).
+    // `pu spawn --at <location>` (MESH-PLACE): this computer, a mesh
+    // computer (through the router), or an SSH machine (`--machine`).
     if let Commands::Spawn { at: Some(at), .. } = &cli.command {
-        cli.machine = Some(at.clone());
+        let at = at.clone();
+        let routed = match resolve_machine(cli.socket.clone(), &at).await {
+            Ok(target) => route_to(&mut cli, target),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = routed {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
     }
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
@@ -1304,6 +1346,7 @@ async fn async_main() {
             fetch,
             allow_local_base,
             at: _,
+            op_id,
             template,
             file,
             command,
@@ -1349,6 +1392,7 @@ async fn async_main() {
                     fetch,
                     allow_local_base,
                 },
+                op_id,
                 json,
             )
             .await

@@ -188,6 +188,7 @@ impl Engine {
         project_root: &str,
         swarm_name: &str,
         vars: std::collections::HashMap<String, String>,
+        remote: bool,
     ) -> Response {
         // Read the swarm definition
         let pr = project_root.to_string();
@@ -348,6 +349,7 @@ impl Engine {
                             prompt.clone(),
                             agent_def.agent_type.clone(),
                             command,
+                            remote,
                         ),
                     });
                 }
@@ -363,6 +365,7 @@ impl Engine {
                         String::new(),
                         "terminal".into(),
                         None,
+                        remote,
                     ),
                 });
             }
@@ -463,6 +466,7 @@ fn swarm_spawn_params(
     prompt: String,
     agent_type: String,
     terminal_command: Option<String>,
+    remote: bool,
 ) -> SpawnParams {
     SpawnParams {
         mode: None,
@@ -482,6 +486,8 @@ fn swarm_spawn_params(
         trigger: None,
         placement: None,
         fetch_base: false,
+        base_commit: None,
+        remote,
     }
 }
 

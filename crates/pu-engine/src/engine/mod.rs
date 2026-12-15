@@ -33,6 +33,9 @@ pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
 mod scheduler;
 mod session_repair;
+mod launch;
+mod locations;
+mod source;
 mod spawn;
 mod status;
 mod status_feed;
@@ -90,6 +93,12 @@ pub(super) struct SpawnParams {
     /// Fetch the base before creating a new worktree (C6): the request's
     /// `fetch_base` unless `allow_local_base` overrides it.
     fetch_base: bool,
+    /// Start a new worktree at exactly this commit, from this computer's
+    /// sources (MESH-BRIDGE, see `source`).
+    base_commit: Option<String>,
+    /// Launched for another computer in the mesh: on macOS its run
+    /// disclaims responsibility (C14 Rev 2.2.6).
+    remote: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -786,6 +795,12 @@ impl Engine {
             return *refusal;
         }
         principal.strip_peer_claims(&mut request);
+        if let Some(refusal) = self.refuse_unregistered_launch(principal, &request) {
+            return refusal;
+        }
+        if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
+            return Box::pin(self.launch_once(principal, kind, op_id, request)).await;
+        }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -879,7 +894,7 @@ impl Engine {
                 request_id,
                 launch,
             } => {
-                self.handle_spawn_machine_home(&scope, &request_id, *launch)
+                self.handle_spawn_machine_home(&scope, &request_id, *launch, principal.is_peer())
                     .await
             }
             Request::AddProject {
@@ -1011,7 +1026,8 @@ impl Engine {
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
             Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
             request @ Request::Spawn { .. } => {
-                self.dispatch_spawn(request, parent_worktree_id).await
+                self.dispatch_spawn(request, parent_worktree_id, principal.is_peer())
+                    .await
             }
             Request::CreateWorktree {
                 project_root,
@@ -1044,7 +1060,18 @@ impl Engine {
             Request::Resume {
                 project_root,
                 agent_id,
-            } => self.handle_resume(&project_root, &agent_id).await,
+                op_id: _,
+            } => {
+                self.handle_resume(&project_root, &agent_id, principal.is_peer())
+                    .await
+            }
+            Request::ProjectLocations {
+                project_root,
+                set_default,
+            } => {
+                self.handle_project_locations(&project_root, set_default)
+                    .await
+            }
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
             Request::PointGuardConversation {
                 authorization,
@@ -1453,7 +1480,7 @@ impl Engine {
                 swarm_name,
                 vars,
             } => {
-                self.handle_run_swarm(&project_root, &swarm_name, vars)
+                self.handle_run_swarm(&project_root, &swarm_name, vars, principal.is_peer())
                     .await
             }
             // Schedule CRUD
@@ -1575,10 +1602,12 @@ impl Engine {
         }
     }
 
+    /// `remote`: launched for another computer in the mesh (MESH-BRIDGE).
     async fn dispatch_spawn(
         &self,
         request: Request,
         parent_worktree_id: Option<String>,
+        remote: bool,
     ) -> Response {
         let Request::Spawn {
             project_root,
@@ -1599,6 +1628,8 @@ impl Engine {
             prefer_chat: _,
             fetch_base,
             allow_local_base,
+            base_commit,
+            op_id: _,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
@@ -1623,6 +1654,8 @@ impl Engine {
             placement,
             mode,
             fetch_base,
+            base_commit,
+            remote,
         })
         .await
     }
@@ -1971,6 +2004,8 @@ mod tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
 
@@ -2036,6 +2071,8 @@ mod tests {
                 placement: Some(placement.clone()),
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
         let agent_id = match resp {

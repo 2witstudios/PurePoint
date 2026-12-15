@@ -74,6 +74,9 @@ pub(super) struct ChatSpawn {
     pub placement: Option<pu_core::types::SpawnPlacement>,
     /// Open an existing native session, or a fork of one, instead of a new one.
     pub origin: Option<pu_core::conversation::SessionOrigin>,
+    /// Launched for another computer in the mesh (MESH-BRIDGE): on macOS
+    /// the host process disclaims responsibility.
+    pub remote: bool,
 }
 
 impl Engine {
@@ -100,6 +103,7 @@ impl Engine {
             bare_launch,
             placement,
             origin,
+            remote,
         } = spawn;
         // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
@@ -190,7 +194,10 @@ impl Engine {
             )
             .await
         {
-            Ok(launch) => launch,
+            Ok(mut launch) => {
+                launch.disclaim = crate::run_responsibility::disclaims(remote);
+                launch
+            }
             Err(e) => {
                 forget_origin().await;
                 if created_worktree {
@@ -399,6 +406,7 @@ impl Engine {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
+            disclaim: crate::run_responsibility::local_runs_disclaim(),
         };
 
         let handle = match self.pty_host.spawn_terminal(spawn_config).await {
@@ -454,6 +462,8 @@ impl Engine {
             placement,
             mode,
             fetch_base,
+            base_commit,
+            remote,
         } = params;
         let _perf = crate::perf::span("spawn");
         // The project lock orders spawns against project removal. Removal
@@ -798,6 +808,21 @@ impl Engine {
             )
         };
 
+        // MESH-BRIDGE: an exact base commit is for a new top-level worktree,
+        // and it is the whole start point: nothing is fetched by branch.
+        if let Some(commit) = &base_commit {
+            if root || worktree.is_some() || parent_worktree_id.is_some() || fetch_base {
+                return Self::inventory_error(
+                    "INVALID_ARGUMENT",
+                    "base_commit starts a new top-level worktree; it can't be used with \
+                     root, an existing or nested worktree, or fetch_base"
+                        .into(),
+                );
+            }
+            if let Err(error) = self.obtain_commit(&project_root, commit).await {
+                return error;
+            }
+        }
         // C6: only a new worktree fetches its base.
         let fetch_base = fetch_base && !root && worktree.is_none();
         let (base, start) = match self
@@ -820,6 +845,9 @@ impl Engine {
             Ok(base) => base,
             Err(error) => return error,
         };
+        // The verified commit is where the worktree starts and what its run
+        // records (C11 `source_commit`).
+        let pinned_commit = base_commit.or(pinned_commit);
         let mut existing_worktree_path = None;
         let worktree_guard = if let Some(id) = worktree.as_deref() {
             let Ok(guard) = self.worktree_activity(&project_root, id).try_read_owned() else {
@@ -856,7 +884,9 @@ impl Engine {
         } else {
             let source_commit = match pinned_commit.clone() {
                 Some(commit) => Some(commit),
-                None if creating_new_worktree => resolve_commit(root_path, &base_branch).await,
+                None if creating_new_worktree => {
+                    resolve_commit(root_path, start.as_deref().unwrap_or(&base_branch)).await
+                }
                 None => None,
             };
             match self.accept_run(&agent_id, "spawn", source_commit).await {
@@ -960,6 +990,7 @@ impl Engine {
                     bare_launch: no_auto,
                     placement,
                     origin: None,
+                    remote,
                 })
                 .await;
         }
@@ -1025,6 +1056,7 @@ impl Engine {
         let mut spawn_config =
             SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
+        spawn_config.disclaim = crate::run_responsibility::disclaims(remote);
 
         // Track whether we created a new worktree (for rollback on failure)
         let created_worktree = !root && worktree.is_none() && worktree_id.is_some();
@@ -1759,6 +1791,7 @@ mod chat_spawn_tests {
                 bare_launch: false,
                 placement: None,
                 origin: None,
+                remote: false,
             })
             .await;
 

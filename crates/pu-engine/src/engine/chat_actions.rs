@@ -371,6 +371,7 @@ impl Engine {
                 bare_launch: entry.bare_launch,
                 placement: None,
                 origin: Some(origin),
+                remote: false,
             })
             .await;
         match response {
@@ -511,6 +512,8 @@ mod tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await
         {
@@ -909,6 +912,7 @@ done
                 origin: Some(SessionOrigin::Open {
                     session_id: "ses_fake".into(),
                 }),
+                remote: false,
             })
             .await;
 

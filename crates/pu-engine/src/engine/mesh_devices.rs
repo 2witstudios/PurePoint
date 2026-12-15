@@ -66,7 +66,7 @@ impl Engine {
             .is_some_and(|entry| entry.admin)
     }
 
-    fn mesh_arc(&self) -> Option<Arc<Engine>> {
+    pub(super) fn mesh_arc(&self) -> Option<Arc<Engine>> {
         self.mesh_self.get().and_then(std::sync::Weak::upgrade)
     }
 
