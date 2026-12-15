@@ -113,6 +113,23 @@ async fn occurrences(agent: &Agent, marker: &str, at_least: usize) -> usize {
     count()
 }
 
+/// Whether `marker` appears in the agent's output within `limit`.
+async fn shows(agent: &Agent, marker: &str, limit: Duration) -> bool {
+    let buffer = agent
+        .engine
+        .get_attach_handles(&agent.agent_id)
+        .await
+        .unwrap()
+        .0;
+    tokio::time::timeout(limit, async {
+        while !String::from_utf8_lossy(&buffer.read_from(0).0).contains(marker) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn given_sequenced_input_should_write_once_and_ack_duplicates_without_writing() {
     let agent = agent().await;
@@ -811,7 +828,19 @@ async fn given_a_partial_sequenced_input_should_ack_its_retry_as_partial_without
         .unwrap();
     assert_eq!(next.seq, 2);
     assert!(occurrences(&agent, "pmark", 1).await >= 1);
-    assert!(occurrences(&agent, "-tail", 1).await >= 1);
+    // MESH-ISSUE.64: once on Windows CI, "-tail" never showed (0 in 450
+    // stress runs since). Its bytes were in the console's input pipe when the
+    // ack came back, so a miss is either input the console lost or a console
+    // that stopped drawing: a later line tells which.
+    if !shows(&agent, "-tail", Duration::from_secs(20)).await {
+        let later = agent
+            .engine
+            .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 3, "later-line"))
+            .await;
+        let echoed = shows(&agent, "later-line", Duration::from_secs(10)).await;
+        occurrences(&agent, "-tail", 1).await;
+        panic!("-tail never showed; a later line ({later:?}) echoed: {echoed}");
+    }
     assert_eq!(
         occurrences(&agent, "pmark-full", 0).await,
         0,
