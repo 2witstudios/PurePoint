@@ -498,6 +498,31 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     subject.stop();
   });
 
+  it('given a frame type it does not know, should change no entry and read no roster', async () => {
+    const { subject, send, status } = withJoins();
+    subject.start();
+    await settle();
+    send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+    await settle();
+    const reads = status.mock.calls.length;
+    const before = subject.store.getState().entries;
+    send({
+      type: 'a_future_frame',
+      member_id: 'm-new',
+      state: 'ok',
+    } as unknown as MeshStreamMessage);
+    send({
+      type: 'project_settings',
+      settings: { version: 1, order: [], projects: {} },
+    } as unknown as MeshStreamMessage);
+    await settle();
+    expect(subject.store.getState().entries).toBe(before);
+    expect([...subject.store.getState().entries.keys()]).toEqual(['m-studio']);
+    expect(status.mock.calls.length).toBe(reads);
+    expect(subject.store.getState().live).toBe(true);
+    subject.stop();
+  });
+
   it('given an invite, should return its payload and expiry, or the refusal', async () => {
     const { subject, request } = withJoins(() =>
       Promise.resolve({

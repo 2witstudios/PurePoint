@@ -151,14 +151,10 @@ export function meshStreamChangesRoster(
   message: MeshStreamMessage,
   listed: ReadonlySet<string>,
 ): boolean {
-  if (
-    message.type === 'pending' ||
-    message.type === 'device_sessions' ||
-    message.type === 'project_settings'
-  ) {
-    return false;
-  }
-  return message.type === 'snapshot' || !listed.has(message.member_id);
+  // Only a snapshot or an event names computers; any other frame, known or not, changes none.
+  if (message.type === 'snapshot') return true;
+  if (message.type !== 'event' || typeof message.member_id !== 'string') return false;
+  return !listed.has(message.member_id);
 }
 
 /** The offline state a mesh probe's offline verdict reports (C43): its title is the row's label. */

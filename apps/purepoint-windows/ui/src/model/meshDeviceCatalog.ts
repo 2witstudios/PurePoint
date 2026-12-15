@@ -171,20 +171,20 @@ export interface MeshDeviceCatalog {
   readonly devices: readonly MeshDeviceRow[];
 }
 
-/** The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's. */
+/**
+ * The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's.
+ * Every other frame (pending joins, device sessions, project settings, or a type this client
+ * doesn't know) is no computer's entry and changes none.
+ */
 export function applyMeshStream(
   entries: ReadonlyMap<string, MeshMemberEntry>,
   message: MeshStreamMessage,
 ): ReadonlyMap<string, MeshMemberEntry> {
-  if (message.type === 'snapshot') {
+  const type: unknown = (message as { type?: unknown }).type;
+  if (type === 'snapshot' && message.type === 'snapshot') {
     return new Map(message.members.map((entry) => [entry.member_id, entry]));
   }
-  // The pending device joins are not a computer's entry (ruling 31).
-  if (
-    message.type === 'pending' ||
-    message.type === 'device_sessions' ||
-    message.type === 'project_settings'
-  ) {
+  if (type !== 'event' || message.type !== 'event' || typeof message.member_id !== 'string') {
     return entries;
   }
   const entry: Record<string, unknown> = { ...message };

@@ -60,7 +60,6 @@ import {
   type MeshDeviceInvite,
   approveRequest,
   inviteFrom,
-  isPendingFrame,
   pendingFromFrame,
   refuseRequest,
   sessionsFromFrame,
@@ -457,12 +456,10 @@ export class MeshFollower {
       this.daemonProjectSettings = settings;
       this.store.setState({ projectSettings: settings });
     }
-    // A `pending`, `device_sessions` or `project_settings` frame names no member and changes no roster.
-    if (
-      isPendingFrame(message) ||
-      message.type === 'device_sessions' ||
-      message.type === 'project_settings'
-    ) {
+    // Only a snapshot or an event names computers: any other frame (pending joins, device
+    // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
+    const type: unknown = (message as { type?: unknown }).type;
+    if (type !== 'snapshot' && type !== 'event') {
       this.store.setState({ live: true });
       return;
     }
