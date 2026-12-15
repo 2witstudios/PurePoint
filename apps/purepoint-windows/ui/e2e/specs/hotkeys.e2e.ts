@@ -204,19 +204,6 @@ describe('Hotkeys', () => {
   });
 
   before(async () => {
-    // The session can start while WebView2 still shows its first document: the
-    // app's page then replaces it, taking the marker set here with it and
-    // whatever this hook selected (MESH-ISSUE.39, MESH-ISSUE.42). Mark the app's
-    // own page, once it has loaded.
-    await browser.waitUntil(
-      () =>
-        browser.execute(
-          () =>
-            document.readyState === 'complete' &&
-            document.querySelector('main.detail-column') !== null,
-        ),
-      { timeout: 30_000, timeoutMsg: "the app's page never loaded" },
-    );
     await browser.execute(() => {
       const w = window as unknown as HookWindow;
       w.__PU_TERMINAL_STATS__ = true;
