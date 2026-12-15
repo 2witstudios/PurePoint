@@ -41,10 +41,15 @@ struct Daemon {
 
 impl Daemon {
     async fn start(name: &str) -> Self {
+        Self::start_with(name, SETTINGS).await
+    }
+
+    /// A daemon with its own `agent-settings.yaml`.
+    async fn start_with(name: &str, settings: &str) -> Self {
         let dir = TempDir::new_in("/tmp").unwrap();
         let home = dir.path().to_path_buf();
         std::fs::create_dir_all(home.join(".pu")).unwrap();
-        std::fs::write(home.join(".pu/agent-settings.yaml"), SETTINGS).unwrap();
+        std::fs::write(home.join(".pu/agent-settings.yaml"), settings).unwrap();
         let socket = home.join(".pu").join("daemon.sock");
         let child = tokio::process::Command::new(engine_binary())
             .arg("--socket")
@@ -663,4 +668,493 @@ async fn given_revocation_or_leave_should_close_the_virtual_sockets() {
     c.stop().await;
     b.stop().await;
     a.stop().await;
+}
+
+/// C49 step 3's test device: a phone's `pu-enroll/1` client, with a P-256
+/// file key standing in for the Secure Enclave (outcome A, Rev 2.8.5
+/// ruling 20). It trusts the server only as the invite says: the root in
+/// the chain hashes to `root_sha256`, and the member certificate chains to
+/// it for the invite's `computer`.
+mod device {
+    use std::sync::Arc;
+
+    use pu_core::mesh::invite::Invite;
+    use pu_core::mesh::join::{MeshJoinRequest, SignedJoinRequest};
+    use pu_core::mesh::root::MemberKind;
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    pub struct Device {
+        pub key: EcdsaKeyPair,
+        pub spki: Vec<u8>,
+    }
+
+    impl Device {
+        pub fn new() -> Self {
+            let rng = SystemRandom::new();
+            let pkcs8 =
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let key =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+                    .unwrap();
+            let spki = pu_core::identity::p256_spki(key.public_key().as_ref()).unwrap();
+            Self { key, spki }
+        }
+
+        /// Its join request, named `name` (unchecked: the computer checks).
+        pub fn request(&self, name: &str) -> SignedJoinRequest {
+            let mut request =
+                MeshJoinRequest::new(MemberKind::Device, "phone", &self.spki, super::now())
+                    .unwrap();
+            request.name = name.into();
+            request
+                .sign(|bytes| {
+                    self.key
+                        .sign(&SystemRandom::new(), bytes)
+                        .map(|s| s.as_ref().to_vec())
+                        .map_err(|_| "sign")
+                })
+                .unwrap()
+        }
+    }
+
+    #[derive(Debug)]
+    struct Pinned {
+        invite: Invite,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    }
+
+    impl ServerCertVerifier for Pinned {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let bad = |why: &str| rustls::Error::General(why.into());
+            let root = intermediates
+                .iter()
+                .find(|cert| pu_core::mesh::invite::root_sha256(cert) == self.invite.root_sha256)
+                .ok_or_else(|| bad("no root with the invite's hash"))?;
+            let member = pu_core::mesh::root::verify_member(
+                root,
+                end_entity,
+                &self.invite.mesh_id,
+                super::now(),
+            )
+            .map_err(|e| bad(&e.to_string()))?;
+            if member.member_id != self.invite.computer {
+                return Err(bad("not the invite's computer"));
+            }
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("TLS 1.3 only".into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// An enrolment session: its answers, and the certificate chain the
+    /// computer presented (DER, member first).
+    #[derive(Debug)]
+    pub struct Session {
+        pub answers: tokio::sync::mpsc::UnboundedReceiver<Value>,
+        pub chain: Vec<Vec<u8>>,
+        write: tokio::io::WriteHalf<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+        reader: tokio::task::JoinHandle<()>,
+    }
+
+    impl Session {
+        /// Confirm the outcome (Rev 2.8.6 ruling 30).
+        pub async fn received(&mut self) {
+            self.write
+                .write_all(b"{\"type\":\"join_received\"}\n")
+                .await
+                .unwrap();
+            self.write.flush().await.unwrap();
+        }
+    }
+
+    /// Dropped, the device hangs up.
+    impl Drop for Session {
+        fn drop(&mut self) {
+            self.reader.abort();
+        }
+    }
+
+    /// Dial `address` for the invite's computer (by SNI, so a hub splices
+    /// it) and send one `enroll` line; the answers stream back.
+    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    pub async fn enroll(
+        invite: &Invite,
+        address: &str,
+        token: Option<&str>,
+        request: &SignedJoinRequest,
+    ) -> Result<Session, String> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned {
+                invite: invite.clone(),
+                provider,
+            }))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"pu-enroll/1".to_vec()];
+        let name = ServerName::try_from(format!("{}.mesh.pu", invite.computer)).unwrap();
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(name, tcp)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut line = json!({"type": "enroll", "request": request});
+        if let Some(token) = token {
+            line["token"] = token.into();
+        }
+        tls.write_all(format!("{line}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let chain = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|cert| cert.to_vec())
+            .collect();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (read, write) = tokio::io::split(tls);
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Session {
+            answers: rx,
+            chain,
+            write,
+            reader,
+        })
+    }
+
+    /// The next answer, within 15 s.
+    pub async fn next(session: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(15), session.recv())
+            .await
+            .expect("an answer in time")
+            .expect("the session ended")
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A free loopback port, so the hub's address is known before it listens.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// `pu mesh device invite --json` on `daemon`, parsed as a phone would.
+async fn invite(daemon: &Daemon) -> pu_core::mesh::invite::Invite {
+    let output = daemon.pu(&["mesh", "device", "invite", "--json"]).await;
+    assert!(output.status.success(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    pu_core::mesh::invite::Invite::parse(reply["payload"].as_str().unwrap(), now()).unwrap()
+}
+
+/// The `join_refused` reason a one-shot session gets.
+async fn refused(
+    audits: &[&Daemon],
+    invite: &pu_core::mesh::invite::Invite,
+    address: &str,
+    token: Option<&str>,
+    request: &pu_core::mesh::join::SignedJoinRequest,
+) -> String {
+    let mut session = device::enroll(invite, address, token, request)
+        .await
+        .unwrap_or_else(|error| {
+            let audits: Vec<String> = audits.iter().map(|d| d.audit()).collect();
+            panic!("TLS: {error}\n{}", audits.join("\n---\n"))
+        });
+    let answer = device::next(&mut session.answers).await;
+    assert_eq!(answer["type"], "join_refused", "{answer}");
+    answer["reason"].as_str().unwrap().to_string()
+}
+
+/// C49 step 3: B, not an admin, shows an invite; the device enrols at B
+/// through the hub only and goes away; the join is announced to H, H
+/// approves with View, the device's redial (the invite long spent) gets
+/// the approval until it confirms it, and its certificate verifies
+/// against the pin. A replayed
+/// token, a replaced invite, a failed proof of possession and the name
+/// `local` are each refused, and the hub's per-source enrolment rate (C48)
+/// holds at its boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() {
+    let port = free_port();
+    let hub_address = format!("127.0.0.1:{port}");
+    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    let mut b = Daemon::start("bravo").await;
+    let (h_id, ids) = mesh(&h, &[&b]).await;
+    let b_id = ids[0].clone();
+    let on = h
+        .pu(&["mesh", "hub", "on", "--address", &hub_address])
+        .await;
+    assert!(on.status.success(), "{on:?}");
+    let policy = h.send(json!({"type": "mesh_policy_get"})).await;
+    b.send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while b.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
+        assert!(Instant::now() < deadline, "B never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // B shows an invite naming itself and the hub; the device dials the hub.
+    let first = invite(&b).await;
+    assert_eq!(first.computer, b_id);
+    assert_eq!(first.hub, vec![hub_address.clone()]);
+    let phone = device::Device::new();
+    let request = phone.request("phone");
+    let mut session = device::enroll(&first, &hub_address, Some(&first.token), &request)
+        .await
+        .expect("TLS through the hub");
+    // Ruling 27: the computer presents [member, root], and the root is the
+    // one the invite pins.
+    assert_eq!(session.chain.len(), 2, "member and root");
+    assert_eq!(
+        pu_core::mesh::invite::root_sha256(&session.chain[1]),
+        first.root_sha256
+    );
+    let presented_root = session.chain[1].clone();
+    let pending = device::next(&mut session.answers).await;
+    assert_eq!(pending["type"], "join_pending", "{pending}");
+    let member = pending["member_id"].as_str().unwrap().to_string();
+    assert_eq!(member, request.request.member_id);
+    // The phone goes away before anyone decides (it was backgrounded).
+    drop(session);
+
+    // Announced to H, the admin, with the code the phone shows (ruling
+    // 28); H approves it with View.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = h.pu(&["mesh", "device", "pending", "--json"]).await;
+        let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+        if listed["pending"].as_array().is_some_and(|p| {
+            p.iter().any(|d| {
+                d["member_id"] == member && d["via"] == b_id && d["fingerprint"] == member[..8]
+            })
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "H never heard of the join: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let listed = h.pu(&["mesh", "device", "pending"]).await;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains(&member[2..10]) && listed.contains("invite used at"),
+        "{listed}"
+    );
+    let approved = h
+        .pu(&["mesh", "device", "approve", &member, "--json"])
+        .await;
+    assert!(approved.status.success(), "{approved:?}");
+
+    // #578 review 1: the invite is spent and gone, yet the redial (no
+    // token, ruling 22) still reaches B through the hub and gets the
+    // approval. Unconfirmed, it is answered again (ruling 30).
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let mut redial = device::enroll(&first, &hub_address, None, &request)
+            .await
+            .expect("the redial's TLS through the hub");
+        let answer = device::next(&mut redial.answers).await;
+        assert_eq!(answer["type"], "join_approved", "{answer}");
+        answers.push((answer, redial));
+    }
+    let (answer, mut redial) = answers.pop().unwrap();
+    redial.received().await;
+    let held = b
+        .home
+        .join(".pu/mesh/pending")
+        .join(format!("{member}.json"));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while held.exists() {
+        assert!(Instant::now() < deadline, "B kept the confirmed join");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(answers);
+    drop(redial);
+    let root =
+        pu_core::mesh::root::from_pem("CERTIFICATE", answer["root_cert_pem"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(pu_core::mesh::invite::root_sha256(&root), first.root_sha256);
+    assert_eq!(root, presented_root, "the root it pinned in TLS");
+    let cert =
+        pu_core::mesh::root::from_pem("CERTIFICATE", answer["member_cert_pem"].as_str().unwrap())
+            .unwrap();
+    let verified = pu_core::mesh::root::verify_member(&root, &cert, &first.mesh_id, now()).unwrap();
+    assert_eq!(verified.member_id, member);
+    assert_eq!(pu_core::mesh::store::spki_of(&cert).unwrap(), phone.spki);
+    let policy = h.send(json!({"type": "mesh_policy_get"})).await;
+    let grants = policy["envelope"]["policy"]["grants"].to_string();
+    assert!(grants.contains(&member), "{policy}");
+    assert!(
+        policy["envelope"]["policy"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == member && m["kind"] == "device"),
+        "{policy}"
+    );
+    let _ = h_id;
+
+    // The spent token, with no invite live and nothing held: no
+    // `pu-enroll/1` at all.
+    let other = device::Device::new();
+    let error = device::enroll(
+        &first,
+        &hub_address,
+        Some(&first.token),
+        &other.request("other"),
+    )
+    .await
+    .expect_err("refused in TLS");
+    assert!(
+        error.contains("NoApplicationProtocol")
+            || error.contains("no_application_protocol")
+            || error.contains("alert"),
+        "{error}"
+    );
+    // The spent token while another invite is live.
+    let second = invite(&b).await;
+    assert_eq!(
+        refused(
+            &[&b, &h],
+            &second,
+            &hub_address,
+            Some(&first.token),
+            &other.request("other")
+        )
+        .await,
+        "token"
+    );
+    // C48: that was the hub's fifth `pu-enroll/1` from this source in a
+    // minute, so a sixth is refused before TLS. B's own address keeps its
+    // own count, so the rest go there.
+    let capped = device::enroll(
+        &second,
+        &hub_address,
+        Some(&second.token),
+        &other.request("x"),
+    )
+    .await
+    .expect_err("refused before TLS");
+    assert!(capped.contains("eof"), "{capped}");
+    assert!(h.audit().contains("outcome=error:PEER_BUSY:enrol"));
+    let audit = b.audit();
+    assert!(
+        audit.contains(&format!("event=enrol peer={member}")) && audit.contains("via_hub="),
+        "B's audit names the device and the hub: {audit}"
+    );
+
+    b.stop().await;
+    h.stop().await;
+}
+
+/// C49 step 3's refusals at a computer's own address: a replaced invite's
+/// token, a failed proof of possession and the name `local` (the replayed
+/// token is refused through the hub above). A mesh of its own, so C48's
+/// per-source rate there starts at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_bad_enrolments_should_each_be_refused() {
+    let mut h = Daemon::start("hotel").await;
+    let mut b = Daemon::start("bravo").await;
+    mesh(&h, &[&b]).await;
+    let other = device::Device::new();
+    let second = invite(&b).await;
+    let direct = b.listening().await;
+    // A replaced invite's token.
+    let third = invite(&b).await;
+    assert!(third.endpoints.contains(&direct), "{third:?}");
+    assert_eq!(
+        refused(
+            &[&b, &h],
+            &third,
+            &direct,
+            Some(&second.token),
+            &other.request("other")
+        )
+        .await,
+        "token"
+    );
+    // A failed proof of possession (spends the third invite).
+    let mut forged = other.request("other");
+    forged.sig = device::Device::new().request("other").sig;
+    assert_eq!(
+        refused(&[&b, &h], &third, &direct, Some(&third.token), &forged).await,
+        "proof"
+    );
+    // The name `local`.
+    let fourth = invite(&b).await;
+    assert_eq!(
+        refused(
+            &[&b, &h],
+            &fourth,
+            &direct,
+            Some(&fourth.token),
+            &other.request("local")
+        )
+        .await,
+        "name"
+    );
+    b.stop().await;
+    h.stop().await;
 }

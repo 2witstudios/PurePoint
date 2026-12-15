@@ -1,0 +1,409 @@
+//! C46 on the computer holding a join (Rev 2.8.5 ruling 23): an admin's
+//! claim and its decision, checked against the pin and the request held.
+
+use pu_core::identity::MachineIdentity as _;
+use pu_core::mesh::join::{JoinBundle, MeshJoinRequest, SignedJoinRequest};
+use pu_core::mesh::root::MemberKind;
+use pu_core::mesh::store::{PendingJoin, PendingOutcome};
+use pu_core::protocol::{Request, Response};
+
+use crate::engine_state::codes::OP_CONFLICT;
+use crate::test_helpers::{MeshComputer, TestKey, unchecked_peer};
+
+fn now() -> i64 {
+    crate::mesh::unix_now()
+}
+
+fn device(key: &TestKey) -> SignedJoinRequest {
+    named(key, "phone")
+}
+
+fn named(key: &TestKey, name: &str) -> SignedJoinRequest {
+    MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), now())
+        .unwrap()
+        .sign(|bytes| key.sign(bytes))
+        .unwrap()
+}
+
+/// `holder` holds `request`'s join, as `pu-enroll/1` would leave it.
+fn hold(holder: &MeshComputer, request: &SignedJoinRequest) {
+    let canonical = String::from_utf8(
+        pu_core::mesh::jcs::canonicalize(&serde_json::to_value(request).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let entry = PendingJoin::new(canonical, request, &holder.member_id, now());
+    holder.store.pending_add(&entry, now()).unwrap().unwrap();
+}
+
+async fn ask(on: &MeshComputer, from: &MeshComputer, request: Request) -> Response {
+    on.engine
+        .handle_mesh_devices(&unchecked_peer(&from.member_id), request)
+        .await
+}
+
+fn code(response: &Response) -> &str {
+    match response {
+        Response::Error { code, .. } => code,
+        _ => "",
+    }
+}
+
+fn ok(response: &Response) {
+    assert!(matches!(response, Response::Ok), "{response:?}");
+}
+
+fn deliver(member: &str, bundle: Option<JoinBundle>) -> Request {
+    Request::MeshJoinDeliver {
+        member: member.into(),
+        bundle,
+    }
+}
+
+fn outcome(holder: &MeshComputer, member: &str) -> Option<PendingOutcome> {
+    holder
+        .store
+        .pending_get(member, now())
+        .unwrap()
+        .and_then(|entry| entry.outcome)
+}
+
+/// `c` is an admin too, in the policy `b` holds (as if it imported the
+/// root key).
+async fn second_admin(a: &MeshComputer, b: &MeshComputer, c: &MeshComputer) {
+    let mut policy = a
+        .store
+        .policy()
+        .unwrap()
+        .unwrap()
+        .next(crate::mesh::unix_now());
+    for member in &mut policy.members {
+        if member.id == c.member_id {
+            member.admin = true;
+        }
+    }
+    let envelope = policy.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    b.engine.apply_mesh_policy(&envelope).await.unwrap();
+}
+
+#[tokio::test]
+async fn given_a_claim_should_hand_over_the_request_and_keep_other_admins_out() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let d = MeshComputer::join(&a, "d");
+    second_admin(&a, &b, &c).await;
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    let claim = || Request::MeshJoinClaim {
+        member: member.clone(),
+    };
+    assert_ne!(code(&ask(&b, &a, claim()).await), "", "nothing held yet");
+    hold(&b, &request);
+
+    // Rev 2.8.6 ruling 29: a computer that isn't an admin decides nothing,
+    // whatever it was granted.
+    assert_eq!(code(&ask(&b, &d, claim()).await), "not_granted");
+    assert_eq!(
+        code(&ask(&b, &d, deliver(&member, None)).await),
+        "not_granted"
+    );
+
+    let claimed = ask(&b, &a, claim()).await;
+    assert!(
+        matches!(&claimed, Response::MeshJoinClaimResult { request: held } if *held == request),
+        "{claimed:?}"
+    );
+    assert_eq!(code(&ask(&b, &c, claim()).await), OP_CONFLICT);
+    assert_eq!(
+        code(&ask(&b, &c, deliver(&member, None)).await),
+        OP_CONFLICT,
+        "only the claiming admin decides"
+    );
+    assert_eq!(outcome(&b, &member), None);
+
+    ok(&ask(&b, &a, deliver(&member, None)).await);
+    assert_eq!(outcome(&b, &member), Some(PendingOutcome::Refused));
+    assert_eq!(
+        code(&ask(&b, &a, deliver(&member, None)).await),
+        OP_CONFLICT,
+        "decided once"
+    );
+}
+
+/// Rev 2.8.6 ruling 29: a device is never granted `mesh_join`, and only a
+/// computer announces a join.
+#[tokio::test]
+async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    hold(&a, &request);
+    let approved = a
+        .engine
+        .handle_request(Request::MeshDeviceApprove {
+            member: member.clone(),
+            preset: None,
+            ops: Some(vec!["status".into(), "mesh_join".into()]),
+            to: None,
+        })
+        .await;
+    assert_ne!(code(&approved), "", "{approved:?}");
+    assert_eq!(outcome(&a, &member), None, "still open");
+
+    // A device's certificate is refused even under a roster computer's ID
+    // (the kind is checked, not only the roster); the computer's is kept.
+    let b = MeshComputer::join(&a, "b");
+    let announce = |kind: MemberKind| {
+        let mut peer = unchecked_peer(&b.member_id);
+        if let crate::principal::Principal::Peer(context) = &mut peer {
+            context.cert.kind = kind;
+        }
+        let engine = a.engine.clone();
+        async move {
+            engine
+                .handle_mesh_devices(
+                    &peer,
+                    Request::MeshJoinAnnounce {
+                        member_id: "d-other".into(),
+                        name: "x".into(),
+                        at: now(),
+                        expires_at: now() + 60,
+                    },
+                )
+                .await
+        }
+    };
+    let refused = announce(MemberKind::Device).await;
+    assert_ne!(code(&refused), "", "{refused:?}");
+    ok(&announce(MemberKind::Computer).await);
+}
+
+/// The holder checks an approval against its own pin and the request it
+/// holds: another root, another device's certificate, or a policy that
+/// doesn't list the device are refused, and the join stays open.
+#[tokio::test]
+async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_this_request() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    hold(&b, &request);
+    let refused = |response: &Response| {
+        assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    };
+
+    let elsewhere = MeshComputer::create();
+    let (foreign, _) = elsewhere
+        .store
+        .approve_device(&request, Vec::new(), now())
+        .unwrap();
+    refused(&ask(&b, &a, deliver(&member, Some(foreign))).await);
+
+    let (other, _) = a
+        .store
+        .approve_device(&named(&TestKey::new(), "tablet"), Vec::new(), now())
+        .unwrap();
+    refused(&ask(&b, &a, deliver(&member, Some(other))).await);
+
+    let (mut stale, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    stale.policy_envelope = b.store.envelope().unwrap().unwrap();
+    refused(&ask(&b, &a, deliver(&member, Some(stale))).await);
+    assert_eq!(outcome(&b, &member), None, "still open");
+
+    let (bundle, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    ok(&ask(&b, &a, deliver(&member, Some(bundle.clone()))).await);
+    assert_eq!(
+        outcome(&b, &member),
+        Some(PendingOutcome::Approved { bundle })
+    );
+    assert!(
+        b.engine.mesh_policy().unwrap().member(&member).is_some(),
+        "the holder applied the policy"
+    );
+}
+
+#[tokio::test]
+async fn given_an_announcement_should_be_kept_on_an_admin_only() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let announce = || Request::MeshJoinAnnounce {
+        member_id: "d-x".into(),
+        name: "phone".into(),
+        at: now(),
+        expires_at: now() + 600,
+    };
+    ok(&ask(&a, &b, announce()).await);
+    assert_ne!(code(&ask(&b, &a, announce()).await), "");
+    let listed = a.engine.handle_request(Request::MeshDevicePending).await;
+    assert!(
+        matches!(&listed, Response::MeshDevicePendingResult { pending }
+            if pending.len() == 1 && pending[0].via == b.member_id),
+        "{listed:?}"
+    );
+}
+
+/// The invite names this computer, its root and a live token, and only
+/// while it lives is `pu-enroll/1` offered.
+#[tokio::test]
+async fn given_an_invite_should_name_this_computer_and_its_root() {
+    use crate::mesh::edge::{Limits, ListenConfig, Listener};
+    let a = MeshComputer::create();
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: std::time::Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    a.engine.set_mesh_listener_for_test(listener);
+    assert!(!a.engine.mesh_enrolment().invite_live(now()));
+    let reply = a.engine.handle_request(Request::MeshDeviceInvite).await;
+    let Response::MeshDeviceInviteResult {
+        payload,
+        expires_at,
+    } = reply
+    else {
+        panic!("{reply:?}");
+    };
+    let invite = pu_core::mesh::invite::Invite::parse(&payload, now()).unwrap();
+    assert_eq!(invite.computer, a.member_id);
+    assert_eq!(invite.name, "a");
+    assert_eq!(invite.endpoints, vec![address.to_string()]);
+    assert_eq!(invite.expires_at, expires_at);
+    assert_eq!(
+        invite.root_sha256,
+        pu_core::mesh::invite::root_sha256(&a.store.pinned_root().unwrap().unwrap())
+    );
+    assert!(a.engine.mesh_enrolment().invite_live(now()));
+    assert!(a.engine.mesh_enrolment().spend(&invite.token, now()));
+}
+
+/// #578 code review 3: a refused or never-sent delivery takes the approval
+/// back; one sent with no answer may have arrived, so it stays.
+#[test]
+fn given_a_delivery_result_should_take_back_only_what_never_arrived() {
+    use super::{Delivery, delivery};
+    use crate::mesh::peer::PeerError;
+    let lost = || PeerError::new("PEER_UNREACHABLE", "x");
+    assert!(matches!(delivery(Ok(Response::Ok)), Delivery::Done));
+    let refused = Response::Error {
+        code: OP_CONFLICT.into(),
+        message: "x".into(),
+        detail: None,
+    };
+    assert!(matches!(delivery(Ok(refused)), Delivery::Failed(_)));
+    assert!(matches!(
+        delivery(Err((lost(), false))),
+        Delivery::Failed(_)
+    ));
+    assert!(matches!(
+        delivery(Err((lost(), true))),
+        Delivery::Unconfirmed(_)
+    ));
+}
+
+/// #578 code review 7: the holder applies an approval's policy as it
+/// applies any, so a revocation it carries closes the revoked member's
+/// sessions there.
+#[tokio::test]
+async fn given_an_approval_carrying_a_revocation_should_act_on_it() {
+    use crate::mesh::sessions::{Caps, Direction};
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let mut session = b
+        .engine
+        .mesh_sessions()
+        .register_now(&c.member_id, Direction::Outbound, "x", 1, Caps::default())
+        .unwrap();
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    hold(&b, &request);
+    // B never hears of the revocation, only of the approval after it.
+    a.store.revoke(&c.member_id, "lost", now()).unwrap();
+    let (bundle, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+
+    ok(&ask(&b, &a, deliver(&member, Some(bundle))).await);
+
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), session.closed())
+            .await
+            .unwrap(),
+        crate::engine_state::codes::REVOKED
+    );
+}
+
+/// #578 code review 8: a join another admin decided leaves this admin's
+/// list once the policy says so.
+#[tokio::test]
+async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    assert!(
+        a.engine
+            .join_announced(&member, "phone", now(), now() + 600, &b.member_id)
+    );
+    let listed = |response: Response| match response {
+        Response::MeshDevicePendingResult { pending } => pending.len(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        listed(a.engine.handle_request(Request::MeshDevicePending).await),
+        1
+    );
+    // Another admin signed it in (the same root, so the same roster).
+    a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    a.engine.invalidate_mesh_edge();
+    assert_eq!(
+        listed(a.engine.handle_request(Request::MeshDevicePending).await),
+        0
+    );
+    let approved = a
+        .engine
+        .handle_request(Request::MeshDeviceApprove {
+            member,
+            preset: None,
+            ops: None,
+            to: None,
+        })
+        .await;
+    assert_ne!(code(&approved), "", "{approved:?}");
+}
+
+/// #578 code review 2: two approvals of one join at once sign it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_two_approvals_of_one_join_should_sign_it_once() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    hold(&a, &request);
+    let before = a.store.policy().unwrap().unwrap().version;
+    let approve = || {
+        let engine = a.engine.clone();
+        let member = member.clone();
+        tokio::spawn(async move {
+            engine
+                .handle_request(Request::MeshDeviceApprove {
+                    member,
+                    preset: None,
+                    ops: None,
+                    to: None,
+                })
+                .await
+        })
+    };
+    let (one, two) = (approve(), approve());
+    let answers = [one.await.unwrap(), two.await.unwrap()];
+    let signed = answers
+        .iter()
+        .filter(|r| matches!(r, Response::MeshPolicyResult { .. }))
+        .count();
+    assert_eq!(signed, 1, "{answers:?}");
+    assert_eq!(a.store.policy().unwrap().unwrap().version, before + 1);
+}

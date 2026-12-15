@@ -129,6 +129,11 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: AdminAction,
     },
+    /// Phones and tablets: invites and an admin's approvals (C46)
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
     /// Become an admin from the paper recovery key (one line on stdin, not
     /// echoed on a terminal)
     Recover {
@@ -229,6 +234,42 @@ pub enum PolicyAction {
         file: Option<PathBuf>,
         #[arg(long)]
         stdin: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceAction {
+    /// Show a single-use invite for a phone or tablet to scan (5 minutes)
+    Invite {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The device joins waiting for an admin
+    Pending {
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: add a pending device to the mesh
+    Approve {
+        /// The device's member ID (`d-…`)
+        member: String,
+        /// What it may do: view (the default), control or manage
+        #[arg(long, value_parser = ["view", "control", "manage"], conflicts_with = "ops")]
+        preset: Option<String>,
+        /// Operation names instead of a preset, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        ops: Option<Vec<String>>,
+        /// The computer it may use (a member ID); every computer by default
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: refuse a pending device
+    Refuse {
+        member: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -527,6 +568,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 print_policy(&reply, false)
             }
         },
+        MeshAction::Device { action } => device(socket, action).await,
         MeshAction::Admin { action } => match action {
             AdminAction::Add { ssh, json } => {
                 // The root key comes from the daemon, never from disk
@@ -840,6 +882,87 @@ fn print_summary(mesh: &MeshSummary) {
     println!("  policy version    {}", mesh.policy_version);
 }
 
+/// One held join as `pu mesh device pending` lists it (Rev 2.8.6 ruling
+/// 28): the code the phone shows, its name, when the invite was used and
+/// where, and the ID to approve.
+fn pending_line(device: &pu_core::protocol::PendingDevice) -> String {
+    let used = chrono::DateTime::from_timestamp(device.at, 0)
+        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".into());
+    format!(
+        "{}  {}  invite used at {used}  via {}  ({})",
+        device.fingerprint, device.name, device.via, device.member_id
+    )
+}
+
+async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
+    let print_pending = |reply: &Response, json: bool| -> Result<(), CliError> {
+        if json {
+            return print_json(reply);
+        }
+        match reply {
+            Response::MeshDevicePendingResult { pending } if pending.is_empty() => {
+                println!("No device is waiting");
+            }
+            Response::MeshDevicePendingResult { pending } => {
+                for device in pending {
+                    println!("{}", pending_line(device));
+                }
+                println!(
+                    "Compare the code with the one on the phone before approving. If the phone \
+                     says someone else used the invite, refuse."
+                );
+            }
+            other => return unexpected(other.clone()),
+        }
+        Ok(())
+    };
+    match action {
+        DeviceAction::Invite { json } => {
+            let reply = send(socket, Request::MeshDeviceInvite, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            let Response::MeshDeviceInviteResult { payload, .. } = reply else {
+                return unexpected(reply);
+            };
+            let (qr, _) = crate::phone::render_qr(&payload)?;
+            println!("{qr}");
+            println!("Scan it in PurePoint on the phone or tablet within 5 minutes.");
+            println!("Then approve it on an admin: pu mesh device approve <d-…>");
+            Ok(())
+        }
+        DeviceAction::Pending { json } => {
+            let reply = send(socket, Request::MeshDevicePending, json).await?;
+            print_pending(&reply, json)
+        }
+        DeviceAction::Approve {
+            member,
+            preset,
+            ops,
+            to,
+            json,
+        } => {
+            let reply = send(
+                socket,
+                Request::MeshDeviceApprove {
+                    member,
+                    preset,
+                    ops,
+                    to,
+                },
+                json,
+            )
+            .await?;
+            print_policy(&reply, json)
+        }
+        DeviceAction::Refuse { member, json } => {
+            let reply = send(socket, Request::MeshDeviceRefuse { member }, json).await?;
+            print_pending(&reply, json)
+        }
+    }
+}
+
 fn print_policy(reply: &Response, json: bool) -> Result<(), CliError> {
     if json {
         return print_json(reply);
@@ -870,6 +993,32 @@ mod tests {
     use super::preset_split;
     use pu_core::mesh::policy::{GROUP_OPS, presets};
 
+    /// Rev 2.8.6 ruling 28: the shared code, the name and when the invite
+    /// was used.
+    #[test]
+    fn given_a_pending_device_should_list_its_code_name_and_time() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(9, 41, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .timestamp();
+        let line = super::pending_line(&pu_core::protocol::PendingDevice {
+            member_id: "d-abcdefghijklmnop".into(),
+            fingerprint: pu_core::mesh::join::fingerprint("d-abcdefghijklmnop"),
+            name: "phone".into(),
+            at,
+            expires_at: at + 86_400,
+            via: "m-holder".into(),
+        });
+        assert!(
+            line.starts_with("d-abcdef  phone  invite used at 09:41"),
+            "{line}"
+        );
+        assert!(line.contains("d-abcdefghijklmnop"), "{line}");
+    }
+
     /// Ruling 11 (Rev 2.8.2): a preset limited to projects grants its group
     /// operations unscoped and the rest scoped; unscoped, nothing splits; a
     /// group operation named with --ops is not moved out of the scoped grant.
@@ -877,13 +1026,17 @@ mod tests {
     fn given_a_preset_with_group_operations_limited_to_projects_should_split_them_out() {
         let manage = presets::ops("manage").unwrap();
         let (groups, rest) = preset_split(&manage, &[], true);
+        // Manage's group operations (an admin's own `mesh_join` is in no
+        // preset).
         assert_eq!(
             groups,
             GROUP_OPS
                 .iter()
+                .filter(|op| manage.iter().any(|m| m == *op))
                 .map(|op| op.to_string())
                 .collect::<Vec<_>>()
         );
+        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
         assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
         assert_eq!(groups.len() + rest.len(), manage.len());
 

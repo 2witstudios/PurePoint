@@ -20,6 +20,7 @@ pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
 mod mesh;
+mod mesh_devices;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
@@ -168,6 +169,8 @@ pub struct Engine {
     mesh_dial_back: std::sync::OnceLock<Arc<crate::mesh::edge::Accepting>>,
     /// `meshPort`, read once (it takes a daemon restart to change).
     mesh_port: std::sync::OnceLock<u16>,
+    /// Device invites, enrolment caps and joins announced here (C46).
+    mesh_enrolment: crate::mesh::enroll::Enrolment,
     /// How many times call candidates were resolved (tests).
     #[cfg(test)]
     pub(crate) mesh_resolutions: std::sync::atomic::AtomicUsize,
@@ -406,6 +409,7 @@ impl Engine {
             mesh_link_task: std::sync::OnceLock::new(),
             mesh_dial_back: std::sync::OnceLock::new(),
             mesh_port: std::sync::OnceLock::new(),
+            mesh_enrolment: Default::default(),
             #[cfg(test)]
             mesh_resolutions: Default::default(),
             engine_state: std::sync::OnceLock::new(),
@@ -974,6 +978,15 @@ impl Engine {
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            request @ (Request::MeshDeviceInvite
+            | Request::MeshDevicePending
+            | Request::MeshDeviceApprove { .. }
+            | Request::MeshDeviceRefuse { .. }
+            | Request::MeshJoinAnnounce { .. }
+            | Request::MeshJoinClaim { .. }
+            | Request::MeshJoinDeliver { .. }) => {
+                self.handle_mesh_devices(principal, request).await
+            }
             // A stream the connection that sent it serves (ipc_server).
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",

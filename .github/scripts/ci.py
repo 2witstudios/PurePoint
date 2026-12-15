@@ -11,6 +11,9 @@ from pathlib import Path
 RUST_ROOT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 LOCK_HELPER = {"crates/pu-cli/Cargo.toml", "crates/pu-cli/src/bin/point_guard_lock.rs"}
 MOBILE = "apps/purepoint-mobile/"
+# Cross-client fixtures (C43 mesh errors, mesh devices, machine addresses, ...).
+# The macOS, iPhone and bridge tests load them, so a change to one runs them all.
+FIXTURES = "docs/reference/fixtures/"
 # macOS files the iPhone project compiles (CHAT-3.1: the conversation model;
 # C43 and C46: the mesh models, errors, invite and enrolment, and their
 # tests), read from its `../purepoint-macos/` references so a new shared
@@ -50,7 +53,8 @@ def components(paths, full=False):
     # Everything the iOS job compiles or runs: the app and its tests, the
     # verification checks, the bridge its trust/machine fixtures start, and
     # the lock helper those fixtures build.
-    mobile_swift = shared or any(
+    fixtures = any(path.startswith(FIXTURES) for path in paths)
+    mobile_swift = shared or fixtures or any(
         path.startswith((MOBILE + "PurePoint", MOBILE + "verification/", MOBILE + "bridge/"))
         or path in {
             MOBILE + "package.json", MOBILE + "package-lock.json",
@@ -85,14 +89,14 @@ def components(paths, full=False):
         for path in paths
     )
     return {
-        "macos": shared or any(
+        "macos": shared or fixtures or any(
             path.startswith((
                 MOBILE + "bridge/", MOBILE + "runtime/", MOBILE + "docs/", MOBILE + "support/",
                 "apps/purepoint-macos/",
             )) or path in {MOBILE + "package.json", MOBILE + "package-lock.json"}
             for path in paths
         ) or packaged_rust,
-        "mobile": shared or packaged_rust or any(path.startswith(MOBILE) for path in paths),
+        "mobile": shared or fixtures or packaged_rust or any(path.startswith(MOBILE) for path in paths),
         "mobile_swift": mobile_swift,
         "packaging": packaging,
         # The only pull-request job that builds the macOS app in Release for

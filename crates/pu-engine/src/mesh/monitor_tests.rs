@@ -166,7 +166,7 @@ pub(super) fn now() -> i64 {
 async fn next_snapshot(subscription: &mut Subscription) -> Vec<MeshMemberState> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(pu_core::protocol::MeshFrame::Snapshot { members }) =
+            if let Some(pu_core::protocol::MeshFrame::Snapshot { members, .. }) =
                 subscription.next().await
             {
                 return members;

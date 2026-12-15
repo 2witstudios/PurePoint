@@ -202,6 +202,41 @@ pub fn server_config(
     Ok(config)
 }
 
+/// `pu-enroll/1`'s TLS configuration (C46, Rev 2.8 ruling 4): TLS 1.3,
+/// server-authenticated only (a device has no certificate yet), answering
+/// only this member's name with its certificate *and the root*, so the
+/// device can check the root against its invite's `root_sha256` and the
+/// member against the invite's `computer`.
+pub fn enrol_config(
+    trust: &Trust,
+    me: &Credentials,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<rustls::ServerConfig, Error> {
+    let chain = Arc::new(CertifiedKey::new(
+        vec![
+            CertificateDer::from(me.cert_der.clone()),
+            CertificateDer::from(trust.root_der.clone()),
+        ],
+        Arc::new(MachineKey(me.key.clone())),
+    ));
+    let mut config = rustls::ServerConfig::builder_with_details(provider(), clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(OwnName {
+            name: super::server_name(&me.member_id),
+            key: chain,
+        }));
+    config.alpn_protocols = vec![super::enroll::ALPN_ENROL.to_vec()];
+    config.send_tls13_tickets = 0;
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.max_early_data_size = 0;
+    config.enable_secret_extraction = false;
+    if let Some(log) = key_log() {
+        config.key_log = log;
+    }
+    Ok(config)
+}
+
 /// A dialler's TLS configuration for `expected` (C21).
 pub fn client_config(
     trust: &Trust,
@@ -817,6 +852,17 @@ async fn front_door(
     match hello.server_name {
         // Another member's name, at the hub: a session to splice (C34).
         Some(name) if name != own && shared.engine.is_mesh_hub() => {
+            // C48's enrolment rate runs on the hub's public face too, by
+            // the ALPN in the ClientHello, before any splice (ruling 4).
+            if hello.alpn == [super::enroll::ALPN_ENROL.to_vec()]
+                && !shared
+                    .engine
+                    .mesh_enrolment()
+                    .allow_source(&rate_key(address.ip(), hub_face))
+            {
+                shared.refused_before_tls(address, "error:PEER_BUSY:enrol");
+                return;
+            }
             drop(handshake);
             super::hub::splice::splice_client(
                 shared.engine.clone(),
@@ -909,13 +955,60 @@ async fn serve_tls<S>(
     // new mesh.
     let pre_handshake = engine.mesh_sessions().ticket("");
     // Read once and kept until the mesh state changes (review #3).
-    let Ok((identity, config)) = engine.mesh_edge() else {
+    let Ok((identity, config, enrol)) = engine.mesh_edge_configs() else {
         return;
     };
-    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    // The client's first message picks the configuration: `pu-enroll/1`
+    // alone, while an invite is live or a join is held here (its redial,
+    // ruling 22), is enrolment (C46); anything else is
+    // a member session, whose configuration refuses an ALPN it doesn't
+    // offer with `no_application_protocol` (C21, ruling 21).
+    let deadline = tokio::time::Instant::now() + shared.limits.handshake;
+    let start = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp);
+    let start = match tokio::time::timeout_at(deadline, start).await {
+        Ok(Ok(start)) => start,
+        Ok(Err(error)) => {
+            shared.refused_before_tls(address, &format!("error:handshake:{error}"));
+            return;
+        }
+        Err(_) => {
+            shared.refused_before_tls(address, "error:handshake_deadline");
+            return;
+        }
+    };
+    let enrolling = {
+        let hello = start.client_hello();
+        let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
+        offered == [super::enroll::ALPN_ENROL] && engine.mesh_enrolment().offered(super::unix_now())
+    };
+    if enrolling {
+        // C48 before the handshake: the sessions in flight and the
+        // source's rate.
+        let Some(slot) = engine.mesh_enrolment().admit(&rate_key(
+            address.ip(),
+            matches!(origin, Origin::Hub { .. }),
+        )) else {
+            shared.refused_before_tls(address, "error:PEER_BUSY:enrol");
+            return;
+        };
+        let tls = match tokio::time::timeout_at(deadline, start.into_stream(enrol)).await {
+            Ok(Ok(tls)) => tls,
+            _ => {
+                shared.refused_before_tls(address, "error:handshake:enrol");
+                return;
+            }
+        };
+        drop(handshake);
+        let via_hub = match origin {
+            Origin::Hub { hub } => Some(hub),
+            Origin::Direct => None,
+        };
+        super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot)).await;
+        return;
+    }
     // Steps 2 and 3: the handshake, with the chain and binding checked by
     // the verifier, within the deadline.
-    let tls = match tokio::time::timeout(shared.limits.handshake, acceptor.accept(tcp)).await {
+    let tls = match tokio::time::timeout_at(deadline, start.into_stream(config)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
             shared.refused_before_tls(address, &format!("error:handshake:{error}"));

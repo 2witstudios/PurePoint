@@ -16,4 +16,12 @@ export type MeshJoinRequest = {
    * Unix seconds.
    */
   issued_at: number;
+  /**
+   * A device whose Secure Enclave key can sign but can't be its TLS
+   * identity (Rev 2.8.5 ruling 20, outcome B2): that key's
+   * SubjectPublicKeyInfo, while `spki_der_b64` is the keychain TLS key.
+   * The member ID then derives from this key. Left out otherwise, so a
+   * request without it signs the same bytes as before.
+   */
+  se_spki_der_b64?: string;
 };

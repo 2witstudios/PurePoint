@@ -365,7 +365,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshJoinRequestResult { .. }
         | Response::MeshSigned { .. }
         | Response::MeshPolicyResult { .. }
-        | Response::MeshPeersResult { .. } => {
+        | Response::MeshPeersResult { .. }
+        | Response::MeshDeviceInviteResult { .. }
+        | Response::MeshDevicePendingResult { .. }
+        | Response::MeshJoinClaimResult { .. } => {
             println!("{}", serde_json::to_string_pretty(response)?);
         }
         // The root key is never printed.
