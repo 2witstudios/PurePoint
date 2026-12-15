@@ -261,7 +261,7 @@ final class MeshRedialHintTests: XCTestCase {
         .deletingLastPathComponent()  // purepoint-macos
         .deletingLastPathComponent()  // apps
         .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial.json")
+        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
 
     func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
@@ -277,7 +277,7 @@ final class MeshRedialHintTests: XCTestCase {
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "redial.json arrives with the daemon's MESH-ISSUE.65 change")
+                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
@@ -285,15 +285,14 @@ final class MeshRedialHintTests: XCTestCase {
             let name = row["name"] as? String ?? "?"
             let token = try XCTUnwrap(row["token"] as? String, name), hint = try XCTUnwrap(row["hint"] as? String, name)
             XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, name)
-            // The ALPN list a redial offers, in order.
-            if let alpn = row["alpn"] as? [String] {
-                XCTAssertEqual(alpn, [MeshEnrollWire.alpn, MeshEnrollWire.redialALPN(hint: hint)], name)
-            }
+            // The redial's second ALPN entry, after pu-enroll/1.
+            XCTAssertEqual(row["alpn"] as? String, MeshEnrollWire.redialALPN(hint: hint), name)
         }
-        // Tokens that give no hint, listed as strings or as rows with a token.
-        let refused = (object["refused"] as? [Any] ?? []).compactMap { ($0 as? String) ?? ($0 as? [String: Any])?["token"] as? String }
-        for token in refused {
-            XCTAssertNil(MeshEnrollWire.redialHint(token: token), token)
+        // Tokens that give no hint.
+        let refused = try XCTUnwrap(object["refused"] as? [[String: Any]])
+        XCTAssertFalse(refused.isEmpty)
+        for row in refused {
+            XCTAssertNil(MeshEnrollWire.redialHint(token: try XCTUnwrap(row["token"] as? String)), row["name"] as? String ?? "?")
         }
     }
 
