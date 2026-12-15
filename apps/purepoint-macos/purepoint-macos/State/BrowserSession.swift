@@ -169,7 +169,7 @@ final class BrowserSession {
                     stop()
                     tabId = info.tabId
                     start()
-                case .error(_, let message):
+                case .error(_, let message, _):
                     show(notice: message)
                 default:
                     break

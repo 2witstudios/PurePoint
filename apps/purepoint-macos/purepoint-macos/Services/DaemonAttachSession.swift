@@ -421,7 +421,7 @@ actor DaemonAttachSession {
         let firstLine = try await reader.readLine()
         let firstResponse = DaemonClient.parse(firstLine)
         guard case .attachReady(let bufferedBytes) = firstResponse else {
-            if case .error(let code, let msg) = firstResponse {
+            if case .error(let code, let msg, _) = firstResponse {
                 print("[DaemonAttach \(agentId.prefix(8))] attach error: \(msg)")
                 if code == "AGENT_NOT_FOUND" {
                     throw DaemonAttachError.agentGone
@@ -491,7 +491,7 @@ actor DaemonAttachSession {
                 let isReplay = replayRemaining > 0
                 replayRemaining -= data.count
                 enqueue(bytes, live: !isReplay)
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 if code == "AGENT_NOT_FOUND" {
                     throw DaemonAttachError.agentGone
                 }
