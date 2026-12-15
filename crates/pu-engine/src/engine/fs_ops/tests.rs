@@ -2272,3 +2272,87 @@ fn given_a_dangling_symlink_as_the_last_name_should_refuse_it() {
         "path_not_allowed",
     );
 }
+
+/// MESH-ISSUE.57: a registered project whose folder was later replaced by a
+/// link into a dot-directory of `$HOME` is no fs root, so following it never
+/// reaches `~/.ssh`; a project the owner registered in one stays a root.
+#[cfg(unix)]
+#[test]
+fn given_a_project_swapped_for_a_link_into_a_hidden_home_dir_should_not_be_a_root() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().canonical().unwrap();
+    let (app, ssh, dots) = (
+        home.join("code/app"),
+        home.join(".ssh"),
+        home.join(".config/dots"),
+    );
+    for dir in [&app, &ssh, &dots] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(ssh.join("id"), "secret").unwrap();
+    let registered: Vec<String> = [&app, &dots]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let roots = allowed_roots(&registered, Some(&home));
+    assert!(roots.all.contains(&app) && roots.all.contains(&dots));
+
+    std::fs::remove_dir(&app).unwrap();
+    std::os::unix::fs::symlink(&ssh, &app).unwrap();
+    let roots = allowed_roots(&registered, Some(&home));
+    assert!(!roots.all.contains(&ssh), "{:?}", roots.all);
+    assert!(roots.all.contains(&dots), "the owner's own stays");
+    for path in [app.join("id"), ssh.join("id")] {
+        let path = path.to_string_lossy().into_owned();
+        assert!(resolve_confined(&path, &roots.all, true).is_err(), "{path}");
+        assert_eq!(
+            containing_project(&path, &registered, Some(&home), true),
+            None,
+            "{path}"
+        );
+    }
+}
+
+/// MESH-ISSUE.57: `fs_write` never makes a link. It writes a regular file,
+/// and a link already at the path that leads out of the roots is refused
+/// and left as it was.
+#[cfg(unix)]
+#[test]
+fn given_an_fs_write_should_never_create_or_follow_a_link_out_of_the_roots() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let (project, outside) = (base.join("project"), base.join("home/.ssh"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("id"), "secret").unwrap();
+    let roots = vec![project.clone()];
+    let data = BASE64_STANDARD.encode("new");
+
+    let fresh = project.join("fresh");
+    let written = fs_write(&fresh.to_string_lossy(), &roots, &data, None, false);
+    assert!(
+        matches!(written, Response::FsWriteResult { .. }),
+        "{written:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&fresh)
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+
+    let link = project.join("link");
+    std::os::unix::fs::symlink(outside.join("id"), &link).unwrap();
+    let refused = fs_write(&link.to_string_lossy(), &roots, &data, None, false);
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("id")).unwrap(),
+        "secret"
+    );
+}
