@@ -388,7 +388,7 @@ where
 /// the Secure Enclave key `se_spki` over `exporter`: `malformed` unless it
 /// is exactly `{"type":"device_proof","sig":"<standard base64>"}`,
 /// `signature` unless that key signed those bytes. The shared vector is
-/// `docs/reference/fixtures/mesh-device/b2.json`.
+/// `docs/reference/fixtures/mesh-device/device-proof.json`.
 pub fn check_proof(line: &[u8], se_spki: &[u8], exporter: &[u8]) -> Result<(), &'static str> {
     use base64::Engine as _;
     let proof: Proof = serde_json::from_slice(line).map_err(|_| "malformed")?;

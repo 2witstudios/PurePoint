@@ -584,7 +584,10 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
     for index in 0..DEVICES {
         if index % 2 == 0 {
             let (bound, close) = bound(&format!("d-{index}"));
-            open.push((sessions.open_now(bound.cert, bound.closed, 0, here()), close));
+            open.push((
+                sessions.open_now(bound.cert, bound.closed, 0, here()),
+                close,
+            ));
         } else {
             held.push(sessions.reserve(&format!("d-{index}")).unwrap());
         }
@@ -827,15 +830,16 @@ fn given_a_hub_should_name_it_in_the_session_line() {
     );
 }
 
-/// Ruling 34's shared vector (`docs/reference/fixtures/mesh-device/b2.json`,
-/// which the phone apps check too): its proof line passes, every refused
-/// one is refused for its reason, and its B2 certificate names the device
-/// by the Secure Enclave key it carries.
+/// Ruling 34's shared vector
+/// (`docs/reference/fixtures/mesh-device/device-proof.json`, which pu-core
+/// and the phone apps check too): its signature passes as a proof line,
+/// each refused row's signature or exporter is refused, every refused
+/// certificate fails, and a line that isn't exactly the proof is malformed.
 #[test]
-fn given_the_shared_b2_vector_should_check_its_proofs_as_it_says() {
+fn given_the_shared_device_proof_vector_should_check_its_proofs_as_it_says() {
     use base64::Engine as _;
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../docs/reference/fixtures/mesh-device/b2.json"
+        "../../../../docs/reference/fixtures/mesh-device/device-proof.json"
     ))
     .unwrap();
     let bytes = |value: &serde_json::Value, key: &str| {
@@ -843,44 +847,75 @@ fn given_the_shared_b2_vector_should_check_its_proofs_as_it_says() {
             .decode(value[key].as_str().unwrap())
             .unwrap()
     };
+    let field = |row: &serde_json::Value, key: &str| {
+        if row.get(key).is_some() {
+            bytes(row, key)
+        } else {
+            bytes(&fixture, key)
+        }
+    };
     let se_spki = bytes(&fixture, "se_spki_der_b64");
-    let text = fixture["exporter_hex"].as_str().unwrap();
-    let exporter: Vec<u8> = (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
-        .collect();
+    let exporter = bytes(&fixture, "exporter_b64");
     assert_eq!(exporter.len(), 32);
-    assert_eq!(
-        fixture["exporter_label"].as_str().unwrap().as_bytes(),
-        crate::mesh::device::PROOF_LABEL
-    );
-    let line = |text: &str| text.strip_suffix('\n').unwrap_or(text).as_bytes().to_vec();
-    let proof = fixture["proof_line"].as_str().unwrap();
-    assert!(proof.ends_with('\n'));
-    assert_eq!(
-        crate::mesh::device::check_proof(&line(proof), &se_spki, &exporter),
-        Ok(())
-    );
-    for case in fixture["refused_proofs"].as_array().unwrap() {
+    let sig = fixture["sig_b64"].as_str().unwrap();
+    let proof = |sig: &str| {
+        serde_json::json!({"type": "device_proof", "sig": sig})
+            .to_string()
+            .into_bytes()
+    };
+    let check = crate::mesh::device::check_proof;
+    assert_eq!(check(&proof(sig), &se_spki, &exporter), Ok(()));
+    let verify = |cert: &[u8]| {
+        let not_before = x509_parser::parse_x509_certificate(cert)
+            .unwrap()
+            .1
+            .validity()
+            .not_before
+            .timestamp();
+        pu_core::mesh::root::verify_member(
+            &bytes(&fixture, "root_cert_der_b64"),
+            cert,
+            fixture["mesh_id"].as_str().unwrap(),
+            not_before,
+        )
+    };
+    let b2 = verify(&bytes(&fixture, "member_cert_der_b64")).unwrap();
+    assert_eq!(b2.member_id, fixture["member_id"]);
+    assert_eq!(b2.se_spki.as_deref(), Some(se_spki.as_slice()));
+    for row in fixture["refused"].as_array().unwrap() {
+        if row.get("member_cert_der_b64").is_some() {
+            assert!(
+                verify(&bytes(row, "member_cert_der_b64")).is_err(),
+                "{}",
+                row["name"]
+            );
+        } else {
+            let sig = base64::engine::general_purpose::STANDARD.encode(field(row, "sig_b64"));
+            assert_eq!(
+                check(&proof(&sig), &se_spki, &field(row, "exporter_b64")),
+                Err("signature"),
+                "{}",
+                row["name"]
+            );
+        }
+    }
+    for line in [
+        serde_json::json!({"type": "device_hello", "sig": sig})
+            .to_string()
+            .into_bytes(),
+        serde_json::json!({"type": "device_proof", "sig": sig, "key": "x"})
+            .to_string()
+            .into_bytes(),
+        proof("not base64!"),
+        b"GET /v1 HTTP/1.1\r".to_vec(),
+    ] {
         assert_eq!(
-            crate::mesh::device::check_proof(
-                &line(case["line"].as_str().unwrap()),
-                &se_spki,
-                &exporter
-            ),
-            Err(case["reason"].as_str().unwrap()),
+            check(&line, &se_spki, &exporter),
+            Err("malformed"),
             "{}",
-            case["name"]
+            String::from_utf8_lossy(&line)
         );
     }
-    let b2 = pu_core::mesh::root::verify_member(
-        &bytes(&fixture, "root_cert_der_b64"),
-        &bytes(&fixture, "b2_cert_der_b64"),
-        fixture["mesh_id"].as_str().unwrap(),
-        fixture["now"].as_i64().unwrap(),
-    )
-    .unwrap();
-    assert_eq!(b2.member_id, fixture["b2_member_id"]);
-    assert_eq!(b2.se_spki, Some(se_spki));
 }
 
 /// The next device-session list a SubscribeMesh subscriber hears,

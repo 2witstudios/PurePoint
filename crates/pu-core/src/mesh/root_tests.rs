@@ -294,9 +294,10 @@ fn given_a_b2_extension_that_does_not_fit_should_refuse_the_certificate() {
     assert!(error.contains("not a P-256"), "{error}");
 }
 
-/// The shared B2 vector (ruling 34), checked by pu-core here, by the daemon
+/// Ruling 34's shared vector, checked by pu-core here, by the daemon
 /// (`pu-engine` `mesh::device` tests) and by the phone apps.
-const B2_FIXTURE: &str = include_str!("../../../../docs/reference/fixtures/mesh-device/b2.json");
+const DEVICE_PROOF: &str =
+    include_str!("../../../../docs/reference/fixtures/mesh-device/device-proof.json");
 
 fn fixture_bytes(value: &serde_json::Value, key: &str) -> Vec<u8> {
     use base64::Engine as _;
@@ -305,93 +306,173 @@ fn fixture_bytes(value: &serde_json::Value, key: &str) -> Vec<u8> {
         .unwrap()
 }
 
-/// Ruling 34's shared vector: the B2 certificate names the member by the
-/// Secure Enclave key it carries, the A certificate by its TLS key, the
-/// forged ones are refused, and the valid proof's signature is the Secure
-/// Enclave key's over the exporter bytes.
-#[test]
-fn given_the_shared_b2_vector_should_verify_as_it_says() {
-    let fixture: serde_json::Value = serde_json::from_str(B2_FIXTURE).unwrap();
-    let now = fixture["now"].as_i64().unwrap();
-    let mesh_id = fixture["mesh_id"].as_str().unwrap();
-    let root = fixture_bytes(&fixture, "root_cert_der_b64");
-    let tls_spki = fixture_bytes(&fixture, "tls_spki_der_b64");
-    let se_spki = fixture_bytes(&fixture, "se_spki_der_b64");
-    assert_eq!(mesh_id_of_root(&root).unwrap(), mesh_id);
-    assert_eq!(fixture["extension_oid"], SE_SPKI_OID);
-    assert_eq!(
-        fixture["extension_oid_der_hex"],
-        hex(&oid_der(&SE_SPKI_ARCS))
-    );
-
-    let b2 = verify_member(
-        &root,
-        &fixture_bytes(&fixture, "b2_cert_der_b64"),
-        mesh_id,
-        now,
-    )
-    .unwrap();
-    assert_eq!(b2.member_id, fixture["b2_member_id"]);
-    assert_eq!(
-        b2.member_id,
-        member_id_from_spki(MemberKind::Device, &se_spki)
-    );
-    assert_eq!(b2.spki, tls_spki);
-    assert_eq!(b2.se_spki.as_deref(), Some(se_spki.as_slice()));
-    let a = verify_member(
-        &root,
-        &fixture_bytes(&fixture, "a_cert_der_b64"),
-        mesh_id,
-        now,
-    )
-    .unwrap();
-    assert_eq!(a.member_id, fixture["a_member_id"]);
-    assert_eq!(
-        a.member_id,
-        member_id_from_spki(MemberKind::Device, &tls_spki)
-    );
-    assert_eq!(a.se_spki, None);
-
-    for case in fixture["refused_certs"].as_array().unwrap() {
-        let error = verify_member(&root, &fixture_bytes(case, "cert_der_b64"), mesh_id, now)
-            .unwrap_err()
-            .to_string();
-        let expected = match case["reason"].as_str().unwrap() {
-            "member_id" => "not its key's",
-            "kind" => "only a device",
-            "key" => "not a P-256",
-            other => panic!("{other}"),
-        };
-        assert!(error.contains(expected), "{}: {error}", case["name"]);
-    }
-
-    let exporter = (0..32)
-        .map(|i| {
-            u8::from_str_radix(
-                &fixture["exporter_hex"].as_str().unwrap()[2 * i..2 * i + 2],
-                16,
-            )
-            .unwrap()
-        })
-        .collect::<Vec<u8>>();
-    let line: serde_json::Value =
-        serde_json::from_str(fixture["proof_line"].as_str().unwrap().trim_end()).unwrap();
-    let sig = fixture_bytes(&line, "sig");
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, p256_point(&se_spki).unwrap())
-        .verify(&exporter, &sig)
-        .expect("the Secure Enclave key signed the exporter");
-    assert!(
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, p256_point(&tls_spki).unwrap())
-            .verify(&exporter, &sig)
-            .is_err()
-    );
+/// A certificate's own `not_before`, where the phone checks it.
+fn not_before(der: &[u8]) -> i64 {
+    x509_parser::parse_x509_certificate(der)
+        .unwrap()
+        .1
+        .validity()
+        .not_before
+        .timestamp()
 }
 
-/// Writes `docs/reference/fixtures/mesh-device/b2.json` afresh (new keys,
-/// new mesh): `cargo test -p pu-core --lib -- --ignored write_b2_fixture`.
+/// Whether the vector (or a refused row's overrides on it) is a sound B2
+/// device: the certificate chains to the root at its `not_before`, carries
+/// the Secure Enclave key the member ID is from (not the TLS key), and the
+/// signature is that key's over the 32-byte exporter.
+fn b2_holds(fixture: &serde_json::Value, row: &serde_json::Value) -> Result<(), String> {
+    let field = |key: &str| {
+        if row.get(key).is_some() {
+            fixture_bytes(row, key)
+        } else {
+            fixture_bytes(fixture, key)
+        }
+    };
+    let cert = field("member_cert_der_b64");
+    let se_spki = fixture_bytes(fixture, "se_spki_der_b64");
+    let member = verify_member(
+        &fixture_bytes(fixture, "root_cert_der_b64"),
+        &cert,
+        fixture["mesh_id"].as_str().unwrap(),
+        not_before(&cert),
+    )
+    .map_err(|error| error.to_string())?;
+    if member.member_id != fixture["member_id"]
+        || member.member_id != member_id_from_spki(MemberKind::Device, &se_spki)
+        || member.se_spki.as_deref() != Some(se_spki.as_slice())
+        || member.spki == se_spki
+    {
+        return Err(format!("another member: {member:?}"));
+    }
+    let exporter = field("exporter_b64");
+    if exporter.len() != 32 {
+        return Err("the exporter isn't 32 bytes".into());
+    }
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, p256_point(&se_spki).unwrap())
+        .verify(&exporter, &field("sig_b64"))
+        .map_err(|_| "the signature".to_string())
+}
+
+/// Ruling 34's shared vector: the B2 certificate names the member by the
+/// Secure Enclave key it carries and that key signed the exporter, and
+/// every refused row fails.
 #[test]
-#[ignore = "writes the shared B2 fixture; run by hand to regenerate it"]
-fn write_b2_fixture() {
+fn given_the_shared_device_proof_vector_should_hold_and_refuse_as_it_says() {
+    let fixture: serde_json::Value = serde_json::from_str(DEVICE_PROOF).unwrap();
+    let root = fixture_bytes(&fixture, "root_cert_der_b64");
+    assert_eq!(mesh_id_of_root(&root).unwrap(), fixture["mesh_id"]);
+    assert_eq!(b2_holds(&fixture, &serde_json::json!({})), Ok(()));
+    let refused = fixture["refused"].as_array().unwrap();
+    assert!(refused.len() >= 5);
+    for row in refused {
+        assert!(
+            b2_holds(&fixture, row).is_err(),
+            "{} should be refused: {}",
+            row["name"],
+            row["why"]
+        );
+        // A refused certificate fails verification itself, not only the
+        // vector's own checks.
+        if row.get("member_cert_der_b64").is_some() {
+            let cert = fixture_bytes(row, "member_cert_der_b64");
+            assert!(
+                verify_member(
+                    &root,
+                    &cert,
+                    fixture["mesh_id"].as_str().unwrap(),
+                    not_before(&cert)
+                )
+                .is_err(),
+                "{}",
+                row["name"]
+            );
+        }
+    }
+}
+
+/// A test signer that swaps every [`SE_SPKI_STAND_IN`], for a certificate
+/// carrying the extension more than once.
+struct SwapAll<'a> {
+    inner: &'a rcgen::KeyPair,
+    from: Vec<u8>,
+    to: Vec<u8>,
+}
+
+fn swap_all(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while at + from.len() <= out.len() {
+        if out[at..at + from.len()] == *from {
+            out[at..at + to.len()].copy_from_slice(to);
+            at += from.len();
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
+impl rcgen::PublicKeyData for SwapAll<'_> {
+    fn der_bytes(&self) -> &[u8] {
+        self.inner.der_bytes()
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        self.inner.algorithm()
+    }
+}
+
+impl rcgen::SigningKey for SwapAll<'_> {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        rcgen::SigningKey::sign(self.inner, &swap_all(message, &self.from, &self.to))
+    }
+}
+
+/// A device certificate for `spki` carrying the extension once per entry
+/// of `carried`, named by `se_spki`'s key.
+fn forged_repeating(root: &MeshRoot, spki: &[u8], se_spki: &[u8], carried: usize) -> Vec<u8> {
+    let member_id = member_id_from_spki(MemberKind::Device, se_spki);
+    let mut params = rcgen::CertificateParams::default();
+    params.distinguished_name = dn(&member_id);
+    params.subject_alt_names = vec![rcgen::SanType::URI(
+        format!("pu://{}/device/{member_id}", root.mesh_id())
+            .try_into()
+            .unwrap(),
+    )];
+    params.serial_number = Some(random_serial().unwrap());
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now - BACKDATE;
+    params.not_after = now + Duration::days(1);
+    for _ in 0..carried {
+        let mut extension =
+            rcgen::CustomExtension::from_oid_content(&SE_SPKI_STAND_IN, se_spki.to_vec());
+        extension.set_criticality(false);
+        params.custom_extensions.push(extension);
+    }
+    let (from, to) = (
+        oid_der(&SE_SPKI_STAND_IN.map(u128::from)),
+        oid_der(&SE_SPKI_ARCS),
+    );
+    let signer = SwapAll {
+        inner: &root.signer,
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let issuer = rcgen::Issuer::from_ca_cert_der(&root.cert_der().to_vec().into(), signer).unwrap();
+    let public = rcgen::SubjectPublicKeyInfo::from_der(spki).unwrap();
+    swap_all(
+        params.signed_by(&public, &issuer).unwrap().der(),
+        &from,
+        &to,
+    )
+}
+
+/// Writes `docs/reference/fixtures/mesh-device/device-proof.json` afresh
+/// (new keys, new mesh):
+/// `cargo test -p pu-core --lib -- --ignored write_device_proof_fixture`.
+#[test]
+#[ignore = "writes the shared device-proof fixture; run by hand to regenerate it"]
+fn write_device_proof_fixture() {
     use base64::Engine as _;
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let key = || {
@@ -400,60 +481,57 @@ fn write_b2_fixture() {
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
             .unwrap();
         let spki = p256_spki(pair.public_key().as_ref()).unwrap();
-        (pair, spki, pkcs8.as_ref().to_vec())
+        (pair, spki)
     };
     let root = MeshRoot::generate().unwrap();
-    let (tls, tls_spki, tls_pkcs8) = key();
-    let (se, se_spki, se_pkcs8) = key();
+    let (tls, tls_spki) = key();
+    let (se, se_spki) = key();
     let mut exporter = [0u8; 32];
     SystemRandom::new().fill(&mut exporter).unwrap();
+    let mut other = exporter;
+    other[0] ^= 1;
     let sign = |pair: &EcdsaKeyPair, message: &[u8]| {
         b64(pair.sign(&SystemRandom::new(), message).unwrap().as_ref())
     };
-    let line = |value: serde_json::Value| format!("{value}\n");
-    let proof = |sig: String| line(serde_json::json!({"type": "device_proof", "sig": sig}));
-    let mut other = exporter;
-    other[0] ^= 1;
-    let b2_id = member_id_from_spki(MemberKind::Device, &se_spki);
+    let device = |id_key: &[u8], carried: &[u8]| {
+        b64(&forged(
+            &root,
+            MemberKind::Device,
+            &member_id_from_spki(MemberKind::Device, id_key),
+            &tls_spki,
+            carried,
+        ))
+    };
     let fixture = serde_json::json!({
-        "about": "Outcome B2's shared vector (Hub mesh C45, plan §9 ruling 34), owned by the mesh lane. Loaded by pu-core (crates/pu-core/src/mesh/root_tests.rs), the daemon (crates/pu-engine/src/mesh/device_tests.rs) and the iPhone and iPad apps. Check everything at `now` (Unix seconds). All bytes are standard base64 unless named _hex. Under B2 the device's member certificate (`b2_cert_der_b64`, chaining to `root_cert_der_b64`) is for its keychain TLS key (`tls_spki_der_b64`) and carries its Secure Enclave key's DER SubjectPublicKeyInfo (`se_spki_der_b64`) as the value of a non-critical extension with OID `extension_oid` (DER `extension_oid_der_hex`, tag and length included); the member ID (`b2_member_id`) is d- + the first 16 lowercase base32 characters of SHA-256 over that SPKI, not the TLS key's. `a_cert_der_b64` is an outcome A certificate for the TLS key alone (no extension; `a_member_id` from the TLS key). `refused_certs` must not verify: `member_id` (the extension is there but the ID is the TLS key's), `kind` (a computer certificate carrying the extension), `key` (the extension holds no P-256 SPKI). After the TLS handshake and before GET /v1, a B2 device writes `proof_line`: compact JSON and a newline, `sig` the Secure Enclave key's ASN.1 DER ECDSA P-256 SHA-256 signature over the session's 32-byte RFC 8446 exporter, label `exporter_label`, empty context; here `exporter_hex` stands for one session's exporter. ECDSA signatures are randomized, so check by verifying, not by comparing bytes. `refused_proofs` must be refused with `reason`: `signature` (another key, or other exporter bytes) or `malformed` (not that one JSON object, or `sig` not base64). The test keys' PKCS#8 are included for tests only.",
-        "now": OffsetDateTime::now_utc().unix_timestamp(),
-        "mesh_id": root.mesh_id(),
+        "about": "Outcome B2's shared vector (Hub mesh C45, plan §9 ruling 34), owned by the mesh lane. Loaded by pu-core (crates/pu-core/src/mesh/root_tests.rs), the daemon (crates/pu-engine/src/mesh/device_tests.rs) and the iPhone and iPad apps. All bytes are standard base64. Check a certificate at its own not_before. `member_cert_der_b64` chains to `root_cert_der_b64`; it is issued for the device's keychain TLS key and carries its Secure Enclave key's DER SubjectPublicKeyInfo (`se_spki_der_b64`) as the value of one non-critical extension, OID 2.25.31565491684413047661678529808063948213; `member_id` is d- + the first 16 lowercase base32 characters of SHA-256 over that SPKI, not the TLS key's. `exporter_b64` stands for one session's 32-byte RFC 8446 exporter (label EXPORTER-pu-device-se, empty context) and `sig_b64` is the Secure Enclave key's ASN.1 DER ECDSA P-256 SHA-256 signature over it, the `sig` of the device's `{\"type\":\"device_proof\",\"sig\":…}` line. ECDSA signatures are randomized, so check by verifying, not by comparing bytes. Each `refused` row replaces the named fields of the vector and must fail.",
         "root_cert_der_b64": b64(root.cert_der()),
-        "extension_oid": SE_SPKI_OID,
-        "extension_oid_der_hex": hex(&oid_der(&SE_SPKI_ARCS)),
-        "tls_spki_der_b64": b64(&tls_spki),
-        "tls_pkcs8_b64": b64(&tls_pkcs8),
+        "member_cert_der_b64": b64(&root.issue_device(&tls_spki, &se_spki).unwrap()),
+        "mesh_id": root.mesh_id(),
+        "member_id": member_id_from_spki(MemberKind::Device, &se_spki),
         "se_spki_der_b64": b64(&se_spki),
-        "se_pkcs8_b64": b64(&se_pkcs8),
-        "b2_cert_der_b64": b64(&root.issue_device(&tls_spki, &se_spki).unwrap()),
-        "b2_member_id": b2_id,
-        "a_cert_der_b64": b64(&root.issue(MemberKind::Device, &tls_spki).unwrap()),
-        "a_member_id": member_id_from_spki(MemberKind::Device, &tls_spki),
-        "refused_certs": [
-            {"name": "the member ID is the TLS key's", "reason": "member_id",
-             "cert_der_b64": b64(&forged(&root, MemberKind::Device, &member_id_from_spki(MemberKind::Device, &tls_spki), &tls_spki, &se_spki))},
-            {"name": "a computer certificate carrying the extension", "reason": "kind",
-             "cert_der_b64": b64(&forged(&root, MemberKind::Computer, &member_id_from_spki(MemberKind::Computer, &se_spki), &tls_spki, &se_spki))},
-            {"name": "the extension holds no P-256 key", "reason": "key",
-             "cert_der_b64": b64(&forged(&root, MemberKind::Device, &member_id_from_spki(MemberKind::Device, b"not a key"), &tls_spki, b"not a key"))},
-        ],
-        "exporter_label": "EXPORTER-pu-device-se",
-        "exporter_hex": hex(&exporter),
-        "proof_line": proof(sign(&se, &exporter)),
-        "refused_proofs": [
-            {"name": "signed by the TLS key", "reason": "signature", "line": proof(sign(&tls, &exporter))},
-            {"name": "over another session's exporter", "reason": "signature", "line": proof(sign(&se, &other))},
-            {"name": "another type", "reason": "malformed",
-             "line": line(serde_json::json!({"type": "device_hello", "sig": sign(&se, &exporter)}))},
-            {"name": "an unknown field", "reason": "malformed",
-             "line": line(serde_json::json!({"type": "device_proof", "sig": sign(&se, &exporter), "key": "x"}))},
-            {"name": "sig not base64", "reason": "malformed", "line": proof("not base64!".into())},
-            {"name": "not JSON (a GET first)", "reason": "malformed", "line": "GET /v1 HTTP/1.1\r\n"},
+        "exporter_b64": b64(&exporter),
+        "sig_b64": sign(&se, &exporter),
+        "refused": [
+            {"name": "wrong signature", "sig_b64": sign(&tls, &exporter),
+             "why": "signed by the TLS key, not the Secure Enclave key"},
+            {"name": "signature over a different exporter", "sig_b64": sign(&se, &other),
+             "why": "the Secure Enclave key signed another session's exporter"},
+            {"name": "replayed on another session", "exporter_b64": b64(&other),
+             "why": "the vector's signature checked against another session's exporter"},
+            {"name": "repeated extension",
+             "member_cert_der_b64": b64(&forged_repeating(&root, &tls_spki, &se_spki, 2)),
+             "why": "the Secure Enclave key's extension appears twice"},
+            {"name": "malformed extension", "member_cert_der_b64": device(b"not a key", b"not a key"),
+             "why": "the extension holds no P-256 SubjectPublicKeyInfo"},
+            {"name": "extension on a computer certificate",
+             "member_cert_der_b64": b64(&forged(&root, MemberKind::Computer, &member_id_from_spki(MemberKind::Computer, &se_spki), &tls_spki, &se_spki)),
+             "why": "only a device's certificate carries a Secure Enclave key"},
+            {"name": "member ID from the TLS key", "member_cert_der_b64": device(&tls_spki, &se_spki),
+             "why": "the extension is there but the member ID is the TLS key's"},
         ],
     });
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/reference/fixtures/mesh-device/b2.json");
+        .join("../../docs/reference/fixtures/mesh-device/device-proof.json");
     std::fs::write(
         path,
         format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap()),

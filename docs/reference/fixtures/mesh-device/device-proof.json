@@ -1,0 +1,47 @@
+{
+  "about": "Outcome B2's shared vector (Hub mesh C45, plan §9 ruling 34), owned by the mesh lane. Loaded by pu-core (crates/pu-core/src/mesh/root_tests.rs), the daemon (crates/pu-engine/src/mesh/device_tests.rs) and the iPhone and iPad apps. All bytes are standard base64. Check a certificate at its own not_before. `member_cert_der_b64` chains to `root_cert_der_b64`; it is issued for the device's keychain TLS key and carries its Secure Enclave key's DER SubjectPublicKeyInfo (`se_spki_der_b64`) as the value of one non-critical extension, OID 2.25.31565491684413047661678529808063948213; `member_id` is d- + the first 16 lowercase base32 characters of SHA-256 over that SPKI, not the TLS key's. `exporter_b64` stands for one session's 32-byte RFC 8446 exporter (label EXPORTER-pu-device-se, empty context) and `sig_b64` is the Secure Enclave key's ASN.1 DER ECDSA P-256 SHA-256 signature over it, the `sig` of the device's `{\"type\":\"device_proof\",\"sig\":…}` line. ECDSA signatures are randomized, so check by verifying, not by comparing bytes. Each `refused` row replaces the named fields of the vector and must fail.",
+  "exporter_b64": "et0H0b3qlq1yIqvkXygnJ6Vr86qsAWZGTUh13YXDdnQ=",
+  "member_cert_der_b64": "MIICXTCCAgKgAwIBAgIQXVTRmRS/QvKic6FNgHVRFjAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNMjgxMjE0MjMwMTQ4WjAdMRswGQYDVQQDDBJkLTRicXVyNmtsdDVsNmtqeDUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQlrsxmqNknhetW2Za+A0gKRFqYQpMZ5LzMB2MpqMesoyHkXqe04aBzwb2DQnD6ltZjZf37KGdqiYq7atFROBsZo4IBIjCCAR4wHwYDVR0jBBgwFoAUNBN67sILAZLCxQYzifvfJrXdNSgwWAYDVR0RBFEwT4IaZC00YnF1cjZrbHQ1bDZrang1Lm1lc2gucHWGMXB1Oi8veC1ncWp4djN3Y2JtYXpmcXdmL2RldmljZS9kLTRicXVyNmtsdDVsNmtqeDUwDgYDVR0PAQH/BAQDAgeAMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcDAjByBhNpr7+lubCK0qT7t8XA26al+cs1BFswWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR2sqaA9NWxEcIjP6EGMohnCIQdTxreVZMYbQmROoFZczGU2GeTQpIO1E8bdM8BMWWXBi/Jo06xAJSO2IYW15mFMAoGCCqGSM49BAMCA0kAMEYCIQDr5cSE+9437cB5HUXf0BTrblQk+nWuINIQ4//u0x0OawIhAOCoDlT8lg7LWHo97iXOuifZpdCNs7TZtzXtMA3I69/V",
+  "member_id": "d-4bqur6klt5l6kjx5",
+  "mesh_id": "x-gqjxv3wcbmazfqwf",
+  "refused": [
+    {
+      "name": "wrong signature",
+      "sig_b64": "MEQCIGW2MC2dsyvncaar/0T2unpOOd5waQl/DhIsgEwdC0PQAiATRhLDKs8CuyrSnS5/oXl9aXbk3lxFtRJyOem7vb1zKQ==",
+      "why": "signed by the TLS key, not the Secure Enclave key"
+    },
+    {
+      "name": "signature over a different exporter",
+      "sig_b64": "MEQCIEE3QqLwI0dnpkTnY/H6GEAo777j28IDbfUpLPm1DRFvAiBz2RgmUw2xVQljZtBGqQ4w6kQ692dQC2vzVUAnCtIMsQ==",
+      "why": "the Secure Enclave key signed another session's exporter"
+    },
+    {
+      "exporter_b64": "e90H0b3qlq1yIqvkXygnJ6Vr86qsAWZGTUh13YXDdnQ=",
+      "name": "replayed on another session",
+      "why": "the vector's signature checked against another session's exporter"
+    },
+    {
+      "member_cert_der_b64": "MIICZDCCAgqgAwIBAgIQRRWpfQA87NlsZcnlNkSROTAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNMjYxMjE2MjMwMTQ4WjAdMRswGQYDVQQDDBJkLTRicXVyNmtsdDVsNmtqeDUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQlrsxmqNknhetW2Za+A0gKRFqYQpMZ5LzMB2MpqMesoyHkXqe04aBzwb2DQnD6ltZjZf37KGdqiYq7atFROBsZo4IBKjCCASYwPAYDVR0RBDUwM4YxcHU6Ly94LWdxanh2M3djYm1hemZxd2YvZGV2aWNlL2QtNGJxdXI2a2x0NWw2a2p4NTByBhNpr7+lubCK0qT7t8XA26al+cs1BFswWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR2sqaA9NWxEcIjP6EGMohnCIQdTxreVZMYbQmROoFZczGU2GeTQpIO1E8bdM8BMWWXBi/Jo06xAJSO2IYW15mFMHIGE2mvv6W5sIrSpPu3xcDbpqX5yzUEWzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHaypoD01bERwiM/oQYyiGcIhB1PGt5VkxhtCZE6gVlzMZTYZ5NCkg7UTxt0zwExZZcGL8mjTrEAlI7YhhbXmYUwCgYIKoZIzj0EAwIDSAAwRQIhAPinlJv7HTwWJtIbW9Nv0/VGnylv5TXtvCSsebi6r+sBAiBazwjIFzTZ4LOsymt2oIlGYwQJZ7GM89bug4oHnMOAKA==",
+      "name": "repeated extension",
+      "why": "the Secure Enclave key's extension appears twice"
+    },
+    {
+      "member_cert_der_b64": "MIIBujCCAWCgAwIBAgIQXc4YP4F3SDyJPTDCvLDSiTAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNMjYxMjE2MjMwMTQ4WjAdMRswGQYDVQQDDBJkLTV4NmFyZnl6eWNxZ2Rwd2EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQlrsxmqNknhetW2Za+A0gKRFqYQpMZ5LzMB2MpqMesoyHkXqe04aBzwb2DQnD6ltZjZf37KGdqiYq7atFROBsZo4GBMH8wPAYDVR0RBDUwM4YxcHU6Ly94LWdxanh2M3djYm1hemZxd2YvZGV2aWNlL2QtNXg2YXJmeXp5Y3FnZHB3YTAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwIAYTaa+/pbmwitKk+7fFwNumpfnLNQQJbm90IGEga2V5MAoGCCqGSM49BAMCA0gAMEUCIQD24LsuKqXvgaJ3x6ZxQAQ9pWY0w9KGCQlnakm6WhlSGwIgZqNRm0coAyGb2yF0NF0jwmZkHhWUnZSmkLkcf8FrhXw=",
+      "name": "malformed extension",
+      "why": "the extension holds no P-256 SubjectPublicKeyInfo"
+    },
+    {
+      "member_cert_der_b64": "MIICEDCCAbWgAwIBAgIQRov+K6Pgp1z58rIaGlr2bDAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNMjYxMjE2MjMwMTQ4WjAdMRswGQYDVQQDDBJtLTRicXVyNmtsdDVsNmtqeDUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQlrsxmqNknhetW2Za+A0gKRFqYQpMZ5LzMB2MpqMesoyHkXqe04aBzwb2DQnD6ltZjZf37KGdqiYq7atFROBsZo4HWMIHTMD4GA1UdEQQ3MDWGM3B1Oi8veC1ncWp4djN3Y2JtYXpmcXdmL2NvbXB1dGVyL20tNGJxdXI2a2x0NWw2a2p4NTAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwcgYTaa+/pbmwitKk+7fFwNumpfnLNQRbMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdrKmgPTVsRHCIz+hBjKIZwiEHU8a3lWTGG0JkTqBWXMxlNhnk0KSDtRPG3TPATFllwYvyaNOsQCUjtiGFteZhTAKBggqhkjOPQQDAgNJADBGAiEAn1WsVhN+EDyHkTzhKSzEgUC+vKBfycfLuoxh/Pl8EdACIQD4Q/pZtxDWDm32phK/s6qq+8DoYdAk9tZW0z+zqnCCSA==",
+      "name": "extension on a computer certificate",
+      "why": "only a device's certificate carries a Secure Enclave key"
+    },
+    {
+      "member_cert_der_b64": "MIICDDCCAbOgAwIBAgIQVrfjSGJoy69KitDmOfmBZzAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNMjYxMjE2MjMwMTQ4WjAdMRswGQYDVQQDDBJkLXd3Y242amFrcTR0YWQ1dGkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQlrsxmqNknhetW2Za+A0gKRFqYQpMZ5LzMB2MpqMesoyHkXqe04aBzwb2DQnD6ltZjZf37KGdqiYq7atFROBsZo4HUMIHRMDwGA1UdEQQ1MDOGMXB1Oi8veC1ncWp4djN3Y2JtYXpmcXdmL2RldmljZS9kLXd3Y242amFrcTR0YWQ1dGkwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMCMHIGE2mvv6W5sIrSpPu3xcDbpqX5yzUEWzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHaypoD01bERwiM/oQYyiGcIhB1PGt5VkxhtCZE6gVlzMZTYZ5NCkg7UTxt0zwExZZcGL8mjTrEAlI7YhhbXmYUwCgYIKoZIzj0EAwIDRwAwRAIgB+G5QkJyZv7qrLuxyBtRoKPQMZ06wKirSNCoU3NTgL0CIFN+Egl6e0+ADY/2v8/WCLtEAZap9RlwVypyK/RYCmz6",
+      "name": "member ID from the TLS key",
+      "why": "the extension is there but the member ID is the TLS key's"
+    }
+  ],
+  "root_cert_der_b64": "MIIBfTCCASOgAwIBAgIQYVyhm+uixkAXb+wDFSfMzDAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwHhcNMjYxMjE1MjI1MTQ4WhcNNDYxMjE1MjMwMTQ4WjAdMRswGQYDVQQDDBJ4LWdxanh2M3djYm1hemZxd2YwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATNbCxbjUFZCkKdM7BD5c1OIERFBpvVF0YL1c0GruFd6iQ1F4ltboOcS0v7+ZblROH62M02j0CAnl+y9NhF2+xfo0UwQzAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFDQTeu7CCwGSwsUGM4n73ya13TUoMBIGA1UdEwEB/wQIMAYBAf8CAQAwCgYIKoZIzj0EAwIDSAAwRQIgSv9Ece908xoq4We5EAJNuJLzggTNeIC2Kk5+RBizlJYCIQDEHMsFUidosO0BSCiJf1cVtUaVrX3qqqLKWMOBjxCvAg==",
+  "se_spki_der_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdrKmgPTVsRHCIz+hBjKIZwiEHU8a3lWTGG0JkTqBWXMxlNhnk0KSDtRPG3TPATFllwYvyaNOsQCUjtiGFteZhQ==",
+  "sig_b64": "MEUCIQC5UVvIOAGpNRGXi5Z0wMvBd+2MQRqu4FPET1TrvgdrpgIgNnH8NQAI+ffx1WAkSsJXw/2Z19f7LO1bfuwSod3IURA="
+}
