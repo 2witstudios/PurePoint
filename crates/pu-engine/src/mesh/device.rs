@@ -39,6 +39,9 @@ pub const SOCKET: &str = "device.sock";
 pub const SESSIONS_PER_DEVICE: usize = 4;
 /// Devices that may hold sessions here at once (C45).
 pub const DEVICES: usize = 16;
+/// Requests one device may have running here at once, over all its
+/// sessions and bound connections (C45); past it, `PEER_BUSY`.
+pub const IN_FLIGHT: usize = 32;
 /// How long a device waits for the bridge to take its session.
 pub const HANDOFF_DEADLINE: Duration = if cfg!(test) {
     Duration::from_millis(500)
@@ -62,6 +65,10 @@ pub struct Bound {
     pub cert: MemberCert,
     /// The session's close code once it ends (`REVOKED`, `SHUTDOWN`, …).
     pub closed: watch::Receiver<Option<String>>,
+    /// The mesh session's registry ID, for the audit.
+    pub mesh_session: u64,
+    /// The device's requests in flight, shared by all its sessions.
+    pub in_flight: Arc<tokio::sync::Semaphore>,
 }
 
 /// The device sessions open on this computer, by session ID.
@@ -77,11 +84,33 @@ impl DeviceSessions {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Register a session: its ID (128 random bits), unregistered when the
-    /// returned guard drops.
-    pub fn open(self: &Arc<Self>, bound: Bound) -> Open {
+    /// Register a session of the device `cert` names: its ID (128 random
+    /// bits), unregistered when the returned guard drops. It shares the
+    /// device's in-flight budget with the device's other open sessions.
+    pub fn open(
+        self: &Arc<Self>,
+        cert: MemberCert,
+        closed: watch::Receiver<Option<String>>,
+        mesh_session: u64,
+    ) -> Open {
         let id = new_id();
-        self.lock().insert(id.clone(), bound);
+        let mut live = self.lock();
+        let in_flight = live
+            .values()
+            .find(|bound| bound.cert.member_id == cert.member_id)
+            .map_or_else(
+                || Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
+                |bound| bound.in_flight.clone(),
+            );
+        live.insert(
+            id.clone(),
+            Bound {
+                cert,
+                closed,
+                mesh_session,
+                in_flight,
+            },
+        );
         Open {
             sessions: self.clone(),
             id,
@@ -213,10 +242,9 @@ pub(crate) async fn serve<S>(
         audit(&format!("error:proof:{why}"));
         return;
     }
-    let open = engine.mesh_device_sessions().open(Bound {
-        cert: cert.clone(),
-        closed: guard.watch(),
-    });
+    let open = engine
+        .mesh_device_sessions()
+        .open(cert.clone(), guard.watch(), guard.id);
     engine.mesh_bridge().session_opened();
     let ended = serve_open(
         &engine, &mut tls, &cert, address, via_hub, &mut guard, &open,

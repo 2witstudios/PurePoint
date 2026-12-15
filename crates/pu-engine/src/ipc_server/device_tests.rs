@@ -6,7 +6,6 @@ use super::tests::pair;
 use super::*;
 use crate::engine_state::codes::REVOKED;
 use crate::ipc_server::conn::IntoConn as _;
-use crate::mesh::device::Bound;
 use crate::principal::NOT_GRANTED;
 use pu_core::mesh::root::MemberKind;
 use tokio::sync::watch;
@@ -72,10 +71,7 @@ fn device_session(
         unreachable!()
     };
     let (close, closed) = watch::channel(None);
-    let open = engine.mesh_device_sessions().open(Bound {
-        cert: device.cert,
-        closed,
-    });
+    let open = engine.mesh_device_sessions().open(device.cert, closed, 7);
     (mesh, engine, open, close)
 }
 
@@ -221,4 +217,101 @@ async fn given_check_grant_from_a_computer_should_answer_not_granted() {
 
     assert_eq!(code(&from_peer), Some(NOT_GRANTED), "{from_peer:?}");
     assert!(matches!(from_local, Response::Ok), "{from_local:?}");
+}
+
+/// The audit lines written so far.
+async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> String {
+    engine.flush_mesh_audit(Duration::from_secs(5)).await;
+    std::fs::read_to_string(pu_core::mesh::store::mesh_dir(&mesh.home).join("audit.log"))
+        .unwrap_or_default()
+}
+
+/// C45: a device has at most 32 requests running here, over all its
+/// sessions and bound connections; past that, `PEER_BUSY`, audited.
+#[tokio::test(flavor = "current_thread")]
+async fn given_32_requests_running_should_tell_the_next_peer_busy() {
+    let (mesh, engine, open, _close) = device_session(&["health"]);
+    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
+    // Another session of the same device shares the budget.
+    let (_close_other, closed) = watch::channel(None);
+    let other = engine
+        .mesh_device_sessions()
+        .open(bound.cert.clone(), closed, 8);
+    let shared = engine.mesh_device_sessions().get(&other.id).unwrap();
+    assert!(Arc::ptr_eq(&bound.in_flight, &shared.in_flight));
+    let running = bound
+        .in_flight
+        .clone()
+        .acquire_many_owned(crate::mesh::device::IN_FLIGHT as u32)
+        .await
+        .unwrap();
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: other.id.clone(),
+        })
+        .await;
+
+    let busy = client.call(&Request::Health).await;
+    drop(running);
+    let health = client.call(&Request::Health).await;
+
+    assert_eq!(
+        code(&busy),
+        Some(crate::engine_state::codes::PEER_BUSY),
+        "{busy:?}"
+    );
+    assert!(
+        matches!(health, Response::HealthReport { .. }),
+        "{health:?}"
+    );
+    let audit = audit_of(&mesh, &engine).await;
+    let member = &bound.cert.member_id;
+    assert!(
+        audit.contains(&format!("peer={member} session=8 op=health"))
+            && audit.contains("outcome=error:PEER_BUSY"),
+        "{audit}"
+    );
+}
+
+/// C45: A's audit names the device for each request on a bound
+/// connection, refused or not.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_connection_should_audit_each_request_as_the_device() {
+    let (mesh, engine, open, _close) = device_session(&["health"]);
+    let member = engine
+        .mesh_device_sessions()
+        .get(&open.id)
+        .unwrap()
+        .cert
+        .member_id;
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    client.call(&Request::Health).await;
+    client.call(&Request::Shutdown).await;
+
+    let audit = audit_of(&mesh, &engine).await;
+    let health = audit
+        .lines()
+        .find(|line| line.contains("op=health"))
+        .unwrap_or_else(|| panic!("{audit}"));
+    assert!(
+        health.contains(&format!(
+            "peer={member} session=7 op=health project=- agent=- policy="
+        )) && health.contains(" outcome=ok ms="),
+        "{health}"
+    );
+    let refused = audit
+        .lines()
+        .find(|line| line.contains("op=shutdown"))
+        .unwrap_or_else(|| panic!("{audit}"));
+    assert!(
+        refused.contains(&format!("peer={member}")) && refused.contains("outcome=not_granted"),
+        "{refused}"
+    );
 }

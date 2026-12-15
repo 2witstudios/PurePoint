@@ -430,6 +430,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
             expires_at: i64::MAX,
         },
         project: None,
+        session: 0,
     })
 }
 

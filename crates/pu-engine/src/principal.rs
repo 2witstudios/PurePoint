@@ -90,6 +90,9 @@ pub struct PeerContext {
     /// for both its authorization and its audit line (MESH-ISSUE.29);
     /// `None` until then.
     pub project: Option<ResolvedProject>,
+    /// The mesh session the call came over, for the audit (0 when there is
+    /// none).
+    pub session: u64,
 }
 
 impl PeerContext {
@@ -97,6 +100,7 @@ impl PeerContext {
         Self {
             cert,
             project: None,
+            session: 0,
         }
     }
 }

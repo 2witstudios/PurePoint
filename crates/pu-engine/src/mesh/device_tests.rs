@@ -374,7 +374,15 @@ fn bound(
         spki: Vec::new(),
         expires_at: i64::MAX,
     };
-    (crate::mesh::device::Bound { cert, closed }, close)
+    (
+        crate::mesh::device::Bound {
+            cert,
+            closed,
+            mesh_session: 0,
+            in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+        },
+        close,
+    )
 }
 
 /// C45's caps: sixteen devices at once; one already here may open more.
@@ -384,7 +392,7 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
     let mut open = Vec::new();
     for index in 0..crate::mesh::device::DEVICES {
         let (bound, close) = bound(&format!("d-{index}"));
-        open.push((sessions.open(bound), close));
+        open.push((sessions.open(bound.cert, bound.closed, 0), close));
     }
 
     assert!(!sessions.room_for("d-new"));
@@ -398,9 +406,9 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
 fn given_a_closed_session_should_not_be_found() {
     let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
     let (first, close) = bound("d-a");
-    let first = sessions.open(first);
+    let first = sessions.open(first.cert, first.closed, 0);
     let (second, _keep) = bound("d-b");
-    let second = sessions.open(second);
+    let second = sessions.open(second.cert, second.closed, 0);
     assert_ne!(first.id, second.id);
 
     close.send_replace(Some("REVOKED".into()));

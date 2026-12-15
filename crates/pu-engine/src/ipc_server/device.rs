@@ -82,8 +82,30 @@ pub(super) async fn serve(
         };
         let request = serde_json::from_str::<Request>(line.trim()).ok();
         let mut peer = PeerContext::new(bound.cert.clone());
+        peer.session = bound.mesh_session;
+        // The device's budget across its sessions (C45): a stream holds its
+        // permit until it ends.
+        let Ok(permit) = bound.in_flight.clone().try_acquire_owned() else {
+            let busy = Response::Error {
+                code: crate::engine_state::codes::PEER_BUSY.into(),
+                message: format!(
+                    "this device has {} requests running here already",
+                    crate::mesh::device::IN_FLIGHT
+                ),
+                detail: None,
+            };
+            audit(engine, &Principal::Peer(peer), request.as_ref(), &busy, 0);
+            if write_response(writer, &busy).await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let started = std::time::Instant::now();
         if let Some(Request::CheckGrant { op, project_id }) = &request {
-            let response = engine.check_grant(&Principal::Peer(peer), op, project_id.as_deref());
+            let principal = Principal::Peer(peer);
+            let response = engine.check_grant(&principal, op, project_id.as_deref());
+            audit(engine, &principal, request.as_ref(), &response, 0);
+            drop(permit);
             if write_response(writer, &response).await.is_err() {
                 return;
             }
@@ -95,18 +117,57 @@ pub(super) async fn serve(
             None => ResolvedProject::None,
         });
         let principal = Principal::Peer(peer);
+        // Refused here, so the audit records why; dispatch checks again.
+        if let Some(request) = &request
+            && let Err(refusal) = engine.authorize_request(&principal, request).await
+        {
+            audit(engine, &principal, Some(request), &refusal, 0);
+            drop(permit);
+            if write_response(writer, &refusal).await.is_err() {
+                return;
+            }
+            continue;
+        }
         let step = tokio::select! {
             more = IpcServer::dispatch_request_as(
                 &line, reader, pending, writer, engine, &shutdown, &principal,
             ) => Step::Done(more),
             code = closed(&mut watch) => Step::Closed(code),
         };
+        drop(permit);
+        crate::mesh::ingress::audit_request(
+            engine,
+            &principal,
+            request.as_ref(),
+            if request.is_some() {
+                "ok"
+            } else {
+                "error:PARSE_ERROR"
+            },
+            started.elapsed().as_millis(),
+        );
         match step {
             Step::Done(true) => {}
             Step::Done(false) => return,
             Step::Closed(code) => return close(writer, &code).await,
         }
     }
+}
+
+fn audit(
+    engine: &Engine,
+    principal: &Principal,
+    request: Option<&Request>,
+    response: &Response,
+    ms: u128,
+) {
+    crate::mesh::ingress::audit_request(
+        engine,
+        principal,
+        request,
+        &crate::mesh::ingress::outcome_of(response),
+        ms,
+    );
 }
 
 async fn close(writer: &mut IpcWriter, code: &str) {
