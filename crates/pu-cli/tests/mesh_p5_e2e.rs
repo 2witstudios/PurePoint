@@ -690,8 +690,8 @@ async fn given_revocation_or_leave_should_close_the_virtual_sockets() {
 }
 
 /// C49 step 3's test device: a phone's `pu-enroll/1` client, with a P-256
-/// file key standing in for the Secure Enclave (outcome A, Rev 2.8.5
-/// ruling 20). It trusts the server only as the invite says: the root in
+/// file key standing in for the Secure Enclave (outcome A by default, Rev
+/// 2.8.5 ruling 20; [`device::Device::b2_request`] for outcome B2). It trusts the server only as the invite says: the root in
 /// the chain hashes to `root_sha256`, and the member certificate chains to
 /// it for the invite's `computer`.
 mod device {
@@ -733,6 +733,21 @@ mod device {
         /// Its join request, named `name` (unchecked: the computer checks).
         pub fn request(&self, name: &str) -> SignedJoinRequest {
             self.request_as(MemberKind::Device, name)
+        }
+
+        /// Outcome B2 (ruling 34): this key as the TLS key and `se` as the
+        /// Secure Enclave key beside it, both signing.
+        pub fn b2_request(&self, se: &Device, name: &str) -> SignedJoinRequest {
+            let sign = |key: &EcdsaKeyPair, bytes: &[u8]| {
+                key.sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            };
+            MeshJoinRequest::new(MemberKind::Device, name, &self.spki, super::now())
+                .unwrap()
+                .with_secure_enclave(&se.spki)
+                .sign_b2(|bytes| sign(&self.key, bytes), |bytes| sign(&se.key, bytes))
+                .unwrap()
         }
 
         /// A join request of `kind` for this key.
@@ -1352,6 +1367,26 @@ mod phone {
             .map_err(|e| e.to_string())
     }
 
+    /// Ruling 34: B2's `device_proof` line, `key` signing this session's
+    /// exporter (`EXPORTER-pu-device-se`, 32 bytes, empty context).
+    pub fn proof(tls: &Tls, key: &ring::signature::EcdsaKeyPair) -> Vec<u8> {
+        use base64::Engine as _;
+        let exporter = tls
+            .get_ref()
+            .1
+            .export_keying_material([0u8; 32], b"EXPORTER-pu-device-se", Some(&[]))
+            .unwrap();
+        let sig = key
+            .sign(&ring::rand::SystemRandom::new(), &exporter)
+            .unwrap();
+        let sig = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "device_proof", "sig": sig})
+        )
+        .into_bytes()
+    }
+
     /// Why a dial ends: the handshake's error, or what the first read gets.
     pub async fn refusal(me: &Identity, address: &str, computer: &str, alpn: &[u8]) -> String {
         let mut tls = match dial(me, address, computer, alpn).await {
@@ -1496,8 +1531,17 @@ async fn signed(
     kind: pu_core::mesh::root::MemberKind,
     name: &str,
 ) -> (String, phone::Identity) {
+    signed_request(h, phone, phone.request_as(kind, name)).await
+}
+
+/// Sign `request` on the admin `h`, for the TLS key `phone`.
+async fn signed_request(
+    h: &Daemon,
+    phone: &device::Device,
+    request: pu_core::mesh::join::SignedJoinRequest,
+) -> (String, phone::Identity) {
     let signed = h
-        .send(json!({"type": "mesh_sign", "request": phone.request_as(kind, name)}))
+        .send(json!({"type": "mesh_sign", "request": request}))
         .await;
     let bundle = &signed["bundle"];
     let pem = |key: &str| {
@@ -1745,6 +1789,94 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     )
     .await;
 
+    a.stop().await;
+    h.stop().await;
+}
+
+/// Ruling 34 (outcome B2) end to end: a device whose certificate carries its
+/// Secure Enclave key reaches A through the hub by proving that key over
+/// the TLS exporter first, and is A's member by the Secure Enclave key's
+/// ID. With no proof (its `GET` first), or one its TLS key signed, A closes
+/// with nothing sent and says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_b2_device_should_prove_its_secure_enclave_key_through_the_hub() {
+    let port = free_port();
+    let hub_address = format!("127.0.0.1:{port}");
+    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    let mut a = Daemon::start_env("alpha", SETTINGS, &bridge_env()).await;
+    let (_, ids) = mesh(&h, &[&a]).await;
+    let a_id = ids[0].clone();
+    let on = h
+        .pu(&["mesh", "hub", "on", "--address", &hub_address])
+        .await;
+    assert!(on.status.success(), "{on:?}");
+    let (tls_key, se_key) = (device::Device::new(), device::Device::new());
+    let (member, me) = signed_request(&h, &tls_key, tls_key.b2_request(&se_key, "phone")).await;
+    assert_eq!(
+        member,
+        pu_core::mesh::root::member_id_from_spki(
+            pu_core::mesh::root::MemberKind::Device,
+            &se_key.spki
+        ),
+        "the Secure Enclave key's ID"
+    );
+    let carried = pu_core::mesh::root::verify_member(&me.root, &me.cert, &me.mesh_id, now())
+        .unwrap()
+        .se_spki;
+    assert_eq!(carried.as_deref(), Some(se_key.spki.as_slice()));
+    grant(&h, &member, &a_id, &["--preset", "view"]).await;
+    sync_policy(&h, &a).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while a.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
+        assert!(Instant::now() < deadline, "A never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The proof, then the bridge's wire: device_hello under the SE key's ID.
+    let mut tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    tls.write_all(&phone::proof(&tls, &se_key.key))
+        .await
+        .unwrap();
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    let mut ws = ws.unwrap_or_else(|| panic!("{status}\n{}", a.audit()));
+    let hello = ws.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["type"], "device_hello", "{hello}");
+    assert_eq!(hello["member_id"], member.as_str());
+    let audit = a.audit();
+    assert!(
+        audit.contains(&format!("event=open peer={member}"))
+            && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
+        "{audit}"
+    );
+
+    // No proof: its GET is no proof line, and nothing comes back.
+    let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    assert!(ws.is_none() && status.is_empty(), "{status}");
+    until("A audits the missing proof", || {
+        a.audit().contains("outcome=error:proof:malformed")
+    })
+    .await;
+
+    // A proof the TLS key signed is not the Secure Enclave key's.
+    let mut tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    tls.write_all(&phone::proof(&tls, &tls_key.key))
+        .await
+        .unwrap();
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    assert!(ws.is_none() && status.is_empty(), "{status}");
+    until("A audits the wrong key", || {
+        a.audit().contains("outcome=error:proof:signature")
+    })
+    .await;
+
+    drop(ws);
     a.stop().await;
     h.stop().await;
 }

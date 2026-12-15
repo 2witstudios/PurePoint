@@ -26,6 +26,86 @@ pub const MEMBER_VALIDITY_DAYS: i64 = 2 * 365;
 /// Clock skew a certificate's start tolerates.
 const BACKDATE: Duration = Duration::minutes(10);
 
+/// Ruling 34 (outcome B2): a device's certificate carries its Secure Enclave
+/// key's DER SubjectPublicKeyInfo in a non-critical extension with this OID,
+/// and its member ID derives from that key instead of the TLS key.
+pub const SE_SPKI_OID: &str = "2.25.31565491684413047661678529808063948213";
+const SE_SPKI_ARCS: [u128; 3] = [2, 25, 31_565_491_684_413_047_661_678_529_808_063_948_213];
+/// rcgen takes OID arcs as `u64`, which the UUID arc above isn't: it writes
+/// this OID instead, whose DER is the same length, and the root signs (and
+/// [`MeshRoot::issue_device`] returns) the bytes with the real one swapped in.
+const SE_SPKI_STAND_IN: [u64; 4] = [2, 25, 0x0123_4567_89ab_cdef, 0x7edc_ba98_7654_3210];
+
+/// The DER body of an OID (no tag or length).
+fn oid_body(arcs: &[u128]) -> Vec<u8> {
+    let mut body = vec![u8::try_from(arcs[0] * 40 + arcs[1]).unwrap_or(u8::MAX)];
+    for &arc in &arcs[2..] {
+        let mut digits = vec![(arc & 0x7f) as u8];
+        let mut rest = arc >> 7;
+        while rest > 0 {
+            digits.push((rest & 0x7f) as u8 | 0x80);
+            rest >>= 7;
+        }
+        body.extend(digits.iter().rev());
+    }
+    body
+}
+
+/// An OID's whole DER (tag, length, body).
+fn oid_der(arcs: &[u128]) -> Vec<u8> {
+    let body = oid_body(arcs);
+    let mut der = vec![0x06, u8::try_from(body.len()).unwrap_or(u8::MAX)];
+    der.extend(body);
+    der
+}
+
+/// The DER body of [`SE_SPKI_OID`].
+pub fn se_spki_oid_body() -> Vec<u8> {
+    oid_body(&SE_SPKI_ARCS)
+}
+
+/// `bytes` with its one `from` replaced by `to`, the same length.
+fn swap_once(bytes: &[u8], from: &[u8], to: &[u8]) -> Option<Vec<u8>> {
+    let mut found = bytes
+        .windows(from.len())
+        .enumerate()
+        .filter(|(_, window)| *window == from)
+        .map(|(at, _)| at);
+    let at = found.next()?;
+    if found.next().is_some() || from.len() != to.len() {
+        return None;
+    }
+    let mut out = bytes.to_vec();
+    out[at..at + to.len()].copy_from_slice(to);
+    Some(out)
+}
+
+/// The root's key, signing what rcgen hands it with [`SE_SPKI_STAND_IN`]
+/// swapped for the real OID.
+struct SwappingSigner<'a> {
+    inner: &'a rcgen::KeyPair,
+    from: Vec<u8>,
+    to: Vec<u8>,
+}
+
+impl rcgen::PublicKeyData for SwappingSigner<'_> {
+    fn der_bytes(&self) -> &[u8] {
+        self.inner.der_bytes()
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        self.inner.algorithm()
+    }
+}
+
+impl rcgen::SigningKey for SwappingSigner<'_> {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let message =
+            swap_once(message, &self.from, &self.to).ok_or(rcgen::Error::UnsupportedExtension)?;
+        rcgen::SigningKey::sign(self.inner, &message)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MeshError {
     #[error("mesh key: {0}")]
@@ -120,6 +200,10 @@ pub struct MemberCert {
     /// The certificate's serial, lowercase hex.
     pub serial: String,
     pub spki: Vec<u8>,
+    /// Outcome B2 (ruling 34): the device's Secure Enclave key, DER SPKI,
+    /// whose proof each session must carry. `None` is outcome A: the TLS
+    /// key is the device's key.
+    pub se_spki: Option<Vec<u8>>,
     /// Unix seconds.
     pub expires_at: i64,
 }
@@ -219,8 +303,29 @@ impl MeshRoot {
 
     /// A member certificate for `spki`, whose member ID it derives itself.
     pub fn issue(&self, kind: MemberKind, spki: &[u8]) -> Result<Vec<u8>, MeshError> {
+        self.issue_member(kind, spki, None)
+    }
+
+    /// Outcome B2 (ruling 34): a device's certificate for its TLS key
+    /// `spki` that carries its Secure Enclave key `se_spki`, from which the
+    /// member ID derives.
+    pub fn issue_device(&self, spki: &[u8], se_spki: &[u8]) -> Result<Vec<u8>, MeshError> {
+        self.issue_member(MemberKind::Device, spki, Some(se_spki))
+    }
+
+    fn issue_member(
+        &self,
+        kind: MemberKind,
+        spki: &[u8],
+        se_spki: Option<&[u8]>,
+    ) -> Result<Vec<u8>, MeshError> {
         p256_point(spki).ok_or_else(|| MeshError::Certificate("not a P-256 public key".into()))?;
-        let member_id = member_id_from_spki(kind, spki);
+        if let Some(se_spki) = se_spki {
+            p256_point(se_spki).ok_or_else(|| {
+                MeshError::Certificate("the Secure Enclave key is not a P-256 public key".into())
+            })?;
+        }
+        let member_id = member_id_from_spki(kind, se_spki.unwrap_or(spki));
         let mut params = rcgen::CertificateParams::default();
         params.distinguished_name = dn(&member_id);
         params.subject_alt_names = vec![
@@ -246,10 +351,29 @@ impl MeshRoot {
         params.not_before = now - BACKDATE;
         params.not_after = now + Duration::days(MEMBER_VALIDITY_DAYS);
         let public = rcgen::SubjectPublicKeyInfo::from_der(spki).map_err(cert_error)?;
-        let issuer = rcgen::Issuer::from_ca_cert_der(&self.cert_der.clone().into(), &self.signer)
+        let Some(se_spki) = se_spki else {
+            let issuer =
+                rcgen::Issuer::from_ca_cert_der(&self.cert_der.clone().into(), &self.signer)
+                    .map_err(cert_error)?;
+            let cert = params.signed_by(&public, &issuer).map_err(cert_error)?;
+            return Ok(cert.der().to_vec());
+        };
+        let mut extension =
+            rcgen::CustomExtension::from_oid_content(&SE_SPKI_STAND_IN, se_spki.to_vec());
+        extension.set_criticality(false);
+        params.custom_extensions.push(extension);
+        let stand_in = oid_der(&SE_SPKI_STAND_IN.map(u128::from));
+        let real = oid_der(&SE_SPKI_ARCS);
+        let signer = SwappingSigner {
+            inner: &self.signer,
+            from: stand_in.clone(),
+            to: real.clone(),
+        };
+        let issuer = rcgen::Issuer::from_ca_cert_der(&self.cert_der.clone().into(), signer)
             .map_err(cert_error)?;
         let cert = params.signed_by(&public, &issuer).map_err(cert_error)?;
-        Ok(cert.der().to_vec())
+        swap_once(cert.der(), &stand_in, &real)
+            .ok_or_else(|| MeshError::Certificate("could not write the Secure Enclave key".into()))
     }
 
     /// The paper recovery key: the 32-byte root scalar and 4 bytes of its
@@ -350,7 +474,29 @@ pub fn verify_member(
         .into_iter()
         .find(|kind| uris.contains(&format!("pu://{mesh_id}/{}/{common_name}", kind.as_str())))
         .ok_or_else(|| MeshError::Certificate(format!("not a member of {mesh_id}")))?;
-    if member_id_from_spki(kind, &spki) != common_name {
+    // Ruling 34: a device's Secure Enclave key, which its ID is then from.
+    let oid = se_spki_oid_body();
+    let mut carried = cert
+        .extensions()
+        .iter()
+        .filter(|extension| extension.oid.as_bytes() == oid.as_slice());
+    let se_spki = carried.next().map(|extension| extension.value.to_vec());
+    if carried.next().is_some() {
+        return Err(MeshError::Certificate(
+            "the Secure Enclave key appears twice".into(),
+        ));
+    }
+    if let Some(se_spki) = &se_spki {
+        if kind != MemberKind::Device {
+            return Err(MeshError::Certificate(
+                "only a device's certificate carries a Secure Enclave key".into(),
+            ));
+        }
+        p256_point(se_spki).ok_or_else(|| {
+            MeshError::Certificate("the Secure Enclave key is not a P-256 public key".into())
+        })?;
+    }
+    if member_id_from_spki(kind, se_spki.as_deref().unwrap_or(&spki)) != common_name {
         return Err(MeshError::Certificate(
             "the member ID is not its key's".into(),
         ));
@@ -361,6 +507,7 @@ pub fn verify_member(
         mesh_id: mesh_id.to_string(),
         serial: hex(cert.raw_serial()),
         spki,
+        se_spki,
         expires_at: cert.validity().not_after.timestamp(),
     })
 }

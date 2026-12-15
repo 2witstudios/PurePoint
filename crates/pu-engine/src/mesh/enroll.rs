@@ -663,10 +663,10 @@ fn admit(
         tracing::debug!(%error, member, "an enrolment request was refused");
         return refused(&member, reason);
     }
-    // Not a device, or a B2 device (its Secure Enclave key beside the TLS
-    // key), which can't be approved before C45: told now, not held for a
-    // day (#578 review 8).
-    if signed.request.kind != MemberKind::Device || signed.se_sig.is_some() {
+    // Not a device: told now, not held for a day (#578 review 8). A B2
+    // device (its Secure Enclave key beside the TLS key) is held like any
+    // other since C45 (ruling 34).
+    if signed.request.kind != MemberKind::Device {
         return refused(&member, Reason::Kind);
     }
     if let Some(policy) = engine.mesh_policy() {

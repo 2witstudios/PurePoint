@@ -155,6 +155,7 @@ fn cert(member_id: &str) -> MemberCert {
         mesh_id: "x-test".into(),
         serial: format!("s-{member_id}"),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     }
 }

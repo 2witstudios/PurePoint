@@ -967,7 +967,7 @@ fn given_a_pending_join_should_be_private_and_go_with_leave() {
 }
 
 /// C46: an approval signs the device's certificate and its preset's grants
-/// in one version; only a device, only grants from it, and not B2 yet.
+/// in one version; only a device, and only grants from it.
 #[test]
 fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     let (admin, member, _) = mesh();
@@ -1020,6 +1020,46 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
             .approve_device(&computer().device_request("pad"), vec![], now())
             .is_err()
     );
+}
+
+/// Ruling 34 (outcome B2): approving a device with a Secure Enclave key
+/// beside its TLS key signs a certificate for the TLS key that carries the
+/// Secure Enclave key, and the roster names it by the Secure Enclave key.
+#[test]
+fn given_a_b2_device_approval_should_carry_its_secure_enclave_key() {
+    let (admin, _, _) = mesh();
+    let tls = computer();
+    let se = computer();
+    let request = MeshJoinRequest::new(MemberKind::Device, "phone", &tls.spki, now())
+        .unwrap()
+        .with_secure_enclave(&se.spki)
+        .sign_b2(
+            |bytes| {
+                tls.key
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            },
+            |bytes| {
+                se.key
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            },
+        )
+        .unwrap();
+
+    let (bundle, entry) = admin.store.approve_device(&request, vec![], now()).unwrap();
+
+    let se_id = crate::mesh::root::member_id_from_spki(MemberKind::Device, &se.spki);
+    assert_eq!(entry.id, se_id);
+    let root = crate::mesh::root::from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+    let cert = crate::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+    let mesh_id = crate::mesh::root::mesh_id_of_root(&root).unwrap();
+    let member = crate::mesh::root::verify_member(&root, &cert, &mesh_id, now()).unwrap();
+    assert_eq!(member.member_id, se_id);
+    assert_eq!(member.spki, tls.spki);
+    assert_eq!(member.se_spki.as_deref(), Some(se.spki.as_slice()));
 }
 
 /// #578 code review 3: an approval that never reached its holder is taken
