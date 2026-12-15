@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pu_core::canon::{canonicalize, same_path};
-use pu_core::worktree_layout::same_dir;
 use pu_core::error::PuError;
 use pu_core::protocol::{InventoryKind, Request, Response};
+use pu_core::worktree_layout::same_dir;
 use pu_core::{manifest, paths};
 
 use crate::{client, commands, daemon_ctrl, error::CliError, output};
