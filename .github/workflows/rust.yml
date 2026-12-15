@@ -76,7 +76,7 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       # Every workspace crate passes natively on Windows (WIN-3.12, WIN-4.5).
       WINDOWS_CRATES: --workspace
@@ -97,8 +97,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows
-      - run: cargo clippy --all-targets $WINDOWS_CRATES
-      - run: cargo test --all-targets $WINDOWS_CRATES
+      - name: M64 probe, alone x300 then under the lib suite
+        timeout-minutes: 60
+        run: |
+          M64_RUNS=300 cargo test -p pu-engine --lib -- m64_stress --ignored --nocapture 2>&1 | grep -aE "^M64|test result" || true
+          (cargo test -p pu-engine --lib > suite.log 2>&1 || true) &
+          M64_RUNS=150 cargo test -p pu-engine --lib -- m64_stress --ignored --nocapture 2>&1 | grep -aE "^M64|test result" || true
+          wait
+          grep -aE "^test result|FAILED" suite.log || true
+      - run: exit 1
       - name: Repeat Windows browser shutdown and disconnect regressions
         run: >-
           cargo test -p pu-engine --test browser --

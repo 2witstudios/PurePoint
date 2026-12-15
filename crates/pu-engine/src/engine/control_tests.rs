@@ -818,3 +818,106 @@ async fn given_a_partial_sequenced_input_should_ack_its_retry_as_partial_without
         "never re-typed"
     );
 }
+
+/// MESH-ISSUE.64 probe (draft only): the partial-input scenario, many times
+/// at once on Windows. For each run: did `-tail` show, did `pmark` land in
+/// the console before findstr attached (before the title), and, on a miss,
+/// does a later line still echo (input lost) or not (console stuck)?
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "MESH-ISSUE.64 probe"]
+async fn m64_stress() {
+    use futures_util::StreamExt;
+    let runs: usize = std::env::var("M64_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let results: Vec<(bool, bool, bool, Option<bool>, String)> =
+        futures_util::stream::iter(0..runs)
+            .map(|_| async move {
+                let agent = agent().await;
+                let state = agent.engine.engine_state().unwrap().clone();
+                let buffer = agent
+                    .engine
+                    .get_attach_handles(&agent.agent_id)
+                    .await
+                    .unwrap()
+                    .0;
+                let text = || String::from_utf8_lossy(&buffer.read_from(0).0).into_owned();
+                let writer = agent
+                    .engine
+                    .open_writer(&agent.agent_id, &agent.run_id, 0)
+                    .await
+                    .unwrap();
+                let before_any = text().is_empty();
+                *state.faults.partial_input.lock().unwrap() = Some(5);
+                let _ = agent
+                    .engine
+                    .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 1, "pmark-full"))
+                    .await;
+                agent
+                    .engine
+                    .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 1, "pmark-full"))
+                    .await
+                    .unwrap();
+                agent
+                    .engine
+                    .sequenced_input(&agent.agent_id, input(&agent, 0, &writer, 2, "-tail"))
+                    .await
+                    .unwrap();
+                let wait = |m: &'static str, secs| {
+                    let text = &text;
+                    async move {
+                        tokio::time::timeout(Duration::from_secs(secs), async {
+                            while !text().contains(m) {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        })
+                        .await
+                        .is_ok()
+                    }
+                };
+                let tail = wait("-tail", 10).await;
+                let shown = text();
+                let early = match (shown.find("pmark"), shown.find("\u{1b}]0;")) {
+                    (Some(p), Some(t)) => p < t,
+                    _ => false,
+                };
+                let later = if tail {
+                    None
+                } else {
+                    agent
+                        .engine
+                        .sequenced_input(
+                            &agent.agent_id,
+                            input(&agent, 0, &writer, 3, "later-line"),
+                        )
+                        .await
+                        .unwrap();
+                    Some(wait("later-line", 10).await)
+                };
+                (
+                    tail,
+                    early,
+                    before_any,
+                    later,
+                    if tail { String::new() } else { text() },
+                )
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+    let misses: Vec<_> = results.iter().filter(|r| !r.0).collect();
+    let early = results.iter().filter(|r| r.1).count();
+    let early_miss = misses.iter().filter(|r| r.1).count();
+    eprintln!(
+        "M64 runs {runs}: misses {} | pmark before the title in {early} runs ({early_miss} of the misses) | output empty before the first write in {} runs",
+        misses.len(),
+        results.iter().filter(|r| r.2).count()
+    );
+    for (_, early, before_any, later, shown) in &misses {
+        eprintln!(
+            "M64 miss: early {early} empty-before {before_any} later-line echoed {later:?}: {shown:?}"
+        );
+    }
+}
